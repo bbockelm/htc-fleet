@@ -32,6 +32,11 @@ func TestParse(t *testing.T) {
 		"thumbprint,serial\n" + thumbA + ",X\n" + thumbB + ",X\n": "line 3: the serial number is the same as on line 2",
 		"thumbprint,label\n" + thumbA + ",\"a\tb\"\n":             "line 2: the label has characters that cannot be shown",
 		"thumbprint,serial\n" + thumbA + "\n":                     "line 2: it has more or fewer columns",
+		"thumbprint,Serial No.\n" + thumbA + ",C02X\n":            "line 1: the column “Serial No.” is not one of",
+		"thumbprint,Serial #\n" + thumbA + ",C02X\n":              "line 1: the column “Serial #”",
+		"thumbprint,Asset Serial\n" + thumbA + ",C02X\n":          "line 1: the column “Asset Serial”",
+		"thumbprint,DNS host\n" + thumbA + ",lab\n":               "line 1: the column “DNS host”",
+		"thumbprint,serial number;hostname\n" + thumbA + ",C;l\n": "line 1: the column “serial number;hostname”",
 	} {
 		_, _, err := Parse([]byte(text))
 		if err == nil || !strings.Contains(err.Error(), want) {

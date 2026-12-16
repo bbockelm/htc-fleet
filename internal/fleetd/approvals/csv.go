@@ -33,6 +33,15 @@ var columnNames = map[string]string{
 	"label":    "label",
 }
 
+// ColumnNames are the names of the columns that Parse reads, as people see
+// them.
+const ColumnNames = "thumbprint (or fingerprint), serial (or serial number), hostname (or host name) and label"
+
+// likeKnown are parts of the names of columns that look like one that Parse
+// reads. Such a column is refused, so that nothing that the list says is
+// left unchecked.
+var likeKnown = []string{"thumb", "finger", "serial", "host", "label"}
+
 // Parse reads a list of keys, as a spreadsheet saves or copies it: the first
 // line names the columns, which are separated by commas, semicolons or tabs.
 // It refuses the whole list for one bad line. unused are the columns that it
@@ -132,10 +141,14 @@ func readHead(head []string) (columns map[string]int, unused []string, why strin
 	columns = map[string]int{}
 	for i, name := range head {
 		name = strings.TrimSpace(name)
-		c, known := columnNames[strings.NewReplacer(" ", "", "_", "", "-", "").Replace(strings.ToLower(name))]
+		plain := strings.NewReplacer(" ", "", "_", "", "-", "").Replace(strings.ToLower(name))
+		c, known := columnNames[plain]
 		if !known {
 			if NotAThumbprint(name) == "" {
 				return nil, nil, "it must name the columns, as in thumbprint,serial,hostname,label"
+			}
+			if slices.ContainsFunc(likeKnown, func(part string) bool { return strings.Contains(plain, part) }) {
+				return nil, nil, "the column “" + name + "” is not one of " + ColumnNames + "; rename it, or remove it"
 			}
 			if name != "" {
 				unused = append(unused, name)

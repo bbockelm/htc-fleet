@@ -202,31 +202,45 @@ machines' keys from elsewhere, such as the inventory of a device management
 service. On the Machine lists page, upload a CSV file whose first line names
 the columns:
 
-| Column | |
-|---|---|
-| `thumbprint` | Required. What `htc-zygote key` prints as `Thumbprint` |
-| `serial` | The machine's serial number, if known |
-| `hostname` | Its host name, if known; case does not matter |
-| `label` | Its name in the service; the host name if empty |
+| Column | Also called | |
+|---|---|---|
+| `thumbprint` | `fingerprint` | Required. What `htc-zygote key` prints as `Thumbprint` |
+| `serial` | `serial number` | The machine's serial number, if known |
+| `hostname` | `host name` | Its host name, if known; case does not matter |
+| `label` | | Its name in the service; the host name if empty |
 
-Commas, semicolons or tabs separate the columns; other columns are ignored. A
-list has at most 1000 machines and is good for at most 90 days.
+Case, spaces, hyphens and underscores in these names do not matter. Commas,
+semicolons or tabs separate the columns. Other columns are ignored, except
+that a list is refused if the name of one contains `thumb`, `finger`,
+`serial`, `host` or `label`, such as `Serial No.`. A list has at most 1000
+machines and is good for at most 90 days.
 
-Before approving, the page shows what the list would do for each machine: join
-now, join when it asks, or not be approved because something needs a person,
-such as another serial number or a host name that another machine gives too.
-It also shows what each machine said and when its key first asked.
+Before approving, the page shows for each machine what the list would do:
 
-A machine on an approved list joins as soon as it asks, if its serial number and
-host name are those of the list. It gets the list's profile and belongs to the
-person who approved the list. Each entry admits one machine, once. A machine
-that gives another serial number or host name waits for a person, and so does
-any machine after the list expired or was withdrawn. The list's page shows
-which entries were used, by which machine.
+- **Joins now**: it is waiting for an answer, and agrees with the list.
+- **Joins at its next request**: it asked before, and agrees.
+- **Joins when it asks**: it has not asked.
+- **Look at it**: it is not approved with the list, because it gives another
+  serial number or host name than the list; a person turned it down; it is on
+  another open list; a person who may not add machines claimed it; or another
+  machine, waiting or in the fleet, gives its serial number or host name.
+  Staff may approve such a machine on its own row. One taken from another list
+  moves to this one.
 
-The audit log records who approved and who withdrew a list
-(`fleet.approval.created`, `fleet.approval.withdrawn`), and each machine that
-joined from one (`fleet.machine.authorized`, with `Basis` `list`).
+The page also shows what each machine said and when its key first asked.
+
+A machine on an approved list joins as soon as it asks, if its serial number
+and host name are those of the list. It gets the list's profile and belongs to
+the person who approved the list. Each entry admits one machine, once. A
+machine that gives another serial number or host name waits for a person, and
+so does any machine after the list expired or was withdrawn, or after a person
+turned it down. The list's page shows which entries were used, by which
+machine, and can take one entry or all that are left off the list.
+
+The audit log records who approved a list and its keys
+(`fleet.approval.created`), who withdrew it or took a key off it
+(`fleet.approval.withdrawn`, `fleet.approval.key_withdrawn`), and each machine
+that joined from one (`fleet.machine.authorized`, with `Basis` `list`).
 
 ## Audit log
 
