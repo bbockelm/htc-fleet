@@ -184,6 +184,13 @@ jobs:
           go-version-file: .go-version
       - name: End-to-end tests
         run: .github/scripts/no-skips.sh make e2e
+      - name: Show Docker's networks and the firewall
+        if: failure()
+        run: |
+          docker info --format 'Docker {{.ServerVersion}}, firewall {{json .FirewallBackend}}'
+          docker network ls
+          ip -4 -brief address
+          sudo nft list ruleset || sudo iptables-save
 
   spark:
     name: Spark (${{ matrix.arch }})
