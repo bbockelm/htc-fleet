@@ -1,35 +1,32 @@
 // Package api is the HTTPS interface between a host and the fleet service.
 //
-// A host's only lasting credential is an ML-DSA-87 key that it makes itself and
-// never sends. It enrolls the public half once, either interactively or
-// because an administrator registered it beforehand, and from then on trades a
-// short-lived signed assertion for a short-lived access token. There is no
-// refresh token.
+// The service is an OAuth 2.0 authorization server, and each host is a client
+// of it. A host's only lasting credential is an ML-DSA-87 key that it makes
+// itself and never sends. There are no client secrets and no refresh tokens.
 //
-// Interactive enrollment, in the shape of OAuth's device flow (RFC 8628):
+//   - Metadata is at MetadataPath (RFC 8414). A host takes the endpoints from
+//     there and refuses metadata whose issuer is not the service's base URL.
+//   - A host registers at registration_endpoint (RFC 7591) with its public key
+//     in jwks, token_endpoint_auth_method "private_key_jwt", and the grants
+//     GrantDevice and GrantClientCredentials. Its client_id is KeyThumbprint of
+//     the key, so registering again changes nothing, and a host whose key an
+//     administrator registered beforehand knows its client_id. Registering
+//     proves nothing and gives no access.
+//   - At every endpoint a host authenticates with private_key_jwt (RFC 7523 and
+//     OpenID Connect Core, section 9): alg is AssertionAlg, kid, iss and sub are
+//     the client_id, aud is the issuer, exp is at most five minutes away, and
+//     each request has a jti of its own.
+//   - To be authorized, a host asks device_authorization_endpoint (RFC 8628)
+//     with scope ScopeHost, and MachineParam with its Machine as JSON. It shows
+//     verification_uri_complete. A person signs in there, compares the code and
+//     the machine's details, and authorizes the host, which polls
+//     token_endpoint with GrantDevice.
+//   - From then on, or at once if an administrator registered the key, it gets
+//     access tokens with GrantClientCredentials and scope ScopeHost. Every token
+//     response has the extra member host_id.
 //
-//	POST EnrollPath  EnrollRequest, with an assertion -> EnrollResponse
-//	  The host shows VerificationURIComplete. A person signs in there, compares
-//	  the code and the machine's details, and authorizes the host.
-//	POST TokenPath  grant_type=GrantDevice, device_code, plus the assertion
-//	  -> TokenResponse, whose HostID the host keeps; or ErrorResponse with
-//	  "authorization_pending", "slow_down", "access_denied" or "expired_token".
-//
-// With a key registered beforehand, or after enrolling (RFC 7523):
-//
-//	POST TokenPath  grant_type=GrantClientCredentials, plus the assertion
-//	  -> TokenResponse, or ErrorResponse with "invalid_client".
-//
-// The assertion is a JWT in client_assertion, with client_assertion_type set
-// to AssertionType. Its alg is AssertionAlg, made by the host's key; iss and sub are
-// KeyThumbprint of that key, aud is the full URL of TokenPath, exp is at most
-// five minutes away, and jti is never reused. The one in an EnrollRequest is the
-// same but for its aud, the full URL of EnrollPath. So only the holder of a key
-// can enroll it, and an enrollment can only be completed by the machine that
-// began it.
-//
-// TokenPath takes application/x-www-form-urlencoded. Everything else is JSON,
-// with "Authorization: Bearer". Errors are ErrorResponse with a 4xx status.
+// The rest is JSON, with the access token in "Authorization: Bearer" (RFC 6750).
+// Errors are ErrorResponse with a 4xx status.
 //
 //	GET  DesiredPath?generation=G&wait=SECONDS -> Desired
 //	  Answers at once if the generation is not G. Otherwise waits up to
@@ -60,8 +57,7 @@ import (
 
 // Paths, relative to the service's base URL.
 const (
-	EnrollPath    = "/api/v1/enroll"
-	TokenPath     = "/api/v1/token" //nolint:gosec // a path, not a credential
+	MetadataPath  = "/.well-known/oauth-authorization-server"
 	DesiredPath   = "/api/v1/host/desired"
 	StatusPath    = "/api/v1/host/status"
 	PoolTokenPath = "/api/v1/host/pool-token" //nolint:gosec // a path, not a credential
@@ -72,14 +68,21 @@ const (
 	DownloadPath = "/download/"
 )
 
-// Values for TokenPath.
+// Values for the OAuth endpoints.
 const (
 	GrantDevice            = "urn:ietf:params:oauth:grant-type:device_code"
 	GrantClientCredentials = "client_credentials"
 	AssertionType          = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+
+	// ScopeHost is the scope of everything below /api/v1/host.
+	ScopeHost = "host"
+
+	// MachineParam is the extra parameter of a device authorization request.
+	MachineParam = "machine"
 )
 
-// Error codes beyond those of OAuth.
+// Error codes beyond those of OAuth. The token endpoint and everything below
+// /api/v1/host may answer with them.
 const (
 	ErrHostRevoked = "host_revoked"
 )
@@ -98,16 +101,8 @@ func KeyThumbprint(pub *mldsa.PublicKey) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// EnrollRequest starts an interactive enrollment. It proves possession of the
-// key and nothing else; the service shows Machine to the person as what the
-// host says about itself.
-type EnrollRequest struct {
-	PublicKey []byte  `json:"public_key"` // mldsa.MLDSA87PublicKeySize bytes
-	Assertion string  `json:"assertion"`  // by PublicKey, for EnrollPath
-	Machine   Machine `json:"machine"`
-}
-
-// Machine is a host's description of itself.
+// Machine is a host's description of itself. The service shows it to people as
+// that, and relies on none of it.
 type Machine struct {
 	Hostname string `json:"hostname"`
 	Product  string `json:"product,omitempty"` // such as "NVIDIA DGX Spark"
@@ -117,16 +112,6 @@ type Machine struct {
 	MemoryMB int    `json:"memory_mb"`
 	GPU      string `json:"gpu,omitempty"`
 	Zygote   string `json:"zygote_version"`
-}
-
-// EnrollResponse is what the host shows and polls with.
-type EnrollResponse struct {
-	DeviceCode              string `json:"device_code"`
-	UserCode                string `json:"user_code"`
-	VerificationURI         string `json:"verification_uri"`
-	VerificationURIComplete string `json:"verification_uri_complete"`
-	ExpiresIn               int    `json:"expires_in"`
-	Interval                int    `json:"interval"`
 }
 
 // TokenResponse is a short-lived access token.
