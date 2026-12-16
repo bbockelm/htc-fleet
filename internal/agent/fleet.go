@@ -119,6 +119,8 @@ type fleet struct {
 	base string
 	http *http.Client
 	key  *mldsa.PrivateKey
+	// secrets learns every credential that the service hands out.
+	secrets *secrets
 
 	mu      sync.Mutex
 	token   string // in memory only
@@ -127,8 +129,8 @@ type fleet struct {
 	skew    time.Duration // the service's clock less ours
 }
 
-func newFleet(base string, transport http.RoundTripper, key *mldsa.PrivateKey) *fleet {
-	return &fleet{base: base, key: key, http: &http.Client{
+func newFleet(base string, transport http.RoundTripper, key *mldsa.PrivateKey, hidden *secrets) *fleet {
+	return &fleet{base: base, key: key, secrets: hidden, http: &http.Client{
 		Transport: transport,
 		// A redirect would carry credentials somewhere else.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -216,6 +218,7 @@ func (f *fleet) getToken(ctx context.Context, form url.Values) error {
 	} else if status != http.StatusOK || t.AccessToken == "" || t.HostID == "" {
 		return fmt.Errorf("%s answered without a token", f.base)
 	}
+	f.secrets.add(t.AccessToken)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.token, f.hostID = t.AccessToken, t.HostID
@@ -312,6 +315,7 @@ func (f *fleet) poolToken(ctx context.Context) (*api.PoolToken, error) {
 	if err != nil {
 		return nil, err
 	}
+	f.secrets.add(t.Token)
 	if t.Token == "" || !t.Expires.After(time.Now()) {
 		return nil, errors.New("the service sent a pool token that is empty or has expired")
 	}
@@ -336,6 +340,8 @@ func (f *fleet) beginEnrollment(ctx context.Context, m api.Machine) (*api.Enroll
 	} else if status != http.StatusOK || r.DeviceCode == "" || r.UserCode == "" || r.ExpiresIn <= 0 {
 		return nil, fmt.Errorf("%s answered without a code", f.base)
 	}
+	f.secrets.add(r.DeviceCode)
+	f.secrets.add(r.UserCode)
 	return &r, nil
 }
 

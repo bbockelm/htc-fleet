@@ -81,8 +81,8 @@ func (a *Agent) Control(stop func()) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(a.overview())
 	})
-	mux.HandleFunc("POST /pause", func(w http.ResponseWriter, _ *http.Request) { answer(w, a.setPaused(true)) })
-	mux.HandleFunc("POST /resume", func(w http.ResponseWriter, _ *http.Request) { answer(w, a.setPaused(false)) })
+	mux.HandleFunc("POST /pause", func(w http.ResponseWriter, r *http.Request) { answer(w, a.setPaused(true, r.FormValue("by"))) })
+	mux.HandleFunc("POST /resume", func(w http.ResponseWriter, r *http.Request) { answer(w, a.setPaused(false, r.FormValue("by"))) })
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, _ *http.Request) {
 		answer(w, nil)
 		stop()

@@ -31,6 +31,12 @@ type Config struct {
 	// package manager replaces it.
 	SelfUpdate *bool `json:"self_update,omitempty"`
 
+	// SendLogs set to false keeps the logs of this program and of the components
+	// on the machine. LogBufferMB limits the space they take until the service
+	// has them.
+	SendLogs    *bool `json:"send_logs,omitempty"`
+	LogBufferMB int   `json:"log_buffer_mb,omitempty"`
+
 	// These have defaults and are seldom set.
 	DockerSocket    string `json:"docker_socket_path,omitempty"`
 	StateDir        string `json:"state_dir,omitempty"`
@@ -39,6 +45,8 @@ type Config struct {
 
 	keys []*mldsa.PublicKey // ReleaseKeys
 }
+
+func (c *Config) sendsLogs() bool { return c.SendLogs == nil || *c.SendLogs }
 
 //go:embed default-policy.json
 var defaultPolicy []byte
@@ -104,6 +112,9 @@ func (c *Config) complete() error {
 	c.StateDir = cmp.Or(c.StateDir, def.StateDir)
 	c.RunDir = cmp.Or(c.RunDir, def.RunDir)
 	c.ContainerPrefix = cmp.Or(c.ContainerPrefix, def.ContainerPrefix)
+	if c.LogBufferMB = cmp.Or(c.LogBufferMB, 64); c.LogBufferMB < 4 || c.LogBufferMB > 64<<10 {
+		return fmt.Errorf("log_buffer_mb is %d; it must be at least 4 and at most 65536", c.LogBufferMB)
+	}
 	for _, p := range []string{c.DockerSocket, c.StateDir, c.RunDir} {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 			return fmt.Errorf("%q is not a clean absolute path", p)

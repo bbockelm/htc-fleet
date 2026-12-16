@@ -25,6 +25,7 @@ import (
 func TestMain(m *testing.M) {
 	trustedUID = uint32(os.Getuid()) //nolint:gosec // never negative here
 	syncFile = func(*os.File) error { return nil }
+	auditFlush = 5 * time.Minute
 	os.Exit(m.Run())
 }
 

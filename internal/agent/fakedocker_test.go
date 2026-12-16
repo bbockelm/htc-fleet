@@ -32,7 +32,7 @@ type fakeDocker struct {
 	noRemove   bool   // containers of jobs cannot be removed
 	noNetwork  string // why networks cannot be created
 	volumes    map[string]docker.Volume
-	watchers   map[int]func()
+	watchers   map[int]func(docker.Event)
 	down       bool
 	execs      []string // "component: command"
 	log        []string // every change, in order
@@ -51,7 +51,7 @@ func newFakeDocker() *fakeDocker {
 	return &fakeDocker{
 		images: map[string]bool{}, noPull: map[string]string{}, dies: map[string]time.Duration{}, stuck: map[string]bool{},
 		containers: map[string]*fakeContainer{}, networks: map[string]docker.Network{}, volumes: map[string]docker.Volume{},
-		watchers: map[int]func(){},
+		watchers: map[int]func(docker.Event){},
 	}
 }
 
@@ -69,7 +69,7 @@ func (f *fakeDocker) did(format string, args ...any) {
 
 func (f *fakeDocker) event() {
 	for _, w := range f.watchers {
-		w()
+		w(docker.Event{})
 	}
 }
 
@@ -441,13 +441,13 @@ func (s *session) RemoveVolume(_ context.Context, name string) error {
 	})
 }
 
-func (s *session) Watch(ctx context.Context, _ string, f func()) error {
+func (s *session) Watch(ctx context.Context, _ string, f func(docker.Event)) error {
 	s.mu.Lock()
 	s.n++
 	id := s.n
 	s.watchers[id] = f
 	s.mu.Unlock()
-	f()
+	f(docker.Event{})
 	<-ctx.Done()
 	s.mu.Lock()
 	delete(s.watchers, id)

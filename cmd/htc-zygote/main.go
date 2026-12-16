@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -109,7 +110,7 @@ func run(args []string) error {
 		case "run":
 			// Containers of an earlier run must not go on under settings that
 			// cannot be read.
-			return errors.Join(err, agent.StopAll(ctx, agent.DefaultPaths(), docker.New(agent.DefaultPaths().DockerSocket), false))
+			return errors.Join(err, agent.RefuseConfig(ctx, agent.DefaultPaths(), docker.New(agent.DefaultPaths().DockerSocket), err))
 		case "pause", "status", "logs", "remove":
 			fmt.Fprintln(os.Stderr, "htc-zygote:", err)
 			cfg = agent.DefaultPaths()
@@ -272,10 +273,22 @@ func ask(ctx context.Context, cfg *agent.Config, method, path string) (*http.Res
 	return resp, nil
 }
 
+// person returns who runs this command, as "uid:N": the one who signed in, or
+// who called sudo, if that is known.
+func person() string {
+	login, _ := os.ReadFile("/proc/self/loginuid")
+	for _, s := range []string{strings.TrimSpace(string(login)), os.Getenv("SUDO_UID")} {
+		if uid, err := strconv.ParseUint(s, 10, 32); err == nil && uid != 1<<32-1 { // that means nobody signed in
+			return "uid:" + strconv.FormatUint(uid, 10)
+		}
+	}
+	return "uid:" + strconv.Itoa(os.Getuid())
+}
+
 func pause(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
-	resp, err := ask(ctx, cfg, http.MethodPost, "/pause")
+	resp, err := ask(ctx, cfg, http.MethodPost, "/pause?by="+person())
 	if agent.NotRunning(err) {
-		if err := agent.PauseStopped(ctx, cfg); err != nil {
+		if err := agent.PauseStopped(ctx, cfg, person()); err != nil {
 			return err
 		}
 		fmt.Println("Paused. Nothing runs for others on this machine until you resume.")
@@ -291,7 +304,7 @@ func pause(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
 }
 
 func resume(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
-	resp, err := ask(ctx, cfg, http.MethodPost, "/resume")
+	resp, err := ask(ctx, cfg, http.MethodPost, "/resume?by="+person())
 	if err != nil {
 		return err
 	}
