@@ -464,7 +464,12 @@ func (c *Client) Volumes(ctx context.Context, label string) ([]Volume, error) {
 // CreateVolume makes a volume, or returns the one that has the name already.
 func (c *Client) CreateVolume(ctx context.Context, name string, labels map[string]string) (Volume, error) {
 	var out Volume
-	return out, c.do(ctx, http.MethodPost, "/volumes/create", nil, map[string]any{"Name": name, "Labels": labels}, &out)
+	if err := c.do(ctx, http.MethodPost, "/volumes/create", nil, map[string]any{"Name": name, "Labels": labels}, nil); err != nil {
+		return out, err
+	}
+	// After a restart of Docker, the answer above lacks the labels of a volume
+	// that was there before.
+	return out, c.do(ctx, http.MethodGet, "/volumes/"+url.PathEscape(name), nil, nil, &out)
 }
 
 // RemoveVolume removes a volume.
