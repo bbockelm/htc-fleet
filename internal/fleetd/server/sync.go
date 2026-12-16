@@ -113,7 +113,9 @@ func (s *Server) sync(ctx context.Context) error {
 		return nil // refused already
 	}
 	commit, files, err := s.repo.Files(ctx, branch)
-	if err != nil && commit == "" {
+	// Only what is wrong with the commit itself refuses it; the next check
+	// tries again after any other failure.
+	if err != nil && !errors.As(err, new(*fleetrepo.ContentError)) {
 		return err
 	}
 	var snap *fleetrepo.Snapshot
