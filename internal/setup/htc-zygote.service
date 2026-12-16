@@ -4,6 +4,9 @@ Documentation=https://github.com/bbockelm/htc-zygote
 # Not Requires: the agent waits for Docker and carries on when it restarts.
 Wants=docker.service network-online.target
 After=docker.service network-online.target
+# Components may watch the cgroup of the slice, so it is there before them.
+Wants=htc.slice
+After=htc.slice
 StartLimitIntervalSec=0
 
 [Service]
@@ -20,9 +23,7 @@ ExecReload=/bin/kill -HUP $MAINPID
 KillMode=mixed
 TimeoutStopSec=75
 Restart=always
-RestartSec=2
-RestartSteps=5
-RestartMaxDelaySec=60
+RestartSec=5
 OOMScoreAdjust=-500
 UMask=0077
 

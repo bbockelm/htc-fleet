@@ -199,7 +199,7 @@ func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
 	for {
 		next, r := e.step(work)
 		e.publish(r)
-		if e.stopping && r.empty || e.replaced {
+		if e.stopping && r.empty {
 			return
 		}
 		timer := time.NewTimer(next)
@@ -216,6 +216,9 @@ func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
 		case <-e.wakeup:
 		case f := <-e.results:
 			f()
+			if e.replaced {
+				return // before anything else is begun
+			}
 		case <-timer.C:
 		}
 		timer.Stop()
