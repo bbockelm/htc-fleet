@@ -236,3 +236,34 @@ func TestListEnds(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// When too many keys are known, the one forgotten is neither waiting for an
+// answer nor turned down.
+func TestMakeRoom(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	x.maxContacts = 2
+	refused, idle, open, last := client(t, x.Store), client(t, x.Store), client(t, x.Store), client(t, x.Store)
+	x.ask(refused, api.Machine{Hostname: "refused"})
+	x.at = x.at.Add(20 * time.Minute) // its request expired
+	noErr(t, x.RefuseEnrollment(ctx, stan, &Enrollment{ClientID: refused}))
+	x.ask(idle, api.Machine{Hostname: "idle"})
+	x.at = x.at.Add(20 * time.Minute)
+	x.ask(open, api.Machine{Hostname: "open"})
+	known := func(want map[string]bool) {
+		t.Helper()
+		for id, kept := range want {
+			if _, err := x.ContactOf(ctx, id); (err == nil) != kept {
+				t.Errorf("%s: %v, want kept %v", id[:6], err, kept)
+			}
+		}
+	}
+	known(map[string]bool{refused: true, idle: false, open: true})
+	x.ask(last, api.Machine{Hostname: "last"})
+	known(map[string]bool{refused: true, open: true, last: true})
+
+	// Pruning keeps what is known of a key that was turned down.
+	x.at = x.at.Add(keepContacts + 48*time.Hour)
+	noErr(t, x.Prune(ctx, Lifetimes{Approval: time.Hour, Session: time.Hour, SessionIdle: time.Hour, RoutineAudit: 1000 * time.Hour}))
+	known(map[string]bool{refused: true, open: false, last: false})
+}

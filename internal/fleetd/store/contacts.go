@@ -27,8 +27,9 @@ const (
 	maxNetworks = 20
 )
 
-// unneeded is the condition on contacts that nothing else here is about.
-const unneeded = `client_id ` + withoutHost + ` AND client_id NOT IN (SELECT client_id FROM device_codes)
+// unneeded is the condition on contacts that nothing else here is about. What
+// is known of a key that a person turned down is kept.
+const unneeded = `client_id ` + withoutHost + ` AND refused_at = 0 AND client_id NOT IN (SELECT client_id FROM device_codes)
 	AND client_id NOT IN (SELECT client_id FROM approved_keys WHERE used_at = 0 AND withdrawn_at = 0)`
 
 // network is what an address counts as when it is asked whether a machine
@@ -83,15 +84,20 @@ func (s *Store) recordContact(ctx context.Context, t *sql.Tx, clientID string, m
 }
 
 // makeRoom forgets a key if too many are known: of the network that has the
-// most, the one that was silent for longest.
+// most, the one that was silent for longest. A key with an open request, one
+// that a person turned down and one on a list are kept.
 func (s *Store) makeRoom(ctx context.Context, t *sql.Tx) error {
 	var n int
 	if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM contacts WHERE client_id `+withoutHost).Scan(&n); err != nil || n < s.maxContacts {
 		return err
 	}
-	const idle = `client_id ` + withoutHost + ` AND client_id NOT IN (SELECT client_id FROM approved_keys WHERE used_at = 0 AND withdrawn_at = 0)`
+	idle := `client_id ` + withoutHost + ` AND refused_at = 0
+		AND client_id NOT IN (SELECT client_id FROM approved_keys WHERE used_at = 0 AND withdrawn_at = 0)
+		AND client_id NOT IN (SELECT client_id FROM device_codes WHERE ` + undecided + ` AND expires_at > ?)`
+	now := millis(s.now())
 	_, err := t.ExecContext(ctx, `DELETE FROM contacts WHERE id = (SELECT id FROM contacts WHERE `+idle+` AND source_net =
-		(SELECT source_net FROM contacts WHERE `+idle+` GROUP BY source_net ORDER BY COUNT(*) DESC, source_net LIMIT 1) ORDER BY last_at, id LIMIT 1)`)
+		(SELECT source_net FROM contacts WHERE `+idle+` GROUP BY source_net ORDER BY COUNT(*) DESC, source_net LIMIT 1) ORDER BY last_at, id LIMIT 1)`,
+		now, now)
 	return err
 }
 
