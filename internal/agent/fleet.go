@@ -143,14 +143,14 @@ func (f *fleet) thumbprint() string {
 	return api.KeyThumbprint(f.key.PublicKey())
 }
 
-// assertion proves possession of the key to the token endpoint.
-func (f *fleet) assertion() (string, error) {
+// assertion proves possession of the key to one endpoint of the service.
+func (f *fleet) assertion(path string) (string, error) {
 	f.mu.Lock()
 	now := time.Now().Add(f.skew)
 	f.mu.Unlock()
 	id := f.thumbprint()
 	claims, _ := json.Marshal(map[string]any{
-		"iss": id, "sub": id, "aud": f.base + api.TokenPath,
+		"iss": id, "sub": id, "aud": f.base + path,
 		"exp": now.Add(2 * time.Minute).Unix(), "jti": randomID(),
 	})
 	enc := base64.RawURLEncoding.EncodeToString
@@ -215,7 +215,7 @@ func (f *fleet) getToken(ctx context.Context, form url.Values) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	form.Set("client_assertion_type", api.AssertionType)
-	assertion, err := f.assertion()
+	assertion, err := f.assertion(api.TokenPath)
 	if err != nil {
 		return err
 	}
@@ -356,7 +356,11 @@ func (f *fleet) poolToken(ctx context.Context) (*api.PoolToken, error) {
 func (f *fleet) beginEnrollment(ctx context.Context, m api.Machine) (*api.EnrollResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	body, err := json.Marshal(api.EnrollRequest{PublicKey: f.key.PublicKey().Bytes(), Machine: m})
+	assertion, err := f.assertion(api.EnrollPath)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(api.EnrollRequest{PublicKey: f.key.PublicKey().Bytes(), Assertion: assertion, Machine: m})
 	if err != nil {
 		return nil, err
 	}

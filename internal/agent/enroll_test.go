@@ -1,8 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +14,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/internal/fleettest"
+	"github.com/bbockelm/htc-zygote/release"
 )
 
 // newcomer is a host whose key the service does not know.
@@ -48,6 +54,61 @@ func TestEnroll(t *testing.T) {
 		w.start(0)
 		w.until("still enrolled", time.Minute, func() bool { return w.fleet.Status() != nil })
 	})
+}
+
+func TestEnrollProvesPossession(t *testing.T) {
+	newcomer(t, func(t *testing.T, w *world) {
+		mine := newHostFleet(t, w)
+		other := newHostFleet(t, w)
+		proof := func(f *fleet, path string) string {
+			t.Helper()
+			a, err := f.assertion(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return a
+		}
+		used := proof(mine, api.EnrollPath)
+		for _, c := range []struct {
+			name, assertion string
+			status          int
+		}{
+			{"good", used, http.StatusOK},
+			{"used before", used, http.StatusUnauthorized},
+			{"missing", "", http.StatusUnauthorized},
+			{"for another audience", proof(mine, api.TokenPath), http.StatusUnauthorized},
+			{"by another key", proof(other, api.EnrollPath), http.StatusUnauthorized},
+		} {
+			body, err := json.Marshal(api.EnrollRequest{
+				PublicKey: mine.key.PublicKey().Bytes(), Assertion: c.assertion, Machine: describeMachine(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, api.EnrollPath, bytes.NewReader(body))
+			rec := httptest.NewRecorder()
+			w.fleet.ServeHTTP(rec, r)
+			if rec.Code != c.status {
+				t.Errorf("%s: status %d", c.name, rec.Code)
+			}
+		}
+		if n := len(w.fleet.Problems()); n != 4 {
+			t.Errorf("%d problems noted", n)
+		}
+		w.fleet.Forgive()
+		if _, err := mine.beginEnrollment(t.Context(), describeMachine()); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func newHostFleet(t *testing.T, w *world) *fleet {
+	t.Helper()
+	key, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newFleet("https://fleet.test", w, key, &secrets{})
 }
 
 func TestEnrollExpires(t *testing.T) {

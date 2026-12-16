@@ -272,11 +272,16 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		s.problem(w, "bad enrollment")
 		return
 	}
+	id := api.KeyThumbprint(pub)
+	if _, err := s.check(req.Assertion, api.EnrollPath, id, pub); err != nil {
+		s.problems = append(s.problems, "enrollment: "+err.Error())
+		fail(w, http.StatusUnauthorized, "invalid_client")
+		return
+	}
 	if req.Machine.Hostname == "" || req.Machine.Arch == "" || req.Machine.CPUs == 0 {
 		s.problem(w, "enrollment without machine details")
 		return
 	}
-	id := api.KeyThumbprint(pub)
 	s.keys[id] = pub
 	s.count++
 	device := "device-" + strconv.Itoa(s.count)
@@ -301,7 +306,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		s.problem(w, "bad token form")
 		return
 	}
-	id, err := s.check(r.PostForm.Get("client_assertion"))
+	id, err := s.check(r.PostForm.Get("client_assertion"), api.TokenPath, "", nil)
 	if err != nil {
 		if id != "" { // somebody unknown is no problem
 			s.problems = append(s.problems, err.Error())
@@ -352,8 +357,9 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	answer(w, api.TokenResponse{AccessToken: t, TokenType: "Bearer", ExpiresIn: 600, HostID: "host-" + id[:8]})
 }
 
-// check verifies an assertion and returns the thumbprint of the key that made it.
-func (s *Server) check(assertion string) (string, error) {
+// check verifies an assertion for a path and returns the thumbprint of the key
+// that made it: pub, whose thumbprint is id, or if that is nil, one that is known.
+func (s *Server) check(assertion, path, id string, pub *mldsa.PublicKey) (string, error) {
 	parts := strings.Split(assertion, ".")
 	if len(parts) != 3 {
 		return "?", fmt.Errorf("assertion with %d parts", len(parts))
@@ -372,7 +378,9 @@ func (s *Server) check(assertion string) (string, error) {
 			return "?", err
 		}
 	}
-	pub := s.keys[claims.Iss]
+	if pub == nil {
+		id, pub = claims.Iss, s.keys[claims.Iss]
+	}
 	if pub == nil {
 		return "", fmt.Errorf("unknown key")
 	}
@@ -381,7 +389,7 @@ func (s *Server) check(assertion string) (string, error) {
 	switch {
 	case err != nil || header.Alg != api.AssertionAlg || mldsa.Verify(pub, []byte(parts[0]+"."+parts[1]), sig, &mldsa.Options{}) != nil:
 		return claims.Iss, fmt.Errorf("assertion has a bad signature")
-	case claims.Sub != claims.Iss || claims.Aud != s.URL+api.TokenPath:
+	case claims.Iss != id || claims.Sub != id || claims.Aud != s.URL+path:
 		return claims.Iss, fmt.Errorf("assertion is for %s at %s", claims.Sub, claims.Aud)
 	case left <= 0 || left > 5*time.Minute:
 		return claims.Iss, fmt.Errorf("assertion expires in %s", left)
