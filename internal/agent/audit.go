@@ -19,9 +19,9 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/docker"
-	"github.com/bbockelm/htc-zygote/version"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/bbockelm/htc-fleet/version"
 )
 
 // The events in the audit trail. The journal puts "app." before them. People

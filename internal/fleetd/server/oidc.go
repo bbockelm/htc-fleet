@@ -16,9 +16,9 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
 const (

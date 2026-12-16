@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/testhost"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 func encodeKey(h *testhost.Host) string { return release.FormatPublicKey(h.Public()) }

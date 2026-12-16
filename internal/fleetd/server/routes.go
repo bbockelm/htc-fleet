@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
 // access says who may use a route. Its zero value is refused at startup, so

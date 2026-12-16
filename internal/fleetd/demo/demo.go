@@ -22,12 +22,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/demo/idp"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/mint"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/server"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/demo/idp"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/server"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // Options are the demo's settings.

@@ -1,4 +1,4 @@
-module github.com/bbockelm/htc-zygote
+module github.com/bbockelm/htc-fleet
 
 go 1.27.0
 

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/trail"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/trail"
 )
 
 // TrailLimits bound what machines' audit trails take up.

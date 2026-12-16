@@ -16,10 +16,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/docker"
-	"github.com/bbockelm/htc-zygote/internal/fleettest"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/bbockelm/htc-fleet/internal/fleettest"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 func TestMain(m *testing.M) {

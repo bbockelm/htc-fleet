@@ -12,12 +12,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/server"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/testhost"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/server"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // maxLive is how many of the pretend machines really talk to the service. The

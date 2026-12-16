@@ -21,12 +21,12 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/agent"
-	"github.com/bbockelm/htc-zygote/internal/docker"
-	"github.com/bbockelm/htc-zygote/internal/setup"
-	"github.com/bbockelm/htc-zygote/release"
-	"github.com/bbockelm/htc-zygote/version"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent"
+	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/bbockelm/htc-fleet/internal/setup"
+	"github.com/bbockelm/htc-fleet/release"
+	"github.com/bbockelm/htc-fleet/version"
 )
 
 const usage = `Usage: sudo htc-zygote COMMAND

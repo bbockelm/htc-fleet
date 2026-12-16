@@ -22,8 +22,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // loadHostKey returns this host's key, making it on first use.

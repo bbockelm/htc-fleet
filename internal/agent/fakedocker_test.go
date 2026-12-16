@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/docker"
+	"github.com/bbockelm/htc-fleet/internal/docker"
 )
 
 // fakeDocker is a Docker daemon in memory. It notes every violation of what

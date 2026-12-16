@@ -1,6 +1,6 @@
 # The Spark release
 
-An [htc-zygote](https://github.com/bbockelm/htc-zygote) release that lends an
+An [htc-fleet](https://github.com/bbockelm/htc-fleet) release that lends an
 NVIDIA DGX Spark, or another GB10 machine, to the
 [CHTC](https://chtc.cs.wisc.edu) pool while its owner is away. Every job runs in
 a Docker container of its own.
@@ -133,7 +133,7 @@ release.
 
 | Setting for `tests/e2e.sh` | |
 |---|---|
-| `ZYGOTE=DIR` | The htc-zygote module. Default: the parent directory if it holds one, otherwise `~/projects/htc-zygote`. |
+| `ZYGOTE=DIR` | The htc-zygote module. Default: the parent directory if it holds one, otherwise `~/projects/htc-fleet`. |
 | `CCB=DIR` | Where `htc-ccb` and `htc-ccb-vpn` for Linux are. Without them the VPN is tested only with a driver that fails. |
 | `STRICT=1` | Fail instead of skipping a check, such as those that need FUSE or AppArmor |
 | `KEEP=1` | Leave everything running at the end |

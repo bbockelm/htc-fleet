@@ -12,7 +12,7 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-fleet/api"
 )
 
 // Received is what hosts have sent of their audit trails and logs.

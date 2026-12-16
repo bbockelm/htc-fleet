@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 var key = func() string {

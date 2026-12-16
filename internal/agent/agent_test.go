@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // running starts the agent and waits until version 1 is in effect.

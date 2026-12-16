@@ -24,13 +24,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/builds"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/fleetrepo"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/logstore"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/mint"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/webui"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/logstore"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/webui"
 	"golang.org/x/time/rate"
 )
 

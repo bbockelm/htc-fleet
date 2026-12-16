@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 //go:embed install.sh.in

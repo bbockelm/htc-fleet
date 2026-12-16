@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // Policy is what the administrator lets a release do. What it does not mention

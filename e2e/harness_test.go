@@ -36,9 +36,9 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-zygote/installer"
-	"github.com/bbockelm/htc-zygote/internal/fleettest"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/installer"
+	"github.com/bbockelm/htc-fleet/internal/fleettest"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // goarch is also what Docker runs, here as on a Mac.
@@ -258,7 +258,7 @@ func build(t *testing.T, version, arch string) []byte {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "htc-zygote")
 	cmd := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-o", path, //nolint:gosec // our own source
-		"-ldflags", "-s -w -X github.com/bbockelm/htc-zygote/version.Version="+version, "../cmd/htc-zygote")
+		"-ldflags", "-s -w -X github.com/bbockelm/htc-fleet/version.Version="+version, "../cmd/htc-zygote")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)

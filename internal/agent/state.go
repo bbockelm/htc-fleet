@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-fleet/api"
 )
 
 // State is what must survive a restart. An older version of this program may

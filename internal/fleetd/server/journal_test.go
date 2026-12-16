@@ -16,7 +16,7 @@ import (
 	"github.com/htcondor/cedar/security"
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
 // journaled returns the events in the journal by the number of their entry.

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/logstore"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/logstore"
 )
 
 const (

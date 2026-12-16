@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/macmini/guard"
-	"github.com/bbockelm/htc-zygote/macmini/owner"
+	"github.com/bbockelm/htc-fleet/macmini/guard"
+	"github.com/bbockelm/htc-fleet/macmini/owner"
 )
 
 // runGuard watches the machine's owner and the job. It runs as root, because

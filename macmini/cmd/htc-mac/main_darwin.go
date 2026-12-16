@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/macmini/sandbox"
+	"github.com/bbockelm/htc-fleet/macmini/sandbox"
 )
 
 func main() {

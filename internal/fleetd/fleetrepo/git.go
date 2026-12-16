@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
 )
 
 const (

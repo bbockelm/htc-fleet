@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // Prefix starts the name of every build.

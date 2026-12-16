@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 func ptr[T any](v T) *T { return &v }

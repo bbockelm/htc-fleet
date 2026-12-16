@@ -13,7 +13,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 top=$(dirname "$here")
 zygote=${ZYGOTE:-}
 if [[ -z $zygote ]]; then
-    if grep -qs '^module github.com/bbockelm/htc-zygote$' "$top/../go.mod"; then zygote=$top/..; else zygote=$HOME/projects/htc-zygote; fi
+    if grep -qs '^module github.com/bbockelm/htc-fleet$' "$top/../go.mod"; then zygote=$top/..; else zygote=$HOME/projects/htc-fleet; fi
 fi
 base=docker.io/htcondor/execute@sha256:76efa5f4aa04936f2d8e322a45b68adbb8b22f681e9fef5c0c4e8a7c6aa1ae8b
 cm=25.1.2.3        # the pool and "the internet": an address that is public but not in use
