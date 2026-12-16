@@ -116,7 +116,7 @@ type engine struct {
 	fleet   *fleet
 	store   *store
 	offline *offline
-	files   *runDir
+	files   *shared
 	log     *slog.Logger
 	program *Program
 	// loadProfile loads an AppArmor profile and returns its name.
@@ -158,7 +158,7 @@ type report struct {
 	empty  bool // nothing of ours runs
 }
 
-func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, files *runDir, log *slog.Logger) *engine {
+func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, files *shared, log *slog.Logger) *engine {
 	return &engine{
 		cfg: cfg, docker: d, fleet: f, store: st, offline: off, files: files, log: log,
 		program: &Program{mode: api.SelfUpdateOff}, loadProfile: noProfiles, publish: func(report) {},
@@ -433,6 +433,11 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		}
 	}
 	r.empty = len(boxes) == 0 && len(look.orphans) == 0 && len(e.busy) == 0
+	if r.empty {
+		if err := e.files.clear(); err != nil {
+			e.log.Error("could not delete the files of components", "error", err)
+		}
+	}
 	r.status.Components = e.statuses(&d, look, "")
 	return look.next, r
 }

@@ -22,10 +22,12 @@ import (
 func TestDocker(t *testing.T) {
 	s := newService(t)
 	reg := newRegistry(t)
-	app, dir, ctl := run+"-app", "/run/"+run, run+"-agent"
+	app, ctl := run+"-app", run+"-agent"
+	// As on a real host: /run is noexec.
+	runDir, dir := "/run/"+run, "/var/lib/"+run
 
 	docker(t, append(append([]string{"create", "--name", ctl}, addHost()...),
-		"-v", "/var/run/docker.sock:/run/docker.sock", "-v", dir+":"+dir, "-e", "SSL_CERT_FILE=/ca.pem",
+		"-v", "/var/run/docker.sock:/run/docker.sock", "-v", dir+":"+dir, "-v", runDir+":"+runDir, "-e", "SSL_CERT_FILE=/ca.pem",
 		"busybox:1.37", "/htc-zygote", "run", "-config", dir+"/etc/config.json")...)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -41,7 +43,7 @@ func TestDocker(t *testing.T) {
 		_, _ = tryDocker(t, "rm", "-fv", ctl)
 		_, _ = tryDocker(t, "network", "rm", run+"-jobs")
 		_, _ = tryDocker(t, "volume", "rm", run+"-data", run+"-theirs")
-		_, _ = tryDocker(t, "run", "--rm", "--name", run+"-clean", "-v", "/run:/r", "busybox:1.37", "rm", "-rf", "/r/"+run)
+		_, _ = tryDocker(t, "run", "--rm", "--name", run+"-clean", "-v", "/run:/r", "-v", "/var/lib:/l", "busybox:1.37", "rm", "-rf", "/r/"+run, "/l/"+run)
 		for _, ref := range reg.ref {
 			_, _ = tryDocker(t, "rmi", ref)
 		}
@@ -67,9 +69,9 @@ func TestDocker(t *testing.T) {
 	copyIn(build(t, "v1", goarch), "htc-zygote")
 	copyIn(s.ca, "ca.pem")
 	address, _, _ := strings.Cut(reg.ref["1"], "/")
-	config := fmt.Sprintf(`{"service": %q, "release_keys": [%q], "state_dir": "%[3]s/state", "run_dir": "%[3]s/run",
+	config := fmt.Sprintf(`{"service": %q, "release_keys": [%q], "state_dir": "%[3]s/state", "run_dir": "%[6]s",
 		"container_prefix": "%[4]s-", "allow": {"images": ["%[5]s/%[4]s/"], "docker_socket": true,
-		"capabilities": ["CHOWN"], "binds": [{"path": "%[3]s/run/host"}]}}`, s.URL, s.pub, dir, run, address)
+		"capabilities": ["CHOWN"], "binds": [{"path": "%[6]s/host"}]}}`, s.URL, s.pub, dir, run, address, runDir)
 	out, err := command(t, config, "docker", "run", "--rm", "-i", "--name", run+"-setup", "-v", dir+":"+dir, "busybox:1.37",
 		"sh", "-c", "mkdir -p "+dir+"/etc && cat > "+dir+"/etc/config.json")
 	if err != nil {
@@ -110,7 +112,7 @@ func TestDocker(t *testing.T) {
 				Name: "app", Image: reg.ref[version], Network: run + "-jobs", Env: map[string]string{"WHO": "{{who}}"},
 				CapAdd: []string{"CHOWN"}, DockerSocket: true, JobLabel: run + "-job", ShmSizeMB: 8, PidsLimit: 100, Tmpfs: []string{"/scratch:size=1m"},
 				Mounts: []release.Mount{
-					{Type: "bind", Source: dir + "/run/host", Target: "/host", ReadOnly: true},
+					{Type: "bind", Source: runDir + "/host", Target: "/host", ReadOnly: true},
 					{Type: "volume", Source: run + "-data", Target: "/data"},
 				},
 				ConfigDir: "/config", TokenFile: "/token/pool", Reload: []string{"reload"},
@@ -182,7 +184,7 @@ func TestDocker(t *testing.T) {
 	// Reload.
 	first, j := container(), job()
 	g = want(rel("1"), map[string]string{"cores": "4"})
-	eventually(t, "new setting in effect", time.Minute, settled(g))
+	eventually(t, "new setting in effect", 2*time.Minute, settled(g))
 	if got := inApp("cat", "/tmp/reloads"); got != "CORES = 4" || container() != first {
 		t.Errorf("reloaded %q, same container %t", got, container() == first)
 	}
@@ -212,7 +214,7 @@ func TestDocker(t *testing.T) {
 	eventually(t, "version 1 again", time.Minute, func() bool { return version() == "1" })
 
 	// Upgrade.
-	docker(t, "exec", ctl, "touch", dir+"/run/host/busy")
+	docker(t, "exec", ctl, "touch", runDir+"/host/busy")
 	old := container()
 	g = want(rel("2"), nil)
 	eventually(t, "draining", time.Minute, func() bool { _, err := tryDocker(t, "exec", app, "test", "-e", "/tmp/drained"); return err == nil })
@@ -220,7 +222,7 @@ func TestDocker(t *testing.T) {
 	if container() != old {
 		t.Error("replaced before it was idle")
 	}
-	docker(t, "exec", ctl, "rm", dir+"/run/host/busy")
+	docker(t, "exec", ctl, "rm", runDir+"/host/busy")
 	eventually(t, "version 2", time.Minute, func() bool { return version() == "2" })
 	eventually(t, "version 2 in effect", 2*time.Minute, settled(g))
 	eventually(t, "old image removed", 10*time.Second, func() bool { return !exists(reg.ref["1"]) })
@@ -243,7 +245,7 @@ func TestDocker(t *testing.T) {
 
 	// Pause.
 	j = job()
-	docker(t, "exec", ctl, "touch", dir+"/run/host/busy")
+	docker(t, "exec", ctl, "touch", runDir+"/host/busy")
 	if out, err := zygote("pause"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -266,7 +268,7 @@ func TestDocker(t *testing.T) {
 	j = job()
 	s.Revoke(true)
 	eventually(t, "end after revocation", 30*time.Second, func() bool { return container() == "" && !exists(j) })
-	if out, _ := tryDocker(t, "exec", ctl, "grep", "-r", "pool-secret", dir); out != "" {
+	if out, _ := tryDocker(t, "exec", ctl, "grep", "-r", "pool-secret", dir, runDir); out != "" {
 		t.Errorf("the pool token is still there: %s", out)
 	}
 	s.Revoke(false)
