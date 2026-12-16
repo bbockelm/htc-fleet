@@ -1,0 +1,60 @@
+[Unit]
+Description=Runs work for others on this machine, as its owner allows
+Documentation=https://github.com/bbockelm/htc-zygote
+# Not Requires: the agent waits for Docker and carries on when it restarts.
+Wants=docker.service network-online.target
+After=docker.service network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=@BINARY@ run
+# A reload starts the program on disk and leaves containers running.
+# A stop or restart stops them.
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
+TimeoutStopSec=75
+Restart=always
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=60
+OOMScoreAdjust=-500
+UMask=0077
+
+ConfigurationDirectory=htc-zygote
+StateDirectory=htc-zygote
+StateDirectoryMode=0700
+RuntimeDirectory=htc-zygote
+RuntimeDirectoryPreserve=yes
+
+# Control of Docker is control of the machine, so what follows limits mistakes
+# and damage through a bug, not a determined attacker in this process.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_MAC_ADMIN
+ProtectHome=read-only
+ProtectSystem=full
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectProc=invisible
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# Left out on purpose:
+#   User=                  Docker's socket and AppArmor need root.
+#   ProtectSystem=strict   a release may ask for a directory, such as one under
+#                          /var, that does not exist yet.
+#   ProtectKernelTunables= loading an AppArmor profile writes below /sys.
+
+[Install]
+WantedBy=multi-user.target

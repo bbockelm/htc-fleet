@@ -1,0 +1,422 @@
+// Command htc-zygote runs work for others on a machine, as its owner allows.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/bbockelm/htc-zygote/internal/agent"
+	"github.com/bbockelm/htc-zygote/internal/docker"
+	"github.com/bbockelm/htc-zygote/internal/setup"
+	"github.com/bbockelm/htc-zygote/version"
+)
+
+const usage = `Usage: sudo htc-zygote COMMAND
+
+  status [-json]           What this machine is doing, and why
+  pause                    Stop all work within about a minute, and take no more
+  resume                   Take work again
+  enroll                   Connect this machine to the service
+  key                      Show this machine's public key, to register it by hand
+  logs [-f] [COMPONENT]    Show the log of the agent, or of one component
+  policy                   Show what this machine allows
+  remove                   Stop everything and delete all that was installed
+
+Used by the installer, packages and systemd:
+  install -service URL -release-key KEY...   Set up and start the agent
+  package-files DIR                          Write the files a package needs
+  run                                        Be the agent
+  version
+`
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "htc-zygote:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return errors.New("no command")
+	}
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	var f flags
+	fs.StringVar(&f.config, "config", agent.DefaultConfigPath, "")
+	fs.BoolVar(&f.json, "json", false, "")
+	fs.BoolVar(&f.follow, "f", false, "")
+	fs.BoolVar(&f.yes, "yes", false, "")
+	fs.BoolVar(&f.keepSettings, "keep-settings", false, "")
+	fs.StringVar(&f.service, "service", "", "")
+	fs.Func("release-key", "", func(s string) error {
+		key, err := base64.StdEncoding.DecodeString(s)
+		f.keys = append(f.keys, key)
+		return err
+	})
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return nil
+	case "version":
+		fmt.Println(strings.TrimSpace(version.Version + " " + version.Commit))
+		return nil
+	case "package-files":
+		if fs.NArg() != 1 {
+			return errors.New("want a directory")
+		}
+		return setup.PackageFiles(fs.Arg(0))
+	}
+	command, ok := map[string]func(context.Context, *agent.Config, flags, []string) error{
+		"run": runAgent, "status": status, "pause": pause, "resume": resume, "enroll": enroll,
+		"key": key, "logs": logs, "policy": policy, "remove": remove,
+	}[args[0]]
+	if !ok && args[0] != "install" {
+		fs.Usage()
+		return fmt.Errorf("there is no command %q", args[0])
+	}
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("run this as root: sudo htc-zygote %s", strings.Join(args, " "))
+	}
+	if args[0] == "install" {
+		return install(ctx, f)
+	}
+	cfg, err := agent.LoadConfig(f.config)
+	if err != nil {
+		switch args[0] {
+		case "run":
+			// Containers of an earlier run must not go on under settings that
+			// cannot be read.
+			return errors.Join(err, agent.StopAll(ctx, agent.DefaultPaths(), docker.New(agent.DefaultPaths().DockerSocket), false))
+		case "pause", "status", "logs", "remove":
+			fmt.Fprintln(os.Stderr, "htc-zygote:", err)
+			cfg = agent.DefaultPaths()
+		default:
+			return err
+		}
+	}
+	return command(ctx, cfg, f, fs.Args())
+}
+
+type flags struct {
+	config, service                 string
+	keys                            [][]byte
+	json, follow, yes, keepSettings bool
+}
+
+func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	// Found before the program on disk is replaced.
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	a, unlock, err := agent.New(cfg, agent.Options{})
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	listener, err := agent.ListenControl(cfg)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: a.Control(stop), ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = server.Serve(listener) }()
+	defer func() { _ = server.Close() }()
+
+	leave := make(chan struct{})
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	go func() {
+		<-hup
+		close(leave)
+	}()
+	slog.Info("htc-zygote started", "version", version.Version, "service", cfg.Service)
+	a.Run(ctx, leave)
+	select {
+	case <-leave:
+		slog.Info("starting again; containers keep running")
+		_ = server.Close()
+		unlock()
+		return syscall.Exec(self, os.Args, os.Environ()) //nolint:gosec // ourselves
+	default:
+		return nil
+	}
+}
+
+func install(ctx context.Context, f flags) error {
+	if f.service == "" || len(f.keys) == 0 {
+		// The settings may have come with a package.
+		if _, err := os.Stat(agent.DefaultConfigPath); err != nil {
+			return errors.New("want -service and -release-key")
+		}
+	}
+	if _, err := docker.New("/run/docker.sock").Info(ctx); err != nil {
+		return fmt.Errorf("%w. Install Docker 25 or later, or start it, and try again", err)
+	}
+	return setup.Install(ctx, agent.Config{Service: f.service, ReleaseKeys: f.keys})
+}
+
+// ask sends a command to the running agent.
+func ask(ctx context.Context, cfg *agent.Config, method, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, "http://agent"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := agent.Dial(cfg).Do(req)
+	if agent.NotRunning(err) {
+		return nil, fmt.Errorf("the agent is not running; start it with: systemctl start htc-zygote (%w)", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		defer func() { _ = resp.Body.Close() }()
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, errors.New(strings.TrimSpace(string(msg)))
+	}
+	return resp, nil
+}
+
+func pause(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	resp, err := ask(ctx, cfg, http.MethodPost, "/pause")
+	if agent.NotRunning(err) {
+		if err := agent.PauseStopped(ctx, cfg); err != nil {
+			return err
+		}
+		fmt.Println("Paused. Nothing runs for others on this machine until you resume.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	fmt.Println("Paused. Work has a minute to leave, and then everything is stopped.")
+	fmt.Println("It stays so, also after a reboot, until: sudo htc-zygote resume")
+	return nil
+}
+
+func resume(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	resp, err := ask(ctx, cfg, http.MethodPost, "/resume")
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	fmt.Println("Resumed.")
+	return nil
+}
+
+func status(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
+	resp, err := ask(ctx, cfg, http.MethodGet, "/status")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var o agent.Overview
+	if err := json.NewDecoder(resp.Body).Decode(&o); err != nil {
+		return err
+	}
+	if f.json {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(o)
+	}
+	describe(os.Stdout, &o)
+	return nil
+}
+
+// describe tells the owner what the agent knows, most important first.
+func describe(w io.Writer, o *agent.Overview) {
+	say := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format+"\n", args...) }
+	switch {
+	case o.Status.OwnerPaused:
+		say("Paused by you. To take work again: sudo htc-zygote resume")
+	case o.Revoked:
+		say("%s has removed this machine. Nothing runs.", o.Service)
+	case !o.Enrolled:
+		say("Not enrolled yet. To connect this machine to %s: sudo htc-zygote enroll", o.Service)
+	case o.Idle != "":
+		say("Nothing runs: %s.", o.Idle)
+	case o.Trial:
+		say("Starting %s.", o.Release)
+	default:
+		say("Running %s.", o.Release)
+	}
+	if o.DockerProblem != "" {
+		say("Docker cannot be used: %s", o.DockerProblem)
+	}
+	if o.Status.RolledBack {
+		say("A newer release did not work here, so the previous one runs. To try it again: sudo htc-zygote resume")
+	}
+	if o.Status.Refused != "" {
+		say("Not applied: %s", o.Status.Refused)
+	}
+	if o.ServiceProblem != "" && o.Enrolled {
+		say("Service: %s", o.ServiceProblem)
+		if o.OfflineLimitHours > 0 && o.OfflineHours > 0.05 {
+			say("It has been out of reach for %.1f hours. After %.0f, everything stops.", o.OfflineHours, o.OfflineLimitHours)
+		}
+	}
+	if len(o.Status.Components) > 0 {
+		say("")
+		t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintln(t, "COMPONENT\tSTATE\tSINCE\tPROBLEM")
+		for _, c := range o.Status.Components {
+			_, _ = fmt.Fprintf(t, "%s\t%s\t%s\t%s\n", c.Name, c.State, c.Since.Local().Format("Jan _2 15:04"), strings.ReplaceAll(c.Error, "\n", "; "))
+		}
+		_ = t.Flush()
+	}
+}
+
+func enroll(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	resp, err := ask(ctx, cfg, http.MethodPost, "/enroll")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	for dec := json.NewDecoder(resp.Body); ; {
+		var ev agent.EnrollEvent
+		if err := dec.Decode(&ev); err != nil {
+			if ctx.Err() != nil {
+				return errors.New("stopped. To go on later: sudo htc-zygote enroll")
+			}
+			return errors.New("the agent stopped. To try again: sudo htc-zygote enroll")
+		}
+		switch {
+		case ev.Code != nil:
+			address := ev.Code.VerificationURIComplete
+			if address == "" {
+				address = ev.Code.VerificationURI
+			}
+			fmt.Printf("\nTo connect this machine, open this address in a browser, on any device:\n\n    %s\n\n", address)
+			fmt.Printf("Sign in there and check that it shows this code:\n\n    %s\n\n", ev.Code.UserCode)
+			fmt.Printf("Waiting. The code is good for %d minutes.\n", (ev.Code.ExpiresIn+59)/60)
+		case ev.Note != "":
+			fmt.Println(ev.Note)
+		case ev.Fail != "":
+			return errors.New(ev.Fail)
+		case ev.Done:
+			fmt.Println("This machine is enrolled.")
+			return nil
+		}
+	}
+}
+
+func key(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	pub, thumbprint, err := agent.PublicKey(cfg)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Public key:  %s\nThumbprint:  %s\n", base64.StdEncoding.EncodeToString(pub), thumbprint)
+	return nil
+}
+
+func policy(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(cfg.Allow)
+}
+
+func logs(ctx context.Context, cfg *agent.Config, f flags, args []string) error {
+	if len(args) == 0 {
+		argv := []string{"--unit", "htc-zygote", "--lines", "200", "--no-pager"}
+		if f.follow {
+			argv = append(argv, "--follow")
+		}
+		cmd := exec.CommandContext(ctx, "journalctl", argv...) //nolint:gosec // fixed arguments
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		return cmd.Run()
+	}
+	d := docker.New(cfg.DockerSocket)
+	names, id, err := agent.FindComponent(ctx, d, args[0])
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		return fmt.Errorf("%s has no container at the moment; there is one for: %s", args[0], strings.Join(names, ", "))
+	}
+	if err := d.Logs(ctx, id, 200, f.follow, os.Stdout); err != nil && ctx.Err() == nil {
+		return err
+	}
+	return nil
+}
+
+func remove(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
+	if !f.yes {
+		ok, err := confirm("This stops all work for others on this machine and deletes everything that htc-zygote installed or made. Go on?")
+		if err != nil || !ok {
+			return errors.Join(err, errors.New("nothing was changed"))
+		}
+	}
+	fmt.Println("Stopping.")
+	if err := setup.Stop(ctx); err != nil {
+		return err
+	}
+	if resp, err := ask(ctx, cfg, http.MethodPost, "/stop"); err == nil { // one not started by systemd
+		_ = resp.Body.Close()
+	}
+	unlock, err := agent.WaitForLock(ctx, cfg, time.Minute)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := agent.StopAll(ctx, cfg, docker.New(cfg.DockerSocket), true); err != nil {
+		return fmt.Errorf("some things are left, so the settings were kept; try again once this is solved: %w", err)
+	}
+	if f.keepSettings {
+		return nil
+	}
+	if err := setup.RemoveFiles(ctx, cfg); err != nil {
+		return err
+	}
+	if setup.Packaged() {
+		fmt.Println("Removed all but the package itself; your package manager can remove that.")
+		return nil
+	}
+	if self, err := os.Executable(); err == nil && self != setup.LocalBinary {
+		fmt.Printf("Removed all but this program, %s.\n", filepath.Clean(self))
+		return nil
+	}
+	fmt.Println("Removed.")
+	return nil
+}
+
+// confirm asks at the terminal, since standard input may be a script.
+func confirm(question string) (bool, error) {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return false, errors.New("there is no terminal to ask at; use -yes")
+	}
+	defer func() { _ = tty.Close() }()
+	if _, err := fmt.Fprintf(tty, "%s [y/N] ", question); err != nil {
+		return false, err
+	}
+	buf := make([]byte, 64)
+	n, err := tty.Read(buf)
+	answer := strings.ToLower(string(bytes.TrimSpace(buf[:n])))
+	return answer == "y" || answer == "yes", err
+}
