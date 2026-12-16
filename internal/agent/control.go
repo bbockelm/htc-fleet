@@ -1,0 +1,145 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/api"
+)
+
+// ControlSocket is where the owner's commands go. Only root can open it.
+func (c *Config) ControlSocket() string { return filepath.Join(c.RunDir, "control.sock") }
+
+// Overview is what "htc-zygote status" shows.
+type Overview struct {
+	Service        string     `json:"service"`
+	ServiceProblem string     `json:"service_problem,omitempty"`
+	LastContact    *time.Time `json:"last_contact,omitempty"`
+	// OfflineHours and OfflineLimitHours say how long the service has been out
+	// of reach, and after how long everything stops.
+	OfflineHours      float64 `json:"offline_hours"`
+	OfflineLimitHours float64 `json:"offline_limit_hours,omitempty"`
+	Enrolled          bool    `json:"enrolled"`
+	Revoked           bool    `json:"revoked"`
+	HostID            string  `json:"host_id,omitempty"`
+	Thumbprint        string  `json:"thumbprint"`
+	DockerProblem     string  `json:"docker_problem,omitempty"`
+	Release           string  `json:"release,omitempty"`
+	Trial             bool    `json:"trial,omitempty"`
+	Idle              string  `json:"idle,omitempty"` // why nothing runs
+	// AuditWaiting and LogsWaiting count what is kept here until the service
+	// has it, and SendProblem says why it does not go there.
+	AuditWaiting int64      `json:"audit_waiting"`
+	LogsWaiting  int64      `json:"logs_waiting"`
+	SendProblem  string     `json:"send_problem,omitempty"`
+	Status       api.Status `json:"status"`
+}
+
+func (a *Agent) overview() Overview {
+	s := a.store.get()
+	away, _ := a.offline.time()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	o := Overview{
+		Service: a.cfg.Service, ServiceProblem: a.trouble, OfflineHours: away.Hours(), OfflineLimitHours: a.last.limit.Hours(),
+		Enrolled: s.HostID != "", Revoked: s.Revoked, HostID: s.HostID, Thumbprint: a.fleet.thumbprint(),
+		DockerProblem: a.last.docker, Trial: a.last.goal.trial, Idle: a.last.goal.why, Status: a.last.status,
+	}
+	o.AuditWaiting, o.LogsWaiting, o.SendProblem = a.sender.state()
+	if !a.contact.IsZero() {
+		o.LastContact = &a.contact
+	}
+	if p := a.last.goal.plan; p != nil {
+		o.Release = p.rel.Name + " " + p.rel.Version
+	}
+	return o
+}
+
+// ListenControl opens the control socket.
+func ListenControl(cfg *Config) (net.Listener, error) {
+	path := cfg.ControlSocket()
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	old := syscall.Umask(0o177)
+	defer syscall.Umask(old)
+	return net.Listen("unix", path) //nolint:noctx // nothing to wait for
+}
+
+// Control serves the owner's commands. Calling stop ends the program.
+func (a *Agent) Control(stop func()) http.Handler {
+	mux := http.NewServeMux()
+	answer := func(w http.ResponseWriter, err error) {
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(a.overview())
+	})
+	mux.HandleFunc("POST /pause", func(w http.ResponseWriter, r *http.Request) { answer(w, a.setPaused(true, r.FormValue("by"))) })
+	mux.HandleFunc("POST /resume", func(w http.ResponseWriter, r *http.Request) { answer(w, a.setPaused(false, r.FormValue("by"))) })
+	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, _ *http.Request) {
+		answer(w, nil)
+		stop()
+	})
+	mux.HandleFunc("POST /enroll", func(w http.ResponseWriter, r *http.Request) {
+		enc := json.NewEncoder(w)
+		flush := http.NewResponseController(w)
+		a.enroll(r.Context(), func(ev EnrollEvent) {
+			_ = enc.Encode(ev)
+			_ = flush.Flush()
+		})
+	})
+	return mux
+}
+
+// enroll runs while the person at the terminal waits for it.
+func (a *Agent) enroll(ctx context.Context, show func(EnrollEvent)) {
+	if !a.enrolled.TryLock() {
+		show(EnrollEvent{Fail: "this machine is already being enrolled from another terminal"})
+		return
+	}
+	defer a.enrolled.Unlock()
+	err := a.fleet.enroll(ctx, describeMachine(), show)
+	switch {
+	case ctx.Err() != nil:
+	case errorCode(err) == errDenied:
+		show(EnrollEvent{Fail: "the request was turned down"})
+	case isRevoked(err):
+		a.refusedBy(err)
+		show(EnrollEvent{Fail: "the service has removed this machine; ask the people who run it"})
+	case err != nil:
+		show(EnrollEvent{Fail: err.Error()})
+	default:
+		a.accept(nil)
+		notify(a.kick)
+		notify(a.changed)
+		show(EnrollEvent{Done: true})
+	}
+}
+
+// Dial connects to the control socket of a running agent.
+func Dial(cfg *Config) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", cfg.ControlSocket())
+		},
+	}}
+}
+
+// NotRunning reports whether a command failed because no agent listens.
+func NotRunning(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT)
+}

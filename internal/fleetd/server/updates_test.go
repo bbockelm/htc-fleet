@@ -11,12 +11,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/testhost"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // putUpdate puts a build and its signed update in the service's directory.
@@ -113,7 +114,7 @@ func (g *group) offered() (out []*testhost.Host) {
 func (g *group) pass(d time.Duration) {
 	g.f.t.Helper()
 	for ; d > 0; d -= 5 * time.Minute {
-		g.f.clock.advance(5 * time.Minute)
+		pass(min(d, 5*time.Minute))
 		for _, h := range g.hosts {
 			if err := g.f.srv.store.Seen(g.f.t.Context(), mustHost(g.f, h), "127.0.0.1"); err != nil {
 				g.f.t.Fatal(err)
@@ -136,7 +137,9 @@ func (f *fleet) updates() (u webUpdateInfo) {
 	return u
 }
 
-func TestUpdateIsSpreadOut(t *testing.T) {
+func TestUpdateIsSpreadOut(t *testing.T) { synctest.Test(t, testUpdateIsSpreadOut) }
+
+func testUpdateIsSpreadOut(t *testing.T) {
 	f := newFleet(t, withUpdate)
 	g := f.group(8) // one every three hours
 	before := f.desired(g.hosts[0]).Generation
@@ -202,7 +205,38 @@ func TestNoBurstAfterSilence(t *testing.T) {
 	}
 }
 
-func TestUpdateStopsAfterFailures(t *testing.T) {
+// A last offer after now, as when the clock went back, neither stops the
+// service nor the update.
+func TestUpdateAfterTheClockWentBack(t *testing.T) { synctest.Test(t, testUpdateAfterTheClockWentBack) }
+
+func testUpdateAfterTheClockWentBack(t *testing.T) {
+	f := newFleet(t, withUpdate)
+	g := f.group(8) // one every three hours
+	if n := len(g.offered()); n != 1 {
+		t.Fatalf("%d were offered it at once", n)
+	}
+	st := f.srv.update.Load()
+	must(t, f.srv.store.Offer(t.Context(), st.update.Digest, st.update.Version, nil, time.Now().Add(24*time.Hour)))
+	f.stop()
+	f.start()
+	if n := len(g.offered()); n > 2 {
+		t.Errorf("after the clock went back: %d", n)
+	}
+	g.pass(6*time.Hour + 10*time.Minute)
+	if n := len(g.offered()); n < 3 || n > 4 {
+		t.Errorf("six hours later: %d", n)
+	}
+	for _, last := range []time.Duration{time.Minute, time.Hour, 1000 * time.Hour} {
+		now := time.Now()
+		if n, next := due(now, now.Add(last), 24*time.Hour, 24); n < 0 || n > 1 || next.After(now) {
+			t.Errorf("last offer %v from now: %d, next %v", last, n, next.Sub(now))
+		}
+	}
+}
+
+func TestUpdateStopsAfterFailures(t *testing.T) { synctest.Test(t, testUpdateStopsAfterFailures) }
+
+func testUpdateStopsAfterFailures(t *testing.T) {
 	f := newFleet(t, withUpdate)
 	g := f.group(6)
 	g.pass(13 * time.Hour)
@@ -278,7 +312,9 @@ func TestUpdateStopsAfterFailures(t *testing.T) {
 	}
 }
 
-func TestUpdateRules(t *testing.T) {
+func TestUpdateRules(t *testing.T) { synctest.Test(t, testUpdateRules) }
+
+func testUpdateRules(t *testing.T) {
 	f := newFleet(t, withUpdate, func(f *fleet) {
 		f.commit(map[string]any{"fleet.json": profile{"updates": profile{"only_profiles": []string{"other"}, "spread": "1h"}}})
 	})
@@ -320,7 +356,9 @@ func TestUpdateRules(t *testing.T) {
 
 // Hosts that will not act on an update are told of it without a turn, and
 // silent ones are left out until they are back.
-func TestUpdateTurns(t *testing.T) {
+func TestUpdateTurns(t *testing.T) { synctest.Test(t, testUpdateTurns) }
+
+func testUpdateTurns(t *testing.T) {
 	f := newFleet(t, withUpdate)
 	g := f.group(5)
 	f.report(g.hosts[0], api.SelfUpdatePackage, "v1", "")
@@ -338,7 +376,7 @@ func TestUpdateTurns(t *testing.T) {
 			t.Errorf("agent = %+v", m.Agent)
 		}
 	}
-	f.clock.advance(20 * time.Hour)
+	pass(20 * time.Hour)
 	if err := f.srv.advanceUpdate(t.Context()); err != nil {
 		t.Fatal(err)
 	}

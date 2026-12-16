@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+getent group htc-fleetd >/dev/null || groupadd --system htc-fleetd
+getent passwd htc-fleetd >/dev/null ||
+	useradd --system --gid htc-fleetd --home-dir /var/lib/htc-fleetd --no-create-home --shell /usr/sbin/nologin htc-fleetd

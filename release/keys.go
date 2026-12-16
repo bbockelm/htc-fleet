@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -28,7 +28,7 @@ func FormatPublicKey(pub *mldsa.PublicKey) string {
 func ParsePublicKey(s string) (*mldsa.PublicKey, error) {
 	encoded, ok := strings.CutPrefix(strings.TrimSpace(s), keyPrefix)
 	if !ok {
-		return nil, errors.New("a public key starts with " + keyPrefix)
+		return nil, fmt.Errorf("a public key starts with %s", keyPrefix)
 	}
 	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
 	if err != nil {

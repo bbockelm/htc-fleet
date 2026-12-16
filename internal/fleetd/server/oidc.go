@@ -16,9 +16,9 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
 const (
@@ -207,8 +207,6 @@ func (p *oidcProvider) read(ep *oidcEndpoints, claims map[string]any) (*person, 
 // logins holds the sign-ins in flight, in memory. When it is full the oldest
 // is dropped; whoever it belonged to starts again.
 type logins struct {
-	now func() time.Time
-
 	mu      sync.Mutex
 	byState map[string]*list.Element
 	order   *list.List // of *login, oldest first
@@ -219,8 +217,8 @@ type login struct {
 	created               time.Time
 }
 
-func newLogins(now func() time.Time) *logins {
-	return &logins{now: now, byState: map[string]*list.Element{}, order: list.New()}
+func newLogins() *logins {
+	return &logins{byState: map[string]*list.Element{}, order: list.New()}
 }
 
 func (l *logins) save(state, verifier, next string) {
@@ -228,13 +226,13 @@ func (l *logins) save(state, verifier, next string) {
 	defer l.mu.Unlock()
 	for e := l.order.Front(); e != nil; e = l.order.Front() {
 		old := e.Value.(*login)
-		if l.order.Len() < maxLogins && l.now().Sub(old.created) <= loginLife {
+		if l.order.Len() < maxLogins && time.Since(old.created) <= loginLife {
 			break
 		}
 		l.order.Remove(e)
 		delete(l.byState, old.state)
 	}
-	l.byState[state] = l.order.PushBack(&login{state: state, verifier: verifier, next: next, created: l.now()})
+	l.byState[state] = l.order.PushBack(&login{state: state, verifier: verifier, next: next, created: time.Now()})
 }
 
 // take returns and forgets a sign-in, so each is finished at most once.
@@ -247,7 +245,7 @@ func (l *logins) take(state string) *login {
 	}
 	l.order.Remove(e)
 	delete(l.byState, state)
-	if in := e.Value.(*login); l.now().Sub(in.created) <= loginLife {
+	if in := e.Value.(*login); time.Since(in.created) <= loginLife {
 		return in
 	}
 	return nil

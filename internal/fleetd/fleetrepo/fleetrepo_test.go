@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/mldsa"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -196,6 +197,9 @@ func TestRefusesBadCommits(t *testing.T) {
 			tc.change(w)
 			w.commit()
 			commit, files, err := w.repo().Files(t.Context(), "main")
+			if err != nil && !errors.As(err, new(*ContentError)) {
+				t.Errorf("%v is not about the commit's files", err)
+			}
 			if err == nil {
 				_, err = Parse(commit, files, []*mldsa.PublicKey{pub})
 			}
@@ -206,6 +210,26 @@ func TestRefusesBadCommits(t *testing.T) {
 				t.Errorf("no commit to blame: %q", commit)
 			}
 		})
+	}
+}
+
+// A failure of git is not a fault of the commit.
+func TestGitFailureIsNotContent(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = cat-file ] && exit 128; done\nexec '" + git + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil { //nolint:gosec // a program
+		t.Fatal(err)
+	}
+	w := newWork(t)
+	w.write("profiles/default.json", []byte(goodProfile))
+	w.commit()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, _, err := w.repo().Files(t.Context(), "main"); err == nil || errors.As(err, new(*ContentError)) {
+		t.Fatalf("err = %v", err)
 	}
 }
 

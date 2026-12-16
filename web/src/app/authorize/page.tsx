@@ -10,7 +10,7 @@ import { api, type Enrollment } from '@/lib/api';
 import { useChange, useSession } from '@/lib/hooks';
 
 export default function Authorize() {
-  const code = useSearchParams().get('code') ?? '';
+  const code = useSearchParams().get('user_code') ?? '';
   const request = useQuery({ queryKey: ['enrollment', code], queryFn: () => api.enrollment(code), enabled: code !== '', staleTime: Infinity });
   return (
     <Page title="Authorize a machine">

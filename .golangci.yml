@@ -25,6 +25,15 @@ linters:
     - dupl
     - bodyclose
     - noctx
+  exclusions:
+    rules:
+      # It reads and writes the files that its user names.
+      - path: ^cmd/htc-release/
+        linters: [gosec]
+        text: G304|G703
+      - path: _test\.go$
+        linters: [gosec]
+        text: G101
 
 issues:
   max-issues-per-linter: 0

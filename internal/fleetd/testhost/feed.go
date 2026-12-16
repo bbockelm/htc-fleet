@@ -12,8 +12,8 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
 )
 
 func (h *Host) post(ctx context.Context, path string, in, out any) error {

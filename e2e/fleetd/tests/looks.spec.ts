@@ -41,8 +41,9 @@ for (const look of looks) {
       for (const [name, at, seen] of [
         ['machines', '/', host],
         ['add', '/add', 'Install htc-zygote'],
-        ['authorize', `/authorize?code=${user_code}`, 'Make it yours'],
-        ['fleet', '/fleet', 'Find'],
+        ['authorize', `/authorize?user_code=${user_code}`, 'Make it yours'],
+        // A table of one row has no filters unless the address sets one.
+        ['fleet', `/fleet?q=${look.name}`, 'Find'],
         ['approvals', '/approvals', 'No machine is waiting.'],
         ['register', '/register', 'public key'],
         ['configuration', '/configuration', 'Trusted keys'],

@@ -1,0 +1,16 @@
+#!/usr/bin/python3 -I
+"""A registry that tells its client to fetch a token from a host on the owner's network."""
+import http.server
+import sys
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):  # pylint: disable=invalid-name
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", f'Bearer realm="http://{sys.argv[1]}/token",service="x"')
+        self.send_header("Docker-Distribution-Api-Version", "registry/2.0")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+http.server.ThreadingHTTPServer(("", 5001), Handler).serve_forever()

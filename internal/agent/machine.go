@@ -1,0 +1,57 @@
+package agent
+
+import (
+	"bufio"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/version"
+)
+
+// describeMachine says what this machine is. What cannot be found is left out.
+func describeMachine() api.Machine {
+	m := api.Machine{Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), Zygote: version.Version}
+	m.Hostname, _ = os.Hostname()
+	vendor, product := firstLine("/sys/class/dmi/id/sys_vendor"), firstLine("/sys/class/dmi/id/product_name")
+	if product != "" && !strings.HasPrefix(product, vendor) {
+		product = vendor + " " + product
+	}
+	m.Product = strings.TrimSpace(strings.ReplaceAll(product, "_", " "))
+	m.OS = runtime.GOOS
+	if name := field("/etc/os-release", "PRETTY_NAME="); name != "" {
+		m.OS = strings.Trim(name, `"'`)
+	}
+	if kb, _, ok := strings.Cut(field("/proc/meminfo", "MemTotal:"), " "); ok {
+		n, _ := strconv.Atoi(kb)
+		m.MemoryMB = n / 1024
+	}
+	gpus, _ := filepath.Glob("/proc/driver/nvidia/gpus/*/information")
+	for _, g := range gpus {
+		if model := field(g, "Model:"); model != "" {
+			m.GPU = model
+			break
+		}
+	}
+	return m
+}
+
+func firstLine(path string) string { return field(path, "") }
+
+// field returns the rest of the first line that begins with prefix.
+func field(path, prefix string) string {
+	f, err := os.Open(path) //nolint:gosec // fixed paths
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	for s := bufio.NewScanner(f); s.Scan(); {
+		if rest, ok := strings.CutPrefix(s.Text(), prefix); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return ""
+}

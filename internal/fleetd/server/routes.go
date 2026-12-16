@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
 // access says who may use a route. Its zero value is refused at startup, so
@@ -58,8 +58,11 @@ func (s *Server) routes() []route {
 		{"GET", api.DownloadPath + "{file}", anyone, s.download},
 		{"POST", "/webhook/git", anyone, s.webhook},
 
-		{"POST", api.EnrollPath, anyone, s.apiEnroll},
-		{"POST", api.TokenPath, anyone, s.apiToken},
+		{"GET", api.MetadataPath, anyone, s.oauthMetadata},
+		{"POST", registerPath, anyone, s.oauthRegister},
+		{"POST", devicePath, anyone, s.oauthDevice},
+		{"POST", tokenPath, anyone, s.oauthToken},
+		{"", "/oauth/", anyone, s.apiNotFound},
 		{"GET", api.DesiredPath, machine, s.apiDesired},
 		{"POST", api.StatusPath, machine, s.apiStatus},
 		{"POST", api.PoolTokenPath, machine, s.apiPoolToken},

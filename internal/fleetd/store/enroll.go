@@ -8,86 +8,188 @@ import (
 	"errors"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
+	"authelia.com/provider/oauth2"
+
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
 )
 
-// Enrollment is a machine's request to join.
+// A machine joins in two steps. It registers its key, which makes it an OAuth
+// client and gives it nothing. Then a person authorizes a request that the
+// client made, or staff register the key, and that makes the host.
+
+// Enrollment is a client's request to be authorized.
 type Enrollment struct {
-	ID          int64
-	UserCode    string
-	PublicKey   []byte // raw
-	Thumbprint  string
-	Machine     api.Machine
-	SourceIP    string
-	Denied      bool
-	CreatedAt   time.Time
-	ExpiresAt   time.Time
-	PollSeconds int
-	lastPoll    time.Time
+	Signature string // of the device code
+	ClientID  string
+	Machine   api.Machine
+	SourceIP  string
+	Status    oauth2.DeviceAuthorizeStatus // a person's answer
+	Closed    bool                         // redeemed, or replaced by a later request
+	CreatedAt time.Time
+	ExpiresAt time.Time
 }
 
-// EnrollLimits bound the open requests.
+// Open reports whether the request can still be answered.
+func (e *Enrollment) Open(now time.Time) bool {
+	return !e.Closed && now.Before(e.ExpiresAt) &&
+		(e.Status == oauth2.DeviceAuthorizeStatusNew || e.Status == oauth2.DeviceAuthorizeStatusClaimed)
+}
+
+// EnrollLimits bound the open requests, and the clients that have no host.
 type EnrollLimits struct {
-	CodeLifetime     time.Duration
 	ApprovalLifetime time.Duration
 	MaxPerSource     int
 	MaxTotal         int
-	PollSeconds      int
 }
 
-// Enroll records a request and returns it with its device code. sourceNet
-// groups the addresses that count as one source.
-func (s *Store) Enroll(ctx context.Context, pub *mldsa.PublicKey, m api.Machine, sourceIP, sourceNet string, lim EnrollLimits) (*Enrollment, string, error) {
-	now := s.now()
-	device := secret.New()
-	e := &Enrollment{PublicKey: pub.Bytes(), Thumbprint: api.KeyThumbprint(pub), Machine: m, SourceIP: sourceIP,
-		CreatedAt: now, ExpiresAt: now.Add(lim.CodeLifetime), PollSeconds: lim.PollSeconds}
-	err := s.tx(ctx, func(t *sql.Tx) error {
-		h, err := hostBy(ctx, t, `thumbprint = ?`, e.Thumbprint)
-		switch {
-		case errors.Is(err, ErrNotFound):
-		case err != nil:
-			return err
-		case h.State == StateRevoked:
-			return ErrRevoked
-		case h.State == StateAwaiting:
-			// Someone has claimed this machine and staff have not answered.
-			e.ExpiresAt = h.CreatedAt.Add(lim.ApprovalLifetime)
+// Source is where a request came from. Networks are what its address counts
+// as, from the narrowest to the widest. Each may have twice as many requests
+// as the one before.
+type Source struct {
+	Address  string
+	Networks []string
+}
+
+// full reports whether a source has as many rows in a table as it may.
+func (src *Source) full(ctx context.Context, t *sql.Tx, table, where string, perSource int, args ...any) (bool, error) {
+	for _, network := range src.Networks {
+		var n int
+		//nolint:gosec // the table and the condition are constants of this package
+		if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE `+where+` AND EXISTS
+			(SELECT 1 FROM json_each(source_net) WHERE value = ?)`, append(args, network)...).Scan(&n); err != nil || n >= perSource {
+			return true, err
 		}
-		var total, source int
-		if err := t.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(source_net = ?), 0) FROM enrollments
-			WHERE denied = 0 AND expires_at > ? AND thumbprint NOT IN (SELECT thumbprint FROM hosts WHERE state != 'awaiting')`,
-			sourceNet, millis(now)).Scan(&total, &source); err != nil {
-			return err
-		}
-		if total >= lim.MaxTotal || source >= lim.MaxPerSource {
-			return ErrTooMany
-		}
-		for range 5 {
-			e.UserCode = secret.UserCode()
-			res, err := t.ExecContext(ctx, `INSERT INTO enrollments (device_hash, user_code, public_key, thumbprint, machine,
-				source_ip, source_net, created_at, expires_at, poll_seconds) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-				secret.Hash(device), e.UserCode, pub.Bytes(), e.Thumbprint, toJSON(m), sourceIP, sourceNet,
-				millis(now), millis(e.ExpiresAt), e.PollSeconds)
-			if isUnique(err) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if e.ID, err = res.LastInsertId(); err != nil {
-				return err
-			}
-			return s.audit(ctx, t, Actor{Principal: "key:" + e.Thumbprint, Name: "a machine nobody has authorized", Peer: sourceIP}, EnrollmentStarted, "",
-				"It called itself "+quote(m.Hostname)+".", Fields{"Hostname": m.Hostname})
-		}
-		return ErrTooMany
-	})
-	if err != nil {
-		return nil, "", err
+		perSource *= 2
 	}
-	return e, device, nil
+	return false, nil
+}
+
+const withoutHost = `NOT IN (SELECT client_id FROM hosts)`
+
+// clientsPerRequest is how many more clients without a host there may be than
+// open requests. A client asks as soon as it has registered, and is forgotten
+// after a day.
+const clientsPerRequest = 4
+
+// RegisterClient records a host's key as an OAuth client, if it is not one
+// already. It returns ErrRevoked for the key of a revoked host.
+func (s *Store) RegisterClient(ctx context.Context, pub *mldsa.PublicKey, src Source, lim EnrollLimits) (created time.Time, err error) {
+	id := api.KeyThumbprint(pub)
+	err = s.tx(ctx, func(t *sql.Tx) error {
+		var at int64
+		var state string
+		err := t.QueryRowContext(ctx, `SELECT created_at, COALESCE((SELECT state FROM hosts WHERE client_id = clients.id), '') FROM clients WHERE id = ?`, id).
+			Scan(&at, &state)
+		if err == nil {
+			created = fromMillis(at)
+			if state == StateRevoked {
+				return ErrRevoked
+			}
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if full, err := src.full(ctx, t, "clients", "id "+withoutHost, clientsPerRequest*lim.MaxPerSource); err != nil || full {
+			return errors.Join(err, ErrTooMany)
+		}
+		// Past the limit for everyone, the oldest that asked for nothing go.
+		if _, err := t.ExecContext(ctx, `DELETE FROM clients WHERE id IN (SELECT id FROM clients WHERE id `+withoutHost+`
+			AND id NOT IN (SELECT client_id FROM device_codes) ORDER BY created_at DESC LIMIT -1 OFFSET ?)`, clientsPerRequest*lim.MaxTotal); err != nil {
+			return err
+		}
+		created = s.now()
+		return s.addClient(ctx, t, pub, src.Networks)
+	})
+	return created, err
+}
+
+func (s *Store) addClient(ctx context.Context, t *sql.Tx, pub *mldsa.PublicKey, networks []string) error {
+	_, err := t.ExecContext(ctx, `INSERT INTO clients (id, public_key, source_net, created_at) VALUES (?,?,?,?) ON CONFLICT DO NOTHING`,
+		api.KeyThumbprint(pub), pub.Bytes(), toJSON(networks), millis(s.now()))
+	return err
+}
+
+// Ask records a client's request to be authorized, which add stores, and
+// closes those it made before. If the client has a host already, the request
+// needs no answer. It returns the host, if there is one.
+func (s *Store) Ask(ctx context.Context, clientID string, m api.Machine, src Source, lim EnrollLimits,
+	add func(context.Context) (signature string, err error)) (*Host, error) {
+	var h *Host
+	err := s.InTx(ctx, func(ctx context.Context) error {
+		t := s.current(ctx).root.t
+		if _, err := t.ExecContext(ctx, `UPDATE device_codes SET closed = 1 WHERE client_id = ? AND closed = 0`, clientID); err != nil {
+			return err
+		}
+		var err error
+		if h, err = hostBy(ctx, t, `client_id = ?`, clientID); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if h == nil {
+			open := undecided + " AND expires_at > ? AND client_id " + withoutHost
+			var n int
+			if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM device_codes WHERE `+open, millis(s.now())).Scan(&n); err != nil || n >= lim.MaxTotal {
+				return errors.Join(err, ErrTooMany)
+			}
+			if full, err := src.full(ctx, t, "device_codes", open, lim.MaxPerSource, millis(s.now())); err != nil || full {
+				return errors.Join(err, ErrTooMany)
+			}
+		}
+		signature, err := add(ctx)
+		if err != nil {
+			return err
+		}
+		if err := execOne(ctx, t, ErrNotFound, `UPDATE device_codes SET machine = ?, source_ip = ?, source_net = ? WHERE signature = ?`,
+			toJSON(m), src.Address, toJSON(src.Networks), signature); err != nil {
+			return err
+		}
+		if h != nil {
+			return s.answerOpen(ctx, h, lim.ApprovalLifetime)
+		}
+		return s.audit(ctx, t, Actor{Principal: "key:" + clientID, Name: "a machine nobody has authorized", Peer: src.Address}, EnrollmentStarted, "",
+			"It called itself "+quote(m.Hostname)+".", Fields{"Hostname": m.Hostname})
+	})
+	return h, err
+}
+
+// answerOpen approves the open request of a client that has a host.
+func (s *Store) answerOpen(ctx context.Context, h *Host, approvalLifetime time.Duration) error {
+	var signature string
+	err := s.conn(ctx).QueryRowContext(ctx, `SELECT signature FROM device_codes WHERE client_id = ? AND `+undecided, h.Thumbprint).Scan(&signature)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	o := s.OAuth()
+	r, err := o.GetDeviceCodeSession(ctx, signature, nil)
+	if err != nil {
+		return err
+	}
+	ApproveRequest(r, h.ApprovalEnds(approvalLifetime))
+	return o.DecideDeviceCodeSession(ctx, signature, r)
+}
+
+// ApprovalEnds is until when a host that waits for staff may go on asking, or
+// zero if it does not wait.
+func (h *Host) ApprovalEnds(lifetime time.Duration) time.Time {
+	if h.State != StateAwaiting {
+		return time.Time{}
+	}
+	return h.CreatedAt.Add(lifetime)
+}
+
+// ApproveRequest marks a request as approved. Unless until is zero, its codes
+// last that long.
+func ApproveRequest(r oauth2.DeviceAuthorizeRequester, until time.Time) {
+	r.SetStatus(oauth2.DeviceAuthorizeStatusApproved)
+	r.GrantScope(api.ScopeHost)
+	if !until.IsZero() {
+		r.GetSession().SetExpiresAt(oauth2.DeviceCode, until)
+		r.GetSession().SetExpiresAt(oauth2.UserCode, until)
+	}
 }
 
 type querier interface {
@@ -95,77 +197,32 @@ type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func enrollmentBy(ctx context.Context, q querier, where string, arg any) (*Enrollment, error) {
+// EnrollmentByUserCode finds the request with the signature of a user code.
+func (s *Store) EnrollmentByUserCode(ctx context.Context, signature string) (*Enrollment, error) {
 	var e Enrollment
-	var pub []byte
 	var machine string
-	var created, expires, polled int64
-	err := q.QueryRowContext(ctx, `SELECT id, user_code, public_key, thumbprint, machine, source_ip, denied, created_at,
-		expires_at, poll_seconds, last_poll_at FROM enrollments WHERE `+where, arg).Scan(&e.ID, &e.UserCode, &pub,
-		&e.Thumbprint, &machine, &e.SourceIP, &e.Denied, &created, &expires, &e.PollSeconds, &polled)
+	var created, expires int64
+	err := s.conn(ctx).QueryRowContext(ctx, `SELECT signature, client_id, machine, source_ip, status, closed, created_at, expires_at
+		FROM device_codes WHERE user_signature = ?`, signature).Scan(&e.Signature, &e.ClientID, &machine, &e.SourceIP, &e.Status, &e.Closed, &created, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	e.PublicKey = pub
-	e.CreatedAt, e.ExpiresAt, e.lastPoll = fromMillis(created), fromMillis(expires), fromMillis(polled)
+	e.CreatedAt, e.ExpiresAt = fromMillis(created), fromMillis(expires)
 	return &e, json.Unmarshal([]byte(machine), &e.Machine)
-}
-
-// EnrollmentByDeviceCode finds the request a host polls for.
-func (s *Store) EnrollmentByDeviceCode(ctx context.Context, code string) (*Enrollment, error) {
-	return enrollmentBy(ctx, s.db, `device_hash = ?`, secret.Hash(code))
-}
-
-// EnrollmentByUserCode finds the request a person was shown.
-func (s *Store) EnrollmentByUserCode(ctx context.Context, code string) (*Enrollment, error) {
-	return enrollmentBy(ctx, s.db, `user_code = ?`, code)
-}
-
-// pollGrace forgives a poll that arrives slightly early.
-const pollGrace = time.Second
-
-// Poll records a poll and reports whether it came too soon, which lengthens
-// the interval by five seconds (RFC 8628, section 3.5).
-func (s *Store) Poll(ctx context.Context, e *Enrollment) (tooSoon bool, err error) {
-	now := s.now()
-	interval := time.Duration(e.PollSeconds) * time.Second
-	tooSoon = !e.lastPoll.IsZero() && now.Sub(e.lastPoll) < interval-pollGrace
-	if tooSoon && e.PollSeconds < 60 {
-		e.PollSeconds += 5
-	}
-	_, err = s.db.ExecContext(ctx, `UPDATE enrollments SET last_poll_at = ?, poll_seconds = ? WHERE id = ?`,
-		millis(now), e.PollSeconds, e.ID)
-	return tooSoon, err
-}
-
-// UseAssertion records an assertion's id, once its signature is verified.
-func (s *Store) UseAssertion(ctx context.Context, thumbprint, jti string, expires time.Time) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO used_assertions (hash, expires_at) VALUES (?,?)`,
-		secret.Hash(thumbprint+"\n"+jti), millis(expires))
-	if isUnique(err) {
-		return ErrReplay
-	}
-	return err
 }
 
 // maxAwaitingPerOwner bounds the claims one person may leave for staff.
 const maxAwaitingPerOwner = 20
 
-// Claim makes the machine with a user code a host that belongs to a. Unless
-// approved, it waits for staff.
-func (s *Store) Claim(ctx context.Context, a Actor, userCode, label, profile string, approved bool, approvalLifetime time.Duration) (*Host, error) {
-	var id string
+// Claim makes the machine that made a request a host that belongs to a.
+// Unless approved, it waits for staff. The caller records the answer to the
+// request in the same transaction.
+func (s *Store) Claim(ctx context.Context, a Actor, e *Enrollment, label, profile string, approved bool) (*Host, error) {
+	var h *Host
 	err := s.tx(ctx, func(t *sql.Tx) error {
-		e, err := enrollmentBy(ctx, t, `user_code = ?`, userCode)
-		switch {
-		case err != nil:
-			return err
-		case e.Denied || !s.now().Before(e.ExpiresAt):
-			return ErrExpired
-		}
 		state, event := StateActive, MachineAuthorized
 		if !approved {
 			state, event = StateAwaiting, MachineRequested
@@ -176,51 +233,38 @@ func (s *Store) Claim(ctx context.Context, a Actor, userCode, label, profile str
 			if n >= maxAwaitingPerOwner {
 				return ErrTooMany
 			}
-			// Staff may take days; the host goes on polling meanwhile.
-			if _, err := t.ExecContext(ctx, `UPDATE enrollments SET expires_at = ? WHERE thumbprint = ? AND denied = 0`,
-				millis(s.now().Add(approvalLifetime)), e.Thumbprint); err != nil {
-				return err
-			}
 		}
-		id, err = s.addHost(ctx, t, a, e.PublicKey, e.Thumbprint, label, profile, state, e.Machine, e.SourceIP)
+		id, err := s.addHost(ctx, t, a, e.ClientID, label, profile, state, e.Machine, e.SourceIP)
 		if err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, event, id, "It called itself "+quote(e.Machine.Hostname)+", from "+e.SourceIP+".",
-			Fields{"Name": label, "Hostname": e.Machine.Hostname, "Address": e.SourceIP, "Key": e.Thumbprint, "Profile": profile})
+		if err := s.audit(ctx, t, a, event, id, "It called itself "+quote(e.Machine.Hostname)+", from "+e.SourceIP+".",
+			Fields{"Name": label, "Hostname": e.Machine.Hostname, "Address": e.SourceIP, "Key": e.ClientID, "Profile": profile}); err != nil {
+			return err
+		}
+		h, err = hostBy(ctx, t, `id = ?`, id)
+		return err
 	})
-	if err != nil {
-		return nil, err
-	}
-	return s.Host(ctx, id)
+	return h, err
 }
 
-// RefuseEnrollment turns down a request that nobody has claimed.
-func (s *Store) RefuseEnrollment(ctx context.Context, a Actor, userCode string) error {
+// RefuseEnrollment records that a turned a request down. The caller records
+// the answer to the request in the same transaction.
+func (s *Store) RefuseEnrollment(ctx context.Context, a Actor, e *Enrollment) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
-		e, err := enrollmentBy(ctx, t, `user_code = ?`, userCode)
-		if err != nil {
-			return err
-		}
-		if _, err := hostBy(ctx, t, `thumbprint = ?`, e.Thumbprint); !errors.Is(err, ErrNotFound) {
-			return errors.Join(err, ErrTaken)
-		}
-		if _, err := t.ExecContext(ctx, `UPDATE enrollments SET denied = 1 WHERE id = ?`, e.ID); err != nil {
-			return err
-		}
 		return s.audit(ctx, t, a, MachineRefused, "", "It called itself "+quote(e.Machine.Hostname)+", from "+e.SourceIP+".",
-			Fields{"Hostname": e.Machine.Hostname, "Address": e.SourceIP, "Key": e.Thumbprint})
+			Fields{"Hostname": e.Machine.Hostname, "Address": e.SourceIP, "Key": e.ClientID})
 	})
 }
 
-func (s *Store) addHost(ctx context.Context, t *sql.Tx, a Actor, pub []byte, thumb, label, profile, state string, m api.Machine, ip string) (string, error) {
-	if _, err := hostBy(ctx, t, `thumbprint = ?`, thumb); !errors.Is(err, ErrNotFound) {
+func (s *Store) addHost(ctx context.Context, t *sql.Tx, a Actor, clientID, label, profile, state string, m api.Machine, ip string) (string, error) {
+	if _, err := hostBy(ctx, t, `client_id = ?`, clientID); !errors.Is(err, ErrNotFound) {
 		return "", errors.Join(err, ErrTaken)
 	}
 	for range 5 {
 		id := secret.HostID()
-		_, err := t.ExecContext(ctx, `INSERT INTO hosts (id, label, public_key, thumbprint, state, owner, owner_name, profile,
-			machine, source_ip, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, id, label, pub, thumb, state,
+		_, err := t.ExecContext(ctx, `INSERT INTO hosts (id, label, client_id, state, owner, owner_name, profile,
+			machine, source_ip, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`, id, label, clientID, state,
 			a.Principal, a.Name, profile, toJSON(m), ip, millis(s.now()))
 		if !isUnique(err) {
 			return id, err
@@ -231,16 +275,24 @@ func (s *Store) addHost(ctx context.Context, t *sql.Tx, a Actor, pub []byte, thu
 
 // Register adds a host by its public key, without a request from it.
 func (s *Store) Register(ctx context.Context, a Actor, pub *mldsa.PublicKey, label, profile string) (*Host, error) {
-	var id string
-	err := s.tx(ctx, func(t *sql.Tx) (err error) {
-		if id, err = s.addHost(ctx, t, a, pub.Bytes(), api.KeyThumbprint(pub), label, profile, StateActive, api.Machine{}, ""); err != nil {
+	var h *Host
+	err := s.InTx(ctx, func(ctx context.Context) error {
+		t := s.current(ctx).root.t
+		if err := s.addClient(ctx, t, pub, nil); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, MachineRegistered, id, "Key "+api.KeyThumbprint(pub)+".",
-			Fields{"Name": label, "Key": api.KeyThumbprint(pub), "Profile": profile})
+		key := api.KeyThumbprint(pub)
+		id, err := s.addHost(ctx, t, a, key, label, profile, StateActive, api.Machine{}, "")
+		if err != nil {
+			return err
+		}
+		if err := s.audit(ctx, t, a, MachineRegistered, id, "Key "+key+".", Fields{"Name": label, "Key": key, "Profile": profile}); err != nil {
+			return err
+		}
+		if h, err = hostBy(ctx, t, `id = ?`, id); err != nil {
+			return err
+		}
+		return s.answerOpen(ctx, h, 0)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return s.Host(ctx, id)
+	return h, err
 }

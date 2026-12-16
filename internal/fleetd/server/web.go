@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/mldsa"
 	"encoding/json"
 	"errors"
@@ -11,14 +12,16 @@ import (
 	"slices"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/builds"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/fleetrepo"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
-	"github.com/bbockelm/htc-zygote/release"
-	"github.com/bbockelm/htc-zygote/version"
+	"authelia.com/provider/oauth2"
+
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/release"
+	"github.com/bbockelm/htc-fleet/version"
 )
 
 const maxWebBody = 64 << 10
@@ -163,7 +166,7 @@ func (s *Server) describe(h *store.Host, a *assignment) webState {
 		return webState{"attention", "bad", "Its settings do not work with its profile: " + a.why() + ". It keeps its previous configuration."}
 	case h.SeenAt.IsZero():
 		return webState{"new", "busy", "It has not connected yet."}
-	case s.now().Sub(h.SeenAt) > offlineAfter:
+	case time.Since(h.SeenAt) > offlineAfter:
 		return webState{"offline", "bad", "It has not been in touch."}
 	case st.Refused != "":
 		return webState{"refused", "bad", "It refused its configuration: " + st.Refused}
@@ -326,33 +329,45 @@ type webEnrollmentInfo struct {
 	MachineID string `json:"machine_id,omitempty"` // if this person may see it
 }
 
+// findEnrollment finds the request that shows a code, and its host if it has
+// one.
+func (s *Server) findEnrollment(ctx context.Context, code string) (*store.Enrollment, *store.Host, error) {
+	signature, err := s.oauth.codes.RFC8628UserCodeSignature(ctx, code)
+	if err != nil {
+		return nil, nil, err
+	}
+	e, err := s.store.EnrollmentByUserCode(ctx, signature)
+	if err != nil {
+		return nil, nil, err
+	}
+	h, err := s.store.HostByThumbprint(ctx, e.ClientID)
+	if errors.Is(err, store.ErrNotFound) {
+		return e, nil, nil
+	}
+	return e, h, err
+}
+
 // enrollment finds the request with the code in the path, or answers.
-func (s *Server) enrollment(w http.ResponseWriter, r *http.Request, q *request) *webEnrollmentInfo {
+func (s *Server) enrollment(w http.ResponseWriter, r *http.Request, q *request) (*webEnrollmentInfo, *store.Enrollment) {
 	// Both the person and the network are limited, against guessing.
 	if !s.codeLimit.allow(q.session.Principal) || !s.codeLimit.allow(s.clientIP(r)) {
 		s.refused(r, q.actor(), store.AccessRefused, "", "too_many_codes", "Too many machines' codes were tried.")
 		webError(w, http.StatusTooManyRequests, "busy", "Too many codes were tried. Wait a minute.")
-		return nil
+		return nil, nil
 	}
 	code := secret.NormalizeUserCode(r.PathValue("code"))
 	if code == "" {
 		webError(w, http.StatusNotFound, "bad_code", "A code has eight letters, like BCDF-GHJK.")
-		return nil
+		return nil, nil
 	}
-	e, err := s.store.EnrollmentByUserCode(r.Context(), code)
+	e, h, err := s.findEnrollment(r.Context(), code)
 	if errors.Is(err, store.ErrNotFound) {
 		webError(w, http.StatusNotFound, "not_found", "No machine is showing the code "+code+". Codes expire; look at the machine again.")
-		return nil
-	}
-	var h *store.Host
-	if err == nil {
-		if h, err = s.store.HostByThumbprint(r.Context(), e.Thumbprint); errors.Is(err, store.ErrNotFound) {
-			err = nil
-		}
+		return nil, nil
 	}
 	if err != nil {
 		s.webFail(w, r, err)
-		return nil
+		return nil, nil
 	}
 	out := &webEnrollmentInfo{Code: code, Machine: e.Machine, SourceIP: e.SourceIP, SameIP: e.SourceIP == s.clientIP(r),
 		CreatedAt: e.CreatedAt, ExpiresAt: e.ExpiresAt, State: "open"}
@@ -362,16 +377,16 @@ func (s *Server) enrollment(w http.ResponseWriter, r *http.Request, q *request) 
 		if q.staff || h.Owner == q.session.Principal {
 			out.MachineID = h.ID
 		}
-	case e.Denied:
+	case e.Status == oauth2.DeviceAuthorizeStatusDenied, e.Status == oauth2.DeviceAuthorizeStatusApproved: // and staff refused it
 		out.State = "refused"
-	case !s.now().Before(e.ExpiresAt):
+	case !e.Open(time.Now()):
 		out.State = "expired"
 	}
-	return out
+	return out, e
 }
 
 func (s *Server) webEnrollment(w http.ResponseWriter, r *http.Request, q *request) {
-	if e := s.enrollment(w, r, q); e != nil {
+	if e, _ := s.enrollment(w, r, q); e != nil {
 		writeJSON(w, http.StatusOK, e)
 	}
 }
@@ -384,16 +399,16 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 	if !webRead(w, r, &in) {
 		return
 	}
-	e := s.enrollment(w, r, q)
+	info, e := s.enrollment(w, r, q)
 	if e == nil {
 		return
 	}
-	if e.State != "open" {
+	if info.State != "open" {
 		webError(w, http.StatusConflict, "closed", "This request is no longer open. Reload the page.")
 		return
 	}
 	if !in.Accept {
-		if err := s.store.RefuseEnrollment(r.Context(), q.actor(), e.Code); err != nil && !errors.Is(err, store.ErrTaken) {
+		if _, err := s.answer(r.Context(), q.actor(), info.Code, e, nil); err != nil && !notOpen(err) {
 			s.webFail(w, r, err)
 			return
 		}
@@ -407,9 +422,11 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 	if label == "" {
 		label = "unnamed machine"
 	}
-	h, err := s.store.Claim(r.Context(), q.actor(), e.Code, label, s.cfg.DefaultProfile, q.mayEnroll, s.cfg.Enrollment.ApprovalLifetime.D())
+	h, err := s.answer(r.Context(), q.actor(), info.Code, e, func(ctx context.Context) (*store.Host, error) {
+		return s.store.Claim(ctx, q.actor(), e, label, s.cfg.DefaultProfile, q.mayEnroll)
+	})
 	switch {
-	case errors.Is(err, store.ErrTaken), errors.Is(err, store.ErrExpired), errors.Is(err, store.ErrNotFound):
+	case notOpen(err):
 		webError(w, http.StatusConflict, "closed", "This request is no longer open. Reload the page.")
 		return
 	case errors.Is(err, store.ErrTooMany):

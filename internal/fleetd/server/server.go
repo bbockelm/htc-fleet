@@ -24,20 +24,19 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/builds"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/fleetrepo"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/logstore"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/mint"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/webui"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/logstore"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/webui"
 	"golang.org/x/time/rate"
 )
 
 // Options are what the server needs besides its configuration.
 type Options struct {
 	Logger *slog.Logger
-	Now    func() time.Time
 	// Installer renders the script that installs the agent. If it is nil the
 	// service offers no installation.
 	Installer func(InstallerParams) ([]byte, error)
@@ -57,13 +56,13 @@ type InstallerBuild struct{ URL, SHA256 string }
 type Server struct {
 	cfg       *config.Config
 	log       *slog.Logger
-	now       func() time.Time
 	store     *store.Store
 	journal   *journaler
 	logs      *logstore.Store
 	reader    *auditReader // nil if the journal is not served
 	repo      *fleetrepo.Repo
 	minter    *mint.Minter // nil if the service issues no pool tokens
+	oauth     *authServer
 	oidc      *oidcProvider
 	logins    *logins
 	hub       *hub
@@ -93,9 +92,13 @@ type Server struct {
 
 	stopping chan struct{} // closed when shutdown starts, to end the long polls
 
-	enrollLimit, failLimit, loginLimit, codeLimit *limiter // by network
-	statusLimit, poolLimit                        *limiter // by host
-	downloadLimit                                 *limiter
+	// By network. A host that is kept out by the second or third has
+	// knownLimit instead.
+	enrollLimit, registerLimit, networkLimit, failLimit *limiter
+	webhookLimit, loginLimit, codeLimit, downloadLimit  *limiter
+	knownLimit                                          *limiter // by host and network
+	// By host.
+	clientLimit, desiredLimit, statusLimit, poolLimit *limiter
 
 	intakes                 chan struct{} // holds one for each batch being taken
 	trailIntake, logsIntake *intake
@@ -118,17 +121,14 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	if opts.Now == nil {
-		opts.Now = time.Now
-	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, err
 	}
 	s := &Server{
-		cfg: cfg, log: opts.Logger, now: opts.Now, installer: opts.Installer,
+		cfg: cfg, log: opts.Logger, installer: opts.Installer,
 		repo:     &fleetrepo.Repo{Config: cfg.Git, TempDir: filepath.Join(cfg.DataDir, "tmp")},
 		oidc:     &oidcProvider{cfg: cfg.OIDC, client: &http.Client{Timeout: 30 * time.Second}},
-		logins:   newLogins(opts.Now),
+		logins:   newLogins(),
 		hub:      newHub(),
 		https:    strings.HasPrefix(cfg.PublicURL, "https://"),
 		prompt:   make(chan struct{}, 1),
@@ -139,27 +139,32 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 
 		promptUpdate: make(chan struct{}, 1),
 
-		enrollLimit:   newLimiter(cfg.Enrollment.PerMinute, cfg.Enrollment.PerMinute, opts.Now),
-		failLimit:     newLimiter(60, 60, opts.Now),
-		loginLimit:    newLimiter(60, 60, opts.Now),
-		codeLimit:     newLimiter(30, 30, opts.Now),
-		statusLimit:   newLimiter(30, 30, opts.Now),
-		poolLimit:     newLimiter(1, 10, opts.Now),
-		downloadLimit: newLimiter(300, 300, opts.Now),
+		enrollLimit:   newLimiter(cfg.Enrollment.PerMinute, cfg.Enrollment.PerMinute),
+		registerLimit: newLimiter(cfg.Enrollment.PerMinute, cfg.Enrollment.PerMinute),
+		networkLimit:  newLimiter(1200, 1200),
+		failLimit:     newLimiter(60, 60),
+		webhookLimit:  newLimiter(60, 60),
+		knownLimit:    newLimiter(30, 30),
+		clientLimit:   newLimiter(30, 30),
+		loginLimit:    newLimiter(60, 60),
+		codeLimit:     newLimiter(30, 30),
+		desiredLimit:  newLimiter(120, 120),
+		statusLimit:   newLimiter(30, 30),
+		poolLimit:     newLimiter(1, 10),
+		downloadLimit: newLimiter(300, 300),
 
 		intakes:      make(chan struct{}, maxIntakes),
 		reading:      make(chan struct{}, maxReaders),
 		exporting:    make(chan struct{}, maxExports),
-		refusalLimit: newLimiter(refusalsPerMinute, refusalsBurst, opts.Now),
-		allRefusals:  newLimiter(allRefusalsPerMinute, allRefusalsBurst, opts.Now),
-		revokedLimit: newLimiter(1, 1, opts.Now),
+		refusalLimit: newLimiter(refusalsPerMinute, refusalsBurst),
+		allRefusals:  newLimiter(allRefusalsPerMinute, allRefusalsBurst),
+		revokedLimit: newLimiter(1, 1),
 	}
 	s.revokedLimit.limit = rate.Every(revokedEvery)
-	s.trailIntake = newIntake(s.intakes, trailPerMinute, trailBurst, opts.Now)
-	s.logsIntake = newIntake(s.intakes, logsPerMinute, logsBurst, opts.Now)
+	s.trailIntake = newIntake(s.intakes, trailPerMinute, trailBurst)
+	s.logsIntake = newIntake(s.intakes, logsPerMinute, logsBurst)
 	if cfg.PoolTokens.Enabled {
 		s.minter = cfg.Minter()
-		s.minter.Now = opts.Now
 	}
 	// Left by a fetch that was cut short.
 	if err := os.RemoveAll(s.repo.TempDir); err != nil {
@@ -183,10 +188,15 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	if err != nil {
 		return nil, err
 	}
-	s.handler = s.logged(withHeaders(s.https, mux))
-	if s.store, err = store.Open(filepath.Join(cfg.DataDir, store.FileName), opts.Now); err != nil {
+	key, err := oauthSecret(cfg.DataDir)
+	if err != nil {
 		return nil, err
 	}
+	s.handler = s.logged(withHeaders(s.https, mux))
+	if s.store, err = store.Open(filepath.Join(cfg.DataDir, store.FileName), nil); err != nil {
+		return nil, err
+	}
+	s.oauth = newAuthServer(s, key)
 	if err := s.open(ctx); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
@@ -198,10 +208,10 @@ func (s *Server) open(ctx context.Context) error {
 	lim := s.cfg.Logs
 	var err error
 	if s.logs, err = logstore.Open(filepath.Join(s.cfg.DataDir, "logs"), logstore.Limits{PerHost: int64(lim.PerMachineMB) << 20,
-		Total: int64(lim.TotalMB) << 20, Keep: lim.Keep.D()}, s.now); err != nil {
+		Total: int64(lim.TotalMB) << 20, Keep: lim.Keep.D()}, nil); err != nil {
 		return err
 	}
-	if s.journal, err = openJournal(ctx, s.cfg, s.store, s.log, s.now); err != nil {
+	if s.journal, err = openJournal(ctx, s.cfg, s.store, s.log); err != nil {
 		return err
 	}
 	if s.cfg.Audit.ReadAddress != "" {

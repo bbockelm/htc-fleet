@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/logstore"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/logstore"
 )
 
 const (
@@ -129,7 +129,7 @@ func (s *Server) webLogDownload(w http.ResponseWriter, r *http.Request, q *reque
 	if !ok {
 		return
 	}
-	attach(w, "text/plain; charset=utf-8", q.host.ID+"-"+query.Source+"-"+s.now().UTC().Format("20060102-150405")+".log")
+	attach(w, "text/plain; charset=utf-8", q.host.ID+"-"+query.Source+"-"+time.Now().UTC().Format("20060102-150405")+".log")
 	if err := s.logs.Write(w, q.host.ID, query, func() error { return s.moreTime(w) }); err != nil {
 		s.cutOff(r, err)
 	}

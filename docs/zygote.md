@@ -1,0 +1,189 @@
+# htc-zygote
+
+`htc-zygote` is a service on a machine that somebody owns. It connects the
+machine to a fleet service and runs the containers of the signed release that
+the service assigns, as far as the owner allows.
+
+## For the owner
+
+```
+curl -fsSL https://fleet.example.org/install.sh | sh
+```
+
+This needs Linux with systemd and Docker 25 or later. It shows an address and a
+code: open the address on any device, sign in, and check that the code and the
+machine are yours. Run the same line again to upgrade.
+
+| `sudo htc-zygote ...` | |
+|---|---|
+| `status` | What the machine is doing, and why |
+| `pause` | Work gets a minute to leave; then everything is stopped, until you resume |
+| `resume` | Take work again. This also tries a release again that failed here |
+| `logs [-f] [COMPONENT]` | The log of the agent or of one component |
+| `policy` | What this machine allows |
+| `enroll` | Connect the machine, if the installer did not |
+| `key` | The machine's public key, if an administrator wants to register it |
+| `remove` | Stop everything and delete all that was installed |
+
+`systemctl stop htc-zygote` also stops everything. `systemctl reload` starts the
+agent again, with its settings read anew, and leaves containers running.
+
+## Settings
+
+`/etc/htc-zygote/config.json` belongs to the machine's administrator. The agent
+refuses to run, and stops all components, if anybody but root can change it.
+
+```json
+{
+  "service": "https://fleet.example.org",
+  "release_keys": ["ml-dsa-87:..."],
+  "self_update": true,
+  "send_logs": true,
+  "log_buffer_mb": 64,
+  "allow": {
+    "images": ["docker.io/htcondor/execute", "ghcr.io/example/"],
+    "docker_socket": true,
+    "host_pid": false,
+    "host_network": false,
+    "gpus": true,
+    "writable_cgroups": true,
+    "custom_profiles": true,
+    "capabilities": ["CHOWN", "SETUID"],
+    "devices": ["/dev/fuse"],
+    "binds": [{"path": "/run/htc-zygote/host"}, {"path": "/srv/jobs", "writable": true}],
+    "network_drivers": []
+  }
+}
+```
+
+Only `service` and `release_keys` are required. The values above of the three
+settings after them are the defaults. Without `allow`, the default in
+[`default-policy.json`](../internal/agent/default-policy.json) applies; with it,
+only what it lists is allowed.
+
+- An image entry that ends in `/` allows every repository below it.
+- `docker_socket` is control of the whole machine. A release that has it could
+  go around everything else in the policy, so the signature is what protects the
+  machine then.
+- `custom_profiles` allows seccomp and AppArmor profiles other than Docker's. An
+  AppArmor profile must be named `htc-...` or `chtc-...`.
+- Every directory above a bind source must belong to root and be writable only
+  by root, and no part of the path may be a symbolic link.
+- The network driver `bridge`, and drivers that a component of the release
+  provides, are always allowed. Others need an entry in `network_drivers`.
+
+`docker_socket_path`, `state_dir`, `run_dir` and `container_prefix` change where
+things are. The systemd unit expects the defaults.
+
+## What the service is told
+
+**Status.** What runs and since when, what went wrong, and the machine's name,
+processors, memory, disk, GPUs and versions. Always.
+
+**Audit trail.** What the agent did to the machine, when, and on whose word.
+Always: this cannot be turned off. The events are:
+
+| `app.zygote.` ... | |
+|---|---|
+| `key.created`, `host.enrolled`, `host.revoked` | The machine's key, and its standing with the service |
+| `agent.started`, `agent.stopped` | With the version |
+| `config.changed`, `config.refused` | The names of the settings that changed, not what they are |
+| `owner.paused`, `owner.resumed` | With the user ID of the person who signed in or called `sudo`, if known |
+| `instructions.received` | Release and update by digest, and the names of changed values |
+| `release.accepted`, `.refused`, `.switched`, `.proven`, `.rolled_back` | |
+| `update.installed`, `.proven`, `.refused`, `.rolled_back` | Updates of `htc-zygote` |
+| `component.started`, `.stopped`, `.failed` | With the container |
+| `component.altered`, `component.removed` | Somebody else did something to a container, such as running a command in it |
+| `jobs.removed` | Containers that jobs left behind |
+| `token.obtained` | The pool token's ID |
+| `service.unreachable`, `service.reachable` | After 15 minutes of silence |
+| `audit.lost`, `logs.lost` | Something was deleted or dropped before the service had it |
+
+**Logs.** What the agent and the components print, as `htc-zygote logs` shows it.
+The output and files of jobs are not part of that. This is on unless `send_logs`
+is `false`; then logs are neither sent nor collected, and those that waited to be
+sent are deleted.
+
+- Tokens and codes that the agent knows are removed from all of this. It cannot
+  know a secret that a component has from elsewhere.
+- What the service does not have yet stays on the machine, also after a restart:
+  up to about 40 MB of the audit trail, and `log_buffer_mb` of logs. Then the
+  oldest go first.
+- A component that prints more than 16 KB a second for long loses lines. A line
+  in the log says how many. Lines are cut at 8 KB.
+- Nothing is sent before the machine is enrolled, or after the service has
+  removed it.
+- `status` shows whether logs are sent, and how much waits.
+
+The audit trail is in `/var/lib/htc-zygote/audit/journal`, one record in each
+line, each with the hash of the one before. Older files are compressed.
+
+## What a release can rely on
+
+- Containers are named `htc-COMPONENT`, with the machine's short host name
+  inside. Networks and volumes have the names the release gives them. If
+  somebody else made one with that name, the component does not start.
+- All containers are in `htc.slice`. Containers that a component starts through
+  the Docker socket are not, unless it starts them with
+  `--cgroup-parent htc.slice`.
+- `command` replaces the image's command, not its entrypoint.
+- `/run/htc-zygote/host/owner` contains `OwnerPaused = False` or
+  `OwnerPaused = True`. Mount the directory, not the file.
+- A component is replaced together with every component that comes `after` it,
+  and with the networks it provides the driver for. Those that depend on it are
+  drained and stopped first.
+- Changing a `reload` file, or the pool token, runs `reload` in the container.
+  Changing anything else in a component replaces it.
+- `drain` may run more than once. A component that was drained is always
+  replaced, even if it is wanted again. `drain_limit_seconds` of 0 does not wait.
+- Containers with the `job_label` are removed whenever the component is not
+  running. It needs `docker_socket`.
+
+A new release counts as good once every component has run for a minute without
+exiting. If a component fails three times before that, the previous release
+returns, and the new one is not tried again until the service assigns another or
+the owner resumes. The release's epoch counts only once it is good.
+
+## When things go wrong
+
+| | |
+|---|---|
+| Service out of reach | Everything goes on until the release's offline limit |
+| Agent crashes | Containers go on; the agent adopts them |
+| Component exits | Its jobs are removed; it starts again after 5 seconds, then 10, up to 5 minutes |
+| Image cannot be downloaded | The running release goes on; nothing is drained |
+| Machine removed from the service | Everything stops at once |
+
+## Updates of htc-zygote
+
+An agent that the installer put in place updates itself when the service passes
+on a signed update. Containers keep running. The new version has two starts of
+up to two minutes to reach Docker and the service; otherwise the shell script
+`/usr/local/lib/htc-zygote/guard`, which systemd runs before each start, puts the
+previous version back.
+
+An update replaces the program only. If it expects another unit, slice or guard,
+it goes on with the old ones and reports that the installer must be run again.
+
+An agent from a package is left to the package manager.
+
+## Files
+
+| | |
+|---|---|
+| `/etc/htc-zygote/` | Settings |
+| `/var/lib/htc-zygote/` | Host key, state, pool token, audit trail, logs that wait to be sent, and the files made for containers |
+| `/run/htc-zygote/` | Control socket, and what containers may know about the machine |
+| `/usr/local/lib/htc-zygote/` | Program, previous version and guard |
+| `/usr/local/sbin/htc-zygote` | Link to the program |
+| `/etc/systemd/system/htc-zygote.service`, `htc.slice` | Units |
+
+A package has `/usr/sbin/htc-zygote` and the units in `/usr/lib/systemd/system`
+instead of the last three. `htc-zygote package-files DIR` writes the units.
+
+## Tests
+
+```
+go test -race ./...                              # any machine
+go test -tags e2e -timeout 60m -v ./e2e          # needs Docker
+```

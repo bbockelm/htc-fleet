@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // Host is one pretend machine.
@@ -28,7 +28,6 @@ type Host struct {
 	Key     *mldsa.PrivateKey
 	Machine api.Machine
 	Client  *http.Client
-	Now     func() time.Time
 	// SelfUpdate and UpdateError are what it reports about updates of itself.
 	SelfUpdate, UpdateError string
 	// SendsLogs is false if its owner turned the logs off.
@@ -39,8 +38,27 @@ type Host struct {
 	// enroll.
 	Registered bool
 
-	Enrolled api.EnrollResponse
-	Token    api.TokenResponse
+	Endpoints Endpoints // from the service's metadata, once it is read
+	Enrolled  Enrolled
+	Token     api.TokenResponse
+}
+
+// Endpoints are those of the service that a host takes from its metadata.
+type Endpoints struct {
+	Issuer   string `json:"issuer"`
+	Register string `json:"registration_endpoint"`
+	Device   string `json:"device_authorization_endpoint"`
+	Token    string `json:"token_endpoint"`
+}
+
+// Enrolled is the answer to a device authorization request.
+type Enrolled struct {
+	DeviceCode              string `json:"device_code"`
+	UserCode                string `json:"user_code"`
+	VerificationURI         string `json:"verification_uri"`
+	VerificationURIComplete string `json:"verification_uri_complete"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval"`
 }
 
 // New makes a host with a fresh key.
@@ -49,7 +67,7 @@ func New(serviceURL, name string) *Host {
 	if err != nil {
 		panic(err) // the system has no randomness
 	}
-	return &Host{URL: serviceURL, Key: key, Client: &http.Client{Timeout: 90 * time.Second}, Now: time.Now, SelfUpdate: api.SelfUpdateOn, SendsLogs: true,
+	return &Host{URL: serviceURL, Key: key, Client: &http.Client{Timeout: 90 * time.Second}, SelfUpdate: api.SelfUpdateOn, SendsLogs: true,
 		Machine: api.Machine{Hostname: name, Product: "Test Machine", Arch: "arm64", OS: "Test Linux 1", CPUs: 20, MemoryMB: 122880,
 			GPU: "Test GPU", Zygote: "test"}}
 }
@@ -77,7 +95,7 @@ func Code(err error) string {
 }
 
 func (h *Host) do(ctx context.Context, method, path, contentType string, body []byte, bearer string, out any) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, method, h.URL+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, h.URL+strings.TrimPrefix(path, h.URL), bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}
@@ -109,21 +127,95 @@ func (h *Host) do(ctx context.Context, method, path, contentType string, body []
 	return resp.StatusCode, nil
 }
 
-// Enroll asks to join.
-func (h *Host) Enroll(ctx context.Context) error {
-	body, err := json.Marshal(api.EnrollRequest{PublicKey: h.Public().Bytes(), Machine: h.Machine})
+// ClientID is the host's id as an OAuth client.
+func (h *Host) ClientID() string { return api.KeyThumbprint(h.Public()) }
+
+// Discover reads the service's metadata, once.
+func (h *Host) Discover(ctx context.Context) error {
+	if h.Endpoints.Issuer != "" {
+		return nil
+	}
+	var e Endpoints
+	if _, err := h.do(ctx, http.MethodGet, api.MetadataPath, "", nil, "", &e); err != nil {
+		return err
+	}
+	if e.Issuer != h.URL {
+		return fmt.Errorf("the metadata is for %q, not %q", e.Issuer, h.URL)
+	}
+	h.Endpoints = e
+	return nil
+}
+
+// JWK is the host's public key.
+func (h *Host) JWK() map[string]any {
+	return map[string]any{"kty": "AKP", "alg": api.AssertionAlg, "use": "sig", "kid": h.ClientID(),
+		"pub": base64.RawURLEncoding.EncodeToString(h.Public().Bytes())}
+}
+
+// Registration is the metadata that the host registers with.
+func (h *Host) Registration() map[string]any {
+	//nolint:gosec // the name of a method, not a credential
+	return map[string]any{"token_endpoint_auth_method": "private_key_jwt", "grant_types": []string{api.GrantDevice, api.GrantClientCredentials},
+		"scope": api.ScopeHost, "jwks": map[string]any{"keys": []any{h.JWK()}}}
+}
+
+// Register makes the host a client of the service.
+func (h *Host) Register(ctx context.Context) error {
+	if err := h.Discover(ctx); err != nil {
+		return err
+	}
+	body, err := json.Marshal(h.Registration())
 	if err != nil {
 		return err
 	}
-	_, err = h.do(ctx, http.MethodPost, api.EnrollPath, "application/json", body, "", &h.Enrolled)
+	var out struct {
+		ClientID string `json:"client_id"`
+	}
+	if _, err := h.do(ctx, http.MethodPost, h.Endpoints.Register, "application/json", body, "", &out); err != nil {
+		return err
+	}
+	if out.ClientID != h.ClientID() {
+		return fmt.Errorf("the service calls this host %q", out.ClientID)
+	}
+	return nil
+}
+
+// AuthForm is the part of a form that shows who sends it.
+func (h *Host) AuthForm() url.Values {
+	return url.Values{"client_id": {h.ClientID()}, "client_assertion_type": {api.AssertionType}, "client_assertion": {h.Assertion()}}
+}
+
+// AskForm is the form that asks for the host to be authorized.
+func (h *Host) AskForm() url.Values {
+	machine, err := json.Marshal(h.Machine)
+	if err != nil {
+		panic(err) // plain values
+	}
+	f := h.AuthForm()
+	f.Set("scope", api.ScopeHost)
+	f.Set(api.MachineParam, string(machine))
+	return f
+}
+
+// Ask sends a form to the device authorization endpoint.
+func (h *Host) Ask(ctx context.Context, form url.Values) error {
+	_, err := h.do(ctx, http.MethodPost, h.Endpoints.Device, formType, []byte(form.Encode()), "", &h.Enrolled)
 	return err
+}
+
+// Enroll registers the host and asks for it to be authorized.
+func (h *Host) Enroll(ctx context.Context) error {
+	if err := h.Register(ctx); err != nil {
+		return err
+	}
+	return h.Ask(ctx, h.AskForm())
 }
 
 // Claims returns the claims of a correct, fresh assertion.
 func (h *Host) Claims() map[string]any {
-	id := api.KeyThumbprint(h.Public())
-	return map[string]any{"iss": id, "sub": id, "aud": h.URL + api.TokenPath, "jti": secret.New(),
-		"exp": h.Now().Add(4 * time.Minute).Unix()}
+	now := time.Now()
+	return map[string]any{"iss": h.ClientID(), "sub": h.ClientID(), "aud": h.URL, "jti": secret.New(),
+		"iat": now.Unix(), "exp": now.Add(4 * time.Minute).Unix()}
 }
 
 // Sign makes a JWT with the host's key.
@@ -145,25 +237,34 @@ func (h *Host) Sign(header, claims map[string]any) string {
 
 // Assertion is a correct, fresh assertion.
 func (h *Host) Assertion() string {
-	return h.Sign(map[string]any{"alg": api.AssertionAlg, "typ": "JWT"}, h.Claims())
+	return h.Sign(map[string]any{"alg": api.AssertionAlg, "typ": "JWT", "kid": h.ClientID()}, h.Claims())
 }
+
+const formType = "application/x-www-form-urlencoded"
 
 // PostToken sends a form to the token endpoint.
 func (h *Host) PostToken(ctx context.Context, form url.Values) error {
-	_, err := h.do(ctx, http.MethodPost, api.TokenPath, "application/x-www-form-urlencoded", []byte(form.Encode()), "", &h.Token)
+	if err := h.Discover(ctx); err != nil {
+		return err
+	}
+	_, err := h.do(ctx, http.MethodPost, h.Endpoints.Token, formType, []byte(form.Encode()), "", &h.Token)
 	return err
 }
 
 // DeviceForm is the form that redeems the host's device code.
 func (h *Host) DeviceForm() url.Values {
-	return url.Values{"grant_type": {api.GrantDevice}, "device_code": {h.Enrolled.DeviceCode},
-		"client_assertion_type": {api.AssertionType}, "client_assertion": {h.Assertion()}}
+	f := h.AuthForm()
+	f.Set("grant_type", api.GrantDevice)
+	f.Set("device_code", h.Enrolled.DeviceCode)
+	return f
 }
 
-// ClientForm is the form of an enrolled host.
+// ClientForm is the form of a host that has been authorized.
 func (h *Host) ClientForm() url.Values {
-	return url.Values{"grant_type": {api.GrantClientCredentials},
-		"client_assertion_type": {api.AssertionType}, "client_assertion": {h.Assertion()}}
+	f := h.AuthForm()
+	f.Set("grant_type", api.GrantClientCredentials)
+	f.Set("scope", api.ScopeHost)
+	return f
 }
 
 // Poll tries once to redeem the device code.
@@ -202,7 +303,7 @@ func (h *Host) PoolToken(ctx context.Context) (*api.PoolToken, error) {
 
 // StatusFor is the report of a host that runs what d says.
 func (h *Host) StatusFor(d *api.Desired) (*api.Status, error) {
-	s := &api.Status{Generation: d.Generation, Machine: h.Machine, Time: h.Now(), Components: []api.ComponentStatus{},
+	s := &api.Status{Generation: d.Generation, Machine: h.Machine, Time: time.Now(), Components: []api.ComponentStatus{},
 		SelfUpdate: h.SelfUpdate, UpdateError: h.UpdateError, SendsLogs: h.SendsLogs}
 	if d.Update != nil && s.UpdateError != "" {
 		s.UpdateDigest = d.Update.Digest()
@@ -257,7 +358,7 @@ func (h *Host) join(ctx context.Context, say func(event string, v any)) error {
 		say("key", release.FormatPublicKey(h.Public()))
 		for {
 			err := h.Login(ctx)
-			if Code(err) == "invalid_client" {
+			if c := Code(err); c == "invalid_client" || c == "unauthorized_client" {
 				err = sleep(ctx, time.Second)
 				if err == nil {
 					continue
@@ -280,6 +381,8 @@ func (h *Host) join(ctx context.Context, say func(event string, v any)) error {
 		case "slow_down":
 			interval += 5 * time.Second
 		case "authorization_pending":
+		case "invalid_grant":
+			return h.Login(ctx) // the answer to an earlier poll was lost
 		default:
 			return err
 		}

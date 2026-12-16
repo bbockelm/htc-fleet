@@ -22,12 +22,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/demo/idp"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/mint"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/server"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/demo/idp"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/server"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // Options are the demo's settings.
@@ -132,6 +132,8 @@ func Run(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
+	// The configuration is in force before the demo says that it is up.
+	srv.Sync(ctx)
 	provider := idp.New(idp.Config{Issuer: issuer, ClientID: cfg.OIDC.ClientID, ClientSecret: clientSecret,
 		RedirectURI: cfg.PublicURL + "/login/callback", Users: people, EmailDomain: "example.org", Logger: o.Logger})
 	idpSrv := &http.Server{Handler: provider.Handler(), ReadHeaderTimeout: 10 * time.Second}

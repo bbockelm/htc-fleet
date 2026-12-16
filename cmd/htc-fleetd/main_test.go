@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
 )
 
 func TestHealthcheck(t *testing.T) {

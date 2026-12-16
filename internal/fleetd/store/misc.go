@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
 )
 
 // Session is a signed-in browser.

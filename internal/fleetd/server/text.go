@@ -6,7 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-fleet/api"
 )
 
 // What a host says is shown to people, so it is cut to size and stripped of

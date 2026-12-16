@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/mint"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // Comment is a member named "//", which may hold anything and is ignored.

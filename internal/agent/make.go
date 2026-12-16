@@ -1,0 +1,421 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/bbockelm/htc-fleet/release"
+)
+
+// shared holds what containers see of this program:
+//
+//	RUN/host/                        what components may know about the machine
+//	STATE/components/NAME/config/    the rendered files
+//	STATE/components/NAME/token/     the pool token
+//	STATE/components/NAME/record     what the container has been given
+//
+// The files are not below RUN because that is usually mounted noexec, and some
+// of them are programs.
+type shared struct{ run, state string }
+
+func openShared(cfg *Config) (*shared, error) {
+	r := &shared{run: cfg.RunDir, state: cfg.StateDir}
+	return r, errors.Join(
+		makeDir(r.run, 0o755),
+		makeDir(filepath.Join(r.run, "host"), 0o755),
+		makeDir(filepath.Join(r.state, "components"), 0o700),
+	)
+}
+
+func (r *shared) component(name string) string { return filepath.Join(r.state, "components", name) }
+
+// clear deletes what is left of containers that somebody else removed.
+func (r *shared) clear() error {
+	dir := filepath.Join(r.state, "components")
+	entries, err := os.ReadDir(dir)
+	errs := []error{err}
+	for _, entry := range entries {
+		errs = append(errs, os.RemoveAll(filepath.Join(dir, entry.Name())))
+	}
+	return errors.Join(errs...)
+}
+
+func (r *shared) record(name string) *record {
+	var rec record
+	if readJSON(filepath.Join(r.component(name), "record"), &rec) != nil {
+		return &record{}
+	}
+	return &rec
+}
+
+// records returns every record by component.
+func (r *shared) records() map[string]*record {
+	out := map[string]*record{}
+	entries, _ := os.ReadDir(filepath.Join(r.state, "components"))
+	for _, entry := range entries {
+		if rec := r.record(entry.Name()); rec.Container != "" {
+			out[entry.Name()] = rec
+		}
+	}
+	return out
+}
+
+func (r *shared) saveRecord(name string, rec *record) error {
+	if err := makeDir(r.component(name), 0o700); err != nil {
+		return err
+	}
+	return writeJSON(filepath.Join(r.component(name), "record"), rec)
+}
+
+// setOwner tells components what the owner wants.
+func (r *shared) setOwner(paused bool) error {
+	word := "False"
+	if paused {
+		word = "True"
+	}
+	return writeFile(r.run, filepath.Join(r.run, "host", "owner"),
+		[]byte("OwnerPaused = "+word+"\n"), 0o644)
+}
+
+// reloadHash covers the files that can change under a running component.
+func reloadHash(c *release.Component) string {
+	var files []release.File
+	for _, f := range c.Files {
+		if f.Reload {
+			files = append(files, f)
+		}
+	}
+	return hash(files)
+}
+
+// maker makes one container. It has all it needs, so that it can work on the
+// side.
+type maker struct {
+	docker      dockerAPI
+	cfg         *Config
+	files       *shared
+	collector   *collector
+	info        docker.Info
+	store       *store
+	pull        func(context.Context, string) error
+	loadProfile func(ctx context.Context, component, text string) (string, error)
+	part        *part
+	token       string // empty if there is none
+}
+
+func (e *engine) newMaker(p *part) *maker {
+	m := &maker{
+		docker: e.docker, cfg: e.cfg, files: e.files, collector: e.collector, info: *e.info, store: e.store,
+		pull: e.pull, loadProfile: e.loadProfile, part: p,
+	}
+	if p.c.TokenFile != "" && e.tokens.valid() {
+		m.token = e.tokens.current.Token
+	}
+	return m
+}
+
+// start makes the container and starts it, in place of old if that is not nil.
+// It returns the container's ID.
+func (m *maker) start(ctx context.Context, old *box) (id string, err error) {
+	c := m.part.c
+	if old != nil {
+		m.collector.finish(ctx, old)
+		if err := m.docker.Remove(ctx, old.ID); err != nil {
+			return "", err
+		}
+	}
+	if err := m.pull(ctx, pinned(c.Image)); err != nil {
+		return "", err
+	}
+	mounts, err := m.mounts(ctx)
+	if err != nil {
+		return "", err
+	}
+	profile := ""
+	if c.AppArmor != "" && m.info.AppArmor() {
+		if profile, err = m.loadProfile(ctx, c.Name, c.AppArmor); err != nil {
+			return "", err
+		}
+		if err := m.store.update(func(s *State) { s.Profiles = addOnce(s.Profiles, profile) }); err != nil {
+			return "", err
+		}
+	}
+	if err := m.writeFiles(false); err != nil {
+		return "", err
+	}
+	id, err = m.docker.Create(ctx, m.cfg.ContainerPrefix+c.Name, m.config(mounts, profile))
+	if docker.IsConflict(err) {
+		return "", fmt.Errorf("another container in Docker is named %s, and was not made by htc-zygote", m.cfg.ContainerPrefix+c.Name)
+	}
+	if err != nil {
+		return "", err
+	}
+	rec := &record{Container: id, Files: reloadHash(c)}
+	if m.token != "" {
+		rec.Token = hash(m.token)
+	}
+	if err := m.files.saveRecord(c.Name, rec); err != nil {
+		return "", err
+	}
+	if err := m.docker.Start(ctx, id); err != nil {
+		return "", errors.Join(err, m.docker.Remove(context.WithoutCancel(ctx), id))
+	}
+	return id, nil
+}
+
+// mounts checks and prepares what the component mounts.
+func (m *maker) mounts(ctx context.Context) ([]docker.Mount, error) {
+	c := m.part.c
+	var out []docker.Mount
+	bind := func(source, target string, readOnly bool) {
+		out = append(out, docker.Mount{Type: "bind", Source: source, Target: target, ReadOnly: readOnly,
+			BindOptions: &docker.BindOptions{Propagation: "rprivate"}})
+	}
+	for _, mt := range c.Mounts {
+		if mt.Type == "volume" {
+			v, err := m.docker.CreateVolume(ctx, mt.Source, map[string]string{labelVolume: mt.Source})
+			if err != nil {
+				return nil, err
+			}
+			if v.Labels[labelVolume] == "" {
+				return nil, fmt.Errorf("another volume in Docker is named %s, and was not made by htc-zygote", mt.Source)
+			}
+			out = append(out, docker.Mount{Type: "volume", Source: mt.Source, Target: mt.Target, ReadOnly: mt.ReadOnly})
+			continue
+		}
+		if mt.Create {
+			if err := makeBindSource(mt.Source); err != nil {
+				return nil, fmt.Errorf("could not make %s: %w", mt.Source, err)
+			}
+		}
+		if _, err := os.Lstat(mt.Source); errors.Is(err, fs.ErrNotExist) {
+			if mt.Optional {
+				continue
+			}
+			return nil, fmt.Errorf("%s does not exist", mt.Source)
+		}
+		if err := checkBindSource(mt); err != nil {
+			return nil, err
+		}
+		bind(mt.Source, mt.Target, mt.ReadOnly)
+	}
+	dir := m.files.component(c.Name)
+	if len(c.Files) > 0 {
+		bind(filepath.Join(dir, "config"), c.ConfigDir, true)
+	}
+	if c.TokenFile != "" {
+		bind(filepath.Join(dir, "token"), path.Dir(c.TokenFile), true)
+	}
+	if c.DockerSocket {
+		bind(m.cfg.DockerSocket, "/var/run/docker.sock", false)
+	}
+	return out, nil
+}
+
+// writeFiles writes the rendered files and the token, each by rename. With
+// reload set, only those that may change under a running container.
+func (m *maker) writeFiles(reload bool) error {
+	c := m.part.c
+	dir := m.files.component(c.Name)
+	if err := makeDir(dir, 0o700); err != nil {
+		return err
+	}
+	if len(c.Files) > 0 {
+		config := filepath.Join(dir, "config")
+		if !reload {
+			// The container before this one is gone, so nobody looks.
+			if err := os.RemoveAll(config); err != nil {
+				return err
+			}
+		}
+		if err := makeDir(config, 0o755); err != nil {
+			return err
+		}
+		for _, f := range c.Files {
+			if reload && !f.Reload {
+				continue
+			}
+			mode := fs.FileMode(0o644)
+			if f.Executable {
+				mode = 0o755
+			}
+			at := config
+			for _, sub := range strings.Split(path.Dir(f.Path), "/") {
+				at = filepath.Join(at, sub)
+				if err := makeDir(at, 0o755); err != nil {
+					return err
+				}
+			}
+			if err := writeFile(dir, filepath.Join(config, f.Path), []byte(f.Template), mode); err != nil {
+				return err
+			}
+		}
+	}
+	if c.TokenFile == "" {
+		return nil
+	}
+	tokenDir := filepath.Join(dir, "token")
+	if err := makeDir(tokenDir, 0o755); err != nil {
+		return err
+	}
+	if m.token == "" {
+		return nil
+	}
+	return writeFile(dir, filepath.Join(tokenDir, path.Base(c.TokenFile)), []byte(m.token+"\n"), 0o600)
+}
+
+// config is the create request.
+func (m *maker) config(mounts []docker.Mount, profile string) *docker.ContainerConfig {
+	c := m.part.c
+	meta, _ := json.Marshal(m.part.meta)
+	cfg := &docker.ContainerConfig{
+		Image: pinned(c.Image), User: c.User, Cmd: c.Command,
+		Labels: map[string]string{labelComponent: c.Name, labelSpec: m.part.hash, labelMeta: string(meta)},
+		HostConfig: docker.HostConfig{
+			NetworkMode:   c.Network,
+			RestartPolicy: docker.RestartPolicy{Name: "no"},
+			CapDrop:       []string{"ALL"},
+			CapAdd:        c.CapAdd,
+			SecurityOpt:   []string{"no-new-privileges"},
+			CgroupParent:  cgroupParent(m.info),
+			CgroupnsMode:  "private",
+			Mounts:        mounts,
+			ShmSize:       int64(c.ShmSizeMB) << 20,
+			PidsLimit:     int64(c.PidsLimit),
+			LogConfig:     docker.LogConfig{Type: "local", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
+		},
+	}
+	for name, value := range c.Env {
+		cfg.Env = append(cfg.Env, name+"="+value)
+	}
+	slices.Sort(cfg.Env)
+	host := &cfg.HostConfig
+	if c.Network != "host" {
+		// The same name after every replacement, and one that people recognize.
+		if name, err := os.Hostname(); err == nil {
+			cfg.Hostname, _, _ = strings.Cut(name, ".")
+		}
+	}
+	if c.HostPID {
+		host.PidMode = "host"
+	}
+	if c.WritableCgroup {
+		host.SecurityOpt = append(host.SecurityOpt, "writable-cgroups=true")
+	}
+	if c.Seccomp != "" {
+		host.SecurityOpt = append(host.SecurityOpt, "seccomp="+c.Seccomp)
+	}
+	if profile != "" {
+		host.SecurityOpt = append(host.SecurityOpt, "apparmor="+profile)
+	}
+	for _, d := range c.Devices {
+		host.Devices = append(host.Devices, docker.Device{PathOnHost: d, PathInContainer: d, CgroupPermissions: "rwm"})
+	}
+	if c.GPUs {
+		host.DeviceRequests = []docker.DeviceRequest{{Count: -1, Capabilities: [][]string{{"gpu"}}}}
+	}
+	for _, t := range c.Tmpfs {
+		target, options, _ := strings.Cut(t, ":")
+		if host.Tmpfs == nil {
+			host.Tmpfs = map[string]string{}
+		}
+		host.Tmpfs[target] = options
+	}
+	return cfg
+}
+
+// cgroupParent puts containers in htc.slice, in the form the driver wants.
+func cgroupParent(info docker.Info) string {
+	if info.CgroupDriver == "systemd" {
+		return "htc.slice"
+	}
+	return "/htc.slice"
+}
+
+func networkConfig(n *release.Network, hash string) *docker.NetworkConfig {
+	cfg := &docker.NetworkConfig{
+		Name: n.Name, Driver: n.Driver, Options: n.Options,
+		Labels: map[string]string{labelNetwork: hash, labelAfter: n.After},
+	}
+	if n.Subnet != "" {
+		cfg.IPAM = &docker.IPAM{Config: []docker.IPAMConfig{{Subnet: n.Subnet, Gateway: n.Gateway}}}
+	}
+	return cfg
+}
+
+func noProfiles(context.Context, string, string) (string, error) {
+	return "", errors.New("AppArmor profiles cannot be loaded here")
+}
+
+// profilePrefixes keep a release from replacing a profile that is not its own.
+var profilePrefixes = []string{"htc-", "chtc-"}
+
+// appArmor returns a function that loads profiles with apparmor_parser and
+// keeps a copy of each in dir, for unloading it later.
+func appArmor(dir string) func(context.Context, string, string) (string, error) {
+	return func(ctx context.Context, component, text string) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := makeDir(dir, 0o700); err != nil {
+			return "", err
+		}
+		file := filepath.Join(dir, component)
+		if err := writeFile(dir, file, []byte(text), 0o600); err != nil {
+			return "", err
+		}
+		out, err := appArmorParser(ctx, "--names", file)
+		if err != nil {
+			return "", err
+		}
+		name, err := profileName(out)
+		if err != nil {
+			return "", err
+		}
+		_, err = appArmorParser(ctx, "--replace", "--skip-cache", file)
+		return name, err
+	}
+}
+
+// profileName returns the one profile that the parser found.
+func profileName(names string) (string, error) {
+	name := ""
+	for _, n := range strings.Fields(names) {
+		if parent, _, ok := strings.Cut(n, "//"); ok && parent == name {
+			continue // part of it
+		}
+		ours := slices.ContainsFunc(profilePrefixes, func(p string) bool { return strings.HasPrefix(n, p) })
+		if name != "" || !ours {
+			return "", fmt.Errorf("the AppArmor profile must define one profile, named %s...; it defines %s", strings.Join(profilePrefixes, "... or "), n)
+		}
+		name = n
+	}
+	if name == "" {
+		return "", errors.New("the AppArmor profile defines nothing")
+	}
+	return name, nil
+}
+
+// appArmorParser returns the standard output; warnings go elsewhere.
+func appArmorParser(ctx context.Context, args ...string) (string, error) {
+	parser := "/usr/sbin/apparmor_parser"
+	if _, err := os.Stat(parser); err != nil {
+		parser = "/sbin/apparmor_parser"
+	}
+	out, err := exec.CommandContext(ctx, parser, args...).Output() //nolint:gosec // our own arguments
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return "", fmt.Errorf("apparmor_parser: %w%s", err, lastLine(string(exit.Stderr)))
+	}
+	return string(out), err
+}

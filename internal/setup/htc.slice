@@ -1,0 +1,7 @@
+[Unit]
+Description=Work for others on this machine
+
+[Slice]
+# The owner's work comes first whenever both want the processor or the disk.
+CPUWeight=10
+IOWeight=10

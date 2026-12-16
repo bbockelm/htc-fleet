@@ -11,8 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/api"
 )
 
 // States of a host.
@@ -53,21 +52,35 @@ type Value struct {
 	SetAt   time.Time
 }
 
-const hostColumns = `id, label, public_key, thumbprint, state, owner, owner_name, profile, suspended, machine, status,
-	status_at, seen_at, source_ip, offered, offered_at, created_at, revoked_at`
+const hostColumns = `id, label, (SELECT public_key FROM clients WHERE clients.id = client_id), client_id, state, owner, owner_name, profile, suspended, machine, status,
+	status_at, seen_at, source_ip, offered, offered_at, created_at, revoked_at,
+	(SELECT json_group_array(json_object('name', name, 'value', value, 'by_staff', by_staff, 'by', set_by, 'at', set_at))
+		FROM host_values WHERE host_id = hosts.id)`
 
 func scanHost(scan func(...any) error) (*Host, error) {
 	h := &Host{Values: map[string]Value{}}
 	var pub []byte
-	var machine, status string
+	var machine, status, values string
 	var statusAt, seen, offered, created, revoked int64
 	if err := scan(&h.ID, &h.Label, &pub, &h.Thumbprint, &h.State, &h.Owner, &h.OwnerName, &h.Profile, &h.Suspended,
-		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked); err != nil {
+		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked, &values); err != nil {
 		return nil, err
 	}
 	h.PublicKey = pub
 	h.StatusAt, h.SeenAt, h.CreatedAt, h.RevokedAt = fromMillis(statusAt), fromMillis(seen), fromMillis(created), fromMillis(revoked)
 	h.OfferedAt = fromMillis(offered)
+	var set []struct {
+		Name, Value string
+		ByStaff     int    `json:"by_staff"`
+		By          string `json:"by"`
+		At          int64  `json:"at"`
+	}
+	if err := json.Unmarshal([]byte(values), &set); err != nil {
+		return nil, err
+	}
+	for _, v := range set {
+		h.Values[v.Name] = Value{Value: v.Value, ByStaff: v.ByStaff != 0, SetBy: v.By, SetAt: fromMillis(v.At)}
+	}
 	if status != "" {
 		h.Status = &api.Status{}
 		if err := json.Unmarshal([]byte(status), h.Status); err != nil {
@@ -77,46 +90,23 @@ func scanHost(scan func(...any) error) (*Host, error) {
 	return h, json.Unmarshal([]byte(machine), &h.Machine)
 }
 
-// hostsWhere is the one place hosts are read. The values come with them, in
-// the same transaction when q is one.
+// hostsWhere is the one place hosts are read. The values come in the same
+// statement, so that a host and its values are from one moment.
 func hostsWhere(ctx context.Context, q querier, where string, args ...any) ([]*Host, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+hostColumns+` FROM hosts WHERE `+where+` ORDER BY label, id`, args...)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 	var out []*Host
-	byID := map[string]*Host{}
 	for rows.Next() {
 		h, err := scanHost(rows.Scan)
 		if err != nil {
-			_ = rows.Close()
 			return nil, err
 		}
 		out = append(out, h)
-		byID[h.ID] = h
 	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil || len(out) == 0 {
-		return out, err
-	}
-	rows, err = q.QueryContext(ctx, `SELECT host_id, name, value, by_staff, set_by, set_at FROM host_values
-		WHERE host_id IN (SELECT id FROM hosts WHERE `+where+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var id, name string
-		var v Value
-		var at int64
-		if err := rows.Scan(&id, &name, &v.Value, &v.ByStaff, &v.SetBy, &at); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		v.SetAt = fromMillis(at)
-		if h := byID[id]; h != nil {
-			h.Values[name] = v
-		}
-	}
-	return out, errors.Join(rows.Err(), rows.Close())
+	return out, rows.Err()
 }
 
 func hostBy(ctx context.Context, q querier, where string, args ...any) (*Host, error) {
@@ -132,12 +122,13 @@ func hostBy(ctx context.Context, q querier, where string, args ...any) (*Host, e
 
 // Host finds a host by its id.
 func (s *Store) Host(ctx context.Context, id string) (*Host, error) {
-	return hostBy(ctx, s.db, `id = ?`, id)
+	return hostBy(ctx, s.conn(ctx), `id = ?`, id)
 }
 
-// HostByThumbprint finds a host by its key.
+// HostByThumbprint finds a host by its key, which is to say by its OAuth
+// client.
 func (s *Store) HostByThumbprint(ctx context.Context, thumb string) (*Host, error) {
-	return hostBy(ctx, s.db, `thumbprint = ?`, thumb)
+	return hostBy(ctx, s.conn(ctx), `client_id = ?`, thumb)
 }
 
 // Hosts returns every host.
@@ -179,9 +170,6 @@ func (s *Store) Deny(ctx context.Context, a Actor, id string) error {
 			return ErrState
 		}
 		if err != nil {
-			return err
-		}
-		if _, err := t.ExecContext(ctx, `UPDATE enrollments SET denied = 1 WHERE thumbprint = ?`, h.Thumbprint); err != nil {
 			return err
 		}
 		if _, err := t.ExecContext(ctx, `DELETE FROM hosts WHERE id = ?`, id); err != nil {
@@ -311,25 +299,19 @@ func orNone(s string) string {
 	return s
 }
 
-// IssueAccess returns a new access token for an active host, from an address.
-func (s *Store) IssueAccess(ctx context.Context, id, ip string, ttl time.Duration) (string, error) {
-	tok := secret.New()
-	err := s.tx(ctx, func(t *sql.Tx) error {
-		if err := mustBeActive(ctx, t, id); err != nil {
+// Joined records that a host got an access token from an address.
+func (s *Store) Joined(ctx context.Context, h *Host, ip string) error {
+	return s.tx(ctx, func(t *sql.Tx) error {
+		if err := mustBeActive(ctx, t, h.ID); err != nil {
 			return err
 		}
-		_, err := t.ExecContext(ctx, `INSERT INTO access_tokens (hash, host_id, expires_at) VALUES (?,?,?)`,
-			secret.Hash(tok), id, millis(s.now().Add(ttl)))
-		if err != nil {
-			return err
+		if h.SeenAt.IsZero() {
+			if err := s.audit(ctx, t, HostActor(h, ip), EnrollmentFinished, h.ID, "", nil); err != nil {
+				return err
+			}
 		}
-		h, err := hostBy(ctx, t, `id = ?`, id)
-		if err != nil || !h.SeenAt.IsZero() {
-			return err
-		}
-		return s.audit(ctx, t, HostActor(h, ip), EnrollmentFinished, id, "", nil)
+		return s.seen(ctx, t, h, ip)
 	})
-	return tok, err
 }
 
 // HostActor is a host as the one who does something.
@@ -353,42 +335,20 @@ func mustBeActive(ctx context.Context, t *sql.Tx, id string) error {
 	return nil
 }
 
-// HostByAccess finds the host an access token was issued to. It returns
-// ErrNotFound for a token that is unknown or expired, and ErrRevoked, with
-// the host, if the host has been revoked since.
-func (s *Store) HostByAccess(ctx context.Context, tok string) (*Host, error) {
-	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT host_id FROM access_tokens WHERE hash = ? AND expires_at > ?`,
-		secret.Hash(tok), millis(s.now())).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	h, err := s.Host(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if h.State == StateRevoked {
-		return h, ErrRevoked
-	}
-	if h.State != StateActive {
-		return nil, ErrNotFound
-	}
-	return h, nil
-}
-
 // seenEvery limits how often a host's last contact is written.
 const seenEvery = 30 * time.Second
 
 // Seen records that a host made contact from an address.
 func (s *Store) Seen(ctx context.Context, h *Host, ip string) error {
+	return s.seen(ctx, s.conn(ctx), h, ip)
+}
+
+func (s *Store) seen(ctx context.Context, c conn, h *Host, ip string) error {
 	now := s.now()
 	if now.Sub(h.SeenAt) < seenEvery && h.SourceIP == ip {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET seen_at = ?, source_ip = ? WHERE id = ?`, millis(now), ip, h.ID)
+	_, err := c.ExecContext(ctx, `UPDATE hosts SET seen_at = ?, source_ip = ? WHERE id = ?`, millis(now), ip, h.ID)
 	return err
 }
 

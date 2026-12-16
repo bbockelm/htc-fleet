@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
 )
 
 const (
@@ -63,6 +63,13 @@ func (r *Repo) Head(ctx context.Context, branch string) (string, error) {
 	})
 	return commit, err
 }
+
+// ContentError is what is wrong with the files of a commit: reading the commit
+// again gives the same. Any other error of Files may not happen again.
+type ContentError struct{ Err error }
+
+func (e *ContentError) Error() string { return e.Err.Error() }
+func (e *ContentError) Unwrap() error { return e.Err }
 
 // Files reads the releases and profiles at the tip of a branch.
 func (r *Repo) Files(ctx context.Context, branch string) (commit string, files map[string][]byte, err error) {
@@ -123,13 +130,16 @@ func (g *git) read(ctx context.Context, commit string) (map[string][]byte, error
 			continue
 		}
 		if total > maxTotal || len(files) >= maxFiles {
-			return nil, fmt.Errorf("the repository holds more than %d files or %d bytes of releases and profiles", maxFiles, maxTotal)
+			return nil, &ContentError{fmt.Errorf("the repository holds more than %d files or %d bytes of releases and profiles", maxFiles, maxTotal)}
 		}
 		if files[name], err = g.run(ctx, "cat-file", "blob", f[2]); err != nil {
 			return nil, err
 		}
 	}
-	return files, errors.Join(errs...)
+	if len(errs) > 0 {
+		return files, &ContentError{errors.Join(errs...)}
+	}
+	return files, nil
 }
 
 // git is a bare repository and the environment to run git in.

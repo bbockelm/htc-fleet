@@ -32,7 +32,7 @@ export default function AddMachine() {
           className="space-y-3"
           onSubmit={(e) => {
             e.preventDefault();
-            router.push('/authorize?code=' + encodeURIComponent(code.trim()));
+            router.push('/authorize?user_code=' + encodeURIComponent(code.trim()));
           }}
         >
           <p>The machine shows a link and a code. Open the link, or enter the code here.</p>

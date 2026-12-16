@@ -16,8 +16,8 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
 // journaler copies the audit log, which is a table, to a journal that other
@@ -51,7 +51,7 @@ func journalPath(dataDir string) string {
 	return filepath.Join(dataDir, "audit", audit.FileName("FLEETD"))
 }
 
-func openJournal(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger, now func() time.Time) (*journaler, error) {
+func openJournal(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*journaler, error) {
 	path := journalPath(cfg.DataDir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -65,7 +65,7 @@ func openJournal(ctx context.Context, cfg *config.Config, st *store.Store, log *
 		return nil, err
 	}
 	j, err := audit.Open(audit.Options{Path: path, MaxSize: int64(cfg.Audit.JournalFileMB) << 20, MaxNum: cfg.Audit.JournalFiles,
-		FlushInterval: time.Second, Host: host, Subsys: "FLEETD", DaemonName: cfg.PublicURL, Logger: log, Now: now})
+		FlushInterval: time.Second, Host: host, Subsys: "FLEETD", DaemonName: cfg.PublicURL, Logger: log})
 	if err != nil {
 		return nil, fmt.Errorf("the audit journal: %w", err)
 	}

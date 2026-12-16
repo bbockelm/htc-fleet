@@ -17,13 +17,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/builds"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/demo"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/fleetrepo"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/mint"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/server"
-	"github.com/bbockelm/htc-zygote/version"
+	"github.com/bbockelm/htc-fleet/installer"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/demo"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/server"
+	"github.com/bbockelm/htc-fleet/version"
 )
 
 const usage = `Usage:
@@ -40,8 +41,14 @@ const usage = `Usage:
 
 const defaultConfig = "/etc/htc-fleetd/htc-fleetd.json"
 
-// installer renders the script that installs htc-zygote on a machine.
-var installer func(server.InstallerParams) ([]byte, error)
+// renderInstaller makes the script that installs htc-zygote on a machine.
+func renderInstaller(p server.InstallerParams) ([]byte, error) {
+	builds := map[string]installer.Build{}
+	for arch, b := range p.Builds {
+		builds[arch] = installer.Build(b)
+	}
+	return installer.Render(installer.Params{ServiceURL: p.ServiceURL, ReleaseKeys: p.ReleaseKeys, Builds: builds})
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
@@ -141,7 +148,7 @@ func serve(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(ctx, cfg, server.Options{Logger: log, Installer: installer})
+	srv, err := server.New(ctx, cfg, server.Options{Logger: log, Installer: renderInstaller})
 	if err != nil {
 		return errors.Join(err, ln.Close())
 	}
@@ -165,7 +172,7 @@ func runDemo(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	if o.Logger, err = logger(*level, false); err != nil {
 		return err
 	}
-	o.Out, o.Installer = os.Stdout, installer
+	o.Out, o.Installer = os.Stdout, renderInstaller
 	return demo.Run(ctx, o)
 }
 

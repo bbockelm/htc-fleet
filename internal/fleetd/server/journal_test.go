@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,7 +16,7 @@ import (
 	"github.com/htcondor/cedar/security"
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
 // journaled returns the events in the journal by the number of their entry.
@@ -87,7 +88,7 @@ func TestJournal(t *testing.T) {
 	}
 	// The process dies after a change and before it is in the journal.
 	f.stop()
-	st, err := store.Open(filepath.Join(f.cfg.DataDir, "fleet.db"), f.clock.now)
+	st, err := store.Open(filepath.Join(f.cfg.DataDir, "fleet.db"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +228,7 @@ func TestAuditRead(t *testing.T) {
 			}
 			cache := security.NewSessionCache()
 			r.srv.SecurityConfig.SessionCache = cache
-			ln, err := listen(t, "127.0.0.1:0")
+			ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}

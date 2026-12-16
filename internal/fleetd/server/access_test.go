@@ -9,12 +9,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // rules is who may use each route, written down a second time on purpose: a
@@ -26,8 +29,11 @@ var rules = map[string]access{
 	"GET /install.sh":                         anyone,
 	"GET /download/{file}":                    anyone,
 	"POST /webhook/git":                       anyone,
-	"POST /api/v1/enroll":                     anyone,
-	"POST /api/v1/token":                      anyone,
+	"GET " + api.MetadataPath:                 anyone,
+	"POST /oauth/register":                    anyone,
+	"POST /oauth/device":                      anyone,
+	"POST /oauth/token":                       anyone,
+	" /oauth/":                                anyone,
 	"GET /api/v1/host/desired":                machine,
 	"POST /api/v1/host/status":                machine,
 	"POST /api/v1/host/pool-token":            machine,
@@ -131,7 +137,7 @@ func TestAccess(t *testing.T) {
 		if rule == anyone {
 			continue
 		}
-		if got := statusAsHost(t, method, f.url+path, someone.Token.AccessToken); (got != 401) != (rule == machine) {
+		if got := f.statusAsHost(method, path, someone.Token.AccessToken); (got != 401) != (rule == machine) {
 			t.Errorf("%s as a host: %d", name, got)
 		}
 		if method == "POST" && rule != machine {
@@ -151,14 +157,15 @@ func TestAccess(t *testing.T) {
 
 // statusAsHost sends a request with a host's token. It is good for the host
 // API and nothing else, and a session is not good for that.
-func statusAsHost(t *testing.T, method, url, token string) int {
+func (f *fleet) statusAsHost(method, path, token string) int {
+	t := f.t
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader("{"))
+	req, err := http.NewRequestWithContext(t.Context(), method, f.url+path, strings.NewReader("{"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := f.client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +194,7 @@ func checkForgeries(t *testing.T, f *fleet, path string, who, other *browser) {
 		req.Header.Set("Origin", f.url)
 		req.Header.Set(csrfHeader, who.csrf)
 		req.Header.Set(header[0], header[1])
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := f.client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -289,7 +296,7 @@ func TestSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &http.Client{Jar: jar}
+	c := &http.Client{Transport: f.web, Jar: jar}
 	if u := f.signInWith(c, "olive", "/machines/h-x?a=b"); u.RequestURI() != "/machines/h-x?a=b" {
 		t.Fatalf("ended at %s", u)
 	}
@@ -332,19 +339,61 @@ func TestSignIn(t *testing.T) {
 	}
 }
 
-func TestSessionsEnd(t *testing.T) {
+// With an https URL, the cookies are only for this host and for https.
+func TestHTTPS(t *testing.T) {
+	f := newFleet(t, withHTTPS)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.url+"/login", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := f.web.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.Header.Get("Strict-Transport-Security") == "" {
+		t.Error("no Strict-Transport-Security")
+	}
+	cookies := resp.Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("no cookie")
+	}
+	for _, c := range cookies {
+		if !strings.HasPrefix(c.Name, "__Host-") || !c.Secure || !c.HttpOnly || c.Path != "/" || c.Domain != "" {
+			t.Errorf("%v", c)
+		}
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := f.signInWith(&http.Client{Transport: f.web, Jar: jar}, "olive", "/machines/h-x"); u.RequestURI() != "/machines/h-x" {
+		t.Errorf("ended at %s", u)
+	}
+	u, err := url.Parse(f.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(jar.Cookies(u), func(c *http.Cookie) bool { return c.Name == "__Host-"+sessionCookie }) {
+		t.Error("not signed in")
+	}
+}
+
+func TestSessionsEnd(t *testing.T) { synctest.Test(t, testSessionsEnd) }
+
+func testSessionsEnd(t *testing.T) {
 	f := newFleet(t)
 	b := f.staff()
-	f.clock.advance(50 * time.Minute)
+	pass(50 * time.Minute)
 	b.get("/fleet", nil)
-	f.clock.advance(61 * time.Minute)
+	pass(61 * time.Minute)
 	b.expect(401, "GET", "/fleet", nil, nil) // idle
 	b = f.staff()
 	for range 9 {
-		f.clock.advance(50 * time.Minute)
+		pass(50 * time.Minute)
 		b.get("/fleet", nil)
 	}
-	f.clock.advance(40 * time.Minute)
+	pass(40 * time.Minute)
 	b.expect(401, "GET", "/fleet", nil, nil) // 8 hours
 }
 
@@ -380,7 +429,7 @@ func TestWebhookPromptsSync(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set(header, value)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := f.client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -401,12 +450,14 @@ func TestWebhookPromptsSync(t *testing.T) {
 	}
 }
 
-func TestOutsiderLimit(t *testing.T) {
+func TestOutsiderLimit(t *testing.T) { synctest.Test(t, testOutsiderLimit) }
+
+func testOutsiderLimit(t *testing.T) {
 	f := newFleet(t)
 	otto := f.signIn("otto")
 	codes := make([]string, 0, 21)
 	for range 21 {
-		f.clock.advance(5 * time.Second)
+		pass(5 * time.Second)
 		h := f.host("x")
 		codes = append(codes, h.Enrolled.UserCode)
 	}
@@ -415,7 +466,7 @@ func TestOutsiderLimit(t *testing.T) {
 		if i == 20 {
 			want = 409
 		}
-		f.clock.advance(3 * time.Second)
+		pass(3 * time.Second)
 		otto.expect(want, "POST", "/enrollments/"+c, map[string]any{"accept": true}, nil)
 	}
 	if hosts, err := f.srv.store.HostsAwaiting(t.Context()); err != nil || len(hosts) != 20 {

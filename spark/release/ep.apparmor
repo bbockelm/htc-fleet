@@ -1,0 +1,27 @@
+# Docker's default profile, plus what Apptainer needs to build a container without
+# privileges: user namespaces and mounts inside them. The execution point runs under it,
+# and gives it to the containers of jobs that bring a .sif image.
+#include <tunables/global>
+
+profile chtc-spark flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network,
+  capability,
+  file,
+  userns,
+  mount,
+  umount,
+  pivot_root,
+
+  signal (receive) peer=unconfined,
+  signal (send,receive) peer=chtc-spark,
+  ptrace (trace,read,tracedby,readby) peer=chtc-spark,
+
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+}

@@ -1,0 +1,4 @@
+include : /opt/htc-mac/etc/condor/60-accounts.conf
+include : /opt/htc-mac/etc/condor/50-mac.conf
+# COLLECTOR_HOST, and AllowedJobs if the list of users is not enough
+include : /private/var/htc-mac/pool.d/pool.conf

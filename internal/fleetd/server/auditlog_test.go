@@ -9,12 +9,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/logstore"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/testhost"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/logstore"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
 )
 
 func (p *browser) auditPage(path string, q url.Values) *webAuditPage {
@@ -165,7 +166,7 @@ func (f *fleet) raw(h *testhost.Host, path, body string) (int, http.Header) {
 		f.t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token.AccessToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := f.client().Do(req)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -174,11 +175,13 @@ func (f *fleet) raw(h *testhost.Host, path, body string) (int, http.Header) {
 }
 
 // A machine that sends more than its share waits, and the others do not.
-func TestShares(t *testing.T) {
+func TestShares(t *testing.T) { synctest.Test(t, testShares) }
+
+func testShares(t *testing.T) {
 	f := newFleet(t)
 	olive := f.owner()
 	h, other := f.joined(olive, "one"), f.joined(olive, "two")
-	f.srv.logsIntake = newIntake(f.srv.intakes, 60_000, 100_000, f.clock.now)
+	f.srv.logsIntake = newIntake(f.srv.intakes, 60_000, 100_000)
 	send := func(h *testhost.Host, first int64) error {
 		_, err := h.SendLogs(t.Context(), api.LogBatch{StreamID: "s", Source: "a", First: first, Lines: []api.LogLine{{Text: strings.Repeat("x", 80_000)}}})
 		return err
@@ -195,12 +198,12 @@ func TestShares(t *testing.T) {
 	if _, err := fmt.Sscan(header.Get("Retry-After"), &wait); err != nil || status != 429 || wait < 30 || wait > 90 {
 		t.Errorf("%d, Retry-After %q", status, header.Get("Retry-After"))
 	}
-	f.clock.advance(time.Duration(wait) * time.Second)
+	pass(time.Duration(wait) * time.Second)
 	if err := send(h, 3); err != nil {
 		t.Errorf("after waiting: %v", err)
 	}
 	// One batch at a time from each, and not more than so many in all.
-	in := newIntake(make(chan struct{}, 2), 1000, 1000, f.clock.now)
+	in := newIntake(make(chan struct{}, 2), 1000, 1000)
 	end, wait1 := in.begin("a")
 	if _, wait2 := in.begin("a"); wait1 != 0 || wait2 == 0 {
 		t.Errorf("waits: %v %v", wait1, wait2)
@@ -228,20 +231,22 @@ func (p *browser) logs(h *testhost.Host, q url.Values) *webLogPage {
 	return &out
 }
 
-func TestLogs(t *testing.T) {
+func TestLogs(t *testing.T) { synctest.Test(t, testLogs) }
+
+func testLogs(t *testing.T) {
 	waiting := make(chan struct{}, 10)
 	f := newFleet(t, func(f *fleet) { f.hook = func() { waiting <- struct{}{} } })
 	olive, stan := f.owner(), f.staff()
 	h := f.joined(olive, "one")
 	l := testhost.NewLog("worker")
 	for i := range 3 {
-		l.Add(f.clock.now(), fmt.Sprintf("\x1b[31mline %d\x1b[0m <b>", i))
+		l.Add(time.Now(), fmt.Sprintf("\x1b[31mline %d\x1b[0m <b>", i))
 	}
 	if err := l.Push(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
 	l.Drop(4)
-	l.Add(f.clock.now(), "after the gap")
+	l.Add(time.Now(), "after the gap")
 	if err := l.Push(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +273,7 @@ func TestLogs(t *testing.T) {
 		got <- &out
 	}()
 	<-waiting
-	l.Add(f.clock.now(), "news")
+	l.Add(time.Now(), "news")
 	if err := l.Push(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +317,9 @@ func TestLogsOff(t *testing.T) {
 	}
 }
 
-func TestRefusalsAreRecorded(t *testing.T) {
+func TestRefusalsAreRecorded(t *testing.T) { synctest.Test(t, testRefusalsAreRecorded) }
+
+func testRefusalsAreRecorded(t *testing.T) {
 	f := newFleet(t)
 	olive, otto, stan := f.owner(), f.signIn("otto"), f.staff()
 	h := f.joined(olive, "one")
@@ -320,7 +327,7 @@ func TestRefusalsAreRecorded(t *testing.T) {
 	stranger := f.newHost("stranger")
 	want := func(event, reason, host, who string) {
 		t.Helper()
-		f.clock.advance(time.Second)
+		pass(time.Second)
 		for _, e := range f.audit(store.AuditFilter{Events: []string{event}}) {
 			var fields map[string]any
 			if err := json.Unmarshal(e.Fields, &fields); err != nil {
@@ -441,7 +448,7 @@ func TestLogLimitsAreConfigured(t *testing.T) {
 	for i := range 40 {
 		lines := make([]api.LogLine, 10)
 		for j := range lines {
-			lines[j] = api.LogLine{Time: f.clock.now(), Text: text}
+			lines[j] = api.LogLine{Time: time.Now(), Text: text}
 		}
 		if _, err := h.SendLogs(t.Context(), api.LogBatch{StreamID: "s", Source: "a", First: int64(i*10 + 1), Lines: lines}); err != nil {
 			t.Fatal(err)

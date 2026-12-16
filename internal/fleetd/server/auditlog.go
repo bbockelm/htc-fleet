@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
 type webAuditEntry struct {
@@ -245,7 +245,7 @@ func (s *Server) webAuditExport(w http.ResponseWriter, r *http.Request, q *reque
 		}
 		if !started {
 			started = true
-			attach(w, "application/jsonl", "audit-"+s.now().UTC().Format("20060102-150405")+".jsonl")
+			attach(w, "application/jsonl", "audit-"+time.Now().UTC().Format("20060102-150405")+".jsonl")
 		}
 		if err := s.moreTime(w); err != nil {
 			s.cutOff(r, err)

@@ -1,0 +1,26 @@
+# Docker's default profile, plus what asking a desktop session for its idle time takes:
+# the file system as a process of the owner's sees it, and the session's bus.
+#include <tunables/global>
+
+profile chtc-spark-watch flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network,
+  capability,
+  file,
+  umount,
+  unix,
+  dbus,
+
+  ptrace (read),
+  signal (receive) peer=unconfined,
+  signal (send,receive) peer=chtc-spark-watch,
+
+  deny mount,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+  deny @{PROC}/sys/** w,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+}

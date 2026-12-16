@@ -1,0 +1,7 @@
+# An owner with a desktop: a session bus and a GNOME whose idle time is in /idle
+FROM ubuntu:24.04
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+    dbus python3-dbus python3-gi gir1.2-glib-2.0 nftables iproute2 netcat-openbsd python3 apparmor >/dev/null
+RUN useradd -m -u 1000 owner 2>/dev/null || true; mkdir -p -m 755 /run/user && mkdir -m 700 /run/user/1000 && \
+    chown 1000:1000 /run/user/1000 && echo 5000000 > /idle
+COPY gnome /usr/local/bin/gnome-shell

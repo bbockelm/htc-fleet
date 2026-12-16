@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/internal/fleetd/fleetrepo"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
 // syncState is what the configuration page shows about the last check.
@@ -91,7 +91,7 @@ func (s *Server) Sync(ctx context.Context) {
 		if err != nil {
 			i.Failed = err.Error()
 		} else {
-			i.Checked = s.now()
+			i.Checked = time.Now()
 		}
 	})
 	if err != nil {
@@ -113,7 +113,9 @@ func (s *Server) sync(ctx context.Context) error {
 		return nil // refused already
 	}
 	commit, files, err := s.repo.Files(ctx, branch)
-	if err != nil && commit == "" {
+	// Only what is wrong with the commit itself refuses it; the next check
+	// tries again after any other failure.
+	if err != nil && !errors.As(err, new(*fleetrepo.ContentError)) {
 		return err
 	}
 	var snap *fleetrepo.Snapshot
@@ -168,7 +170,7 @@ func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
 		return err
 	}
 	s.snap.Store(snap)
-	s.setSync(func(i *syncState) { i.BadCommit, i.BadReason, i.Since = "", "", s.now() })
+	s.setSync(func(i *syncState) { i.BadCommit, i.BadReason, i.Since = "", "", time.Now() })
 	s.log.Info("accepted a commit", "commit", snap.Commit, "changed", changed, "held", held)
 	s.hub.allChanged()
 	s.updateSoon()

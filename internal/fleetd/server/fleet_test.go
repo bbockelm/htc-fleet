@@ -5,18 +5,20 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/testhost"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 func encodeKey(h *testhost.Host) string { return release.FormatPublicKey(h.Public()) }
@@ -247,6 +249,56 @@ func TestBadCommit(t *testing.T) {
 	}
 }
 
+// failingGit puts a git first in PATH that fails at command while the file
+// whose name it returns exists.
+func failingGit(t *testing.T, command string) string {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	flag := filepath.Join(dir, "fail")
+	script := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n\tif [ \"$a\" = %s ] && [ -e '%s' ]; then echo 'fatal: try again' >&2; exit 128; fi\ndone\nexec '%s' \"$@\"\n",
+		command, flag, git)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil { //nolint:gosec // a program
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return flag
+}
+
+// A good commit that could not be read once is read at the next check.
+func TestCommitReadFailsOnce(t *testing.T) {
+	fail := failingGit(t, "cat-file")
+	f := newFleet(t)
+	stan := f.staff()
+	h := f.joined(stan, "one")
+	type check struct {
+		Bad    string `json:"refused_commit"`
+		Failed string `json:"check_error"`
+	}
+	f.commit(map[string]any{"profiles/default.json": profile{"release": "r/1", "values": profile{"a": "changed"}}})
+	if err := os.WriteFile(fail, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.Sync(t.Context())
+	var c check
+	stan.get("/configuration", &c)
+	if c.Bad != "" || !strings.Contains(c.Failed, "try again") || f.desired(h).Values["a"] == "changed" {
+		t.Errorf("while git fails: %+v", c)
+	}
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.Sync(t.Context())
+	c = check{}
+	stan.get("/configuration", &c)
+	if c.Bad != "" || c.Failed != "" || f.desired(h).Values["a"] != "changed" {
+		t.Errorf("after git works again: %+v", c)
+	}
+}
+
 // A release whose key is no longer trusted is not sent, even from the
 // database.
 func TestKeyNoLongerTrusted(t *testing.T) {
@@ -318,7 +370,7 @@ func TestDownloads(t *testing.T) {
 		if etag != "" {
 			req.Header.Set("If-None-Match", etag)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := f.client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}

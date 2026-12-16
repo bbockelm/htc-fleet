@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/builds"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // updateEvery is how often the service looks whether more hosts are due for
@@ -115,7 +115,7 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 			return err
 		}
 	}
-	n, next := due(s.now(), st.rollout.LastOffer, rules.Spread.D(), total)
+	n, next := due(time.Now(), st.rollout.LastOffer, rules.Spread.D(), total)
 	if n = min(n, len(queue)); n > 0 {
 		if err := s.store.Offer(ctx, digest, st.update.Version, queue[:n], next); err != nil {
 			return err
@@ -151,7 +151,7 @@ func (s *Server) updateQueue(hosts []*store.Host, digest string, included func(p
 		case h.Offered == digest:
 		case !acts:
 			free = append(free, h.ID)
-		case s.now().Sub(h.SeenAt) <= offlineAfter:
+		case time.Since(h.SeenAt) <= offlineAfter:
 			queue = append(queue, h.ID)
 		}
 	}
@@ -167,13 +167,14 @@ func (s *Server) updateQueue(hosts []*store.Host, digest string, included func(p
 
 // due returns how many hosts may be offered an update now, if total are to
 // be reached in the time spread, and the moment up to which that counts. Time
-// in which the service did not run is not made up for.
+// in which the service did not run is not made up for. A last offer after now
+// means that the clock went back, and counts as one long ago.
 func due(now, last time.Time, spread time.Duration, total int) (int, time.Time) {
 	if total == 0 {
 		return 0, last
 	}
 	each := max(spread/time.Duration(total), time.Millisecond)
-	if earliest := now.Add(-each - 2*updateEvery); last.Before(earliest) {
+	if earliest := now.Add(-each - 2*updateEvery); last.Before(earliest) || last.After(now) {
 		last = earliest
 	}
 	n := now.Sub(last) / each
