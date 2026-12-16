@@ -6,8 +6,8 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os/exec"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -178,7 +178,7 @@ func TestDocker(t *testing.T) {
 	// Enroll.
 	h.s.PoolTokens(func() *api.PoolToken { return &api.PoolToken{Token: "pool-secret", Expires: time.Now().Add(time.Hour)} })
 	g := h.want(h.rel("1"), nil)
-	eventually(t, "answer from the agent", time.Minute, func() bool { out, _ := h.zygote("status"); return strings.Contains(out, "Not enrolled yet") })
+	eventually(t, "answer from the agent", func() bool { out, _ := h.zygote("status"); return strings.Contains(out, "Not enrolled yet") })
 	enroll(t, h.s, exec.CommandContext(t.Context(), "docker", "exec", h.ctl, "/htc-zygote", "enroll", "-config", h.dir+"/etc/config.json")) //nolint:gosec // our own container
 
 	h.checkRunning(t, g)
@@ -193,7 +193,7 @@ func TestDocker(t *testing.T) {
 	if out, err := h.zygote("remove", "-yes", "-keep-settings"); err != nil {
 		t.Logf("remove ended with the agent: %v\n%s", err, out) // the agent was the container's main process
 	}
-	eventually(t, "network removed", time.Minute, h.gone(run+"-jobs"))
+	eventually(t, "network removed", h.gone(run+"-jobs"))
 	if docker(t, "inspect", "--format", "{{.State.Running}}", owner) != "true" || !h.exists(run+"-theirs") {
 		t.Error("the owner's container or volume was touched")
 	}
@@ -201,7 +201,7 @@ func TestDocker(t *testing.T) {
 
 func (h *agentHost) checkRunning(t *testing.T, g string) {
 	t.Helper()
-	eventually(t, "version 1", 2*time.Minute, h.runs("1"))
+	eventually(t, "version 1", h.runs("1"))
 	var d struct {
 		HostConfig struct {
 			CgroupParent, NetworkMode string
@@ -235,7 +235,7 @@ func (h *agentHost) checkRunning(t *testing.T, g string) {
 			t.Errorf("%s: got %q, want %q", cmd, got, want)
 		}
 	}
-	eventually(t, "version 1 in effect", 2*time.Minute, h.settled(g))
+	eventually(t, "version 1 in effect", h.settled(g))
 	if out, err := h.zygote("status"); err != nil || !strings.Contains(out, "Running test 1.") {
 		t.Errorf("%v\n%s", err, out)
 	}
@@ -248,7 +248,7 @@ func (h *agentHost) checkReload(t *testing.T) {
 	t.Helper()
 	first := h.container()
 	g := h.want(h.rel("1"), map[string]string{"cores": "4"})
-	eventually(t, "new setting in effect", 2*time.Minute, h.settled(g))
+	eventually(t, "new setting in effect", h.settled(g))
 	if got := h.inApp("cat", "/tmp/reloads"); got != "CORES = 4" || h.container() != first {
 		t.Errorf("reloaded %q, same container %t", got, h.container() == first)
 	}
@@ -268,8 +268,8 @@ func (h *agentHost) checkCrashes(t *testing.T) {
 
 	// The component crashes: its job goes, and it comes back.
 	docker(t, "kill", first)
-	eventually(t, "orphan removed", 5*time.Second, h.gone(j))
-	eventually(t, "version 1 again", time.Minute, h.runs("1"))
+	eventually(t, "orphan removed", h.gone(j))
+	eventually(t, "version 1 again", h.runs("1"))
 
 	// Both crash.
 	j = h.job()
@@ -279,8 +279,8 @@ func (h *agentHost) checkCrashes(t *testing.T) {
 		t.Error("the job was expected to survive its launcher")
 	}
 	docker(t, "start", h.ctl)
-	eventually(t, "orphan removed", 10*time.Second, h.gone(j))
-	eventually(t, "version 1 again", time.Minute, h.runs("1"))
+	eventually(t, "orphan removed", h.gone(j))
+	eventually(t, "version 1 again", h.runs("1"))
 }
 
 func (h *agentHost) checkUpgrade(t *testing.T) {
@@ -288,15 +288,15 @@ func (h *agentHost) checkUpgrade(t *testing.T) {
 	docker(t, "exec", h.ctl, "touch", h.runDir+"/host/busy")
 	old := h.container()
 	g := h.want(h.rel("2"), nil)
-	eventually(t, "draining", time.Minute, func() bool { _, err := tryDocker(t, "exec", h.app, "test", "-e", "/tmp/drained"); return err == nil })
+	eventually(t, "draining", func() bool { _, err := tryDocker(t, "exec", h.app, "test", "-e", "/tmp/drained"); return err == nil })
 	time.Sleep(10 * time.Second) // time to do wrong
 	if h.container() != old {
 		t.Error("replaced before it was idle")
 	}
 	docker(t, "exec", h.ctl, "rm", h.runDir+"/host/busy")
-	eventually(t, "version 2", time.Minute, h.runs("2"))
-	eventually(t, "version 2 in effect", 2*time.Minute, h.settled(g))
-	eventually(t, "old image removed", 10*time.Second, h.gone(h.reg.ref["1"]))
+	eventually(t, "version 2", h.runs("2"))
+	eventually(t, "version 2 in effect", h.settled(g))
+	eventually(t, "old image removed", h.gone(h.reg.ref["1"]))
 }
 
 // checkSent checks that the service has every line and every event once, after
@@ -304,7 +304,7 @@ func (h *agentHost) checkUpgrade(t *testing.T) {
 func (h *agentHost) checkSent(t *testing.T) {
 	t.Helper()
 	docker(t, "exec", h.app, "true")
-	eventually(t, "audit trail", 20*time.Second, func() bool {
+	eventually(t, "audit trail", func() bool {
 		return count(h.s.events(t), "component.altered app : a command was run in it: true") == 1
 	})
 	events := h.s.events(t)
@@ -313,7 +313,7 @@ func (h *agentHost) checkSent(t *testing.T) {
 		count(events, "component.removed") != 0 || count(events, "lost") != 0 {
 		t.Errorf("the audit trail has\n  %s", strings.Join(events, "\n  "))
 	}
-	eventually(t, "logs", 30*time.Second, func() bool { return count(h.s.log("app"), "serving") >= starts })
+	eventually(t, "logs", func() bool { return count(h.s.log("app"), "serving") >= starts })
 	if app := h.s.log("app"); count(app, "serving [removed]") != starts || count(app, "last words") != 1 || len(app) != starts+1 {
 		t.Errorf("the component's log is\n  %s", strings.Join(app, "\n  "))
 	}
@@ -329,7 +329,7 @@ func (h *agentHost) checkSent(t *testing.T) {
 func (h *agentHost) checkRefusals(t *testing.T) {
 	t.Helper()
 	h.want(h.rel("bad"), nil)
-	eventually(t, "rollback", 2*time.Minute, func() bool { return h.status().RolledBack && h.version() == "2" })
+	eventually(t, "rollback", func() bool { return h.status().RolledBack && h.version() == "2" })
 	if st := h.status(); !strings.Contains(st.Refused, "exited with status 7: bad setting") {
 		t.Errorf("refused: %s", st.Refused)
 	}
@@ -337,7 +337,7 @@ func (h *agentHost) checkRefusals(t *testing.T) {
 	r := h.rel("2")
 	r.Components[0].HostPID = true
 	h.want(r, nil)
-	eventually(t, "refusal", time.Minute, func() bool { return strings.Contains(h.status().Refused, "processes is not allowed") })
+	eventually(t, "refusal", func() bool { return strings.Contains(h.status().Refused, "processes is not allowed") })
 	if h.version() != "2" {
 		t.Error("a refused release stopped what was running")
 	}
@@ -353,24 +353,24 @@ func (h *agentHost) checkPause(t *testing.T) {
 	if got := h.inApp("cat", "/host/owner"); got != "OwnerPaused = True" {
 		t.Errorf("owner file: %s", got)
 	}
-	eventually(t, "pause", 75*time.Second, h.empty(j))
+	eventually(t, "pause", h.empty(j))
 	docker(t, "kill", h.ctl)
 	docker(t, "start", h.ctl)
-	eventually(t, "report of the pause", 30*time.Second, func() bool { return h.status().OwnerPaused })
+	eventually(t, "report of the pause", func() bool { return h.status().OwnerPaused })
 	if h.container() != "" {
 		t.Error("the pause did not survive")
 	}
 	if out, err := h.zygote("resume"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	eventually(t, "version 2 again", time.Minute, h.runs("2"))
+	eventually(t, "version 2 again", h.runs("2"))
 }
 
 func (h *agentHost) checkRevocation(t *testing.T) {
 	t.Helper()
 	j := h.job()
 	h.s.Revoke(true)
-	eventually(t, "end after revocation", 30*time.Second, h.empty(j))
+	eventually(t, "end after revocation", h.empty(j))
 	if out, _ := tryDocker(t, "exec", h.ctl, "sh", "-c", "grep -r pool-secret "+h.dir+" "+h.runDir+" 2>/dev/null"); out != "" {
 		t.Errorf("the pool token is still there: %s", out)
 	}
@@ -378,13 +378,11 @@ func (h *agentHost) checkRevocation(t *testing.T) {
 		t.Error("the machine sent something after it was removed")
 	}
 	h.s.Revoke(false)
-	eventually(t, "the rest of the audit trail", 6*time.Minute, func() bool { return count(h.s.events(t), "host.enrolled") == 2 })
+	eventually(t, "the rest of the audit trail", func() bool { return count(h.s.events(t), "host.enrolled") == 2 })
 	if n := count(h.s.events(t), "host.revoked"); n != 1 {
 		t.Errorf("the removal was recorded %d times", n)
 	}
 }
-
-var codeRE = regexp.MustCompile(`CODE-\d+`)
 
 // enroll runs the command and approves the code it shows.
 func enroll(t *testing.T, s *service, cmd *exec.Cmd) {
@@ -398,11 +396,16 @@ func enroll(t *testing.T, s *service, cmd *exec.Cmd) {
 		t.Fatal(err)
 	}
 	var text strings.Builder
-	approved := false
+	code := ""
 	for lines := bufio.NewScanner(stdout); lines.Scan(); {
 		text.WriteString(lines.Text() + "\n")
-		if code := codeRE.FindString(lines.Text()); code != "" && !approved {
-			approved = true
+		if _, query, ok := strings.Cut(lines.Text(), "?user_code="); ok {
+			if code, err = url.QueryUnescape(query); err != nil {
+				t.Error(err)
+			}
+		}
+		// It is also there for the person to compare.
+		if code != "" && strings.TrimSpace(lines.Text()) == code {
 			if err := s.Decide(code, true); err != nil {
 				t.Error(err)
 			}

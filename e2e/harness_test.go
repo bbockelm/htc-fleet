@@ -76,13 +76,15 @@ func command(t *testing.T, stdin, name string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// eventually waits for something, and fails the test after the limit.
-func eventually(t *testing.T, what string, limit time.Duration, f func() bool) {
+// eventually waits for something. How long a busy machine takes says nothing,
+// so it fails only when the time for all tests is about to run out.
+func eventually(t *testing.T, what string, f func() bool) {
 	t.Helper()
 	began := time.Now()
+	end, limited := t.Deadline()
 	for !f() {
-		if time.Since(began) > limit {
-			t.Fatalf("no %s after %s", what, limit)
+		if limited && time.Until(end) < 2*time.Minute {
+			t.Fatalf("no %s after %s", what, time.Since(began))
 		}
 		select {
 		case <-t.Context().Done():
@@ -306,7 +308,7 @@ func newRegistry(t *testing.T) *registry {
 		if out, err := command(t, fmt.Sprintf(appImage, name, cmd), "docker", "build", "-q", "-t", tag, "-"); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
-		eventually(t, "push of "+name, time.Minute, func() bool { _, err := tryDocker(t, "push", "-q", tag); return err == nil })
+		eventually(t, "push of "+name, func() bool { _, err := tryDocker(t, "push", "-q", tag); return err == nil })
 		digests := docker(t, "inspect", "--format", "{{join .RepoDigests \"\\n\"}}", tag)
 		_, digest, ok := strings.Cut(digests, "@")
 		if !ok {

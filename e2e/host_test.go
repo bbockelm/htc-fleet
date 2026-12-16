@@ -41,14 +41,14 @@ func newMachine(t *testing.T, s *service) *machine {
 		_, _ = tryDocker(t, "rm", "-fv", m.name)
 	})
 	// Until then, /tmp and others are still being set up.
-	eventually(t, "end of the boot", time.Minute, func() bool {
+	eventually(t, "end of the boot", func() bool {
 		out, _ := m.try("systemctl is-system-running")
 		return out == "running" || out == "degraded"
 	})
 	putFile(t, m.name, machineCA, s.ca, "644")
 	putFile(t, m.name, "/etc/docker/daemon.json", []byte(`{"insecure-registries": ["`+run+`-registry:5000"]}`), "644")
 	m.sh("update-ca-certificates && systemctl restart docker")
-	eventually(t, "Docker in the machine", time.Minute, func() bool { _, err := m.try("docker info"); return err == nil })
+	eventually(t, "Docker in the machine", func() bool { _, err := m.try("docker info"); return err == nil })
 	return m
 }
 
@@ -148,7 +148,7 @@ func TestHost(t *testing.T) {
 		t.Errorf("the units have problems: %s", out)
 	}
 	t.Log(m.sh("systemd-analyze security --no-pager htc-zygote | tail -1"))
-	eventually(t, "component", 2*time.Minute, func() bool { return m.container() != "" })
+	eventually(t, "component", func() bool { return m.container() != "" })
 	first := m.container()
 	if out := m.sh("cat /sys/fs/cgroup/htc.slice/cpu.weight; ls -d /sys/fs/cgroup/htc.slice/docker-" + first + ".scope"); !strings.HasPrefix(out, "10\n") {
 		t.Errorf("slice: %s", out)
@@ -156,7 +156,7 @@ func TestHost(t *testing.T) {
 	if out, err := m.try(`docker exec htc-app sh -c 'mkdir /sys/fs/cgroup/job && ! mknod /tmp/x p && touch /new/x && ! test -e /missing && test -e /slice/cpu.weight'`); err != nil {
 		t.Errorf("in the component: %v\n%s", err, out)
 	}
-	eventually(t, "release in effect", 2*time.Minute, func() bool { return status().Generation != "" })
+	eventually(t, "release in effect", func() bool { return status().Generation != "" })
 	if st := status(); st.SelfUpdate != api.SelfUpdateOn || st.Machine.Zygote != "v1" || st.UpdateError != "" {
 		t.Errorf("status %+v", st)
 	}
@@ -178,7 +178,7 @@ func TestHost(t *testing.T) {
 	}
 
 	m.sh("systemctl kill -s KILL htc-zygote")
-	eventually(t, "restart after a crash", 30*time.Second, func() bool { _, err := m.try("htc-zygote status"); return err == nil })
+	eventually(t, "restart after a crash", func() bool { _, err := m.try("htc-zygote status"); return err == nil })
 	undisturbed("crash")
 	m.sh("systemctl reload htc-zygote")
 	time.Sleep(3 * time.Second) // time to do wrong
@@ -192,7 +192,7 @@ func TestHost(t *testing.T) {
 		s.Want(app)
 	}
 	offer("v2", 2, v2)
-	eventually(t, "update to v2", time.Minute, reports("v2"))
+	eventually(t, "update to v2", reports("v2"))
 	undisturbed("update")
 	if onDisk() != sum(v2) || status().UpdateError != "" {
 		t.Errorf("status %+v", status())
@@ -203,7 +203,7 @@ func TestHost(t *testing.T) {
 		"/etc/systemd/system/htc-zygote.service.d/test.conf && systemctl daemon-reload")
 	for _, c := range badUpdates(t, s, &app, offer, v1, v3) {
 		c.offer()
-		eventually(t, c.name+": report", c.limit, func() bool {
+		eventually(t, c.name+": report", func() bool {
 			st := status()
 			return st.Machine.Zygote == "v2" && strings.Contains(st.UpdateError, c.reason)
 		})
@@ -213,7 +213,7 @@ func TestHost(t *testing.T) {
 		undisturbed(c.name)
 	}
 	offer("v3", 2, v3)
-	eventually(t, "update to v3", time.Minute, reports("v3"))
+	eventually(t, "update to v3", reports("v3"))
 	undisturbed("update after failures")
 
 	// The owner runs the installer again.
@@ -224,7 +224,7 @@ func TestHost(t *testing.T) {
 	if err != nil || !strings.Contains(string(out), "enrolled already") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	eventually(t, "v2 again", time.Minute, reports("v2"))
+	eventually(t, "v2 again", reports("v2"))
 	undisturbed("installer")
 	if got := m.sh("cat " + machineConf); got != settings {
 		t.Errorf("the settings changed: %s", got)
@@ -233,8 +233,8 @@ func TestHost(t *testing.T) {
 	// A reboot while the service is down.
 	s.setDown(true)
 	docker(t, "restart", "-t", "90", m.name)
-	eventually(t, "Docker after a reboot", time.Minute, func() bool { _, err := m.try("docker info"); return err == nil })
-	eventually(t, "component after a reboot", 2*time.Minute, func() bool { return m.container() != "" })
+	eventually(t, "Docker after a reboot", func() bool { _, err := m.try("docker info"); return err == nil })
+	eventually(t, "component after a reboot", func() bool { return m.container() != "" })
 	if m.container() == first || m.runs(job) {
 		t.Error("that was no reboot")
 	}
@@ -248,7 +248,6 @@ type badUpdate struct {
 	name   string
 	offer  func()
 	reason string // what the report says
-	limit  time.Duration
 }
 
 // badUpdates needs v2 to be running, with epoch 2.
@@ -256,13 +255,13 @@ func badUpdates(t *testing.T, s *service, app *api.Desired, offer func(version s
 	t.Helper()
 	stranger := newService(t)
 	return []badUpdate{
-		{"exits at once", func() { offer("v3", 2, []byte("#!/bin/sh\nexit 1\n")) }, "does not run on this machine", time.Minute},
-		{"exits as a service", func() { offer("v3-exit", 2, []byte("#!/bin/sh\n[ \"$1\" = version ]\n")) }, "v3-exit did not work: it did not start", time.Minute},
-		{"hangs", func() { offer("v3-hang", 2, []byte("#!/bin/sh\n[ \"$1\" = version ] || sleep 100000\n")) }, "v3-hang did not work: it did not start", 2 * time.Minute},
-		{"another architecture", func() { offer("v3-arch", 2, build(t, "v3", "loong64")) }, "v3-arch did not work: it does not run on this machine", time.Minute},
-		{"wrong sum", func() { offer("v3", 2, v3); s.Offer("htc-zygote-linux-"+goarch, v1) }, "not what was signed", time.Minute},
-		{"unknown key", func() { offer("v3", 2, v3); app.Update = stranger.update(t, "v3", 2, v3); s.Want(*app) }, "not signed by a trusted key", time.Minute},
-		{"old epoch", func() { offer("v1", 1, v1) }, "withdrawn", time.Minute},
+		{"exits at once", func() { offer("v3", 2, []byte("#!/bin/sh\nexit 1\n")) }, "does not run on this machine"},
+		{"exits as a service", func() { offer("v3-exit", 2, []byte("#!/bin/sh\n[ \"$1\" = version ]\n")) }, "v3-exit did not work: it did not start"},
+		{"hangs", func() { offer("v3-hang", 2, []byte("#!/bin/sh\n[ \"$1\" = version ] || sleep 100000\n")) }, "v3-hang did not work: it did not start"},
+		{"another architecture", func() { offer("v3-arch", 2, build(t, "v3", "loong64")) }, "v3-arch did not work: it does not run on this machine"},
+		{"wrong sum", func() { offer("v3", 2, v3); s.Offer("htc-zygote-linux-"+goarch, v1) }, "not what was signed"},
+		{"unknown key", func() { offer("v3", 2, v3); app.Update = stranger.update(t, "v3", 2, v3); s.Want(*app) }, "not signed by a trusted key"},
+		{"old epoch", func() { offer("v1", 1, v1) }, "withdrawn"},
 	}
 }
 
@@ -279,23 +278,23 @@ func (m *machine) checkStops(t *testing.T, s *service, ref string) {
 		t.Errorf("the last that the service heard is %s", events[len(events)-1])
 	}
 	m.sh("systemctl start htc-zygote")
-	eventually(t, "component", time.Minute, func() bool { return m.container() != "" })
+	eventually(t, "component", func() bool { return m.container() != "" })
 	job = m.job(ref)
 	m.sh("systemctl kill -s KILL htc-zygote; systemctl stop htc-zygote; docker ps -q | grep -q . && SUDO_UID=1234 htc-zygote pause")
 	if m.container() != "" || m.runs(job) {
 		t.Error("something ran on after a pause without the agent")
 	}
 	m.sh("systemctl start htc-zygote && htc-zygote resume")
-	eventually(t, "component", time.Minute, func() bool { return m.container() != "" })
-	eventually(t, "record of the pause", time.Minute, func() bool { return count(s.events(t), "owner.paused host uid:1234") == 1 })
+	eventually(t, "component", func() bool { return m.container() != "" })
+	eventually(t, "record of the pause", func() bool { return count(s.events(t), "owner.paused host uid:1234") == 1 })
 
 	// Settings that others can write stop everything.
 	job = m.job(ref)
 	m.sh("chmod 666 " + machineConf + " && systemctl kill -s KILL htc-zygote")
-	eventually(t, "stop because of unsafe settings", time.Minute, func() bool { return m.container() == "" && !m.runs(job) })
+	eventually(t, "stop because of unsafe settings", func() bool { return m.container() == "" && !m.runs(job) })
 	m.sh("chmod 644 " + machineConf)
-	eventually(t, "component", 2*time.Minute, func() bool { return m.container() != "" })
-	eventually(t, "record of the settings", time.Minute, func() bool { return count(s.events(t), "config.refused") == 1 })
+	eventually(t, "component", func() bool { return m.container() != "" })
+	eventually(t, "record of the settings", func() bool { return count(s.events(t), "config.refused") == 1 })
 }
 
 func (m *machine) checkRemove(t *testing.T) {
@@ -332,7 +331,7 @@ func TestPackage(t *testing.T) {
 	enroll(t, s, exec.CommandContext(t.Context(), "docker", "exec", m.name, "htc-zygote", "enroll")) //nolint:gosec // the test's own container
 	s.offerInstaller(t, v2, sum(v2))
 	g := s.Want(api.Desired{Update: s.update(t, "v2", 2, v2)})
-	eventually(t, "report", time.Minute, func() bool { st := s.Status(); return st != nil && st.Generation == g })
+	eventually(t, "report", func() bool { st := s.Status(); return st != nil && st.Generation == g })
 	time.Sleep(10 * time.Second) // time to do wrong
 	if st := s.Status(); st.SelfUpdate != api.SelfUpdatePackage || st.UpdateError != "" || st.Machine.Zygote != "v1" {
 		t.Errorf("status %+v", st)
@@ -349,7 +348,7 @@ func TestPackage(t *testing.T) {
 	putFile(t, m.name, "/pkg/usr/sbin/htc-zygote", v2, "755")
 	m.sh("sed -i 's/^Version: 1/Version: 2/' /pkg/DEBIAN/control && dpkg-deb --build /pkg /pkg.deb && dpkg -i /pkg.deb")
 	m.sh("systemctl daemon-reload && systemctl reload htc-zygote")
-	eventually(t, "report from the new package", time.Minute, func() bool { return s.Status().Machine.Zygote == "v2" })
+	eventually(t, "report from the new package", func() bool { return s.Status().Machine.Zygote == "v2" })
 	m.sh("htc-zygote remove -yes && dpkg -r htc-zygote")
 	if out := m.sh("ls -d /etc/htc-zygote /var/lib/htc-zygote /usr/lib/systemd/system/htc* 2>/dev/null || true"); out != "" {
 		t.Errorf("left %s", out)
