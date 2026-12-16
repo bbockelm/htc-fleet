@@ -1,0 +1,31 @@
+{
+  "images": [
+    "docker.io/htcondor/execute",
+    "ghcr.io/bbockelm/golang-ccb",
+    "ghcr.io/bbockelm/htc-zygote/"
+  ],
+  "docker_socket": true,
+  "host_pid": true,
+  "host_network": true,
+  "gpus": true,
+  "writable_cgroups": true,
+  "custom_profiles": true,
+  "capabilities": [
+    "CHOWN",
+    "DAC_OVERRIDE",
+    "FOWNER",
+    "KILL",
+    "NET_ADMIN",
+    "SETGID",
+    "SETUID",
+    "SYS_PTRACE"
+  ],
+  "devices": [
+    "/dev/fuse",
+    "/dev/net/tun"
+  ],
+  "binds": [
+    {"path": "/run/htc-zygote/host"},
+    {"path": "/run/docker/plugins", "writable": true}
+  ]
+}
