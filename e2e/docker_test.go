@@ -16,42 +16,47 @@ import (
 	"github.com/bbockelm/htc-zygote/release"
 )
 
-// The agent runs in a container, so that the directories it shares with its
-// components are where Docker looks for them, also when that is a virtual
-// machine.
-func TestDocker(t *testing.T) {
-	s := newService(t)
-	reg := newRegistry(t)
-	app, ctl := run+"-app", run+"-agent"
-	// As on a real host: /run is noexec.
-	runDir, dir := "/run/"+run, "/var/lib/"+run
+// agentHost is this machine's Docker with an agent of its own. The agent runs in
+// a container, so that the directories it shares with its components are where
+// Docker looks for them, also when that is a virtual machine.
+type agentHost struct {
+	t           *testing.T
+	s           *service
+	reg         *registry
+	app, ctl    string // the containers of the component and of the agent
+	runDir, dir string
+}
 
-	docker(t, append(append([]string{"create", "--name", ctl}, addHost()...),
-		"-v", "/var/run/docker.sock:/run/docker.sock", "-v", dir+":"+dir, "-v", runDir+":"+runDir, "-e", "SSL_CERT_FILE=/ca.pem",
-		"busybox:1.37", "/htc-zygote", "run", "-config", dir+"/etc/config.json")...)
+func newAgentHost(t *testing.T) *agentHost {
+	t.Helper()
+	// As on a real host: /run is noexec.
+	h := &agentHost{t: t, s: newService(t), reg: newRegistry(t), app: run + "-app", ctl: run + "-agent", runDir: "/run/" + run, dir: "/var/lib/" + run}
+	docker(t, append(append([]string{"create", "--name", h.ctl}, addHost()...),
+		"-v", "/var/run/docker.sock:/run/docker.sock", "-v", h.dir+":"+h.dir, "-v", h.runDir+":"+h.runDir, "-e", "SSL_CERT_FILE=/ca.pem",
+		"busybox:1.37", "/htc-zygote", "run", "-config", h.dir+"/etc/config.json")...)
 	t.Cleanup(func() {
 		if t.Failed() {
-			logs, _ := tryDocker(t, "logs", "--tail", "100", ctl)
+			logs, _ := tryDocker(t, "logs", "--tail", "100", h.ctl)
 			t.Log(logs)
 		}
-		_, _ = tryDocker(t, "kill", ctl)
-		for _, filter := range []string{"label=" + run + "-job", "name=" + app, "name=" + run + "-owner"} {
+		_, _ = tryDocker(t, "kill", h.ctl)
+		for _, filter := range []string{"label=" + run + "-job", "name=" + h.app, "name=" + run + "-owner"} {
 			if ids, _ := tryDocker(t, "ps", "-aq", "--filter", filter); ids != "" {
 				_, _ = tryDocker(t, append([]string{"rm", "-fv"}, strings.Fields(ids)...)...)
 			}
 		}
-		_, _ = tryDocker(t, "rm", "-fv", ctl)
+		_, _ = tryDocker(t, "rm", "-fv", h.ctl)
 		_, _ = tryDocker(t, "network", "rm", run+"-jobs")
 		_, _ = tryDocker(t, "volume", "rm", run+"-data", run+"-theirs")
 		_, _ = tryDocker(t, "run", "--rm", "--name", run+"-clean", "-v", "/run:/r", "-v", "/var/lib:/l", "busybox:1.37", "rm", "-rf", "/r/"+run, "/l/"+run)
-		for _, ref := range reg.ref {
+		for _, ref := range h.reg.ref {
 			_, _ = tryDocker(t, "rmi", ref)
 		}
 	})
 	copyIn := func(data []byte, path string) {
 		t.Helper()
 		// A container that has never run cannot take a file through exec.
-		cmd := exec.CommandContext(t.Context(), "docker", "cp", "-", ctl+":/")
+		cmd := exec.CommandContext(t.Context(), "docker", "cp", "-", h.ctl+":/") //nolint:gosec // our own container
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -67,79 +72,135 @@ func TestDocker(t *testing.T) {
 		}
 	}
 	copyIn(build(t, "v1", goarch), "htc-zygote")
-	copyIn(s.ca, "ca.pem")
-	address, _, _ := strings.Cut(reg.ref["1"], "/")
+	copyIn(h.s.ca, "ca.pem")
+	address, _, _ := strings.Cut(h.reg.ref["1"], "/")
 	config := fmt.Sprintf(`{"service": %q, "release_keys": [%q], "state_dir": "%[3]s/state", "run_dir": "%[6]s",
 		"container_prefix": "%[4]s-", "allow": {"images": ["%[5]s/%[4]s/"], "docker_socket": true,
-		"capabilities": ["CHOWN"], "binds": [{"path": "%[6]s/host"}]}}`, s.URL, s.pub, dir, run, address, runDir)
-	out, err := command(t, config, "docker", "run", "--rm", "-i", "--name", run+"-setup", "-v", dir+":"+dir, "busybox:1.37",
-		"sh", "-c", "mkdir -p "+dir+"/etc && cat > "+dir+"/etc/config.json")
+		"capabilities": ["CHOWN"], "binds": [{"path": "%[6]s/host"}]}}`, h.s.URL, h.s.pub, h.dir, run, address, h.runDir)
+	out, err := command(t, config, "docker", "run", "--rm", "-i", "--name", run+"-setup", "-v", h.dir+":"+h.dir, "busybox:1.37",
+		"sh", "-c", "mkdir -p "+h.dir+"/etc && cat > "+h.dir+"/etc/config.json")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	docker(t, "start", ctl)
+	docker(t, "start", h.ctl)
+	return h
+}
 
-	zygote := func(args ...string) (string, error) {
-		return tryDocker(t, append([]string{"exec", ctl, "/htc-zygote", args[0], "-config", dir + "/etc/config.json"}, args[1:]...)...)
+func (h *agentHost) zygote(args ...string) (string, error) {
+	return tryDocker(h.t, append([]string{"exec", h.ctl, "/htc-zygote", args[0], "-config", h.dir + "/etc/config.json"}, args[1:]...)...)
+}
+
+func (h *agentHost) container() string {
+	h.t.Helper()
+	return docker(h.t, "ps", "-q", "--no-trunc", "--filter", "name=^"+h.app+"$")
+}
+
+func (h *agentHost) inApp(cmd ...string) string {
+	h.t.Helper()
+	return docker(h.t, append([]string{"exec", h.app}, cmd...)...)
+}
+
+func (h *agentHost) version() string {
+	v, _ := tryDocker(h.t, "exec", h.app, "printenv", "VERSION")
+	return v
+}
+
+// runs returns a condition: this version runs.
+func (h *agentHost) runs(version string) func() bool {
+	return func() bool { return h.version() == version }
+}
+
+func (h *agentHost) job() string {
+	return docker(h.t, "run", "-d", "--label", run+"-job=1", "busybox:1.37", "sleep", "3600")
+}
+
+func (h *agentHost) exists(id string) bool {
+	_, err := tryDocker(h.t, "inspect", id)
+	return err == nil
+}
+
+// gone returns a condition: the object is not there.
+func (h *agentHost) gone(id string) func() bool {
+	return func() bool { return !h.exists(id) }
+}
+
+// empty returns a condition: neither the component nor the job is there.
+func (h *agentHost) empty(job string) func() bool {
+	return func() bool { return h.container() == "" && !h.exists(job) }
+}
+
+func (h *agentHost) status() api.Status {
+	if st := h.s.Status(); st != nil {
+		return *st
 	}
-	container := func() string {
-		id, _ := tryDocker(t, "ps", "-q", "--no-trunc", "--filter", "name=^"+app+"$")
-		return id
-	}
-	inApp := func(cmd ...string) string {
-		t.Helper()
-		return docker(t, append([]string{"exec", app}, cmd...)...)
-	}
-	version := func() string { v, _ := tryDocker(t, "exec", app, "printenv", "VERSION"); return v }
-	job := func() string { return docker(t, "run", "-d", "--label", run+"-job=1", "busybox:1.37", "sleep", "3600") }
-	exists := func(id string) bool { _, err := tryDocker(t, "inspect", id); return err == nil }
-	status := func() api.Status {
-		if st := s.Status(); st != nil {
-			return *st
-		}
-		return api.Status{}
-	}
-	settled := func(g string) func() bool {
-		return func() bool { st := status(); return st.Generation == g && st.Refused == "" }
-	}
+	return api.Status{}
+}
+
+// settled returns a condition: the instructions are in effect.
+func (h *agentHost) settled(generation string) func() bool {
+	return func() bool { st := h.status(); return st.Generation == generation && st.Refused == "" }
+}
+
+func (h *agentHost) rel(version string) *release.Release {
 	def := "1"
-	rel := func(version string) *release.Release {
-		return &release.Release{
-			Format: release.Format, Name: "test", Version: version,
-			Variables: map[string]release.Variable{"cores": {Type: "int", Default: &def}, "who": {Type: "string", Default: &def}},
-			Networks:  []release.Network{{Name: run + "-jobs", Driver: "bridge"}},
-			Components: []release.Component{{
-				Name: "app", Image: reg.ref[version], Network: run + "-jobs", Env: map[string]string{"WHO": "{{who}}"},
-				CapAdd: []string{"CHOWN"}, DockerSocket: true, JobLabel: run + "-job", ShmSizeMB: 8, PidsLimit: 100, Tmpfs: []string{"/scratch:size=1m"},
-				Mounts: []release.Mount{
-					{Type: "bind", Source: runDir + "/host", Target: "/host", ReadOnly: true},
-					{Type: "volume", Source: run + "-data", Target: "/data"},
-				},
-				ConfigDir: "/config", TokenFile: "/token/pool", Reload: []string{"reload"},
-				Files: []release.File{
-					{Path: "app.conf", Template: "CORES = {{cores}}\n", Reload: true},
-					{Path: "bin/hello", Template: "#!/bin/sh\necho hello\n", Executable: true},
-				},
-				Drain: []string{"drain"}, Idle: []string{"idle"}, DrainLimitSeconds: 600, StopTimeoutSeconds: 5,
-			}},
-		}
+	return &release.Release{
+		Format: release.Format, Name: "test", Version: version,
+		Variables: map[string]release.Variable{"cores": {Type: "int", Default: &def}, "who": {Type: "string", Default: &def}},
+		Networks:  []release.Network{{Name: run + "-jobs", Driver: "bridge"}},
+		Components: []release.Component{{
+			Name: "app", Image: h.reg.ref[version], Network: run + "-jobs", Env: map[string]string{"WHO": "{{who}}"},
+			CapAdd: []string{"CHOWN"}, DockerSocket: true, JobLabel: run + "-job", ShmSizeMB: 8, PidsLimit: 100, Tmpfs: []string{"/scratch:size=1m"},
+			Mounts: []release.Mount{
+				{Type: "bind", Source: h.runDir + "/host", Target: "/host", ReadOnly: true},
+				{Type: "volume", Source: run + "-data", Target: "/data"},
+			},
+			ConfigDir: "/config", TokenFile: "/token/pool", Reload: []string{"reload"},
+			Files: []release.File{
+				{Path: "app.conf", Template: "CORES = {{cores}}\n", Reload: true},
+				{Path: "bin/hello", Template: "#!/bin/sh\necho hello\n", Executable: true},
+			},
+			Drain: []string{"drain"}, Idle: []string{"idle"}, DrainLimitSeconds: 600, StopTimeoutSeconds: 5,
+		}},
 	}
-	want := func(r *release.Release, values map[string]string) string {
-		t.Helper()
-		return s.Want(api.Desired{Release: s.signed(t, r), Values: values})
-	}
+}
+
+func (h *agentHost) want(r *release.Release, values map[string]string) string {
+	h.t.Helper()
+	return h.s.Want(api.Desired{Release: h.s.signed(h.t, r), Values: values})
+}
+
+func TestDocker(t *testing.T) {
+	h := newAgentHost(t)
 
 	// Things of the owner's, which nothing may touch.
 	owner := docker(t, "run", "-d", "--name", run+"-owner", "--label", "theirs=1", "-v", run+"-theirs:/data", "busybox:1.37", "sleep", "7200")
 
 	// Enroll.
-	s.PoolTokens(func() *api.PoolToken { return &api.PoolToken{Token: "pool-secret", Expires: time.Now().Add(time.Hour)} })
-	g := want(rel("1"), nil)
-	eventually(t, "answer from the agent", time.Minute, func() bool { out, _ := zygote("status"); return strings.Contains(out, "Not enrolled yet") })
-	enroll(t, s, exec.CommandContext(t.Context(), "docker", "exec", ctl, "/htc-zygote", "enroll", "-config", dir+"/etc/config.json"))
+	h.s.PoolTokens(func() *api.PoolToken { return &api.PoolToken{Token: "pool-secret", Expires: time.Now().Add(time.Hour)} })
+	g := h.want(h.rel("1"), nil)
+	eventually(t, "answer from the agent", time.Minute, func() bool { out, _ := h.zygote("status"); return strings.Contains(out, "Not enrolled yet") })
+	enroll(t, h.s, exec.CommandContext(t.Context(), "docker", "exec", h.ctl, "/htc-zygote", "enroll", "-config", h.dir+"/etc/config.json")) //nolint:gosec // our own container
 
-	// Run.
-	eventually(t, "version 1", 2*time.Minute, func() bool { return version() == "1" })
+	h.checkRunning(t, g)
+	h.checkReload(t)
+	h.checkCrashes(t)
+	h.checkUpgrade(t)
+	h.checkRefusals(t)
+	h.checkPause(t)
+	h.checkRevocation(t)
+
+	if out, err := h.zygote("remove", "-yes", "-keep-settings"); err != nil {
+		t.Logf("remove ended with the agent: %v\n%s", err, out) // the agent was the container's main process
+	}
+	eventually(t, "network removed", time.Minute, h.gone(run+"-jobs"))
+	if docker(t, "inspect", "--format", "{{.State.Running}}", owner) != "true" || !h.exists(run+"-theirs") {
+		t.Error("the owner's container or volume was touched")
+	}
+}
+
+func (h *agentHost) checkRunning(t *testing.T, g string) {
+	t.Helper()
+	eventually(t, "version 1", 2*time.Minute, h.runs("1"))
 	var d struct {
 		HostConfig struct {
 			CgroupParent, NetworkMode string
@@ -149,7 +210,7 @@ func TestDocker(t *testing.T) {
 			PidsLimit, ShmSize        int64
 		}
 	}
-	if err := json.Unmarshal([]byte(docker(t, "inspect", "--format", "{{json .}}", app)), &d); err != nil {
+	if err := json.Unmarshal([]byte(docker(t, "inspect", "--format", "{{json .}}", h.app)), &d); err != nil {
 		t.Fatal(err)
 	}
 	if h := d.HostConfig; !strings.Contains(h.CgroupParent, "htc.slice") || h.CapDrop[0] != "ALL" || h.SecurityOpt[0] != "no-new-privileges" ||
@@ -169,118 +230,125 @@ func TestDocker(t *testing.T) {
 		"grep NoNewPrivs /proc/self/status":           "NoNewPrivs:\t1",
 		"grep CapEff /proc/self/status":               "CapEff:\t0000000000000001",
 	} {
-		if got := inApp("sh", "-c", cmd); got != want {
+		if got := h.inApp("sh", "-c", cmd); got != want {
 			t.Errorf("%s: got %q, want %q", cmd, got, want)
 		}
 	}
-	eventually(t, "version 1 in effect", 2*time.Minute, settled(g))
-	if out, err := zygote("status"); err != nil || !strings.Contains(out, "Running test 1.") {
+	eventually(t, "version 1 in effect", 2*time.Minute, h.settled(g))
+	if out, err := h.zygote("status"); err != nil || !strings.Contains(out, "Running test 1.") {
 		t.Errorf("%v\n%s", err, out)
 	}
-	if out, err := zygote("logs", "app"); err != nil || !strings.Contains(out, "serving") {
+	if out, err := h.zygote("logs", "app"); err != nil || !strings.Contains(out, "serving") {
 		t.Errorf("%v\n%s", err, out)
 	}
+}
 
-	// Reload.
-	first, j := container(), job()
-	g = want(rel("1"), map[string]string{"cores": "4"})
-	eventually(t, "new setting in effect", 2*time.Minute, settled(g))
-	if got := inApp("cat", "/tmp/reloads"); got != "CORES = 4" || container() != first {
-		t.Errorf("reloaded %q, same container %t", got, container() == first)
+func (h *agentHost) checkReload(t *testing.T) {
+	t.Helper()
+	first := h.container()
+	g := h.want(h.rel("1"), map[string]string{"cores": "4"})
+	eventually(t, "new setting in effect", 2*time.Minute, h.settled(g))
+	if got := h.inApp("cat", "/tmp/reloads"); got != "CORES = 4" || h.container() != first {
+		t.Errorf("reloaded %q, same container %t", got, h.container() == first)
 	}
+}
+
+func (h *agentHost) checkCrashes(t *testing.T) {
+	t.Helper()
+	first, j := h.container(), h.job()
 
 	// The agent crashes: the component and its job do not notice.
-	docker(t, "kill", ctl)
-	docker(t, "start", ctl)
+	docker(t, "kill", h.ctl)
+	docker(t, "start", h.ctl)
 	time.Sleep(5 * time.Second) // time to do wrong
-	if container() != first || !exists(j) {
+	if h.container() != first || !h.exists(j) {
 		t.Error("a crash of the agent was noticed")
 	}
 
 	// The component crashes: its job goes, and it comes back.
 	docker(t, "kill", first)
-	eventually(t, "orphan removed", 5*time.Second, func() bool { return !exists(j) })
-	eventually(t, "version 1 again", time.Minute, func() bool { return version() == "1" })
+	eventually(t, "orphan removed", 5*time.Second, h.gone(j))
+	eventually(t, "version 1 again", time.Minute, h.runs("1"))
 
 	// Both crash.
-	j = job()
-	docker(t, "kill", ctl)
-	docker(t, "kill", app)
-	if !exists(j) {
+	j = h.job()
+	docker(t, "kill", h.ctl)
+	docker(t, "kill", h.app)
+	if !h.exists(j) {
 		t.Error("the job was expected to survive its launcher")
 	}
-	docker(t, "start", ctl)
-	eventually(t, "orphan removed", 10*time.Second, func() bool { return !exists(j) })
-	eventually(t, "version 1 again", time.Minute, func() bool { return version() == "1" })
+	docker(t, "start", h.ctl)
+	eventually(t, "orphan removed", 10*time.Second, h.gone(j))
+	eventually(t, "version 1 again", time.Minute, h.runs("1"))
+}
 
-	// Upgrade.
-	docker(t, "exec", ctl, "touch", runDir+"/host/busy")
-	old := container()
-	g = want(rel("2"), nil)
-	eventually(t, "draining", time.Minute, func() bool { _, err := tryDocker(t, "exec", app, "test", "-e", "/tmp/drained"); return err == nil })
+func (h *agentHost) checkUpgrade(t *testing.T) {
+	t.Helper()
+	docker(t, "exec", h.ctl, "touch", h.runDir+"/host/busy")
+	old := h.container()
+	g := h.want(h.rel("2"), nil)
+	eventually(t, "draining", time.Minute, func() bool { _, err := tryDocker(t, "exec", h.app, "test", "-e", "/tmp/drained"); return err == nil })
 	time.Sleep(10 * time.Second) // time to do wrong
-	if container() != old {
+	if h.container() != old {
 		t.Error("replaced before it was idle")
 	}
-	docker(t, "exec", ctl, "rm", runDir+"/host/busy")
-	eventually(t, "version 2", time.Minute, func() bool { return version() == "2" })
-	eventually(t, "version 2 in effect", 2*time.Minute, settled(g))
-	eventually(t, "old image removed", 10*time.Second, func() bool { return !exists(reg.ref["1"]) })
+	docker(t, "exec", h.ctl, "rm", h.runDir+"/host/busy")
+	eventually(t, "version 2", time.Minute, h.runs("2"))
+	eventually(t, "version 2 in effect", 2*time.Minute, h.settled(g))
+	eventually(t, "old image removed", 10*time.Second, h.gone(h.reg.ref["1"]))
+}
 
-	// Rollback.
-	want(rel("bad"), nil)
-	eventually(t, "rollback", 2*time.Minute, func() bool { return status().RolledBack && version() == "2" })
-	if st := status(); !strings.Contains(st.Refused, "exited with status 7: bad setting") {
+// checkRefusals sends a release that does not work, and one that the policy
+// does not allow.
+func (h *agentHost) checkRefusals(t *testing.T) {
+	t.Helper()
+	h.want(h.rel("bad"), nil)
+	eventually(t, "rollback", 2*time.Minute, func() bool { return h.status().RolledBack && h.version() == "2" })
+	if st := h.status(); !strings.Contains(st.Refused, "exited with status 7: bad setting") {
 		t.Errorf("refused: %s", st.Refused)
 	}
 
-	// Outside the policy.
-	r := rel("2")
+	r := h.rel("2")
 	r.Components[0].HostPID = true
-	want(r, nil)
-	eventually(t, "refusal", time.Minute, func() bool { return strings.Contains(status().Refused, "processes is not allowed") })
-	if version() != "2" {
+	h.want(r, nil)
+	eventually(t, "refusal", time.Minute, func() bool { return strings.Contains(h.status().Refused, "processes is not allowed") })
+	if h.version() != "2" {
 		t.Error("a refused release stopped what was running")
 	}
+}
 
-	// Pause.
-	j = job()
-	docker(t, "exec", ctl, "touch", runDir+"/host/busy")
-	if out, err := zygote("pause"); err != nil {
+func (h *agentHost) checkPause(t *testing.T) {
+	t.Helper()
+	j := h.job()
+	docker(t, "exec", h.ctl, "touch", h.runDir+"/host/busy")
+	if out, err := h.zygote("pause"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if got := inApp("cat", "/host/owner"); got != "OwnerPaused = True" {
+	if got := h.inApp("cat", "/host/owner"); got != "OwnerPaused = True" {
 		t.Errorf("owner file: %s", got)
 	}
-	eventually(t, "pause", 75*time.Second, func() bool { return container() == "" && !exists(j) })
-	docker(t, "kill", ctl)
-	docker(t, "start", ctl)
-	eventually(t, "report of the pause", 30*time.Second, func() bool { return status().OwnerPaused })
-	if container() != "" {
+	eventually(t, "pause", 75*time.Second, h.empty(j))
+	docker(t, "kill", h.ctl)
+	docker(t, "start", h.ctl)
+	eventually(t, "report of the pause", 30*time.Second, func() bool { return h.status().OwnerPaused })
+	if h.container() != "" {
 		t.Error("the pause did not survive")
 	}
-	if out, err := zygote("resume"); err != nil {
+	if out, err := h.zygote("resume"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	eventually(t, "version 2 again", time.Minute, func() bool { return version() == "2" })
+	eventually(t, "version 2 again", time.Minute, h.runs("2"))
+}
 
-	// Revoke.
-	j = job()
-	s.Revoke(true)
-	eventually(t, "end after revocation", 30*time.Second, func() bool { return container() == "" && !exists(j) })
-	if out, _ := tryDocker(t, "exec", ctl, "grep", "-r", "pool-secret", dir, runDir); out != "" {
+func (h *agentHost) checkRevocation(t *testing.T) {
+	t.Helper()
+	j := h.job()
+	h.s.Revoke(true)
+	eventually(t, "end after revocation", 30*time.Second, h.empty(j))
+	if out, _ := tryDocker(t, "exec", h.ctl, "sh", "-c", "grep -r pool-secret "+h.dir+" "+h.runDir+" 2>/dev/null"); out != "" {
 		t.Errorf("the pool token is still there: %s", out)
 	}
-	s.Revoke(false)
-
-	// Remove.
-	if out, err := zygote("remove", "-yes", "-keep-settings"); err != nil {
-		t.Logf("remove ended with the agent: %v\n%s", err, out) // the agent was the container's main process
-	}
-	eventually(t, "network removed", time.Minute, func() bool { return !exists(run + "-jobs") })
-	if docker(t, "inspect", "--format", "{{.State.Running}}", owner) != "true" || !exists(run+"-theirs") {
-		t.Error("the owner's container or volume was touched")
-	}
+	h.s.Revoke(false)
 }
 
 var codeRE = regexp.MustCompile(`CODE-\d+`)

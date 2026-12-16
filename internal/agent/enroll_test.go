@@ -204,7 +204,7 @@ func TestHostKey(t *testing.T) {
 	if files, _ := os.ReadDir(dir); len(files) != 1 {
 		t.Errorf("left %v", files)
 	}
-	if err := os.Chmod(path, 0o640); err != nil {
+	if err := os.Chmod(path, 0o640); err != nil { //nolint:gosec // too open, to be refused
 		t.Fatal(err)
 	}
 	if _, err := loadHostKey(dir); err == nil {

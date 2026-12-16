@@ -100,10 +100,15 @@ func (f *fakeDocker) add(name string, labels map[string]string, job bool) string
 	return id
 }
 
-// exit makes a running container exit by itself.
-func (f *fakeDocker) exit(c *fakeContainer, code int) {
+func withoutDigest(ref string) string {
+	name, _, _ := strings.Cut(ref, "@")
+	return name
+}
+
+// exit makes a running container fail.
+func (f *fakeDocker) exit(c *fakeContainer) {
 	if c.Running() {
-		c.State, c.ExitCode = "exited", code
+		c.State, c.ExitCode = "exited", 1
 		f.did("exit %s", c.Labels[labelComponent])
 		f.event()
 	}
@@ -191,7 +196,7 @@ func (s *session) Pull(ctx context.Context, ref string) error {
 		if why := s.noPull[ref]; why != "" {
 			return errors.New(why)
 		}
-		s.did("pull %s", ref[:strings.Index(ref, "@")])
+		s.did("pull %s", withoutDigest(ref))
 		s.images[ref] = true
 		return nil
 	})
@@ -273,12 +278,12 @@ func (s *session) Start(_ context.Context, id string) error {
 			}
 		}
 		c.State, c.StartedAt = "running", time.Now()
-		s.did("start %s %s", name, c.Image[:strings.Index(c.Image, "@")])
+		s.did("start %s %s", name, withoutDigest(c.Image))
 		if d, ok := s.dies[c.Image]; ok {
 			time.AfterFunc(d, func() {
 				s.mu.Lock()
 				defer s.mu.Unlock()
-				s.exit(c, 1)
+				s.exit(c)
 			})
 		}
 		s.event()
@@ -286,7 +291,7 @@ func (s *session) Start(_ context.Context, id string) error {
 	})
 }
 
-func (s *session) Stop(ctx context.Context, id string, timeout time.Duration) error {
+func (s *session) Stop(_ context.Context, id string, _ time.Duration) error {
 	return s.change(func() error {
 		c := s.containers[id]
 		if c == nil {

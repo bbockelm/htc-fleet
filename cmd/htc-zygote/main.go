@@ -231,7 +231,7 @@ func readKeys(path string) ([]string, error) {
 	if path == "-" {
 		data, err = io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
 	} else {
-		data, err = os.ReadFile(path)
+		data, err = os.ReadFile(path) //nolint:gosec // the file that the owner names
 	}
 	if err != nil {
 		return nil, err

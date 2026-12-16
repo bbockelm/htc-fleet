@@ -141,7 +141,7 @@ func (m *maker) start(ctx context.Context, old *box) error {
 	}
 	id, err := m.docker.Create(ctx, m.cfg.ContainerPrefix+c.Name, m.config(mounts, profile))
 	if docker.IsConflict(err) {
-		return fmt.Errorf("Docker has another container named %s, which was not made by htc-zygote", m.cfg.ContainerPrefix+c.Name)
+		return fmt.Errorf("another container in Docker is named %s, and was not made by htc-zygote", m.cfg.ContainerPrefix+c.Name)
 	}
 	if err != nil {
 		return err
@@ -174,7 +174,7 @@ func (m *maker) mounts(ctx context.Context) ([]docker.Mount, error) {
 				return nil, err
 			}
 			if v.Labels[labelVolume] == "" {
-				return nil, fmt.Errorf("Docker has another volume named %s, which was not made by htc-zygote", mt.Source)
+				return nil, fmt.Errorf("another volume in Docker is named %s, and was not made by htc-zygote", mt.Source)
 			}
 			out = append(out, docker.Mount{Type: "volume", Source: mt.Source, Target: mt.Target, ReadOnly: mt.ReadOnly})
 			continue
@@ -343,8 +343,8 @@ func noProfiles(context.Context, string, string) (string, error) {
 	return "", errors.New("AppArmor profiles cannot be loaded here")
 }
 
-// profilePrefix keeps a release from replacing a profile that is not its own.
-const profilePrefix = "htc-"
+// profilePrefixes keep a release from replacing a profile that is not its own.
+var profilePrefixes = []string{"htc-", "chtc-"}
 
 // appArmor returns a function that loads profiles with apparmor_parser and
 // keeps a copy of each in dir, for unloading it later.
@@ -379,8 +379,9 @@ func profileName(names string) (string, error) {
 		if parent, _, ok := strings.Cut(n, "//"); ok && parent == name {
 			continue // part of it
 		}
-		if name != "" || !strings.HasPrefix(n, profilePrefix) {
-			return "", fmt.Errorf("the AppArmor profile must define one profile, named %s...; it defines %s", profilePrefix, n)
+		ours := slices.ContainsFunc(profilePrefixes, func(p string) bool { return strings.HasPrefix(n, p) })
+		if name != "" || !ours {
+			return "", fmt.Errorf("the AppArmor profile must define one profile, named %s...; it defines %s", strings.Join(profilePrefixes, "... or "), n)
 		}
 		name = n
 	}
