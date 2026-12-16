@@ -1,0 +1,18 @@
+#!/bin/bash
+# Starts HTCondor once the Mac belongs to a pool, jobs have their volume and
+# the guard watches. Launchd tries again when this exits.
+set -u
+var=/private/var/htc-mac
+volume=$(cat /opt/htc-mac/etc/volume) || exit 1
+[ -e "$var/pool.d/pool.conf" ] || { sleep 60; exit 0; }
+export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config PATH=/opt/htc-mac/condor/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+# The quota holds jobs to their share of the disk; nosuid makes a setuid program harmless.
+if ! mount | grep -q " on $var/execute (apfs, .*nosuid"; then
+    diskutil unmount "$volume" > /dev/null 2>&1
+    diskutil mount nobrowse -mountOptions nosuid,nodev,owners -mountPoint "$var/execute" "$volume" || exit 1
+fi
+chown _htcondor:_htcondor "$var/execute" && chmod 755 "$var/execute" || exit 1
+mount | grep -q " on $var/execute (apfs, .*nosuid" || { echo "the jobs' volume is not mounted"; exit 1; }
+[ -S "$var/run/guard" ] || { echo "waiting for the guard"; sleep 5; exit 1; }
+exec condor_master -f

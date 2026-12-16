@@ -1,0 +1,451 @@
+diff --git a/api/api.go b/api/api.go
+index b456843..2e7fd03 100644
+--- a/api/api.go
++++ b/api/api.go
+@@ -21,6 +21,9 @@
+ //     verification_uri_complete. A person signs in there, compares the code and
+ //     the machine's details, and authorizes the host, which polls
+ //     token_endpoint with GrantDevice.
++//   - If an administrator approved the key beforehand (see ApprovedKeys), the
++//     service authorizes the host in answer to device_authorization_endpoint,
++//     and its first poll succeeds. The host does the same in both cases.
+ //   - From then on, or at once if an administrator registered the key, it gets
+ //     access tokens with GrantClientCredentials and scope ScopeHost. Every token
+ //     response has the extra member host_id.
+@@ -102,10 +105,13 @@ func KeyThumbprint(pub *mldsa.PublicKey) string {
+ }
+ 
+ // Machine is a host's description of itself. The service shows it to people as
+-// that, and relies on none of it.
++// that. Platform chooses what the host is offered, and Serial can keep a host
++// out but never let one in; nothing else depends on it.
+ type Machine struct {
+ 	Hostname string `json:"hostname"`
+ 	Product  string `json:"product,omitempty"` // such as "NVIDIA DGX Spark"
++	Serial   string `json:"serial,omitempty"`  // the maker's serial number; sent by Macs
++	Platform string `json:"platform"`          // GOOS/GOARCH; empty from an older host, which runs Linux
+ 	Arch     string `json:"arch"`              // as Go spells it
+ 	OS       string `json:"os"`                // PRETTY_NAME from os-release
+ 	CPUs     int    `json:"cpus"`
+@@ -168,11 +174,12 @@ const (
+ 
+ // ComponentStatus describes one component.
+ type ComponentStatus struct {
+-	Name  string    `json:"name"`
+-	Image string    `json:"image"`
+-	State string    `json:"state"` // "waiting", "starting", "running", "draining", "failed" or "stopped"
+-	Since time.Time `json:"since"`
+-	Error string    `json:"error,omitempty"`
++	Name    string    `json:"name"`
++	Image   string    `json:"image,omitempty"`   // of a container
++	Program string    `json:"program,omitempty"` // of a process
++	State   string    `json:"state"`             // "waiting", "starting", "running", "draining", "failed" or "stopped"
++	Since   time.Time `json:"since"`
++	Error   string    `json:"error,omitempty"`
+ }
+ 
+ // PoolToken is an HTCondor IDTOKEN for this host alone.
+diff --git a/api/approve.go b/api/approve.go
+new file mode 100644
+index 0000000..6919947
+--- /dev/null
++++ b/api/approve.go
+@@ -0,0 +1,63 @@
++package api
++
++import (
++	"encoding/base64"
++	"errors"
++	"fmt"
++	"time"
++)
++
++// ApprovedKeys is a group of hosts that may enroll without a person beside
++// each of them, because an administrator knows their keys from elsewhere, such
++// as the inventory of a device management service. Nothing in it is secret.
++type ApprovedKeys struct {
++	Group   string        `json:"group"`   // such as "Lab 120"; for people
++	Profile string        `json:"profile"` // what the hosts will run
++	Expires time.Time     `json:"expires"` // a key not used by then must be approved again
++	Keys    []ApprovedKey `json:"keys"`
++}
++
++// ApprovedKey admits one host, once.
++type ApprovedKey struct {
++	Thumbprint string `json:"thumbprint"` // KeyThumbprint of the host's key
++	// Serial is the Machine.Serial that belongs to the key, if it is known. A
++	// host that names another one waits for a person.
++	Serial string `json:"serial,omitempty"`
++	Label  string `json:"label,omitempty"` // the host's name; its hostname if empty
++}
++
++// Limits of ApprovedKeys.
++const (
++	MaxApprovedKeys     = 1000
++	MaxApprovalLifetime = 90 * 24 * time.Hour
++)
++
++// Validate reports whether a is well formed and has not expired.
++func (a *ApprovedKeys) Validate(now time.Time) error {
++	switch {
++	case a.Group == "" || a.Profile == "":
++		return errors.New("group and profile are required")
++	case !a.Expires.After(now) || a.Expires.Sub(now) > MaxApprovalLifetime:
++		return fmt.Errorf("expires must be within the next %d days", MaxApprovalLifetime/(24*time.Hour))
++	case len(a.Keys) == 0 || len(a.Keys) > MaxApprovedKeys:
++		return fmt.Errorf("%d keys, want 1 to %d", len(a.Keys), MaxApprovedKeys)
++	}
++	keys, serials := map[string]bool{}, map[string]bool{}
++	for _, k := range a.Keys {
++		sum, err := base64.RawURLEncoding.Strict().DecodeString(k.Thumbprint)
++		if err != nil || len(sum) != 32 {
++			return fmt.Errorf("%q is not a key's thumbprint", k.Thumbprint)
++		}
++		if keys[k.Thumbprint] || k.Serial != "" && serials[k.Serial] {
++			return fmt.Errorf("key %s or its serial number is repeated", k.Thumbprint)
++		}
++		keys[k.Thumbprint], serials[k.Serial] = true, true
++	}
++	return nil
++}
++
++// Admits reports whether a host with this key, describing itself as m, is let
++// in by k.
++func (k *ApprovedKey) Admits(thumbprint string, m Machine) bool {
++	return k.Thumbprint == thumbprint && (k.Serial == "" || k.Serial == m.Serial)
++}
+diff --git a/api/approve_test.go b/api/approve_test.go
+new file mode 100644
+index 0000000..6a62e61
+--- /dev/null
++++ b/api/approve_test.go
+@@ -0,0 +1,43 @@
++package api
++
++import (
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestApprovedKeys(t *testing.T) {
++	now := time.Now()
++	a, b := strings.Repeat("A", 43), strings.Repeat("B", 42)+"A"
++	good := func() *ApprovedKeys {
++		return &ApprovedKeys{Group: "Lab 120", Profile: "lab-mac", Expires: now.Add(time.Hour),
++			Keys: []ApprovedKey{{Thumbprint: a, Serial: "X1"}, {Thumbprint: b}}}
++	}
++	if err := good().Validate(now); err != nil {
++		t.Fatal(err)
++	}
++	for name, change := range map[string]func(*ApprovedKeys){
++		"no group":          func(k *ApprovedKeys) { k.Group = "" },
++		"no profile":        func(k *ApprovedKeys) { k.Profile = "" },
++		"expired":           func(k *ApprovedKeys) { k.Expires = now },
++		"never expires":     func(k *ApprovedKeys) { k.Expires = now.Add(MaxApprovalLifetime + time.Second) },
++		"no keys":           func(k *ApprovedKeys) { k.Keys = nil },
++		"short thumbprint":  func(k *ApprovedKeys) { k.Keys[0].Thumbprint = "AAAA" },
++		"other spelling":    func(k *ApprovedKeys) { k.Keys[0].Thumbprint = strings.Repeat("A", 42) + "B" },
++		"repeated key":      func(k *ApprovedKeys) { k.Keys[1].Thumbprint = a },
++		"repeated computer": func(k *ApprovedKeys) { k.Keys[1].Serial = "X1" },
++	} {
++		k := good()
++		change(k)
++		if k.Validate(now) == nil {
++			t.Errorf("%s: accepted", name)
++		}
++	}
++	k := good().Keys
++	if !k[0].Admits(a, Machine{Serial: "X1"}) || !k[1].Admits(b, Machine{Serial: "anything"}) {
++		t.Error("an approved host is not let in")
++	}
++	if k[0].Admits(a, Machine{Serial: "X2"}) || k[0].Admits(a, Machine{}) || k[0].Admits(b, Machine{Serial: "X1"}) {
++		t.Error("a host is let in that was not approved")
++	}
++}
+diff --git a/release/release.go b/release/release.go
+index f6bcb88..fdfd251 100644
+--- a/release/release.go
++++ b/release/release.go
+@@ -1,6 +1,6 @@
+-// Package release defines what a fleet host runs: a signed set of container
+-// definitions and configuration templates, plus the per-host values that fill
+-// them in.
++// Package release defines what a fleet host runs: a signed set of container or
++// process definitions and configuration templates, plus the per-host values
++// that fill them in.
+ //
+ // The release is signed by a key the web service never holds. The service
+ // chooses which release a host runs and supplies values for the variables the
+@@ -13,6 +13,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"path"
++	"reflect"
+ 	"regexp"
+ 	"slices"
+ 	"strconv"
+@@ -37,6 +38,10 @@ type Release struct {
+ 	// service. Zero means 168 hours.
+ 	OfflineLimitHours int `json:"offline_limit_hours,omitempty"`
+ 
++	// Platform is the one platform that the release is for, such as
++	// "darwin/arm64". Empty means Linux on any architecture; see RunsOn.
++	Platform string `json:"platform,omitempty"`
++
+ 	Variables  map[string]Variable `json:"variables,omitempty"`
+ 	Networks   []Network           `json:"networks,omitempty"`
+ 	Components []Component         `json:"components"`
+@@ -68,17 +73,30 @@ type Network struct {
+ 	After   string            `json:"after,omitempty"` // the component that provides the driver
+ }
+ 
+-// Component is one long-running container. All capabilities are dropped except
+-// CapAdd, and no-new-privileges is always set.
++// Values for Component.Kind.
++const (
++	KindContainer = "container"
++	KindProcess   = "process"
++)
++
++// Component is one long-running container, or a process on a host without
++// Docker. In a container all capabilities are dropped except CapAdd, and
++// no-new-privileges is always set.
++//
++// A process has only Name, Kind, Program, Command, User, After, Env, ConfigDir,
++// Files, TokenFile, Reload, Drain, Idle and the two time limits. Its program is
++// already installed on the host: a release never brings one.
+ type Component struct {
+ 	Name    string   `json:"name"`
+-	Image   string   `json:"image"` // pinned by digest
++	Kind    string   `json:"kind,omitempty"`    // KindContainer if empty
++	Image   string   `json:"image,omitempty"`   // container: pinned by digest
++	Program string   `json:"program,omitempty"` // process: an absolute path; Command holds its arguments
+ 	Command []string `json:"command,omitempty"`
+-	User    string   `json:"user,omitempty"`
++	User    string   `json:"user,omitempty"`  // process: an account of the host; root if empty
+ 	After   []string `json:"after,omitempty"` // components that must be running first
+ 
+-	Network string            `json:"network"`       // "none", "bridge", "host" or the name of a Network
+-	Env     map[string]string `json:"env,omitempty"` // values are templates
++	Network string            `json:"network,omitempty"` // "none", "bridge", "host" or the name of a Network
++	Env     map[string]string `json:"env,omitempty"`     // values are templates
+ 	CapAdd  []string          `json:"cap_add,omitempty"`
+ 	Devices []string          `json:"devices,omitempty"`
+ 	GPUs    bool              `json:"gpus,omitempty"`
+@@ -96,6 +114,7 @@ type Component struct {
+ 
+ 	// Files are rendered into one directory, mounted read-only at ConfigDir.
+ 	// They are replaced by rename, so the container sees each change whole.
++	// For a process ConfigDir is the directory itself, and holds nothing else.
+ 	ConfigDir string `json:"config_dir,omitempty"`
+ 	Files     []File `json:"files,omitempty"`
+ 
+@@ -103,6 +122,9 @@ type Component struct {
+ 	// directory holds nothing else.
+ 	TokenFile string `json:"token_file,omitempty"`
+ 
++	// Reload, Drain and Idle name a program of the host by its absolute path if
++	// the component is a process.
++	//
+ 	// Reload is run in the container after a change that touches only files
+ 	// marked Reload, or the token. Any other change replaces the container.
+ 	Reload []string `json:"reload,omitempty"`
+@@ -142,8 +164,19 @@ var (
+ 	nameRE   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+ 	digestRE = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
+ 	varRE    = regexp.MustCompile(`\{\{([^{}]*)\}\}`)
++	userRE   = regexp.MustCompile(`^_?[a-z][a-z0-9_-]{0,30}$`)
++
++	platformRE = regexp.MustCompile(`^(linux|darwin)/[a-z0-9]+$`)
+ )
+ 
++// RunsOn reports whether the release is for a host with this GOOS and GOARCH.
++func (r *Release) RunsOn(goos, goarch string) bool {
++	if r.Platform == "" {
++		return goos == "linux"
++	}
++	return r.Platform == goos+"/"+goarch
++}
++
+ // Validate reports whether the release is well formed. It says nothing about
+ // whether a host is willing to run it; that is the host's own policy.
+ func (r *Release) Validate() error {
+@@ -161,6 +194,7 @@ func (r *Release) Validate() error {
+ 	if r.Epoch < 0 || r.OfflineLimitHours < 0 {
+ 		bad("epoch and offline_limit_hours cannot be negative")
+ 	}
++	errs = append(errs, r.validatePlatform()...)
+ 	for name, v := range r.Variables {
+ 		if !nameRE.MatchString(name) {
+ 			bad("variable name %q", name)
+@@ -202,17 +236,47 @@ func (r *Release) Validate() error {
+ 		networks[n.Name] = true
+ 	}
+ 	for _, c := range r.Components {
+-		if !networks[c.Network] {
++		if c.Kind != KindProcess && !networks[c.Network] {
+ 			bad("component %s: unknown network %q", c.Name, c.Network)
+ 		}
+ 	}
+ 	return errors.Join(errs...)
+ }
+ 
++func (r *Release) validatePlatform() (errs []error) {
++	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
++	if r.Platform != "" && !platformRE.MatchString(r.Platform) {
++		bad("platform %q", r.Platform)
++	}
++	darwin := strings.HasPrefix(r.Platform, "darwin/")
++	if darwin && len(r.Networks) > 0 {
++		bad("networks need Docker, which %s does not have", r.Platform)
++	}
++	for _, c := range r.Components {
++		switch {
++		case darwin && c.Kind != KindProcess:
++			bad("component %s: %s runs only processes", c.Name, r.Platform)
++		case c.Kind == KindProcess && r.Platform == "":
++			bad("component %s: a release with a process must name its platform", c.Name)
++		}
++	}
++	return errs
++}
++
+ func (c *Component) validate(r *Release) (errs []error) {
+ 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+-	if !digestRE.MatchString(c.Image) {
+-		bad("image %q is not pinned by digest", c.Image)
++	switch c.Kind {
++	case "", KindContainer:
++		if !digestRE.MatchString(c.Image) {
++			bad("image %q is not pinned by digest", c.Image)
++		}
++		if c.Program != "" {
++			bad("program is only for processes")
++		}
++	case KindProcess:
++		errs = append(errs, c.validateProcess()...)
++	default:
++		bad("kind %q", c.Kind)
+ 	}
+ 	for _, m := range c.Mounts {
+ 		switch {
+@@ -254,6 +318,30 @@ func (c *Component) validate(r *Release) (errs []error) {
+ 	return errs
+ }
+ 
++func (c *Component) validateProcess() (errs []error) {
++	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
++	// Compared whole, so that a field added for containers is refused here
++	// until somebody decides what it means for a process.
++	if known := (Component{Name: c.Name, Kind: c.Kind, Program: c.Program, Command: c.Command, User: c.User,
++		After: c.After, Env: c.Env, ConfigDir: c.ConfigDir, Files: c.Files, TokenFile: c.TokenFile,
++		Reload: c.Reload, Drain: c.Drain, Idle: c.Idle, DrainLimitSeconds: c.DrainLimitSeconds,
++		StopTimeoutSeconds: c.StopTimeoutSeconds}); !reflect.DeepEqual(known, *c) {
++		bad("a process has a field that is only for containers")
++	}
++	if !cleanAbs(c.Program) {
++		bad("program %q is not a clean absolute path", c.Program)
++	}
++	if c.User != "" && !userRE.MatchString(c.User) {
++		bad("user %q", c.User)
++	}
++	for name, command := range map[string][]string{"reload": c.Reload, "drain": c.Drain, "idle": c.Idle} {
++		if len(command) > 0 && !cleanAbs(command[0]) {
++			bad("%s: %q is not a clean absolute path", name, command[0])
++		}
++	}
++	return errs
++}
++
+ func (r *Release) checkTemplate(text string) (errs []error) {
+ 	for _, m := range varRE.FindAllStringSubmatch(text, -1) {
+ 		if _, ok := r.Variables[strings.TrimSpace(m[1])]; !ok {
+diff --git a/release/release_test.go b/release/release_test.go
+index c7d51ad..19c033c 100644
+--- a/release/release_test.go
++++ b/release/release_test.go
+@@ -165,3 +165,83 @@ func TestOtherParameterSetsAreRefused(t *testing.T) {
+ 		t.Error("signed with ML-DSA-44")
+ 	}
+ }
++
++// mac is a release for a Mac in a computer lab.
++func mac() *Release {
++	return &Release{
++		Format: Format, Name: "lab-mac", Version: "1", Platform: "darwin/arm64",
++		Variables: map[string]Variable{"collector": {Type: "string"}},
++		Components: []Component{
++			{Name: "guard", Kind: KindProcess, Program: "/opt/htc-mac/bin/htc-mac", Command: []string{"guard"}},
++			{Name: "condor", Kind: KindProcess, Program: "/opt/htc-mac/libexec/start-condor", After: []string{"guard"},
++				ConfigDir: "/private/var/htc-mac/pool.d",
++				Files:     []File{{Path: "pool.conf", Template: "COLLECTOR_HOST = {{collector}}\n", Reload: true}},
++				TokenFile: "/private/var/htc-mac/tokens.d/pool",
++				Reload:    []string{"/opt/htc-mac/libexec/reload-condor"}},
++		},
++	}
++}
++
++func TestProcesses(t *testing.T) {
++	out, err := mac().Render(map[string]string{"collector": "cm.example.edu"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got, want := out.Components[1].Files[0].Template, "COLLECTOR_HOST = cm.example.edu\n"; got != want {
++		t.Errorf("got %q, want %q", got, want)
++	}
++	pub, key := newKey(t)
++	e, err := Sign(mac(), key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if r, err := Open(e, []*mldsa.PublicKey{pub}); err != nil || r.Components[0].Kind != KindProcess {
++		t.Errorf("Open: %v", err)
++	}
++	for name, change := range map[string]func(*Release){
++		"no platform":        func(r *Release) { r.Platform = "" },
++		"strange platform":   func(r *Release) { r.Platform = "darwin" },
++		"unknown kind":       func(r *Release) { r.Components[0].Kind = "vm" },
++		"container on a Mac": func(r *Release) { r.Components[0] = sample().Components[0] },
++		"Docker network":     func(r *Release) { r.Networks = []Network{{Name: "jobs", Driver: "bridge"}} },
++		"image":              func(r *Release) { r.Components[0].Image = sample().Components[0].Image },
++		"mount":              func(r *Release) { r.Components[0].Mounts = []Mount{{Type: "bind", Source: "/x", Target: "/x"}} },
++		"network":            func(r *Release) { r.Components[0].Network = "host" },
++		"Docker socket":      func(r *Release) { r.Components[0].DockerSocket = true },
++		"no program":         func(r *Release) { r.Components[0].Program = "" },
++		"program in PATH":    func(r *Release) { r.Components[0].Program = "sh" },
++		"unclean program":    func(r *Release) { r.Components[0].Program = "/opt/../bin/sh" },
++		"reload in PATH":     func(r *Release) { r.Components[1].Reload = []string{"sh"} },
++		"strange user":       func(r *Release) { r.Components[0].User = "a b" },
++	} {
++		r := mac()
++		change(r)
++		if r.Validate() == nil {
++			t.Errorf("%s: accepted", name)
++		}
++	}
++	r := sample()
++	r.Components[0].Program = "/bin/sh"
++	if r.Validate() == nil {
++		t.Error("a container with a program: accepted")
++	}
++}
++
++func TestRunsOn(t *testing.T) {
++	for _, c := range []struct {
++		platform, goos, goarch string
++		want                   bool
++	}{
++		{"", "linux", "arm64", true},
++		{"", "linux", "amd64", true},
++		{"", "darwin", "arm64", false},
++		{"linux/arm64", "linux", "arm64", true},
++		{"linux/arm64", "linux", "amd64", false},
++		{"darwin/arm64", "darwin", "arm64", true},
++		{"darwin/arm64", "linux", "arm64", false},
++	} {
++		if got := (&Release{Platform: c.platform}).RunsOn(c.goos, c.goarch); got != c.want {
++			t.Errorf("%q on %s/%s: %v", c.platform, c.goos, c.goarch, got)
++		}
++	}
++}

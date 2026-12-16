@@ -1,0 +1,3 @@
+#!/bin/bash
+# Makes HTCondor read its configuration and its tokens again. Run as root.
+exec pkill -HUP -U root -x condor_master

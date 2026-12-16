@@ -1,0 +1,21 @@
+#!/bin/bash
+# Removes everything that the package installed. Run as root.
+set -u
+[ "$(id -u)" = 0 ] || { echo "run this with sudo"; exit 1; }
+for name in condor guard; do
+    launchctl bootout "system/edu.wisc.chtc.htc-mac.$name" 2> /dev/null
+done
+pkill -9 -U _htcjob1
+if volume=$(cat /opt/htc-mac/etc/volume 2> /dev/null) && [ -n "$volume" ]; then
+    diskutil unmount force "$volume" > /dev/null 2>&1
+    # Without the volume's number nothing could find it again.
+    diskutil apfs deleteVolume "$volume" || exit 1
+fi
+for name in _htcjob1 _htcondor; do
+    dscl . -delete "/Users/$name"
+    dscl . -delete "/Groups/$name"
+done
+rm -rf /Library/LaunchDaemons/edu.wisc.chtc.htc-mac.guard.plist \
+    /Library/LaunchDaemons/edu.wisc.chtc.htc-mac.condor.plist \
+    /private/var/htc-mac /opt/htc-mac
+pkgutil --forget edu.wisc.chtc.htc-mac

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+	<key>PayloadIdentifier</key>
+	<string>edu.wisc.chtc.htc-mac.profile</string>
+	<key>PayloadUUID</key>
+	<string>5E0D2C53-6B0F-4C53-9A51-0E9C8B5F7A11</string>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadDisplayName</key>
+	<string>HTCondor on this Mac</string>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.servicemanagement</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>edu.wisc.chtc.htc-mac.profile.background</string>
+			<key>PayloadUUID</key>
+			<string>0B5C4E0B-5D6E-4D0B-8B83-2E4E0E6A4C22</string>
+			<key>PayloadDisplayName</key>
+			<string>Keep the daemons on, without a notice to each user</string>
+			<key>Rules</key>
+			<array>
+				<dict>
+					<key>RuleType</key>
+					<string>LabelPrefix</string>
+					<key>RuleValue</key>
+					<string>edu.wisc.chtc.htc-mac.</string>
+				</dict>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
