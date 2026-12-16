@@ -318,6 +318,7 @@ func TestSendsAuditFirst(t *testing.T) {
 		})
 		w.setOffline(false)
 		time.Sleep(time.Hour)
+		w.fleet.Trouble(nil) // nobody writes to paths any more
 		if i := slices.Index(paths, api.LogPath); i < 1 || paths[0] != api.AuditPath {
 			t.Errorf("sent to %v", paths)
 		}
