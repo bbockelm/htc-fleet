@@ -6,7 +6,7 @@
 #
 # Run "make stage-web stage-zygote" first.
 set -euo pipefail
-pub=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+pub=$(cat "$1")
 packages=(./internal/fleetd/webui ./internal/fleetd/builds)
 log=$(mktemp)
 FLEETD_TEST_RELEASE_KEY=$pub go test -count=1 -v -tags "embed_frontend embed_zygote" \

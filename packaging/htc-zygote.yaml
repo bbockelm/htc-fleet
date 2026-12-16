@@ -19,7 +19,12 @@ vendor: ${PKG_VENDOR}
 homepage: https://github.com/bbockelm/htc-fleet
 license: Apache-2.0
 
-depends: [systemd]
+# The unit reloads with /bin/kill.
+overrides:
+  rpm:
+    depends: [systemd, util-linux]
+  deb:
+    depends: [systemd, procps]
 
 scripts:
   postinstall: packaging/scripts/htc-zygote.postinstall
@@ -27,6 +32,7 @@ scripts:
   postremove: packaging/scripts/postremove
 
 contents:
+  - {dst: /usr/share/htc-zygote, type: dir, file_info: {mode: 0755}}
   - src: packaging/staging/htc-zygote
     dst: /usr/sbin/htc-zygote
     file_info: {mode: 0755}

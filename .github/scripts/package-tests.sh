@@ -26,14 +26,15 @@ for f in /usr/share/htc-fleet/zygote/htc-zygote-linux-amd64 /usr/share/htc-fleet
 	test "$(stat -c "%U %a" "$f")" = "root 644"
 done
 test "$(wc -l < /usr/share/htc-zygote/release-keys)" = 2
-cmp /usr/sbin/htc-zygote "/usr/share/htc-fleet/zygote/htc-zygote-linux-$ARCH"
+test "$(sha256sum < /usr/sbin/htc-zygote)" = "$(sha256sum < "/usr/share/htc-fleet/zygote/htc-zygote-linux-$ARCH")"
 systemd-analyze verify /usr/lib/systemd/system/htc-fleetd.service
 # Docker is not here, and the unit only wants it.
 systemd-analyze verify /usr/lib/systemd/system/htc-zygote.service
 '
 # shellcheck disable=SC2016
 gone='
-for f in /usr/sbin/htc-fleetd /usr/sbin/htc-zygote /usr/lib/systemd/system/htc-zygote.service /usr/share/htc-fleet; do
+for f in /usr/sbin/htc-fleetd /usr/sbin/htc-zygote /usr/lib/systemd/system/htc-zygote.service \
+	/usr/share/htc-fleet /usr/share/htc-zygote; do
 	if test -e "$f"; then echo "$f is still there"; exit 1; fi
 done
 '

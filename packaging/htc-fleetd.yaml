@@ -29,6 +29,10 @@ scripts:
   postremove: packaging/scripts/postremove
 
 contents:
+  - {dst: /usr/share/htc-fleet, type: dir, file_info: {mode: 0755}}
+  - {dst: /usr/share/htc-fleet/keys, type: dir, file_info: {mode: 0755}}
+  - {dst: /usr/share/htc-fleet/zygote, type: dir, file_info: {mode: 0755}}
+  - {dst: /etc/htc-fleetd, type: dir, file_info: {mode: 0755}}
   - src: packaging/staging/htc-fleetd
     dst: /usr/sbin/htc-fleetd
     file_info: {mode: 0755}

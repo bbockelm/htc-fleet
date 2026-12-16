@@ -19,7 +19,7 @@ updates:
       go: {update-types: [minor, patch]}
 
   - package-ecosystem: npm
-    directory: /web
+    directories: [/web, /e2e/fleetd]
     schedule: {interval: weekly}
     cooldown: {default-days: 7}
     groups:
