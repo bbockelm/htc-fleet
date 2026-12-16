@@ -388,7 +388,14 @@ func TestDownloads(t *testing.T) {
 		t.Errorf("session = %+v", s)
 	}
 	f.srv.installer = func(InstallerParams) ([]byte, error) { return nil, errors.New("no") }
-	if resp, _ := get(f, "GET", "/install.sh", ""); resp.StatusCode != 500 {
-		t.Errorf("a template that fails: %d", resp.StatusCode)
+	if resp, body := get(f, "GET", "/install.sh", ""); resp.StatusCode != 404 || !strings.Contains(body, "settings: no") {
+		t.Errorf("without a script: %d %s", resp.StatusCode, body)
+	}
+	s = webSessionInfo{}
+	if f.owner().get("/session", &s); s.Install != "" {
+		t.Errorf("a script that cannot be made is offered: %+v", s)
+	}
+	if resp, _ := get(f, "GET", "/download/htc-zygote-linux-arm64", ""); resp.StatusCode != 200 {
+		t.Errorf("without a script, the build: %d", resp.StatusCode)
 	}
 }
