@@ -51,7 +51,7 @@ type Ready struct {
 	Issuer     string   `json:"issuer"`
 	Dir        string   `json:"dir"`
 	Repository string   `json:"repository"`
-	ReleaseKey string   `json:"release_key"`
+	ReleaseKey string   `json:"release_key_file"` // public
 	SigningKey string   `json:"signing_key_file"`
 	People     []string `json:"people"`
 }
@@ -104,7 +104,10 @@ func Run(ctx context.Context, o Options) error {
 	if err := os.WriteFile(secretFile, []byte(clientSecret+"\n"), 0o600); err != nil {
 		return err
 	}
-	pub := release.FormatPublicKey(key.PublicKey())
+	pub := keyFile + ".pub"
+	if err := os.WriteFile(pub, []byte(release.FormatPublicKey(key.PublicKey())+"\n"), 0o600); err != nil {
+		return err
+	}
 	issuer := "http://localhost:" + port(idpLn)
 	cfg := &config.Config{
 		PublicURL: o.PublicURL, Listen: o.Listen, DataDir: filepath.Join(dir, "data"), AllowPlainHTTP: true,
@@ -174,6 +177,10 @@ htc-fleetd demo
   Configuration repository   %[3]s  (branch main; commit there to change it)
   Release signing key        %[4]s
     htc-release sign -key %[4]s DIR > %[3]s/releases/NAME.json
+
+  To offer htc-zygote itself, put htc-zygote-linux-ARCH files in a directory DIR,
+    htc-release sign-update -key %[4]s -version VERSION -epoch 1 DIR > DIR/update.json
+  and start the demo with -zygote-dir DIR.
 
   Everything is in %[5]s. Delete it to start over. Press Ctrl-C to stop.
 
