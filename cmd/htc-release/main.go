@@ -8,6 +8,7 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +30,13 @@ const usage = `Usage:
   htc-release sign -key KEYFILE DIR                   print the signed release
   htc-release render [-set name=value]... DIR         print the release with values filled in
   htc-release verify -pub PUBLICKEY FILE              check a signed release and print it
+
+  htc-release sign-update -key KEYFILE -version VERSION -epoch N DIR
+                                                      print the signed update for the
+                                                      htc-zygote-OS-ARCH builds in DIR
+  htc-release verify-update -pub PUBLICKEY FILE       check a signed update and print it
+
+A KEYFILE of "-" is read from standard input.
 `
 
 func main() {
@@ -46,6 +55,8 @@ func run(args []string) error {
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	keyFile := fs.String("key", "", "")
 	pub := fs.String("pub", "", "")
+	version := fs.String("version", "", "")
+	epoch := fs.Int("epoch", -1, "")
 	values := map[string]string{}
 	fs.Func("set", "", func(s string) error {
 		name, value, ok := strings.Cut(s, "=")
@@ -97,23 +108,39 @@ func run(args []string) error {
 		}
 		return print(out)
 	case "verify":
-		key, err := base64.StdEncoding.DecodeString(*pub)
+		e, keys, err := readEnvelope(arg, *pub)
 		if err != nil {
 			return err
 		}
-		data, err := os.ReadFile(arg)
-		if err != nil {
-			return err
-		}
-		var e release.Envelope
-		if err := json.Unmarshal(data, &e); err != nil {
-			return err
-		}
-		r, err := release.Open(&e, []ed25519.PublicKey{key})
+		r, err := release.Open(e, keys)
 		if err != nil {
 			return err
 		}
 		return print(r)
+	case "sign-update":
+		u, err := newUpdate(arg, *version, *epoch)
+		if err != nil {
+			return err
+		}
+		key, err := readKey(*keyFile)
+		if err != nil {
+			return err
+		}
+		e, err := release.SignUpdate(u, key)
+		if err != nil {
+			return err
+		}
+		return print(e)
+	case "verify-update":
+		e, keys, err := readEnvelope(arg, *pub)
+		if err != nil {
+			return err
+		}
+		u, err := release.OpenUpdate(e, keys)
+		if err != nil {
+			return err
+		}
+		return print(u)
 	}
 	fs.Usage()
 	return fmt.Errorf("unknown command %q", args[0])
@@ -150,7 +177,13 @@ func readKey(path string) (ed25519.PrivateKey, error) {
 	if path == "" {
 		return nil, errors.New("-key is required")
 	}
-	data, err := os.ReadFile(path)
+	var data []byte
+	var err error
+	if path == "-" {
+		data, err = io.ReadAll(os.Stdin)
+	} else {
+		data, err = os.ReadFile(path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -167,6 +200,47 @@ func readKey(path string) (ed25519.PrivateKey, error) {
 		return nil, fmt.Errorf("%s is not an ed25519 key", path)
 	}
 	return key, nil
+}
+
+func readEnvelope(path, pub string) (*release.Envelope, []ed25519.PublicKey, error) {
+	key, err := base64.StdEncoding.DecodeString(pub)
+	if err != nil {
+		return nil, nil, fmt.Errorf("-pub: %w", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	var e release.Envelope
+	if err := json.Unmarshal(data, &e); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &e, []ed25519.PublicKey{key}, nil
+}
+
+// newUpdate describes the builds in dir, which are named htc-zygote-OS-ARCH.
+func newUpdate(dir, version string, epoch int) (*release.Update, error) {
+	if epoch < 0 {
+		return nil, errors.New("-epoch is required")
+	}
+	const prefix = "htc-zygote-"
+	names, err := filepath.Glob(filepath.Join(dir, prefix+"*"))
+	if err != nil {
+		return nil, err
+	}
+	u := &release.Update{Format: release.Format, Version: version, Epoch: epoch, Builds: map[string]string{}}
+	for _, name := range names {
+		goos, arch, ok := strings.Cut(strings.TrimPrefix(filepath.Base(name), prefix), "-")
+		if !ok {
+			return nil, fmt.Errorf("%s is not named htc-zygote-OS-ARCH", name)
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		u.Builds[goos+"/"+arch] = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	return u, u.Validate()
 }
 
 // load reads a release directory, taking "@name" content from its files.
