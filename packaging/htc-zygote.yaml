@@ -1,0 +1,51 @@
+# Built by "make rpm" and "make deb".
+name: htc-zygote
+arch: ${PKG_ARCH}
+platform: linux
+version: ${PKG_VERSION}
+release: ${PKG_RELEASE}
+version_schema: none
+section: net
+priority: optional
+maintainer: ${PKG_MAINTAINER}
+description: |
+  The host service of htc-fleet. It enrolls this machine with a web service,
+  then keeps the containers that the service chose running, within limits that
+  the owner sets.
+
+  It needs Docker, which several packages provide. To set it up:
+  htc-zygote install -service URL -release-keys /usr/share/htc-zygote/release-keys
+vendor: ${PKG_VENDOR}
+homepage: https://github.com/bbockelm/htc-fleet
+license: Apache-2.0
+
+depends: [systemd]
+
+scripts:
+  postinstall: packaging/scripts/htc-zygote.postinstall
+  preremove: packaging/scripts/htc-zygote.preremove
+  postremove: packaging/scripts/postremove
+
+contents:
+  - src: packaging/staging/htc-zygote
+    dst: /usr/sbin/htc-zygote
+    file_info: {mode: 0755}
+  - src: packaging/staging/units/usr/lib/systemd/system/htc-zygote.service
+    dst: /usr/lib/systemd/system/htc-zygote.service
+    file_info: {mode: 0644}
+  - src: packaging/staging/units/usr/lib/systemd/system/htc.slice
+    dst: /usr/lib/systemd/system/htc.slice
+    file_info: {mode: 0644}
+  - src: packaging/staging/release-keys
+    dst: /usr/share/htc-zygote/release-keys
+    file_info: {mode: 0644}
+  # The deb packager leaves out entries of type license.
+  - src: LICENSE
+    dst: /usr/share/licenses/htc-zygote/LICENSE
+    type: license
+    packager: rpm
+    file_info: {mode: 0644}
+  - src: LICENSE
+    dst: /usr/share/doc/htc-zygote/copyright
+    packager: deb
+    file_info: {mode: 0644}

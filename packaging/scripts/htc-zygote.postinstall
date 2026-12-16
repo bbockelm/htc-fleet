@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+[ -d /run/systemd/system ] || exit 0
+systemctl daemon-reload
+# A reload starts the new program and leaves running work alone.
+if systemctl is-active --quiet htc-zygote.service; then
+	systemctl reload htc-zygote.service
+fi

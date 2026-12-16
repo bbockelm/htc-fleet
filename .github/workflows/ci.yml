@@ -1,0 +1,220 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+          cache-dependency-path: "**/go.sum"
+      - name: Build the linters (pinned in .github/tools)
+        run: |
+          (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/golangci/golangci-lint/v2/cmd/golangci-lint)
+          (cd .github/tools/actionlint && go build -o "$RUNNER_TEMP/bin/" github.com/rhysd/actionlint/cmd/actionlint)
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: go mod tidy -diff
+      - run: golangci-lint run ./...
+      - run: golangci-lint run --build-tags e2e ./e2e/...
+      - run: actionlint
+      - run: .github/scripts/shellcheck.sh
+
+  test:
+    name: Test (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Go that go.mod allows.
+          - {label: "floor, amd64", runner: ubuntu-latest, go-version-file: go.mod}
+          # The Go that releases are built with.
+          - {label: amd64, runner: ubuntu-latest, go-version-file: .go-version, latest: true}
+          - {label: arm64, runner: ubuntu-24.04-arm, go-version-file: .go-version, latest: true}
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: ${{ matrix.latest || false }}
+          go-version-file: ${{ matrix.go-version-file }}
+      - run: go test -race -count=1 ./...
+
+  web:
+    name: Web interface
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run lint
+        working-directory: web
+      - run: npm run typecheck
+        working-directory: web
+      - run: npm test
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+        env:
+          NODE_ENV: production
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: web/out
+          if-no-files-found: error
+          retention-days: 1
+
+  # What a release ships, built the same way but signed with a key made here.
+  packages:
+    name: Packages and embedded files
+    needs: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+          cache-dependency-path: "**/go.sum"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: web/out
+      - name: Build nfpm (pinned in .github/tools)
+        run: |
+          (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/goreleaser/nfpm/v2/cmd/nfpm)
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: make zygote dev-update stage-web stage-zygote
+      - name: Test what is embedded
+        run: .github/scripts/embedded-tests.sh bin/dev-key/key.pub
+      - run: make fleetd GOOS=linux GOARCH=amd64
+      - run: make fleetd-files GOOS=linux GOARCH=amd64
+      - run: make rpm deb PKG_ARCH=amd64
+      - name: Install, start and remove the packages
+        run: .github/scripts/package-tests.sh dist/packages
+      - name: Build the container
+        run: docker build -t htc-fleetd:test .
+      - run: docker run --rm htc-fleetd:test version
+
+  browser:
+    name: Browser tests
+    needs: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: web/out
+      - run: make zygote dev-update fleetd
+      - run: npm ci
+        working-directory: web
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - run: npm run test:e2e
+        working-directory: web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            web/playwright-report
+            web/test-results
+          retention-days: 7
+
+  host:
+    name: Host service with Docker and systemd (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-latest}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+      - name: End-to-end tests
+        run: .github/scripts/no-skips.sh make e2e
+
+  spark:
+    name: Spark (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-latest}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+      - run: python3 -m unittest discover -v tests
+        working-directory: spark
+      - run: tests/firewall.sh
+        working-directory: spark
+      - run: tests/e2e.sh
+        working-directory: spark
+        env:
+          STRICT: '1'
+
+  # The one check that a branch rule needs to require.
+  ok:
+    name: OK
+    if: always()
+    needs: [lint, test, web, packages, browser, host, spark]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job must have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

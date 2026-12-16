@@ -1,0 +1,121 @@
+# Builds and packages htc-fleetd and htc-zygote. See docs/releasing.md.
+
+GO      ?= go
+NPM     ?= npm
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
+MODULE  := $(shell $(GO) list -m)
+LDFLAGS := -s -w -X $(MODULE)/version.Version=$(VERSION) -X $(MODULE)/version.Commit=$(COMMIT)
+GOBUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)"
+# For programs that run during the build, whatever GOOS and GOARCH say.
+HOSTGO  := env -u GOOS -u GOARCH
+
+# What hosts run. htc-fleetd serves these builds.
+ZYGOTE_ARCHES := amd64 arm64
+ZYGOTE_DIR    := bin/zygote
+UPDATE        := bin/update.json
+
+# What to build htc-fleetd for.
+GOOS   ?= $(shell $(GO) env GOOS)
+GOARCH ?= $(shell $(GO) env GOARCH)
+export GOOS GOARCH
+
+WEB_OUT  := web/out
+WEB_DIST := internal/fleetd/webui/dist
+BUILDS   := internal/fleetd/builds/staged
+
+.PHONY: all build tools zygote dev-update web stage-web stage-zygote fleetd fleetd-files \
+	test race e2e rpm deb clean
+
+all: build
+
+# For development: no web interface and no host builds inside.
+build:
+	$(GOBUILD) -o bin/ ./cmd/...
+
+tools:
+	$(HOSTGO) $(GOBUILD) -o bin/tools/htc-release ./cmd/htc-release
+
+zygote:
+	@mkdir -p $(ZYGOTE_DIR)
+	set -e; for arch in $(ZYGOTE_ARCHES); do \
+		GOOS=linux GOARCH=$$arch $(GOBUILD) -o $(ZYGOTE_DIR)/htc-zygote-linux-$$arch ./cmd/htc-zygote; \
+	done
+
+# An update signed with a key made on the spot, for tests. A release has one
+# from the workflow's signing job.
+dev-update: tools
+	rm -rf bin/dev-key && mkdir -p bin/dev-key
+	bin/tools/htc-release keygen bin/dev-key/key
+	bin/tools/htc-release sign-update -key bin/dev-key/key -version "$(VERSION)" -epoch 0 $(ZYGOTE_DIR) > $(UPDATE)
+
+web:
+	cd web && $(NPM) ci && NODE_ENV=production $(NPM) run build
+
+stage-web:
+	@test -f $(WEB_OUT)/index.html || { echo "no $(WEB_OUT); run make web"; exit 1; }
+	rm -rf $(WEB_DIST) && cp -R $(WEB_OUT) $(WEB_DIST)
+
+stage-zygote:
+	@test -s $(UPDATE) || { echo "no $(UPDATE); run make dev-update"; exit 1; }
+	rm -f $(BUILDS)/*.gz $(BUILDS)/update.json
+	set -e; for arch in $(ZYGOTE_ARCHES); do \
+		gzip -9 -n -c $(ZYGOTE_DIR)/htc-zygote-linux-$$arch > $(BUILDS)/htc-zygote-linux-$$arch.gz; \
+	done
+	cp $(UPDATE) $(BUILDS)/update.json
+
+# One file with everything in it, for the tarball.
+fleetd: stage-web stage-zygote
+	$(GOBUILD) -tags "embed_frontend embed_zygote" -o dist/single/$(GOOS)-$(GOARCH)/htc-fleetd ./cmd/htc-fleetd
+
+# The host builds are files beside this one, for packages and the container.
+fleetd-files: stage-web
+	$(GOBUILD) -tags "embed_frontend package_files" -o dist/files/$(GOOS)-$(GOARCH)/htc-fleetd ./cmd/htc-fleetd
+
+test:
+	$(HOSTGO) $(GO) test ./...
+
+race:
+	$(HOSTGO) $(GO) test -race ./...
+
+e2e:
+	$(HOSTGO) $(GO) test -tags e2e -count=1 -timeout 60m -v ./e2e
+
+# make rpm and make deb package both programs for linux/PKG_ARCH, from what
+# "make zygote" and "make fleetd-files GOOS=linux" left. nfpm is pinned in
+# .github/tools:
+#   (cd .github/tools && GOWORK=off go build -o "$HOME/go/bin/nfpm" github.com/goreleaser/nfpm/v2/cmd/nfpm)
+NFPM           ?= nfpm
+PKG_ARCH       ?= $(shell $(GO) env GOHOSTARCH)
+PKG_DIR        ?= dist/packages
+PKG_MAINTAINER ?= Brian Bockelman <bbockelman@morgridge.org>
+PKG_VENDOR     ?= HTCondor / PATh
+# nfpm does not expand variables in contents.src, so packaging/*.yaml have this
+# path too.
+PKG_STAGE      := packaging/staging
+
+define package
+	@command -v $(NFPM) >/dev/null || { echo "no nfpm; see the Makefile"; exit 1; }
+	rm -rf $(PKG_STAGE) && mkdir -p $(PKG_STAGE)/share $(PKG_DIR)
+	cp dist/files/linux-$(PKG_ARCH)/htc-fleetd $(PKG_STAGE)/
+	cp $(ZYGOTE_DIR)/htc-zygote-linux-$(PKG_ARCH) $(PKG_STAGE)/htc-zygote
+	cp $(ZYGOTE_DIR)/htc-zygote-linux-* $(UPDATE) $(PKG_STAGE)/share/
+	cat keys/ci.pub keys/offline.pub > $(PKG_STAGE)/release-keys
+	$(HOSTGO) $(GO) run ./cmd/htc-zygote package-files $(PKG_STAGE)/units
+	set -e; set -- $$(packaging/version.sh "$(VERSION)"); \
+	for name in htc-fleetd htc-zygote; do \
+		PKG_VERSION=$$1 PKG_RELEASE=$$2 PKG_ARCH=$(PKG_ARCH) \
+		PKG_MAINTAINER="$(PKG_MAINTAINER)" PKG_VENDOR="$(PKG_VENDOR)" \
+			$(NFPM) package --config packaging/$$name.yaml --packager $(1) --target $(PKG_DIR); \
+	done
+endef
+
+rpm:
+	$(call package,rpm)
+
+deb:
+	$(call package,deb)
+
+clean:
+	rm -rf bin dist $(PKG_STAGE) $(WEB_DIST)
+	rm -f $(BUILDS)/*.gz $(BUILDS)/update.json
