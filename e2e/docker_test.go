@@ -31,7 +31,7 @@ func newAgentHost(t *testing.T) *agentHost {
 	t.Helper()
 	// As on a real host: /run is noexec.
 	h := &agentHost{t: t, s: newService(t), reg: newRegistry(t), app: run + "-app", ctl: run + "-agent", runDir: "/run/" + run, dir: "/var/lib/" + run}
-	docker(t, append(append([]string{"create", "--name", h.ctl}, addHost()...),
+	docker(t, append(append([]string{"create", "--name", h.ctl}, addHost(t, "bridge")...),
 		"-v", "/var/run/docker.sock:/run/docker.sock", "-v", h.dir+":"+h.dir, "-v", h.runDir+":"+h.runDir, "-e", "SSL_CERT_FILE=/ca.pem",
 		"busybox:1.37", "/htc-zygote", "run", "-config", h.dir+"/etc/config.json")...)
 	t.Cleanup(func() {

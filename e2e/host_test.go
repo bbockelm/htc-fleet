@@ -31,7 +31,7 @@ func newMachine(t *testing.T, s *service) *machine {
 	t.Helper()
 	m := &machine{t, run + "-host-" + randomHex(2)}
 	docker(t, "build", "-q", "-t", hostImage, "-f", "Dockerfile.host", ".")
-	docker(t, append(append([]string{"run", "-d", "--privileged", "--name", m.name, "--network", run}, addHost()...),
+	docker(t, append(append([]string{"run", "-d", "--privileged", "--name", m.name, "--network", run}, addHost(t, run)...),
 		"--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp", hostImage)...)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -49,6 +49,10 @@ func newMachine(t *testing.T, s *service) *machine {
 	putFile(t, m.name, "/etc/docker/daemon.json", []byte(`{"insecure-registries": ["`+run+`-registry:5000"]}`), "644")
 	m.sh("update-ca-certificates && systemctl restart docker")
 	eventually(t, "Docker in the machine", func() bool { _, err := m.try("docker info"); return err == nil })
+	// Its own Docker has made its bridges by now.
+	if out, err := m.try("curl -sS -o /dev/null -m 20 " + s.URL + "/"); err != nil {
+		t.Fatalf("the machine cannot reach the test service at %s: %v\n%s", s.URL, err, out)
+	}
 	return m
 }
 

@@ -348,10 +348,22 @@ func writeTar(w io.WriteCloser, path string, data []byte) error {
 	return errors.Join(err, archive.Close(), w.Close())
 }
 
-// addHost lets a container find the service by name.
-func addHost() []string {
-	if runtime.GOOS == "linux" {
-		return []string{"--add-host", serviceHost + ":host-gateway"}
+// addHost lets a container on a network find the service by name. Docker
+// Desktop has the name already. On Linux it is this host's address on the
+// container's network. host-gateway would be the default bridge's address,
+// which a machine's own Docker gives its own bridge, so that the machine would
+// connect to itself.
+func addHost(t *testing.T, network string) []string {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return nil
 	}
+	gateways := docker(t, "network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", network)
+	for g := range strings.FieldsSeq(gateways) {
+		if ip := net.ParseIP(g); ip != nil && ip.To4() != nil {
+			return []string{"--add-host", serviceHost + ":" + g}
+		}
+	}
+	t.Fatalf("the network %s has no IPv4 gateway: %q", network, gateways)
 	return nil
 }
