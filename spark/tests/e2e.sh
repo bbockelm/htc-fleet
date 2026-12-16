@@ -51,6 +51,17 @@ die() {
     docker logs --tail 15 spark-ep 2>&1 | sed 's/^/   ep: /' >&2 || true
     docker logs --tail 5 spark-watch 2>&1 | sed 's/^/   watch: /' >&2 || true
     docker logs --tail 15 spark-cm 2>&1 | sed 's/^/   pool: /' >&2 || true
+    docker logs spark-ep 2>&1 | grep '^starter' | tail -15 | sed 's/^/   ep: /' >&2 || true
+    docker exec spark-cm tail -15 /var/log/condor/ShadowLog 2>&1 | sed 's/^/   shadow: /' >&2 || true
+    docker exec spark-cm condor_q -allusers -af:j JobStatus EnteredCurrentStatus NumShadowStarts LastVacateTime 2>&1 |
+        sed 's/^/   queue (id, status, since, shadow starts, last vacated): /' >&2 || true
+    docker ps -a --filter label=edu.wisc.chtc.spark.job=true --format '{{.Names}} {{.Status}}' 2>&1 |
+        while read -r name rest; do
+            echo "$name $rest: $(docker inspect -f 'AppArmor {{.AppArmorProfile}}, init {{.HostConfig.Init}}, runs {{.Path}}' "$name" 2>&1)"
+        done | sed 's/^/   job container: /' >&2 || true
+    if [[ -n $image ]]; then
+        host 'dmesg 2>&1 | grep -E "apparmor=\"DENIED\"" | tail -10' 2>&1 | sed 's/^/   AppArmor: /' >&2 || true
+    fi
     exit 1
 }
 skip() {
