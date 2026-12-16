@@ -46,7 +46,7 @@ func TestAllowedImages(t *testing.T) {
 func TestPolicyOnComponents(t *testing.T) {
 	p := Policy{
 		Images: []string{"reg.test/"}, CustomProfiles: true, Capabilities: []string{"CAP_NET_ADMIN"},
-		Devices: []string{"/dev/fuse"}, Binds: []Bind{{Path: "/usr"}, {Path: "/opt", Writable: true}},
+		Devices: []string{"/dev/fuse"}, Binds: []Bind{{Path: "/usr"}, {Path: "/htc-test", Writable: true}},
 	}
 	for name, c := range map[string]struct {
 		change func(*release.Component)
@@ -73,7 +73,7 @@ func TestPolicyOnComponents(t *testing.T) {
 			c.Mounts = []release.Mount{{Type: "bind", Source: "/usr/bin", Target: "/x"}}
 		}, "writing to"},
 		"write allowed": {func(c *release.Component) {
-			c.Mounts = []release.Mount{{Type: "bind", Source: "/opt/new", Target: "/x"}}
+			c.Mounts = []release.Mount{{Type: "bind", Source: "/htc-test/new", Target: "/x"}}
 		}, ""},
 		"beside": {func(c *release.Component) {
 			c.Mounts = []release.Mount{{Type: "bind", Source: "/usrlocal", Target: "/x", ReadOnly: true}}
@@ -97,12 +97,31 @@ func TestPolicyOnComponents(t *testing.T) {
 	}
 }
 
-// Nobody but root can decide what a bind source means.
-func TestBindSources(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+// trustedDir makes a directory that no other user can change. The usual one for
+// temporary files often does not do, since everybody can write to /tmp.
+func trustedDir(t *testing.T) string {
+	t.Helper()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, parent := range []string{os.TempDir(), home} {
+		dir, err := os.MkdirTemp(parent, "htc-zygote-test-")
+		if err != nil {
+			continue
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		if dir, err = filepath.EvalSymlinks(dir); err == nil && checkOwnedByRoot(dir, true) == nil {
+			return dir
+		}
+	}
+	t.Fatal("others can change the home directory and the one for temporary files; set TMPDIR to another")
+	return ""
+}
+
+// Nobody but root can decide what a bind source means.
+func TestBindSources(t *testing.T) {
+	root := trustedDir(t)
 	for _, d := range []string{"real/sub", "shared/sub"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil { //nolint:gosec // what system directories have
 			t.Fatal(err)
@@ -145,11 +164,7 @@ func TestBindSources(t *testing.T) {
 }
 
 func TestLoadConfig(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "config.json")
+	path := filepath.Join(trustedDir(t), "config.json")
 	signer, err := release.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +212,7 @@ func TestLoadConfig(t *testing.T) {
 		}
 	}
 	write(good, 0o644)
-	if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // that is the test
+	if err := os.Chmod(filepath.Dir(path), 0o777); err != nil { //nolint:gosec // that is the test
 		t.Fatal(err)
 	}
 	if _, err := LoadConfig(path); err == nil {

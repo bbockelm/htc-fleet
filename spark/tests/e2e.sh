@@ -50,6 +50,7 @@ die() {
     echo "FAIL: $*" >&2
     docker logs --tail 15 spark-ep 2>&1 | sed 's/^/   ep: /' >&2 || true
     docker logs --tail 5 spark-watch 2>&1 | sed 's/^/   watch: /' >&2 || true
+    docker logs --tail 15 spark-cm 2>&1 | sed 's/^/   pool: /' >&2 || true
     exit 1
 }
 skip() {
@@ -142,7 +143,9 @@ NEGOTIATOR_CYCLE_DELAY = 2
 SCHEDD_INTERVAL = 5
 NUM_CPUS = 1
 CONF
-docker run -d --name spark-cm --hostname spark-cm --network none --privileged -e CONDOR_HOST=$cm \
+# Names are looked up at an address where nothing listens: an answer that never
+# comes would hold HTCondor up for minutes.
+docker run -d --name spark-cm --hostname spark-cm --network none --dns 127.0.0.1 --privileged -e CONDOR_HOST=$cm \
     -v "$work/cm.conf:/root/config/99-cm.conf:ro" --entrypoint bash $base -c \
     'until [ -e /sys/class/net/eth0 ]; do sleep 0.2; done; sleep 1; exec /start.sh' >/dev/null
 docker run -d --name spark-lan --network none --privileged --entrypoint sleep spark-test-desktop infinity >/dev/null
