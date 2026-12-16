@@ -184,7 +184,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		return nil, err
 	}
 	s.handler = s.logged(withHeaders(s.https, mux))
-	if s.store, err = store.Open(filepath.Join(cfg.DataDir, "fleet.db"), opts.Now); err != nil {
+	if s.store, err = store.Open(filepath.Join(cfg.DataDir, store.FileName), opts.Now); err != nil {
 		return nil, err
 	}
 	if err := s.open(ctx); err != nil {

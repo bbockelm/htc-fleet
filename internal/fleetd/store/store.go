@@ -242,6 +242,9 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
+// FileName is what the database is called in the data directory.
+const FileName = "fleet.db"
+
 // Open opens the database at path, creating it if needed, readable by this
 // user only.
 func Open(path string, now func() time.Time) (*Store, error) {

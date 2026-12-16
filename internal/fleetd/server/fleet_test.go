@@ -291,12 +291,12 @@ func TestGenerationCoversEverything(t *testing.T) {
 		default:
 			t.Fatalf("%s has a type this test does not know", typ.Field(i).Name)
 		}
-		if other, ok := seen[generation(d)]; ok {
+		if other, ok := seen[Generation(d)]; ok {
 			t.Errorf("%s and %s give the same generation", typ.Field(i).Name, other)
 		}
-		seen[generation(d)] = typ.Field(i).Name
+		seen[Generation(d)] = typ.Field(i).Name
 	}
-	if len(seen) != typ.NumField() || seen[generation(&api.Desired{})] != "Generation" {
+	if len(seen) != typ.NumField() || seen[Generation(&api.Desired{})] != "Generation" {
 		t.Errorf("%v", seen)
 	}
 }

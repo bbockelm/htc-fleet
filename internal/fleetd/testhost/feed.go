@@ -162,6 +162,7 @@ var chatter = []string{
 	"accepting work",
 	"job 4711.0 started",
 	"\x1b[32mINFO\x1b[0m heartbeat sent to the pool",
+	"job 4711.0 is called <b>simulation</b>",
 	"job 4711.0 uses 3.2 GB of memory",
 	"WARNING: the disk is 81% full",
 	"job 4711.0 exited with status 0",
