@@ -56,6 +56,9 @@ const (
 	DesiredPath   = "/api/v1/host/desired"
 	StatusPath    = "/api/v1/host/status"
 	PoolTokenPath = "/api/v1/host/pool-token" //nolint:gosec // a path, not a credential
+
+	// DownloadPath is followed by a build's name: "htc-zygote-linux-arm64".
+	DownloadPath = "/download/"
 )
 
 // Values for TokenPath.
@@ -133,6 +136,9 @@ type Desired struct {
 	Values  map[string]string `json:"values,omitempty"`
 	// Suspended asks the host to drain and stop without forgetting anything.
 	Suspended bool `json:"suspended,omitempty"`
+	// Update is a signed release.Update. A host that a package manager looks
+	// after, or whose owner turned updates off, ignores it.
+	Update *release.Envelope `json:"update,omitempty"`
 }
 
 // Status is a host's report, sent on every change and at least every five
@@ -143,10 +149,19 @@ type Status struct {
 	Refused       string            `json:"refused,omitempty"`        // why the desired state was not applied
 	RolledBack    bool              `json:"rolled_back,omitempty"`    // running the previous release because the desired one failed
 	OwnerPaused   bool              `json:"owner_paused"`
+	SelfUpdate    string            `json:"self_update"`            // SelfUpdateOn, SelfUpdatePackage or SelfUpdateOff
+	UpdateError   string            `json:"update_error,omitempty"` // why the offered update is not installed
 	Components    []ComponentStatus `json:"components"`
 	Machine       Machine           `json:"machine"`
 	Time          time.Time         `json:"time"`
 }
+
+// Values for Status.SelfUpdate.
+const (
+	SelfUpdateOn      = "on"
+	SelfUpdatePackage = "package" // a package manager owns the binary
+	SelfUpdateOff     = "off"     // the owner turned it off
+)
 
 // ComponentStatus describes one component.
 type ComponentStatus struct {
