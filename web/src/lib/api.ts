@@ -194,6 +194,8 @@ export interface Contact {
   last_seen: string;
   last_from: string;
   requests: number;
+  open: boolean;
+  refused_at: string | null;
 }
 
 export interface ListedKey {
@@ -210,7 +212,7 @@ export interface ListWarning {
   at?: string;
 }
 
-export type Outcome = 'ready' | 'expected' | 'look' | 'member' | 'revoked';
+export type Outcome = 'ready' | 'asked' | 'expected' | 'look' | 'member' | 'revoked';
 
 export interface ListRow extends ListedKey {
   outcome: Outcome;
@@ -226,6 +228,7 @@ export interface ListInput {
   expires: string;
   csv: string;
   token?: string;
+  accept?: string[];
 }
 
 export interface ListCheck {
@@ -256,7 +259,8 @@ export interface ApprovedList {
 }
 
 export interface ListEntry extends ListedKey {
-  state: 'used' | 'waiting' | 'expired' | 'withdrawn';
+  state: 'used' | 'waiting' | 'refused' | 'expired' | 'withdrawn' | 'moved';
+  moved_to?: string;
   used_at: string | null;
   machine_id?: string;
   machine_label?: string;
@@ -421,6 +425,7 @@ export const api = {
   checkList: (l: ListInput) => call<ListCheck>('POST', '/lists/check', l),
   approveList: (l: ListInput) => call<{ id: string; approved: number }>('POST', '/lists', l),
   withdrawList: (l: string) => call<{ withdrawn: number }>('POST', `/lists/${id(l)}/withdraw`),
+  withdrawKey: (l: string, thumbprint: string) => call('POST', `/lists/${id(l)}/withdraw-key`, { thumbprint }),
   checkKey: (public_key: string) => call<{ fingerprint: string }>('POST', '/keys/check', { public_key }),
   registerKey: (public_key: string, label: string, profile: string) =>
     call<{ machine_id: string }>('POST', '/keys', { public_key, label, profile }),

@@ -15,7 +15,9 @@ import { useView } from '@/lib/useView';
 const maxFile = 1 << 20;
 const maxDays = 90;
 
-const columns: Column<ListRow>[] = [
+// columns are those of a checked list. On a row to look at, a person may
+// choose to approve it anyway.
+const columns = (chosen: Set<string>, choose: (thumbprint: string, on: boolean) => void): Column<ListRow>[] => [
   { key: 'machine', head: 'Machine', sort: (r) => r.label || r.hostname || r.thumbprint, cell: (r) => <ListedMachine entry={r} /> },
   {
     key: 'says',
@@ -38,6 +40,12 @@ const columns: Column<ListRow>[] = [
             ))}
           </ul>
         )}
+        {r.outcome === 'look' && (
+          <label className="mt-2 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={chosen.has(r.thumbprint)} onChange={(e) => choose(r.thumbprint, e.target.checked)} />
+            Approve it anyway
+          </label>
+        )}
       </>
     ),
   },
@@ -58,6 +66,14 @@ export default function NewList() {
   const [profile, setProfile] = useState<string | null>(null);
   const [days, setDays] = useState('14');
   const [changed, setChanged] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const choose = (thumbprint: string, on: boolean) =>
+    setPicked((was) => {
+      const next = new Set(was);
+      if (on) next.add(thumbprint);
+      else next.delete(thumbprint);
+      return next;
+    });
   const chosen = profile ?? configuration?.default_profile ?? '';
   const view = useView();
 
@@ -70,16 +86,18 @@ export default function NewList() {
   });
   const check = useMutation({ mutationFn: (l: ListInput) => api.checkList(l) });
   const approve = useChange(
-    (c: ListCheck) => api.approveList({ group: c.group, source: c.source, profile: c.profile, expires: c.expires, csv: file?.text ?? '', token: c.token }),
+    (c: ListCheck) =>
+      api.approveList({ group: c.group, source: c.source, profile: c.profile, expires: c.expires, csv: file?.text ?? '', token: c.token, accept: [...picked] }),
     (r) => router.push(`/lists/${r.id}`),
   );
   const edited = () => {
     check.reset();
     approve.reset();
     setChanged(false);
+    setPicked(new Set());
   };
   const result = check.data;
-  const approves = result ? (result.counts.ready ?? 0) + (result.counts.expected ?? 0) : 0;
+  const approves = result ? (result.counts.ready ?? 0) + (result.counts.asked ?? 0) + (result.counts.expected ?? 0) + picked.size : 0;
 
   return (
     <Page title="Upload a list">
@@ -94,6 +112,7 @@ export default function NewList() {
             e.preventDefault();
             approve.reset();
             setChanged(false);
+            setPicked(new Set());
             check.mutate(input());
           }}
         >
@@ -214,9 +233,14 @@ export default function NewList() {
             {changed && <Notice tone="busy">Machines changed while you looked. This is what the list means now.</Notice>}
             <ul className="list-disc space-y-1 pl-5 text-sm">
               <li>{count(result.rows.length, 'machine')} on the list.</li>
-              {!!result.counts.ready && <li>{count(result.counts.ready, 'machine')} that asked already would join now.</li>}
+              {!!result.counts.ready && <li>{count(result.counts.ready, 'machine')} waiting for an answer would join now.</li>}
+              {!!result.counts.asked && <li>{count(result.counts.asked, 'machine')} that asked before would join at their next request.</li>}
               {!!result.counts.expected && <li>{count(result.counts.expected, 'machine')} would join when they ask.</li>}
-              {!!result.counts.look && <li>{count(result.counts.look, 'machine')} would not be approved; look at them first.</li>}
+              {!!result.counts.look && (
+                <li>
+                  {count(result.counts.look, 'machine')} would not be approved unless you choose them one by one; look at them first.
+                </li>
+              )}
               {!!(result.counts.member || result.counts.revoked) && (
                 <li>{count((result.counts.member ?? 0) + (result.counts.revoked ?? 0), 'machine')} are in the fleet or revoked already.</li>
               )}
@@ -229,7 +253,7 @@ export default function NewList() {
               rows={result.rows}
               rowKey={(r) => r.thumbprint}
               view={view}
-              columns={columns}
+              columns={columns(picked, choose)}
               filters={filters}
               words={(r) => [r.thumbprint, r.serial ?? '', r.hostname ?? '', r.label ?? '', r.contact?.machine.hostname ?? '', r.contact?.machine.serial ?? '']}
               placeholder="Thumbprint, serial number or name"
@@ -246,6 +270,7 @@ export default function NewList() {
                     if (err instanceof ApiError && err.code === 'changed') {
                       approve.reset();
                       setChanged(true);
+                      setPicked(new Set());
                       check.mutate({ ...input(), expires: result.expires });
                     }
                   },

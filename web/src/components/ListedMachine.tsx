@@ -3,8 +3,9 @@ import { MachineFactsList } from './MachineFactsList';
 
 export const outcomes: Record<Outcome, { text: string; tone: State['tone'] }> = {
   ready: { text: 'Joins now', tone: 'good' },
+  asked: { text: 'Joins at its next request', tone: 'good' },
   expected: { text: 'Joins when it asks', tone: 'good' },
-  look: { text: 'Not approved: look at it', tone: 'bad' },
+  look: { text: 'Look at it', tone: 'bad' },
   member: { text: 'In the fleet already', tone: 'idle' },
   revoked: { text: 'Revoked', tone: 'idle' },
 };

@@ -17,11 +17,13 @@ import { useView } from '@/lib/useView';
 const states: Record<ListEntry['state'], { text: string; tone: State['tone'] }> = {
   used: { text: 'Joined', tone: 'good' },
   waiting: { text: 'Not yet', tone: 'busy' },
+  refused: { text: 'Turned down', tone: 'bad' },
   expired: { text: 'Expired', tone: 'idle' },
   withdrawn: { text: 'Withdrawn', tone: 'idle' },
+  moved: { text: 'On a later list', tone: 'idle' },
 };
 
-const columns: Column<ListEntry>[] = [
+const columns = (list: string): Column<ListEntry>[] => [
   { key: 'machine', head: 'On the list', sort: (k) => k.label || k.hostname || k.thumbprint, cell: (k) => <ListedMachine entry={k} /> },
   {
     key: 'state',
@@ -37,6 +39,14 @@ const columns: Column<ListEntry>[] = [
               {k.machine_label || k.machine_id}
             </Link>
             , <Ago at={k.used_at} />
+          </p>
+        )}
+        {k.state === 'refused' && <p className="mt-1">A person turned it down after the list was approved, so the list no longer lets it in.</p>}
+        {k.moved_to && (
+          <p className="mt-1">
+            <Link href={`/lists/${k.moved_to}`} prefetch={false} className="link">
+              See the later list
+            </Link>
           </p>
         )}
         {k.withdrawn_at && (
@@ -62,6 +72,7 @@ const columns: Column<ListEntry>[] = [
   },
   { key: 'first', head: 'First asked', kind: 'time', sort: (k) => k.contact?.first_seen, cell: (k) => (k.contact ? <Ago at={k.contact.first_seen} /> : 'not yet') },
   { key: 'last', head: 'Last asked', kind: 'time', down: true, sort: (k) => k.contact?.last_seen, cell: (k) => (k.contact ? <Ago at={k.contact.last_seen} /> : 'not yet') },
+  { key: 'take', head: 'Change', cell: (k) => (k.state === 'waiting' || k.state === 'refused' ? <TakeOff list={list} entry={k} /> : null) },
 ];
 
 const filters: Filter<ListEntry>[] = [
@@ -98,7 +109,7 @@ export function ListPage() {
               rows={keys}
               rowKey={(k) => k.thumbprint}
               view={view}
-              columns={columns}
+              columns={columns(l.id)}
               filters={filters}
               words={(k) => [k.thumbprint, k.serial ?? '', k.hostname ?? '', k.label ?? '', k.machine_label ?? '', k.contact?.machine.hostname ?? '']}
               placeholder="Thumbprint, serial number or name"
@@ -108,6 +119,31 @@ export function ListPage() {
         )}
       </Loaded>
     </Page>
+  );
+}
+
+function TakeOff({ list, entry: k }: { list: string; entry: ListEntry }) {
+  const [asking, setAsking] = useState(false);
+  const name = k.label || k.hostname || k.thumbprint;
+  const take = useChange(() => api.withdrawKey(list, k.thumbprint), () => setAsking(false));
+  return (
+    <>
+      <button type="button" className="btn" onClick={() => setAsking(true)}>
+        Take off<span className="sr-only"> {name}</span>
+      </button>
+      {asking && (
+        <ConfirmDialog
+          title={`Take ${name} off the list?`}
+          confirmLabel="Take off"
+          onConfirm={() => take.mutate(undefined)}
+          onClose={() => setAsking(false)}
+          pending={take.isPending}
+          error={take.error}
+        >
+          <p>It will wait for a person when it asks.</p>
+        </ConfirmDialog>
+      )}
+    </>
   );
 }
 
