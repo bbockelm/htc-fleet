@@ -55,6 +55,12 @@ describe('SettingsForm', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('says what a text may hold', () => {
+    render(<SettingsForm {...props} settings={[{ ...base, name: 'a', type: 'string' }, { ...base, name: 'b', type: 'string', pattern: '[a-z]+' }]} />);
+    expect(screen.getByLabelText('a')).toHaveAccessibleDescription(/Letters, digits/);
+    expect(screen.getByLabelText('b')).toHaveAccessibleDescription(/Must match \[a-z\]\+/);
+  });
+
   it('offers the choices of a variable', () => {
     render(<SettingsForm {...props} settings={[{ ...base, name: 'on', type: 'bool', inherited: 'true' }, { ...base, name: 'site', type: 'enum', enum: ['a', 'b'], inherited: null, from: '' }]} />);
     expect(within(screen.getByLabelText('on')).getAllByRole('option').map((o) => o.textContent)).toEqual(['yes', 'no']);

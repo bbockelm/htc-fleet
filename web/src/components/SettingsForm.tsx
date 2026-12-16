@@ -14,7 +14,8 @@ export function limits(s: Setting): string {
     if (s.max !== undefined) return `A whole number, at most ${s.max}.`;
     return 'A whole number.';
   }
-  return s.pattern ? `Must match ${s.pattern}` : '';
+  if (s.type !== 'string') return '';
+  return s.pattern ? `Must match ${s.pattern}` : 'Letters, digits and . _ : / @ , + - only.';
 }
 
 const show = (s: Setting, v: string) => (s.type === 'bool' ? (v === 'true' ? 'yes' : 'no') : v === '' ? '(empty)' : v);

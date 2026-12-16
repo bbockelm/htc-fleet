@@ -1,0 +1,241 @@
+import { authorize, expect, signIn, test, zygoteVersion, type Host } from '../fixtures';
+
+// The tests share one demo, and each builds on those before it.
+test.describe.configure({ mode: 'serial' });
+
+let lab: Host;
+let labURL = '';
+
+test('a visitor signs in and comes back to the page they asked for', async ({ page, demo }) => {
+  await signIn(page, demo, 'olive', '/add');
+  await expect(page.getByRole('heading', { name: 'Add a machine' })).toBeVisible();
+  await expect(page.getByRole('navigation')).toContainText('Olive Owner');
+  await expect(page.getByRole('link', { name: 'Fleet', exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
+});
+
+test('a sign-in can be cancelled', async ({ page, demo }) => {
+  await page.goto(demo.url);
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByText('You cancelled the sign-in.')).toBeVisible();
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Demo identity provider' })).toBeVisible();
+});
+
+test('an owner authorizes a machine with the code it shows', async ({ page, demo }) => {
+  lab = demo.host('lab-4');
+  const { user_code } = await lab.said('enrolled');
+  await signIn(page, demo, 'olive');
+  await expect(page.getByText('You have no machines here yet.')).toBeVisible();
+  await page.getByRole('main').getByRole('link', { name: 'Add a machine' }).click();
+  await page.getByRole('textbox', { name: 'Code' }).fill(user_code.toLowerCase());
+  await page.getByRole('button', { name: 'Continue' }).click();
+
+  await expect(page.getByText(user_code, { exact: true })).toBeVisible();
+  await expect(page.getByText('Test Machine')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Name' }).fill('Lab 4 <b>window</b>');
+  await page.getByRole('button', { name: 'Authorize', exact: true }).click();
+  await expect(page.getByText('The machine is authorized.')).toBeVisible();
+  await lab.said('applied');
+
+  await page.getByRole('link', { name: 'See the machine' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Lab 4 <b>window</b>' })).toBeVisible();
+  await expect(page.getByText('Running', { exact: true }).first()).toBeVisible();
+  labURL = page.url();
+});
+
+test('a link to a machine works from outside, and after a reload', async ({ page, demo }) => {
+  await signIn(page, demo, 'olive', new URL(labURL).pathname);
+  const title = page.getByRole('heading', { level: 1, name: /^Lab 4/ });
+  await expect(title).toBeVisible();
+  await page.reload();
+  await expect(title).toBeVisible();
+  await page.getByRole('link', { name: 'My machines' }).click();
+  await page.getByRole('link', { name: /^Lab 4/ }).click();
+  await expect(page).toHaveURL(labURL);
+  await expect(title).toBeVisible();
+
+  await page.goto(demo.url + '/machines/no-such-machine');
+  await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
+});
+
+test('an owner changes a value, and the machine gets it', async ({ page, demo }) => {
+  await signIn(page, demo, 'olive', new URL(labURL).pathname);
+  const workers = page.getByLabel('workers', { exact: true });
+  await workers.fill('400');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(workers).toHaveAccessibleDescription(/16/);
+  await expect(page.getByRole('alert').first()).toBeVisible();
+
+  await workers.fill('4');
+  await page.getByLabel('greeting', { exact: true }).fill('good day');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Set for this machine by Olive Owner.').first()).toBeVisible();
+  await lab.said('applied', (d) => d.values.workers === '4' && d.values.greeting === 'good day');
+
+  // Staff did not leave this one to owners.
+  await expect(page.getByLabel('log_level')).toHaveText('info');
+  await expect(page.locator('select#setting-log_level')).toHaveCount(0);
+});
+
+test('a machine of an outsider waits for staff', async ({ page, demo, browser }) => {
+  const host = demo.host('garage');
+  await signIn(page, demo, 'otto');
+  await authorize(page, host, 'Ask staff to approve');
+  await expect(page.getByText('Staff have to approve this machine.')).toBeVisible();
+  await page.getByRole('link', { name: 'See the machine' }).click();
+  await expect(page.getByText('Awaiting approval')).toBeVisible();
+  expect(host.events.some((e) => e.event === 'joined')).toBe(false);
+
+  const context = await browser.newContext();
+  const staff = await context.newPage();
+  await signIn(staff, demo, 'stan');
+  await staff.getByRole('link', { name: /Approvals/ }).click();
+  const card = staff.getByRole('region', { name: 'garage' });
+  await expect(card).toContainText('Otto Outsider');
+  await card.getByRole('button', { name: 'Approve' }).click();
+  await expect(staff.getByText('No machine is waiting.')).toBeVisible();
+  await context.close();
+
+  await host.said('applied');
+  await expect(page.getByText('Running', { exact: true }).first()).toBeVisible();
+});
+
+test('staff see the effect of another profile before they choose it', async ({ page, demo }) => {
+  await signIn(page, demo, 'stan', new URL(labURL).pathname);
+  await page.getByLabel('greeting', { exact: true }).fill('good evening');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await lab.said('applied', (d) => d.values.greeting === 'good evening');
+
+  await page.getByRole('combobox', { name: 'Profile' }).selectOption('next');
+  await expect(page.getByText('It would run sample 1.1 instead of sample 1.0.')).toBeVisible();
+  const bad = page.getByRole('alert').filter({ hasText: 'do not fit' });
+  await expect(bad).toContainText('greeting');
+  await page.getByRole('button', { name: 'Remove them and change the profile' }).click();
+
+  // The new release has a variable without a default.
+  const site = page.getByLabel('site', { exact: true });
+  await expect(page.getByText('Needs attention')).toBeVisible();
+  await site.fill('building-4');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await lab.said('applied', (d) => d.values.site === 'building-4');
+  await expect(page.getByText('sample 1.1').first()).toBeVisible();
+
+  await page.getByRole('button', { name: 'Suspend' }).click();
+  await lab.said('applied', (d) => d.suspended);
+  await page.getByRole('button', { name: 'Resume' }).click();
+  await lab.said('applied', (d) => !d.suspended);
+});
+
+test('staff find machines in the fleet', async ({ page, demo }) => {
+  await signIn(page, demo, 'stan', '/fleet');
+  await expect(page.getByRole('status')).toHaveText('2 machines');
+  await page.getByLabel('Find').fill('otto');
+  await expect(page.getByRole('status')).toHaveText('1 of 2 machines');
+  await expect(page.getByRole('row', { name: /garage/ })).toBeVisible();
+});
+
+test('machines get the update of htc-zygote, and staff see who has not', async ({ page, demo }) => {
+  const packaged = demo.host('packaged', '-self-update', 'package');
+  await signIn(page, demo, 'olive');
+  await authorize(page, packaged);
+  await packaged.said('applied');
+  await page.getByRole('link', { name: 'See the machine' }).click();
+  await expect(page.getByText('Updated by its package manager')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await signIn(page, demo, 'stan', '/configuration');
+  const card = page.getByRole('region', { name: 'htc-zygote' });
+  await expect(card).toContainText(zygoteVersion);
+  await expect(card).toContainText(/behind/);
+});
+
+test('a bad commit is refused and the last good one stays', async ({ page, demo }) => {
+  await signIn(page, demo, 'stan', '/configuration');
+  await expect(page.getByRole('region', { name: 'Profiles' })).toContainText('sample 1.0');
+  demo.commit({ 'profiles/broken.json': { description: 'Bad', release: 'sample/9.9', values: {} } });
+  await page.getByRole('button', { name: 'Check now' }).click();
+  const refused = page.getByRole('alert').filter({ hasText: 'was refused' });
+  await expect(refused).toContainText('sample/9.9');
+  await expect(page.getByRole('region', { name: 'Profiles' })).toContainText('sample 1.0');
+  demo.commit({ 'profiles/broken.json': null });
+  await expect(refused).toHaveCount(0);
+
+  await page.getByLabel(/another branch/).fill('main');
+  await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await expect(page.getByText(/is good. It would change 0 machines/)).toBeVisible();
+});
+
+test('staff register a key, and the machine joins by itself', async ({ page, demo }) => {
+  const host = demo.host('racked', '-registered');
+  const key: string = await host.said('key');
+  await signIn(page, demo, 'stan', '/register');
+  const box = page.getByLabel(/^Paste it/);
+  await box.fill('ssh-rsa AAAA');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('alert')).toBeVisible();
+
+  await page.getByLabel('Public key file').setInputFiles({ name: 'host.pub', mimeType: 'text/plain', buffer: Buffer.from(key + '\n') });
+  await expect(box).toHaveValue(key);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByText(/^([0-9a-f]{4} ){3}[0-9a-f]{4}$/)).toBeVisible();
+  await page.getByRole('textbox', { name: 'Name' }).fill('Racked');
+  await page.getByRole('button', { name: 'Register', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Racked' })).toBeVisible();
+  await host.said('applied');
+});
+
+test('the line that installs htc-zygote is shown when the service has it', async ({ page, demo, browserName }) => {
+  await signIn(page, demo, 'olive', '/add');
+  const line = `curl -fsSL ${demo.url}/install.sh | sh`;
+  const session = await (await page.request.get(demo.url + '/web/v1/session')).json();
+  if (session.install) {
+    expect(session.install).toBe(line);
+    expect((await page.request.get(demo.url + '/install.sh')).status()).toBe(200);
+  } else {
+    // This build has no installer.
+    await expect(page.getByText('from its package')).toBeVisible();
+    await page.route('**/web/v1/session', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...(await response.json()), install: line, arches: ['amd64', 'arm64'] } });
+    });
+    await page.reload();
+  }
+  await expect(page.getByText(line)).toBeVisible();
+  if (browserName === 'chromium') {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.getByRole('button', { name: 'Copy' }).click();
+    await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(line);
+  }
+});
+
+test('an owner revokes a machine, which loses its access', async ({ page, demo }) => {
+  await signIn(page, demo, 'olive', new URL(labURL).pathname);
+  await page.getByRole('button', { name: 'Revoke' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: 'Revoke' }).click();
+  await dialog.getByRole('button', { name: 'Revoke the machine' }).click();
+  await expect(page.getByText('Revoked', { exact: true }).first()).toBeVisible();
+  expect((await lab.said('ended')).code).toBe('host_revoked');
+  await expect(page.getByRole('button', { name: 'Save' })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await signIn(page, demo, 'stan', '/audit');
+  await expect(page.getByRole('listitem').filter({ hasText: /Olive Owner.*revoked/ }).first()).toBeVisible();
+});
+
+test('a machine can be turned down', async ({ page, demo }) => {
+  const host = demo.host('stranger');
+  await signIn(page, demo, 'olive');
+  await authorize(page, host, 'This is not my machine');
+  await expect(page.getByText('This machine was turned down.')).toBeVisible();
+  expect((await host.said('ended')).code).toBe('access_denied');
+});
