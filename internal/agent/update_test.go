@@ -23,9 +23,9 @@ func sum(data string) string {
 	return hex.EncodeToString(s[:])
 }
 
-// installed puts a program in place, as the installer does, and lets the agent
+// installed puts version 1 in place, as the installer does, and lets the agent
 // update it.
-func (w *world) installed(data string) {
+func (w *world) installed() {
 	w.t.Helper()
 	dir := filepath.Join(filepath.Dir(w.cfg.StateDir), "lib")
 	path := filepath.Join(dir, "htc-zygote")
@@ -33,11 +33,11 @@ func (w *world) installed(data string) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	for file, data := range map[string]string{path: data, filepath.Join(dir, "guard"): string(guard)} {
+	for file, data := range map[string]string{path: goodProgram + "v1", filepath.Join(dir, "guard"): string(guard)} {
 		if err := makeDir(dir, 0o755); err != nil {
 			w.t.Fatal(err)
 		}
-		if err := os.WriteFile(file, []byte(data), 0o755); err != nil {
+		if err := os.WriteFile(file, []byte(data), 0o755); err != nil { //nolint:gosec // a program
 			w.t.Fatal(err)
 		}
 	}
@@ -59,7 +59,7 @@ func (w *world) load(mode string) {
 func (w *world) startService() {
 	w.t.Helper()
 	guard := filepath.Join(filepath.Dir(w.program.Path), "guard")
-	if out, err := exec.CommandContext(w.t.Context(), "/bin/sh", guard).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(w.t.Context(), "/bin/sh", guard).CombinedOutput(); err != nil { //nolint:gosec // our own script
 		w.t.Fatalf("%v: %s", err, out)
 	}
 	w.load(api.SelfUpdateOn)
@@ -94,7 +94,7 @@ const buildName = "htc-zygote-" + runtime.GOOS + "-" + runtime.GOARCH
 
 func TestUpdate(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
-		w.installed(goodProgram + "v1")
+		w.installed()
 		running(w)
 		w.job()
 		w.docker.mu.Lock()
@@ -146,7 +146,7 @@ func TestUpdateThatFails(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {
-				w.installed(goodProgram + "v1")
+				w.installed()
 				running(w)
 				w.fleet.Offer(buildName, []byte(goodProgram+"v2"))
 				want := api.Desired{Release: w.signed(sample("1")), Update: w.update("v2", goodProgram+"v2", 1)}
@@ -227,7 +227,7 @@ func TestUpdateRefusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {
-				w.installed(goodProgram + "v1")
+				w.installed()
 				w.load(c.mode)
 				running(w)
 				w.fleet.Offer(buildName, []byte(c.offer))
@@ -251,7 +251,7 @@ func TestUpdateRefusals(t *testing.T) {
 
 func TestUpdateWaitsForAnUpgrade(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
-		w.installed(goodProgram + "v1")
+		w.installed()
 		running(w)
 		w.job()
 		w.want(sample("2"))
@@ -285,8 +285,8 @@ func TestUpdateWhileNothingRuns(t *testing.T) {
 		"no download": func(w *world, _ *api.Desired) { w.docker.noPull[image("ep-1")] = "gone" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			inWorld(t, func(t *testing.T, w *world) {
-				w.installed(goodProgram + "v1")
+			inWorld(t, func(_ *testing.T, w *world) {
+				w.installed()
 				w.start(0)
 				d := api.Desired{Release: w.signed(sample("1")), Update: w.update("v2", goodProgram+"v2", 1)}
 				prepare(w, &d)
@@ -301,7 +301,7 @@ func TestUpdateWhileNothingRuns(t *testing.T) {
 // A power cut between the steps of an update leaves a program that runs.
 func TestInterruptedUpdate(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
-		w.installed(goodProgram + "v1")
+		w.installed()
 		dir := filepath.Dir(w.program.Path)
 		if err := makeDir(filepath.Join(dir, "update"), 0o755); err != nil {
 			t.Fatal(err)

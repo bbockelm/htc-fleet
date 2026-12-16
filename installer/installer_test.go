@@ -42,7 +42,7 @@ func TestRender(t *testing.T) {
 		if shell == "shellcheck" {
 			args = []string{"--severity=info", "-e", "SC2086", "-"}
 		}
-		cmd := exec.CommandContext(t.Context(), path, args...)
+		cmd := exec.CommandContext(t.Context(), path, args...) //nolint:gosec // one of the shells above
 		cmd.Stdin = strings.NewReader(string(out))
 		if msg, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("%s: %v\n%s", shell, err, msg)

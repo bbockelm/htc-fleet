@@ -413,7 +413,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	look.boxes, look.nets = boxes, nets
 	e.removeOrphans(ctx, &s, look)
 	e.retire(ctx, look)
-	if msg := e.getReady(ctx, &d, &s, look); msg != "" {
+	if msg := e.getReady(ctx, &d, look); msg != "" {
 		r.status.Refused = msg
 	}
 	if e.goal.plan != nil {
@@ -806,7 +806,7 @@ func (e *engine) failed(about string, err error) {
 
 // getReady downloads what a new release needs while the present one runs on.
 // It returns why that has not worked.
-func (e *engine) getReady(ctx context.Context, d *decision, s *State, v *view) string {
+func (e *engine) getReady(ctx context.Context, d *decision, v *view) string {
 	w := e.busy["prepare"]
 	wanted := d.active && d.want != nil && d.goal.plan != d.want && !d.rolledBack
 	if !wanted {
@@ -914,7 +914,7 @@ func (e *engine) ensureNetwork(ctx context.Context, n *release.Network, v *view)
 		}
 		err := e.docker.CreateNetwork(ctx, cfg)
 		if docker.IsConflict(err) {
-			err = fmt.Errorf("Docker has another network named %s, which was not made by htc-zygote", n.Name)
+			err = fmt.Errorf("another network in Docker is named %s, and was not made by htc-zygote", n.Name)
 		}
 		return err
 	}, func(err error) { e.failed(about, err) })

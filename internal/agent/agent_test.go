@@ -145,7 +145,7 @@ func TestReloadKeepsTheContainer(t *testing.T) {
 		}
 		g := w.fleet.Want(api.Desired{Release: w.signed(sample("1")), Values: map[string]string{"cores": "4"}})
 		w.until("the new setting", 5*time.Minute, func() bool { return w.settled(g) })
-		if data, err := os.ReadFile(file); err != nil || string(data) != "CORES = 4\n" {
+		if data, err := os.ReadFile(file); err != nil || string(data) != "CORES = 4\n" { //nolint:gosec // below t.TempDir
 			t.Errorf("%q, %v", data, err)
 		}
 		if now, err := os.Stat(filepath.Dir(file)); err != nil || !os.SameFile(dir, now) {
@@ -222,19 +222,19 @@ func TestRollback(t *testing.T) {
 }
 
 func TestOneExitIsForgiven(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorld(t, func(_ *testing.T, w *world) {
 		running(w)
 		g := w.want(sample("2"))
 		w.until("version 2", 5*time.Minute, func() bool { return w.runs("ep", "2") })
 		w.docker.mu.Lock()
-		w.docker.exit(w.docker.running("ep"), 1)
+		w.docker.exit(w.docker.running("ep"))
 		w.docker.mu.Unlock()
 		w.until("version 2 in effect", 5*time.Minute, func() bool { return w.runs("ep", "2") && w.settled(g) })
 	})
 }
 
 func TestFailedDownloadDrainsNothing(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorld(t, func(_ *testing.T, w *world) {
 		running(w)
 		w.docker.noPull[image("ep-2")] = "no space left"
 		g := w.want(sample("2"))
@@ -311,7 +311,7 @@ func TestCrashDuringUpgrade(t *testing.T) {
 
 // A release that brings the machine down is given up on.
 func TestReleaseThatKillsTheHost(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorld(t, func(_ *testing.T, w *world) {
 		running(w)
 		w.want(sample("2"))
 		for range maxFailures {
@@ -355,7 +355,7 @@ func TestOrphanedJobs(t *testing.T) {
 
 		w.job()
 		w.docker.mu.Lock()
-		w.docker.exit(w.docker.running("ep"), 1)
+		w.docker.exit(w.docker.running("ep"))
 		w.docker.mu.Unlock()
 		w.until("orphans removed after an exit", 2*time.Second, gone)
 		w.until("version 1 again", time.Minute, func() bool { return w.runs("ep", "1") })
@@ -364,7 +364,7 @@ func TestOrphanedJobs(t *testing.T) {
 		w.job()
 		w.kill()
 		w.docker.mu.Lock()
-		w.docker.exit(w.docker.running("ep"), 1)
+		w.docker.exit(w.docker.running("ep"))
 		w.docker.mu.Unlock()
 		w.start(0)
 		w.until("orphans removed after a crash", 2*time.Second, gone)
@@ -386,7 +386,7 @@ func TestOrphanThatCannotBeRemoved(t *testing.T) {
 		w.job()
 		w.docker.mu.Lock()
 		w.docker.noRemove = true
-		w.docker.exit(w.docker.running("ep"), 1)
+		w.docker.exit(w.docker.running("ep"))
 		w.docker.mu.Unlock()
 		time.Sleep(10 * time.Minute)
 		w.docker.mu.Lock()
@@ -470,7 +470,7 @@ func TestResumeWhileDraining(t *testing.T) {
 }
 
 func TestSuspendAndUnassign(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorld(t, func(_ *testing.T, w *world) {
 		running(w)
 		w.job()
 		e := w.signed(sample("1"))
@@ -531,7 +531,7 @@ func grep(t *testing.T, dir, text string) (found string) {
 		if err != nil || !d.Type().IsRegular() {
 			return err
 		}
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(path) //nolint:gosec // below t.TempDir
 		if strings.Contains(string(data), text) {
 			found = path
 		}
@@ -592,7 +592,7 @@ func TestOfflineClock(t *testing.T) {
 }
 
 func TestEpochReplay(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorld(t, func(_ *testing.T, w *world) {
 		running(w)
 		r := sample("2")
 		r.Epoch = 2
@@ -670,7 +670,7 @@ func TestStoredStateIsVerified(t *testing.T) {
 }
 
 func TestNotOurs(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorld(t, func(_ *testing.T, w *world) {
 		w.docker.add("htc-ep", nil, false)
 		w.want(sample("1"))
 		w.start(0)
@@ -696,7 +696,7 @@ func TestPoolToken(t *testing.T) {
 		file := filepath.Join(w.cfg.StateDir, "components/ep/token/pool")
 		check := func(want string) {
 			t.Helper()
-			data, err := os.ReadFile(file)
+			data, err := os.ReadFile(file) //nolint:gosec // below t.TempDir
 			if err != nil || string(data) != want+"\n" {
 				t.Errorf("%q, %v", data, err)
 			}
@@ -724,7 +724,7 @@ func TestPoolToken(t *testing.T) {
 }
 
 func TestNoPoolToken(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorld(t, func(_ *testing.T, w *world) {
 		r := sample("1")
 		r.Components[1].TokenFile = "/tokens/pool"
 		w.want(r)
@@ -734,7 +734,7 @@ func TestNoPoolToken(t *testing.T) {
 }
 
 func TestDockerRestarts(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorld(t, func(_ *testing.T, w *world) {
 		running(w)
 		w.docker.mu.Lock()
 		w.docker.down = true

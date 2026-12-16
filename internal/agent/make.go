@@ -141,7 +141,7 @@ func (m *maker) start(ctx context.Context, old *box) error {
 	}
 	id, err := m.docker.Create(ctx, m.cfg.ContainerPrefix+c.Name, m.config(mounts, profile))
 	if docker.IsConflict(err) {
-		return fmt.Errorf("Docker has another container named %s, which was not made by htc-zygote", m.cfg.ContainerPrefix+c.Name)
+		return fmt.Errorf("another container in Docker is named %s, and was not made by htc-zygote", m.cfg.ContainerPrefix+c.Name)
 	}
 	if err != nil {
 		return err
@@ -174,7 +174,7 @@ func (m *maker) mounts(ctx context.Context) ([]docker.Mount, error) {
 				return nil, err
 			}
 			if v.Labels[labelVolume] == "" {
-				return nil, fmt.Errorf("Docker has another volume named %s, which was not made by htc-zygote", mt.Source)
+				return nil, fmt.Errorf("another volume in Docker is named %s, and was not made by htc-zygote", mt.Source)
 			}
 			out = append(out, docker.Mount{Type: "volume", Source: mt.Source, Target: mt.Target, ReadOnly: mt.ReadOnly})
 			continue

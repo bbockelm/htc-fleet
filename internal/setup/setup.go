@@ -126,7 +126,7 @@ func replace(path string, data []byte, mode fs.FileMode) error {
 		return err
 	}
 	tmp := path + ".new"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := os.WriteFile(tmp, data, 0o600); err != nil { //nolint:gosec // our own paths, or the directory that package-files is given
 		return err
 	}
 	return errors.Join(os.Chmod(tmp, mode), os.Rename(tmp, path))

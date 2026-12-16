@@ -104,11 +104,11 @@ func TestBindSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, d := range []string{"real/sub", "shared/sub"} {
-		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil { //nolint:gosec // what system directories have
 			t.Fatal(err)
 		}
 	}
-	if err := os.Chmod(filepath.Join(root, "shared"), 0o777); err != nil {
+	if err := os.Chmod(filepath.Join(root, "shared"), 0o777); err != nil { //nolint:gosec // too open, to be refused
 		t.Fatal(err)
 	}
 	if err := os.Symlink("real", filepath.Join(root, "link")); err != nil {
