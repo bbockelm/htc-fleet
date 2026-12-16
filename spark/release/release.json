@@ -79,6 +79,12 @@
       "description": "The image for jobs that name none",
       "default": "@IMAGE@",
       "pattern": "[a-z0-9][A-Za-z0-9._:/@-]+"
+    },
+    "only_jobs_with": {
+      "type": "string",
+      "description": "If set, only jobs that set this attribute to true may start, such as WantTestMachines for +WantTestMachines = true",
+      "default": "",
+      "pattern": "([A-Za-z][A-Za-z0-9_]*)?"
     }
   },
   "networks": [
