@@ -396,19 +396,24 @@ func enroll(t *testing.T, s *service, cmd *exec.Cmd) {
 		t.Fatal(err)
 	}
 	var text strings.Builder
-	code := ""
+	code, approved := "", false
 	for lines := bufio.NewScanner(stdout); lines.Scan(); {
 		text.WriteString(lines.Text() + "\n")
 		if _, query, ok := strings.Cut(lines.Text(), "?user_code="); ok {
-			if code, err = url.QueryUnescape(query); err != nil {
+			if code, err = url.QueryUnescape(strings.TrimSpace(query)); err != nil {
 				t.Error(err)
 			}
 		}
 		// It is also there for the person to compare.
 		if code != "" && strings.TrimSpace(lines.Text()) == code {
+			approved = true
 			if err := s.Decide(code, true); err != nil {
 				t.Error(err)
 			}
+		}
+		if strings.HasPrefix(lines.Text(), "Waiting.") && !approved {
+			t.Error("the code is not shown as the address has it")
+			_ = cmd.Process.Kill()
 		}
 	}
 	err = cmd.Wait()
