@@ -122,12 +122,6 @@ func (k *Known) waits(c *Contact) bool {
 	return k.now.Sub(c.Last) < WaitingFor && c.Last.After(c.Refused)
 }
 
-// Contact returns what is known of a key, or nil.
-func (k *Known) Contact(thumbprint string) *Contact { return k.contacts[thumbprint] }
-
-// Member returns the machine with a key, or nil.
-func (k *Known) Member(thumbprint string) *Member { return k.members[thumbprint] }
-
 // Waiting returns the machines that a person can let in.
 func (k *Known) Waiting() []*Contact {
 	var out []*Contact
@@ -384,14 +378,6 @@ func (r *Result) token() string {
 		}
 	}
 	return digest([]any{r.List.Group, r.List.Source, r.List.Profile, r.List.Expires.UnixMilli(), rows})
-}
-
-// WaitingWith returns the waiting machine with a key, or nil.
-func (k *Known) WaitingWith(thumbprint string) *Other {
-	if c := k.contacts[thumbprint]; c != nil && k.waits(c) {
-		return &Other{ID: c.ID, Label: k.name(c), Waiting: true}
-	}
-	return nil
 }
 
 // Label is what people call a machine at first: what they chose, or else its

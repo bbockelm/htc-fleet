@@ -9,8 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"authelia.com/provider/oauth2"
-
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/approvals"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
@@ -148,9 +146,4 @@ func oneContact(ctx context.Context, q querier, where string, args ...any) (*app
 		return nil, ErrNotFound
 	}
 	return found[0], nil
-}
-
-// refuseOpen answers no to the open request of a client, if there is one.
-func (s *Store) refuseOpen(ctx context.Context, clientID string) error {
-	return s.decideOpen(ctx, clientID, func(r oauth2.DeviceAuthorizeRequester) { r.SetStatus(oauth2.DeviceAuthorizeStatusDenied) })
 }
