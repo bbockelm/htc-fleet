@@ -1,0 +1,131 @@
+package release
+
+import (
+	"crypto/ed25519"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func ptr[T any](v T) *T { return &v }
+
+func sample() *Release {
+	return &Release{
+		Format: Format, Name: "test", Version: "1",
+		Variables: map[string]Variable{
+			"owner_memory_mb": {Type: "int", Default: ptr("1024"), Min: ptr(int64(0)), Max: ptr(int64(65536))},
+			"host_name":       {Type: "string"},
+			"vpn":             {Type: "bool", Default: ptr("false")},
+		},
+		Networks: []Network{{Name: "jobs", Driver: "htc-ccb-vpn", After: "vpn"}},
+		Components: []Component{
+			{Name: "vpn", Image: "example.org/vpn@sha256:" + strings.Repeat("a", 64), Network: "host"},
+			{Name: "ep", Image: "example.org/ep@sha256:" + strings.Repeat("b", 64), Network: "bridge",
+				After: []string{"vpn"}, ConfigDir: "/root/config", TokenFile: "/etc/condor/tokens.d/pool",
+				Env:   map[string]string{"NAME": "{{host_name}}"},
+				Files: []File{{Path: "50-ep.conf", Template: "RESERVED = {{ owner_memory_mb }}\nX = $(Y)\nVPN = {{vpn}}\n"}}},
+		},
+	}
+}
+
+func TestRender(t *testing.T) {
+	r := sample()
+	out, err := r.Render(map[string]string{"host_name": "spark1.example.org", "vpn": "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.Components[1].Files[0].Template, "RESERVED = 1024\nX = $(Y)\nVPN = true\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := out.Components[1].Env["NAME"]; got != "spark1.example.org" {
+		t.Errorf("env: %q", got)
+	}
+	if !strings.Contains(r.Components[1].Files[0].Template, "{{") || r.Components[1].Env["NAME"] != "{{host_name}}" {
+		t.Error("Render changed its receiver")
+	}
+}
+
+func TestRenderRefusesBadValues(t *testing.T) {
+	for name, values := range map[string]map[string]string{
+		"missing":            {},
+		"undeclared":         {"host_name": "a", "other": "b"},
+		"new config line":    {"host_name": "a\nSTARTD_CRON_X_EXECUTABLE=/bin/sh"},
+		"unicode line break": {"host_name": "a\u2028b"},
+		"macro":              {"host_name": "$(SHELL)"},
+		"quote":              {"host_name": `a"b`},
+		"nested template":    {"host_name": "{{vpn}}"},
+		"trailing newline":   {"host_name": "a\n"},
+		"int range":          {"host_name": "a", "owner_memory_mb": "65537"},
+		"int spelling":       {"host_name": "a", "owner_memory_mb": "+1"},
+		"bool spelling":      {"host_name": "a", "vpn": "True"},
+	} {
+		if _, err := sample().Render(values); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestValidate(t *testing.T) {
+	if err := sample().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*Release){
+		"unpinned image":      func(r *Release) { r.Components[0].Image = "example.org/vpn:latest" },
+		"later dependency":    func(r *Release) { r.Components[0].After = []string{"ep"} },
+		"unknown network":     func(r *Release) { r.Components[1].Network = "other" },
+		"file escapes":        func(r *Release) { r.Components[1].Files[0].Path = "../x" },
+		"absolute file":       func(r *Release) { r.Components[1].Files[0].Path = "/x" },
+		"relative bind":       func(r *Release) { r.Components[1].Mounts = []Mount{{Type: "bind", Source: "x", Target: "/x"}} },
+		"bind with options":   func(r *Release) { r.Components[1].Mounts = []Mount{{Type: "bind", Source: "/x:/y", Target: "/x"}} },
+		"undeclared variable": func(r *Release) { r.Components[1].Files[0].Template = "{{nope}}" },
+		"bad default":         func(r *Release) { r.Variables["vpn"] = Variable{Type: "bool", Default: ptr("yes")} },
+		"reserved network":    func(r *Release) { r.Networks[0].Name = "host" },
+		"repeated component":  func(r *Release) { r.Components[1].Name = "vpn" },
+		"other format":        func(r *Release) { r.Format = 2 },
+	} {
+		r := sample()
+		change(r)
+		if r.Validate() == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestSignatures(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(nil)
+	other, otherKey, _ := ed25519.GenerateKey(nil)
+	e, err := Sign(sample(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Open(e, []ed25519.PublicKey{other, pub}); err != nil || r.Name != "test" {
+		t.Fatalf("Open: %v", err)
+	}
+	untrusted := func(what string, e Envelope, keys ...ed25519.PublicKey) {
+		t.Helper()
+		if _, err := Open(&e, keys); !errors.Is(err, ErrUntrusted) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	untrusted("no keys", *e)
+	untrusted("another key", *e, other)
+	changed := *e
+	changed.Payload = []byte(strings.Replace(string(e.Payload), `"host"`, `"none"`, 1))
+	untrusted("changed payload", changed, pub)
+	forged, _ := Sign(sample(), otherKey)
+	forged.KeyID = KeyID(pub)
+	untrusted("borrowed key id", *forged, pub)
+	bare := *e
+	bare.Signature = ed25519.Sign(key, e.Payload)
+	untrusted("signature without the prefix", bare, pub)
+}
+
+func TestUnknownFieldsAreRefused(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(nil)
+	payload := []byte(`{"format":1,"name":"a","version":"1","epoch":0,"components":[],"new_restriction":true}`)
+	e := &Envelope{KeyID: KeyID(pub), Payload: payload,
+		Signature: ed25519.Sign(key, append([]byte(signedPrefix), payload...))}
+	if _, err := Open(e, []ed25519.PublicKey{pub}); err == nil || !strings.Contains(err.Error(), "new_restriction") {
+		t.Errorf("got %v", err)
+	}
+}

@@ -1,0 +1,164 @@
+// Package api is the HTTPS interface between a host and the fleet service.
+//
+// A host's only lasting credential is an Ed25519 key that it makes itself and
+// never sends. It enrolls the public half once, either interactively or
+// because an administrator registered it beforehand, and from then on trades a
+// short-lived signed assertion for a short-lived access token. There is no
+// refresh token.
+//
+// Interactive enrollment, in the shape of OAuth's device flow (RFC 8628):
+//
+//	POST EnrollPath  EnrollRequest -> EnrollResponse
+//	  The host shows VerificationURIComplete. A person signs in there, compares
+//	  the code and the machine's details, and authorizes the host.
+//	POST TokenPath  grant_type=GrantDevice, device_code, plus the assertion
+//	  -> TokenResponse, whose HostID the host keeps; or ErrorResponse with
+//	  "authorization_pending", "slow_down", "access_denied" or "expired_token".
+//
+// With a key registered beforehand, or after enrolling (RFC 7523):
+//
+//	POST TokenPath  grant_type=GrantClientCredentials, plus the assertion
+//	  -> TokenResponse, or ErrorResponse with "invalid_client".
+//
+// The assertion is a JWT in client_assertion, with client_assertion_type set
+// to AssertionType. It is signed with EdDSA by the host's key; iss and sub are
+// KeyThumbprint of that key, aud is the full URL of TokenPath, exp is at most
+// five minutes away, and jti is never reused. So an enrollment can only be
+// completed by the machine that began it.
+//
+// TokenPath takes application/x-www-form-urlencoded. Everything else is JSON,
+// with "Authorization: Bearer". Errors are ErrorResponse with a 4xx status.
+//
+//	GET  DesiredPath?generation=G&wait=SECONDS -> Desired
+//	  Answers at once if the generation is not G. Otherwise waits up to
+//	  MaxWaitSeconds for a change, then answers 304.
+//	POST StatusPath  Status -> 204
+//	POST PoolTokenPath -> PoolToken, or 404 if the service issues none
+//
+// A host that gets "host_revoked" from any of these stops its components. A
+// host that cannot reach the service at all carries on with what it has, up to
+// the release's offline limit.
+package api
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"time"
+
+	"github.com/bbockelm/htc-zygote/release"
+)
+
+// Paths, relative to the service's base URL.
+const (
+	EnrollPath    = "/api/v1/enroll"
+	TokenPath     = "/api/v1/token" //nolint:gosec // a path, not a credential
+	DesiredPath   = "/api/v1/host/desired"
+	StatusPath    = "/api/v1/host/status"
+	PoolTokenPath = "/api/v1/host/pool-token" //nolint:gosec // a path, not a credential
+)
+
+// Values for TokenPath.
+const (
+	GrantDevice            = "urn:ietf:params:oauth:grant-type:device_code"
+	GrantClientCredentials = "client_credentials"
+	AssertionType          = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+)
+
+// Error codes beyond those of OAuth.
+const (
+	ErrHostRevoked = "host_revoked"
+)
+
+// MaxWaitSeconds is the longest a DesiredPath request may wait.
+const MaxWaitSeconds = 60
+
+// KeyThumbprint is the RFC 7638 thumbprint of the key's JWK.
+func KeyThumbprint(pub ed25519.PublicKey) string {
+	jwk := `{"crv":"Ed25519","kty":"OKP","x":"` + base64.RawURLEncoding.EncodeToString(pub) + `"}`
+	sum := sha256.Sum256([]byte(jwk))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// EnrollRequest starts an interactive enrollment. Nothing in it is proven
+// except, later, possession of the key; the service shows Machine to the person
+// as what the host says about itself.
+type EnrollRequest struct {
+	PublicKey []byte  `json:"public_key"` // 32 bytes
+	Machine   Machine `json:"machine"`
+}
+
+// Machine is a host's description of itself.
+type Machine struct {
+	Hostname string `json:"hostname"`
+	Product  string `json:"product,omitempty"` // such as "NVIDIA DGX Spark"
+	Arch     string `json:"arch"`              // as Go spells it
+	OS       string `json:"os"`                // PRETTY_NAME from os-release
+	CPUs     int    `json:"cpus"`
+	MemoryMB int    `json:"memory_mb"`
+	GPU      string `json:"gpu,omitempty"`
+	Zygote   string `json:"zygote_version"`
+}
+
+// EnrollResponse is what the host shows and polls with.
+type EnrollResponse struct {
+	DeviceCode              string `json:"device_code"`
+	UserCode                string `json:"user_code"`
+	VerificationURI         string `json:"verification_uri"`
+	VerificationURIComplete string `json:"verification_uri_complete"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval"`
+}
+
+// TokenResponse is a short-lived access token.
+type TokenResponse struct {
+	AccessToken string `json:"access_token"`
+	TokenType   string `json:"token_type"` // "Bearer"
+	ExpiresIn   int    `json:"expires_in"`
+	HostID      string `json:"host_id"`
+}
+
+// ErrorResponse is the body of every 4xx answer.
+type ErrorResponse struct {
+	Error       string `json:"error"`
+	Description string `json:"error_description,omitempty"`
+}
+
+// Desired is what the service wants a host to run.
+type Desired struct {
+	// Generation changes whenever anything else here does. It has no order.
+	Generation string `json:"generation"`
+	// Release is nil if nothing has been assigned; the host then runs nothing.
+	Release *release.Envelope `json:"release,omitempty"`
+	Values  map[string]string `json:"values,omitempty"`
+	// Suspended asks the host to drain and stop without forgetting anything.
+	Suspended bool `json:"suspended,omitempty"`
+}
+
+// Status is a host's report, sent on every change and at least every five
+// minutes.
+type Status struct {
+	Generation    string            `json:"generation"`               // last one fully applied
+	ReleaseDigest string            `json:"release_digest,omitempty"` // of the release now running
+	Refused       string            `json:"refused,omitempty"`        // why the desired state was not applied
+	RolledBack    bool              `json:"rolled_back,omitempty"`    // running the previous release because the desired one failed
+	OwnerPaused   bool              `json:"owner_paused"`
+	Components    []ComponentStatus `json:"components"`
+	Machine       Machine           `json:"machine"`
+	Time          time.Time         `json:"time"`
+}
+
+// ComponentStatus describes one component.
+type ComponentStatus struct {
+	Name  string    `json:"name"`
+	Image string    `json:"image"`
+	State string    `json:"state"` // "waiting", "starting", "running", "draining", "failed" or "stopped"
+	Since time.Time `json:"since"`
+	Error string    `json:"error,omitempty"`
+}
+
+// PoolToken is an HTCondor IDTOKEN for this host alone.
+type PoolToken struct {
+	Token   string    `json:"token"`
+	Expires time.Time `json:"expires"`
+}
