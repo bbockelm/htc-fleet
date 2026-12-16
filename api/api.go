@@ -21,6 +21,9 @@
 //     verification_uri_complete. A person signs in there, compares the code and
 //     the machine's details, and authorizes the host, which polls
 //     token_endpoint with GrantDevice.
+//   - If an administrator approved the key beforehand (see ApprovedKeys), the
+//     service authorizes the host in answer to device_authorization_endpoint,
+//     and its first poll succeeds. The host does the same in both cases.
 //   - From then on, or at once if an administrator registered the key, it gets
 //     access tokens with GrantClientCredentials and scope ScopeHost. Every token
 //     response has the extra member host_id.
@@ -102,10 +105,13 @@ func KeyThumbprint(pub *mldsa.PublicKey) string {
 }
 
 // Machine is a host's description of itself. The service shows it to people as
-// that, and relies on none of it.
+// that. Platform chooses what the host is offered, and Serial can keep a host
+// out but never let one in; nothing else depends on it.
 type Machine struct {
 	Hostname string `json:"hostname"`
 	Product  string `json:"product,omitempty"` // such as "NVIDIA DGX Spark"
+	Serial   string `json:"serial,omitempty"`  // the maker's serial number; sent by Macs
+	Platform string `json:"platform"`          // GOOS/GOARCH; empty from an older host, which runs Linux
 	Arch     string `json:"arch"`              // as Go spells it
 	OS       string `json:"os"`                // PRETTY_NAME from os-release
 	CPUs     int    `json:"cpus"`
@@ -168,11 +174,12 @@ const (
 
 // ComponentStatus describes one component.
 type ComponentStatus struct {
-	Name  string    `json:"name"`
-	Image string    `json:"image"`
-	State string    `json:"state"` // "waiting", "starting", "running", "draining", "failed" or "stopped"
-	Since time.Time `json:"since"`
-	Error string    `json:"error,omitempty"`
+	Name    string    `json:"name"`
+	Image   string    `json:"image,omitempty"`   // of a container
+	Program string    `json:"program,omitempty"` // of a process
+	State   string    `json:"state"`             // "waiting", "starting", "running", "draining", "failed" or "stopped"
+	Since   time.Time `json:"since"`
+	Error   string    `json:"error,omitempty"`
 }
 
 // PoolToken is an HTCondor IDTOKEN for this host alone.
