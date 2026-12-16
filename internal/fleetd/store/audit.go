@@ -54,6 +54,10 @@ var (
 	MachineProfile    = Event{"fleet.machine.profile", "changed the profile", false, Success}
 	MachineValues     = Event{"fleet.machine.values", "changed values", false, Success}
 
+	ApprovalCreated   = Event{"fleet.approval.created", "approved a list of machines", false, Success}
+	ApprovalWithdrawn = Event{"fleet.approval.withdrawn", "withdrew a list of machines", false, Success}
+	ApprovalMismatch  = Event{"fleet.approval.mismatch", "entered a fingerprint that is not the machine's", false, Denied}
+
 	EnrollmentStarted  = Event{"fleet.enrollment.started", "asked to join", true, Success}
 	EnrollmentFinished = Event{"fleet.enrollment.finished", "joined", true, Success}
 	EnrollmentLapsed   = Event{"fleet.enrollment.lapsed", "let go of a request that nobody answered", true, Success}
@@ -85,6 +89,7 @@ var (
 var Events = []Event{
 	MachineRequested, MachineAuthorized, MachineRefused, MachineRegistered, MachineApproved, MachineDenied, MachineLapsed, MachineRevoked,
 	MachineRenamed, MachineSuspended, MachineResumed, MachineProfile, MachineValues,
+	ApprovalCreated, ApprovalWithdrawn, ApprovalMismatch,
 	EnrollmentStarted, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused, AccessRefused, AssertionRefused, RefusalsOmitted,
 	TokenMinted, UpdateFound, UpdateOffered, UpdateStopped, UpdateResumed, CommitAccepted, CommitRefused, JournalCut, TrailBroken, TrailTrimmed,
 }

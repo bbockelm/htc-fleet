@@ -171,16 +171,6 @@ func (s *Store) Labels(ctx context.Context, ids []string) (map[string]string, er
 	return out, rows.Err()
 }
 
-// Approve lets an awaiting host in.
-func (s *Store) Approve(ctx context.Context, a Actor, id string) error {
-	return s.tx(ctx, func(t *sql.Tx) error {
-		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'active' WHERE id = ? AND state = 'awaiting'`, id); err != nil {
-			return err
-		}
-		return s.audit(ctx, t, a, MachineApproved, id, "", nil)
-	})
-}
-
 // Deny turns an awaiting host down and forgets it.
 func (s *Store) Deny(ctx context.Context, a Actor, id string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
@@ -195,6 +185,9 @@ func (s *Store) Deny(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		if _, err := t.ExecContext(ctx, `DELETE FROM hosts WHERE id = ?`, id); err != nil {
+			return err
+		}
+		if err := s.turnedDown(ctx, t, h.Thumbprint); err != nil {
 			return err
 		}
 		return s.audit(ctx, t, a, MachineDenied, id,

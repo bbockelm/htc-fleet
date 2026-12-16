@@ -84,4 +84,7 @@ func NormalizeUserCode(s string) string {
 }
 
 // HostID returns a fresh host identifier, such as "h-7kq2m9xw4c".
-func HostID() string { return "h-" + pick(hostAlphabet, 10) }
+func HostID() string { return ID("h-") }
+
+// ID returns a fresh identifier with a prefix.
+func ID(prefix string) string { return prefix + pick(hostAlphabet, 10) }
