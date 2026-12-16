@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,7 +10,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/internal/fleettest"
 )
 
@@ -152,28 +150,25 @@ func TestEnrollGivenUp(t *testing.T) {
 // A key that an administrator registered is enough.
 func TestRegisteredBeforehand(t *testing.T) {
 	newcomer(t, func(t *testing.T, w *world) {
-		pub, thumbprint, err := PublicKey(w.cfg)
+		pub, err := PublicKey(w.cfg)
 		if err != nil {
 			t.Fatal(err)
-		}
-		if thumbprint != api.KeyThumbprint(pub) {
-			t.Error("wrong thumbprint")
 		}
 		w.want(sample("1"))
 		w.start(0)
 		time.Sleep(time.Hour)
-		w.fleet.Register(ed25519.PublicKey(pub))
+		w.fleet.Register(pub)
 		w.until("version 1", 15*time.Minute, func() bool { return w.runs("ep", "1") })
 	})
 }
 
 func TestClockSkew(t *testing.T) {
 	newcomer(t, func(t *testing.T, w *world) {
-		pub, _, err := PublicKey(w.cfg)
+		pub, err := PublicKey(w.cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		w.fleet.Register(ed25519.PublicKey(pub))
+		w.fleet.Register(pub)
 		w.start(0)
 		synctest.Wait()
 		f := w.agent.fleet

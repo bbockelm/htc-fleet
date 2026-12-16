@@ -36,7 +36,7 @@ refuses to run, and stops all components, if anybody but root can change it.
 ```json
 {
   "service": "https://fleet.example.org",
-  "release_keys": ["base64 of an Ed25519 public key"],
+  "release_keys": ["ml-dsa-87:..."],
   "self_update": true,
   "allow": {
     "images": ["docker.io/htcondor/execute", "ghcr.io/example/"],

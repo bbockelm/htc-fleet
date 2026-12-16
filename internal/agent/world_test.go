@@ -2,7 +2,7 @@ package agent
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -37,7 +37,7 @@ type world struct {
 	cfg     *Config
 	docker  *fakeDocker
 	fleet   *fleettest.Server
-	signer  ed25519.PrivateKey
+	signer  *mldsa.PrivateKey
 	offline bool // the service cannot be reached
 	boot    time.Time
 	program *Program // nil if it may not update itself
@@ -82,13 +82,13 @@ func inWorld(t *testing.T, f func(*testing.T, *world)) {
 		t.Fatal(err)
 	}
 	synctest.Test(t, func(t *testing.T) {
-		pub, key, err := ed25519.GenerateKey(nil)
+		key, err := release.GenerateKey()
 		if err != nil {
 			t.Fatal(err)
 		}
 		w := &world{t: t, docker: newFakeDocker(), signer: key, boot: time.Now(), fleet: fleettest.New("https://fleet.test")}
 		w.cfg = &Config{
-			Service: "https://fleet.test", ReleaseKeys: [][]byte{pub},
+			Service: "https://fleet.test", ReleaseKeys: []string{release.FormatPublicKey(key.PublicKey())},
 			StateDir: filepath.Join(dir, "state"), RunDir: filepath.Join(dir, "run"),
 			Allow: &Policy{Images: []string{"reg.test/"}, DockerSocket: true, HostNetwork: true,
 				Binds: []Bind{{Path: filepath.Join(dir, "run", "host")}}},
@@ -96,7 +96,7 @@ func inWorld(t *testing.T, f func(*testing.T, *world)) {
 		if err := w.cfg.complete(); err != nil {
 			t.Fatal(err)
 		}
-		hostKey, _, err := PublicKey(w.cfg)
+		hostKey, err := PublicKey(w.cfg)
 		if err != nil {
 			t.Fatal(err)
 		}

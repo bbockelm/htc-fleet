@@ -3,7 +3,6 @@ package installer
 
 import (
 	_ "embed" // for the script
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +10,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/bbockelm/htc-zygote/release"
 )
 
 //go:embed install.sh.in
@@ -19,7 +20,7 @@ var script string
 // Params says what the script installs.
 type Params struct {
 	ServiceURL  string           // https://fleet.example.org, no trailing slash
-	ReleaseKeys []string         // base64 ed25519 public keys
+	ReleaseKeys []string         // as release.FormatPublicKey writes them
 	Builds      map[string]Build // by Go architecture name
 }
 
@@ -46,12 +47,12 @@ func Render(p Params) ([]byte, error) {
 	}
 	var keys []string
 	for _, k := range p.ReleaseKeys {
-		// Encoded again, since the decoder skips line breaks.
-		raw, err := base64.StdEncoding.DecodeString(k)
-		if err != nil || len(raw) != 32 {
-			return nil, fmt.Errorf("release key %q is not an Ed25519 public key in base64", k)
+		pub, err := release.ParsePublicKey(k)
+		if err != nil {
+			return nil, fmt.Errorf("release key: %w", err)
 		}
-		keys = append(keys, "-release-key "+quote(base64.StdEncoding.EncodeToString(raw)))
+		// Written anew, since the parser skips some space.
+		keys = append(keys, release.FormatPublicKey(pub))
 	}
 	if len(p.Builds) == 0 {
 		return nil, errors.New("no builds")
@@ -73,7 +74,7 @@ func Render(p Params) ([]byte, error) {
 	return []byte(strings.NewReplacer(
 		"@SERVICE@", p.ServiceURL,
 		"@SERVICE_QUOTED@", quote(p.ServiceURL),
-		"@KEYS@", strings.Join(keys, " "),
+		"@KEYS@", strings.Join(keys, "\n"),
 		"@BUILDS@", strings.Join(builds, "\n"),
 	).Replace(script)), nil
 }

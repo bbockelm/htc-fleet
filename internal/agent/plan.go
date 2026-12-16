@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -78,7 +78,7 @@ func hash(v any) string {
 }
 
 // makePlan verifies a desired state and works out what it means.
-func makePlan(d *api.Desired, keys []ed25519.PublicKey, policy *Policy, maxEpoch int) (*plan, error) {
+func makePlan(d *api.Desired, keys []*mldsa.PublicKey, policy *Policy, maxEpoch int) (*plan, error) {
 	signed, err := release.Open(d.Release, keys)
 	if err != nil {
 		return nil, err

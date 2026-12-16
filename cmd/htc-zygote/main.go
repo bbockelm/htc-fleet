@@ -4,7 +4,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -21,9 +20,11 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/internal/agent"
 	"github.com/bbockelm/htc-zygote/internal/docker"
 	"github.com/bbockelm/htc-zygote/internal/setup"
+	"github.com/bbockelm/htc-zygote/release"
 	"github.com/bbockelm/htc-zygote/version"
 )
 
@@ -39,7 +40,8 @@ const usage = `Usage: sudo htc-zygote COMMAND
   remove                   Stop everything and delete all that was installed
 
 Used by the installer, packages and systemd:
-  install -service URL -release-key KEY...   Set up and start the agent
+  install -service URL -release-keys FILE    Set up and start the agent. FILE has a
+                                             key on each line; "-" is standard input
   package-files DIR                          Write the files a package needs
   enrolled                                   Exit with status 0 if this machine is enrolled
   run                                        Be the agent
@@ -67,11 +69,7 @@ func run(args []string) error {
 	fs.BoolVar(&f.yes, "yes", false, "")
 	fs.BoolVar(&f.keepSettings, "keep-settings", false, "")
 	fs.StringVar(&f.service, "service", "", "")
-	fs.Func("release-key", "", func(s string) error {
-		key, err := base64.StdEncoding.DecodeString(s)
-		f.keys = append(f.keys, key)
-		return err
-	})
+	fs.StringVar(&f.keys, "release-keys", "", "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -123,8 +121,7 @@ func run(args []string) error {
 }
 
 type flags struct {
-	config, service                 string
-	keys                            [][]byte
+	config, service, keys           string
 	json, follow, yes, keepSettings bool
 }
 
@@ -208,16 +205,50 @@ func started() error {
 }
 
 func install(ctx context.Context, f flags) error {
-	if f.service == "" || len(f.keys) == 0 {
+	cfg := agent.Config{Service: f.service}
+	switch {
+	case f.service != "" && f.keys != "":
+		var err error
+		if cfg.ReleaseKeys, err = readKeys(f.keys); err != nil {
+			return err
+		}
+	default:
 		// The settings may have come with a package.
 		if _, err := os.Stat(agent.DefaultConfigPath); err != nil {
-			return errors.New("want -service and -release-key")
+			return errors.New("want -service and -release-keys")
 		}
 	}
 	if _, err := docker.New("/run/docker.sock").Info(ctx); err != nil {
 		return fmt.Errorf("%w. Install Docker 25 or later, or start it, and try again", err)
 	}
-	return setup.Install(ctx, agent.Config{Service: f.service, ReleaseKeys: f.keys})
+	return setup.Install(ctx, cfg)
+}
+
+// readKeys reads release keys, one on each line.
+func readKeys(path string) ([]string, error) {
+	var data []byte
+	var err error
+	if path == "-" {
+		data, err = io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+	} else {
+		data, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for line := range strings.Lines(string(data)) {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		pub, err := release.ParsePublicKey(line)
+		if err != nil {
+			return nil, fmt.Errorf("release key: %w", err)
+		}
+		fmt.Println("Trusting releases signed by the key with SHA-256", release.Fingerprint(pub))
+		keys = append(keys, line)
+	}
+	return keys, nil
 }
 
 // ask sends a command to the running agent.
@@ -395,11 +426,12 @@ func enrolled(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 }
 
 func key(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
-	pub, thumbprint, err := agent.PublicKey(cfg)
+	pub, err := agent.PublicKey(cfg)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Public key:  %s\nThumbprint:  %s\n", base64.StdEncoding.EncodeToString(pub), thumbprint)
+	fmt.Printf("SHA-256:     %s\nThumbprint:  %s\nPublic key:\n%s\n",
+		release.Fingerprint(pub), api.KeyThumbprint(pub), release.FormatPublicKey(pub))
 	return nil
 }
 

@@ -1,7 +1,7 @@
 package release
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"errors"
 	"strings"
 	"testing"
@@ -92,16 +92,16 @@ func TestValidate(t *testing.T) {
 }
 
 func TestSignatures(t *testing.T) {
-	pub, key, _ := ed25519.GenerateKey(nil)
-	other, otherKey, _ := ed25519.GenerateKey(nil)
+	pub, key := newKey(t)
+	other, otherKey := newKey(t)
 	e, err := Sign(sample(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := Open(e, []ed25519.PublicKey{other, pub}); err != nil || r.Name != "test" {
+	if r, err := Open(e, []*mldsa.PublicKey{other, pub}); err != nil || r.Name != "test" {
 		t.Fatalf("Open: %v", err)
 	}
-	untrusted := func(what string, e Envelope, keys ...ed25519.PublicKey) {
+	untrusted := func(what string, e Envelope, keys ...*mldsa.PublicKey) {
 		t.Helper()
 		if _, err := Open(&e, keys); !errors.Is(err, ErrUntrusted) {
 			t.Errorf("%s: %v", what, err)
@@ -116,16 +116,52 @@ func TestSignatures(t *testing.T) {
 	forged.KeyID = KeyID(pub)
 	untrusted("borrowed key id", *forged, pub)
 	bare := *e
-	bare.Signature = ed25519.Sign(key, e.Payload)
-	untrusted("signature without the prefix", bare, pub)
+	bare.Signature, _ = key.Sign(nil, e.Payload, nil)
+	untrusted("signature without the context", bare, pub)
 }
 
 func TestUnknownFieldsAreRefused(t *testing.T) {
-	pub, key, _ := ed25519.GenerateKey(nil)
+	pub, key := newKey(t)
 	payload := []byte(`{"format":1,"name":"a","version":"1","epoch":0,"components":[],"new_restriction":true}`)
-	e := &Envelope{KeyID: KeyID(pub), Payload: payload,
-		Signature: ed25519.Sign(key, append([]byte(signedPrefix), payload...))}
-	if _, err := Open(e, []ed25519.PublicKey{pub}); err == nil || !strings.Contains(err.Error(), "new_restriction") {
+	signature, err := key.Sign(nil, payload, &mldsa.Options{Context: releaseContext})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Envelope{KeyID: KeyID(pub), Payload: payload, Signature: signature}
+	if _, err := Open(e, []*mldsa.PublicKey{pub}); err == nil || !strings.Contains(err.Error(), "new_restriction") {
 		t.Errorf("got %v", err)
+	}
+}
+
+func newKey(t *testing.T) (*mldsa.PublicKey, *mldsa.PrivateKey) {
+	t.Helper()
+	key, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key.PublicKey(), key
+}
+
+func TestPublicKeyText(t *testing.T) {
+	pub, _ := newKey(t)
+	s := FormatPublicKey(pub)
+	got, err := ParsePublicKey(s + "\n")
+	if err != nil || !got.Equal(pub) {
+		t.Fatalf("round trip: %v", err)
+	}
+	for _, bad := range []string{"", "ml-dsa-87:", s[:len(s)-8], strings.TrimPrefix(s, "ml-dsa-87:"), "ml-dsa-44:" + s[10:]} {
+		if _, err := ParsePublicKey(bad); err == nil {
+			t.Errorf("accepted %.20q, %d bytes", bad, len(bad))
+		}
+	}
+}
+
+func TestOtherParameterSetsAreRefused(t *testing.T) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sign(sample(), key); err == nil {
+		t.Error("signed with ML-DSA-44")
 	}
 }

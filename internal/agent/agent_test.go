@@ -547,7 +547,7 @@ func TestRefusals(t *testing.T) {
 		"bind": {func(_ *world, r *release.Release) {
 			r.Components[1].Mounts = []release.Mount{{Type: "bind", Source: "/etc", Target: "/e", ReadOnly: true}}
 		}, "reading /etc is not allowed"},
-		"signature": {func(w *world, _ *release.Release) { w.signer = make([]byte, 64) }, "not signed by a trusted key"},
+		"signature": {func(w *world, _ *release.Release) { w.signer, _ = release.GenerateKey() }, "not signed by a trusted key"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {

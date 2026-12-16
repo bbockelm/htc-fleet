@@ -3,7 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -23,10 +23,11 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-zygote/release"
 )
 
 // loadHostKey returns this host's key, making it on first use.
-func loadHostKey(dir string) (ed25519.PrivateKey, error) {
+func loadHostKey(dir string) (*mldsa.PrivateKey, error) {
 	path := filepath.Join(dir, "host.key")
 	data, err := os.ReadFile(path) //nolint:gosec // our own file
 	if errors.Is(err, fs.ErrNotExist) {
@@ -53,16 +54,16 @@ func loadHostKey(dir string) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	key, ok := parsed.(ed25519.PrivateKey)
-	if !ok {
-		return nil, fmt.Errorf("%s is not an Ed25519 key", path)
+	key, ok := parsed.(*mldsa.PrivateKey)
+	if !ok || key.PublicKey().Parameters() != mldsa.MLDSA87() {
+		return nil, fmt.Errorf("%s is not an ML-DSA-87 key", path)
 	}
 	return key, nil
 }
 
 // makeHostKey puts a new key at path unless another process gets there first.
 func makeHostKey(dir, path string) error {
-	_, key, err := ed25519.GenerateKey(rand.Reader)
+	key, err := release.GenerateKey()
 	if err != nil {
 		return err
 	}
@@ -117,7 +118,7 @@ func isRevoked(err error) bool { return errorCode(err) == api.ErrHostRevoked }
 type fleet struct {
 	base string
 	http *http.Client
-	key  ed25519.PrivateKey
+	key  *mldsa.PrivateKey
 
 	mu      sync.Mutex
 	token   string // in memory only
@@ -126,7 +127,7 @@ type fleet struct {
 	skew    time.Duration // the service's clock less ours
 }
 
-func newFleet(base string, transport http.RoundTripper, key ed25519.PrivateKey) *fleet {
+func newFleet(base string, transport http.RoundTripper, key *mldsa.PrivateKey) *fleet {
 	return &fleet{base: base, key: key, http: &http.Client{
 		Transport: transport,
 		// A redirect would carry credentials somewhere else.
@@ -135,11 +136,11 @@ func newFleet(base string, transport http.RoundTripper, key ed25519.PrivateKey) 
 }
 
 func (f *fleet) thumbprint() string {
-	return api.KeyThumbprint(f.key.Public().(ed25519.PublicKey))
+	return api.KeyThumbprint(f.key.PublicKey())
 }
 
 // assertion proves possession of the key to the token endpoint.
-func (f *fleet) assertion() string {
+func (f *fleet) assertion() (string, error) {
 	f.mu.Lock()
 	now := time.Now().Add(f.skew)
 	f.mu.Unlock()
@@ -149,8 +150,9 @@ func (f *fleet) assertion() string {
 		"exp": now.Add(2 * time.Minute).Unix(), "jti": randomID(),
 	})
 	enc := base64.RawURLEncoding.EncodeToString
-	signed := enc([]byte(`{"alg":"EdDSA","typ":"JWT"}`)) + "." + enc(claims)
-	return signed + "." + enc(ed25519.Sign(f.key, []byte(signed)))
+	signed := enc([]byte(`{"alg":"`+api.AssertionAlg+`","typ":"JWT"}`)) + "." + enc(claims)
+	signature, err := f.key.Sign(nil, []byte(signed), &mldsa.Options{})
+	return signed + "." + enc(signature), err
 }
 
 // send makes one request and decodes the answer. It returns the status; a
@@ -198,7 +200,11 @@ func (f *fleet) getToken(ctx context.Context, form url.Values) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	form.Set("client_assertion_type", api.AssertionType)
-	form.Set("client_assertion", f.assertion())
+	assertion, err := f.assertion()
+	if err != nil {
+		return err
+	}
+	form.Set("client_assertion", assertion)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.base+api.TokenPath, strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
@@ -315,7 +321,7 @@ func (f *fleet) poolToken(ctx context.Context) (*api.PoolToken, error) {
 func (f *fleet) beginEnrollment(ctx context.Context, m api.Machine) (*api.EnrollResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	body, err := json.Marshal(api.EnrollRequest{PublicKey: f.key.Public().(ed25519.PublicKey), Machine: m})
+	body, err := json.Marshal(api.EnrollRequest{PublicKey: f.key.PublicKey().Bytes(), Machine: m})
 	if err != nil {
 		return nil, err
 	}

@@ -9,14 +9,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -95,7 +94,7 @@ func eventually(t *testing.T, what string, limit time.Duration, f func() bool) {
 // service is a fleet service with TLS that containers can reach.
 type service struct {
 	*fleettest.Server
-	key ed25519.PrivateKey
+	key *mldsa.PrivateKey
 	pub string
 	ca  []byte // PEM
 
@@ -134,9 +133,9 @@ func newService(t *testing.T) *service {
 			t.Fatal(err)
 		}
 	}
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	key, err := release.GenerateKey()
 	must(err)
-	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	must(err)
 	cert := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "zyg test"}, DNSNames: []string{serviceHost},
@@ -155,7 +154,7 @@ func newService(t *testing.T) *service {
 	must(err)
 	url := fmt.Sprintf("https://%s:%d", serviceHost, listener.Addr().(*net.TCPAddr).Port)
 	s := &service{
-		Server: fleettest.New(url), key: key, pub: base64.StdEncoding.EncodeToString(pub),
+		Server: fleettest.New(url), key: key, pub: release.FormatPublicKey(key.PublicKey()),
 		ca: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 	}
 	s.Interval = 1

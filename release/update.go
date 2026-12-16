@@ -1,7 +1,7 @@
 package release
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"errors"
 	"fmt"
 	"regexp"
@@ -22,7 +22,7 @@ type Update struct {
 	Builds map[string]string `json:"builds"`
 }
 
-const updatePrefix = "htc-zygote-update-v1\n"
+const updateContext = "htc-zygote-update-v1"
 
 var (
 	updateVersion  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$`)
@@ -56,17 +56,17 @@ func (u *Update) Validate() error {
 }
 
 // SignUpdate validates u and signs it.
-func SignUpdate(u *Update, key ed25519.PrivateKey) (*Envelope, error) {
+func SignUpdate(u *Update, key *mldsa.PrivateKey) (*Envelope, error) {
 	if err := u.Validate(); err != nil {
 		return nil, err
 	}
-	return sign(updatePrefix, u, key)
+	return sign(updateContext, u, key)
 }
 
 // OpenUpdate verifies e against the trusted keys and only then reads the update.
-func OpenUpdate(e *Envelope, trusted []ed25519.PublicKey) (*Update, error) {
+func OpenUpdate(e *Envelope, trusted []*mldsa.PublicKey) (*Update, error) {
 	var u Update
-	if err := open(updatePrefix, e, trusted, &u); err != nil {
+	if err := open(updateContext, e, trusted, &u); err != nil {
 		return nil, fmt.Errorf("update: %w", err)
 	}
 	if err := u.Validate(); err != nil {

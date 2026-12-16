@@ -38,6 +38,13 @@ check_machine() {
     done
 }
 
+# Too long for a command line
+release_keys() {
+    cat <<'KEYS'
+@KEYS@
+KEYS
+}
+
 main() {
     SUDO=
     if [ "$(id -u)" != 0 ]; then
@@ -60,7 +67,7 @@ main() {
     lib=/usr/local/lib/htc-zygote
     $SUDO install -d -m 755 "$lib"
     $SUDO install -m 755 "$tmp/htc-zygote" "$lib/install"
-    if ! $SUDO "$lib/install" install -service "$service" @KEYS@ </dev/null; then
+    if ! release_keys | $SUDO "$lib/install" install -service "$service" -release-keys -; then
         $SUDO rm -f "$lib/install"
         $SUDO rmdir "$lib" 2>/dev/null || true
         die "the installation did not finish; run this again once the problem is solved"

@@ -4,7 +4,7 @@ package agent
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -312,18 +312,16 @@ func (a *Agent) reportLoop(ctx context.Context) {
 	}
 }
 
-// PublicKey returns this host's public key and its thumbprint, making the key
-// if there is none.
-func PublicKey(cfg *Config) (pub []byte, thumbprint string, err error) {
+// PublicKey returns this host's public key, making the key if there is none.
+func PublicKey(cfg *Config) (*mldsa.PublicKey, error) {
 	if err := makeDir(cfg.StateDir, 0o700); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	key, err := loadHostKey(cfg.StateDir)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	f := newFleet(cfg.Service, nil, key)
-	return key.Public().(ed25519.PublicKey), f.thumbprint(), nil
+	return key.PublicKey(), nil
 }
 
 // StopAll removes every container, network and, if purge is set, volume, image

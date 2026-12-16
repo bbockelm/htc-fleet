@@ -296,7 +296,8 @@ func TestPackage(t *testing.T) {
 	putFile(t, m.name, "/pkg/DEBIAN/control", []byte("Package: htc-zygote\nVersion: 1\nArchitecture: "+goarch+
 		"\nMaintainer: test <test@example.org>\nDescription: test\n"), "644")
 	m.sh("/pkg/usr/sbin/htc-zygote package-files /pkg && dpkg-deb --build /pkg /pkg.deb && dpkg -i /pkg.deb")
-	m.sh(fmt.Sprintf("htc-zygote install -service %s -release-key %s", s.URL, s.pub))
+	putFile(t, m.name, "/keys", []byte(s.pub+"\n"), "644")
+	m.sh("htc-zygote install -service " + s.URL + " -release-keys /keys")
 	if out, err := m.try("ls /usr/local/lib/htc-zygote /usr/local/sbin/htc-zygote /etc/systemd/system/htc*"); err == nil {
 		t.Errorf("files beside the package's: %s", out)
 	}

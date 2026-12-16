@@ -3,7 +3,7 @@
 package fleettest
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -23,7 +23,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	changed  chan struct{} // closed and replaced on every change
-	keys     map[string]ed25519.PublicKey
+	keys     map[string]*mldsa.PublicKey
 	enrolled map[string]bool // by thumbprint
 	revoked  bool
 	tokens   map[string]time.Time
@@ -53,7 +53,7 @@ type code struct {
 // New returns a service that knows no hosts.
 func New(url string) *Server {
 	return &Server{
-		URL: url, changed: make(chan struct{}), keys: map[string]ed25519.PublicKey{}, enrolled: map[string]bool{},
+		URL: url, changed: make(chan struct{}), keys: map[string]*mldsa.PublicKey{}, enrolled: map[string]bool{},
 		tokens: map[string]time.Time{}, used: map[string]bool{}, codes: map[string]*code{},
 		desired: api.Desired{Generation: "none"}, CodeLife: 10 * time.Minute, Interval: 5,
 	}
@@ -68,7 +68,7 @@ func (s *Server) change(f func()) {
 }
 
 // Register admits a key beforehand.
-func (s *Server) Register(pub ed25519.PublicKey) {
+func (s *Server) Register(pub *mldsa.PublicKey) {
 	s.change(func() {
 		id := api.KeyThumbprint(pub)
 		s.keys[id], s.enrolled[id] = pub, true
@@ -258,7 +258,12 @@ func (s *Server) wait(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	var req api.EnrollRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.PublicKey) != ed25519.PublicKeySize {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.problem(w, "bad enrollment")
+		return
+	}
+	pub, err := mldsa.NewPublicKey(mldsa.MLDSA87(), req.PublicKey)
+	if err != nil {
 		s.problem(w, "bad enrollment")
 		return
 	}
@@ -266,8 +271,8 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		s.problem(w, "enrollment without machine details")
 		return
 	}
-	id := api.KeyThumbprint(req.PublicKey)
-	s.keys[id] = req.PublicKey
+	id := api.KeyThumbprint(pub)
+	s.keys[id] = pub
 	s.count++
 	device := "device-" + strconv.Itoa(s.count)
 	c := &code{user: fmt.Sprintf("CODE-%04d", s.count), thumbprint: id, expires: time.Now().Add(s.CodeLife),
@@ -369,7 +374,7 @@ func (s *Server) check(assertion string) (string, error) {
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	left := time.Until(time.Unix(claims.Exp, 0))
 	switch {
-	case err != nil || header.Alg != "EdDSA" || !ed25519.Verify(pub, []byte(parts[0]+"."+parts[1]), sig):
+	case err != nil || header.Alg != api.AssertionAlg || mldsa.Verify(pub, []byte(parts[0]+"."+parts[1]), sig, &mldsa.Options{}) != nil:
 		return claims.Iss, fmt.Errorf("assertion has a bad signature")
 	case claims.Sub != claims.Iss || claims.Aud != s.URL+api.TokenPath:
 		return claims.Iss, fmt.Errorf("assertion is for %s at %s", claims.Sub, claims.Aud)

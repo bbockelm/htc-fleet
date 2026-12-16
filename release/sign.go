@@ -2,7 +2,7 @@ package release
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,14 +18,9 @@ type Envelope struct {
 	Signature []byte `json:"signature"`
 }
 
-// signedPrefix keeps a release signature from being valid for anything else.
-const signedPrefix = "htc-release-v1\n"
-
-// KeyID names a public key.
-func KeyID(pub ed25519.PublicKey) string {
-	sum := sha256.Sum256(pub)
-	return hex.EncodeToString(sum[:8])
-}
+// releaseContext is the signature's context string. It keeps a release
+// signature from being valid for anything else.
+const releaseContext = "htc-release-v1"
 
 // Digest identifies the release an envelope carries.
 func (e *Envelope) Digest() string {
@@ -34,36 +29,36 @@ func (e *Envelope) Digest() string {
 }
 
 // Sign validates r and signs it.
-func Sign(r *Release, key ed25519.PrivateKey) (*Envelope, error) {
+func Sign(r *Release, key *mldsa.PrivateKey) (*Envelope, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
-	return sign(signedPrefix, r, key)
+	return sign(releaseContext, r, key)
 }
 
-func sign(prefix string, v any, key ed25519.PrivateKey) (*Envelope, error) {
+func sign(context string, v any, key *mldsa.PrivateKey) (*Envelope, error) {
 	payload, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
-	pub, ok := key.Public().(ed25519.PublicKey)
-	if !ok {
-		return nil, errors.New("not an ed25519 key")
+	pub := key.PublicKey()
+	if pub.Parameters() != mldsa.MLDSA87() {
+		return nil, fmt.Errorf("the key is %s, want ML-DSA-87", pub.Parameters())
 	}
-	return &Envelope{
-		KeyID:     KeyID(pub),
-		Payload:   payload,
-		Signature: ed25519.Sign(key, append([]byte(prefix), payload...)),
-	}, nil
+	signature, err := key.Sign(nil, payload, &mldsa.Options{Context: context})
+	if err != nil {
+		return nil, err
+	}
+	return &Envelope{KeyID: KeyID(pub), Payload: payload, Signature: signature}, nil
 }
 
 // ErrUntrusted means no trusted key made the signature.
 var ErrUntrusted = errors.New("not signed by a trusted key")
 
 // Open verifies e against the trusted keys and only then reads the release.
-func Open(e *Envelope, trusted []ed25519.PublicKey) (*Release, error) {
+func Open(e *Envelope, trusted []*mldsa.PublicKey) (*Release, error) {
 	var r Release
-	if err := open(signedPrefix, e, trusted, &r); err != nil {
+	if err := open(releaseContext, e, trusted, &r); err != nil {
 		return nil, fmt.Errorf("release: %w", err)
 	}
 	if err := r.Validate(); err != nil {
@@ -72,12 +67,12 @@ func Open(e *Envelope, trusted []ed25519.PublicKey) (*Release, error) {
 	return &r, nil
 }
 
-func open(prefix string, e *Envelope, trusted []ed25519.PublicKey, v any) error {
+func open(context string, e *Envelope, trusted []*mldsa.PublicKey, v any) error {
 	for _, pub := range trusted {
-		if len(pub) != ed25519.PublicKeySize || KeyID(pub) != e.KeyID {
+		if pub.Parameters() != mldsa.MLDSA87() || KeyID(pub) != e.KeyID {
 			continue
 		}
-		if !ed25519.Verify(pub, append([]byte(prefix), e.Payload...), e.Signature) {
+		if mldsa.Verify(pub, e.Payload, e.Signature, &mldsa.Options{Context: context}) != nil {
 			return ErrUntrusted
 		}
 		return decode(e.Payload, v)

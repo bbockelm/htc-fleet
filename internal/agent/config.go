@@ -3,7 +3,7 @@ package agent
 import (
 	"bytes"
 	"cmp"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	_ "embed" // for the default policy
 	"encoding/json"
 	"errors"
@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/bbockelm/htc-zygote/release"
 )
 
 // DefaultConfigPath is where the administrator's settings are.
@@ -21,7 +23,7 @@ const DefaultConfigPath = "/etc/htc-zygote/config.json"
 // nor change it.
 type Config struct {
 	Service     string   `json:"service"`      // base URL, https
-	ReleaseKeys [][]byte `json:"release_keys"` // Ed25519 public keys, base64
+	ReleaseKeys []string `json:"release_keys"` // as release.FormatPublicKey writes them
 	// Allow replaces the whole of DefaultPolicy.
 	Allow *Policy `json:"allow,omitempty"`
 
@@ -34,6 +36,8 @@ type Config struct {
 	StateDir        string `json:"state_dir,omitempty"`
 	RunDir          string `json:"run_dir,omitempty"`
 	ContainerPrefix string `json:"container_prefix,omitempty"`
+
+	keys []*mldsa.PublicKey // ReleaseKeys
 }
 
 //go:embed default-policy.json
@@ -87,10 +91,13 @@ func (c *Config) complete() error {
 	if len(c.ReleaseKeys) == 0 {
 		return errors.New("release_keys is empty, so no release could be trusted")
 	}
+	c.keys = nil
 	for _, k := range c.ReleaseKeys {
-		if len(k) != ed25519.PublicKeySize {
-			return errors.New("release_keys has an entry that is not an Ed25519 public key")
+		key, err := release.ParsePublicKey(k)
+		if err != nil {
+			return fmt.Errorf("release_keys has an entry that cannot be used: %w", err)
 		}
+		c.keys = append(c.keys, key)
 	}
 	def := DefaultPaths()
 	c.DockerSocket = cmp.Or(c.DockerSocket, def.DockerSocket)
@@ -109,12 +116,4 @@ func (c *Config) complete() error {
 		}
 	}
 	return c.Allow.validate()
-}
-
-func (c *Config) trustedKeys() []ed25519.PublicKey {
-	keys := make([]ed25519.PublicKey, len(c.ReleaseKeys))
-	for i, k := range c.ReleaseKeys {
-		keys[i] = k
-	}
-	return keys
 }

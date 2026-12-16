@@ -1,8 +1,7 @@
 package release
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"errors"
 	"strings"
 	"testing"
@@ -16,39 +15,33 @@ func update() *Update {
 }
 
 func TestUpdateSignatures(t *testing.T) {
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pub, key := newKey(t)
+	other, _ := newKey(t)
 	e, err := SignUpdate(update(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := OpenUpdate(e, []ed25519.PublicKey{other, pub})
+	got, err := OpenUpdate(e, []*mldsa.PublicKey{other, pub})
 	if err != nil || got.Builds["linux/arm64"] != strings.Repeat("b", 64) || got.Epoch != 3 {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	if _, err := OpenUpdate(e, []ed25519.PublicKey{other}); !errors.Is(err, ErrUntrusted) {
+	if _, err := OpenUpdate(e, []*mldsa.PublicKey{other}); !errors.Is(err, ErrUntrusted) {
 		t.Errorf("other key: %v", err)
 	}
 	changed := *e
 	changed.Payload = []byte(strings.Replace(string(e.Payload), "bbbb", "cccc", 1))
-	if _, err := OpenUpdate(&changed, []ed25519.PublicKey{pub}); !errors.Is(err, ErrUntrusted) {
+	if _, err := OpenUpdate(&changed, []*mldsa.PublicKey{pub}); !errors.Is(err, ErrUntrusted) {
 		t.Errorf("changed payload: %v", err)
 	}
 	// One kind of signature is never good for the other.
-	if _, err := Open(e, []ed25519.PublicKey{pub}); !errors.Is(err, ErrUntrusted) {
+	if _, err := Open(e, []*mldsa.PublicKey{pub}); !errors.Is(err, ErrUntrusted) {
 		t.Errorf("update opened as a release: %v", err)
 	}
-	asRelease, err := sign(signedPrefix, update(), key)
+	asRelease, err := sign(releaseContext, update(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenUpdate(asRelease, []ed25519.PublicKey{pub}); !errors.Is(err, ErrUntrusted) {
+	if _, err := OpenUpdate(asRelease, []*mldsa.PublicKey{pub}); !errors.Is(err, ErrUntrusted) {
 		t.Errorf("release opened as an update: %v", err)
 	}
 }

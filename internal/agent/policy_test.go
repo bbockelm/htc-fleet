@@ -150,7 +150,11 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "config.json")
-	key := strings.Repeat("A", 43) + "="
+	signer, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := release.FormatPublicKey(signer.PublicKey())
 	write := func(text string, mode os.FileMode) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
@@ -182,7 +186,8 @@ func TestLoadConfig(t *testing.T) {
 		"unknown setting": {strings.Replace(good, "{", `{"alow": {}, `, 1), 0o644},
 		"plain http":      {strings.Replace(good, "https", "http", 1), 0o644},
 		"no keys":         {`{"service": "https://fleet.test", "release_keys": []}`, 0o644},
-		"short key":       {`{"service": "https://fleet.test", "release_keys": ["AAAA"]}`, 0o644},
+		"short key":       {`{"service": "https://fleet.test", "release_keys": ["ml-dsa-87:AAAA"]}`, 0o644},
+		"bare key":        {strings.Replace(good, "ml-dsa-87:", "", 1), 0o644},
 	} {
 		write(c.text, c.mode)
 		if _, err := LoadConfig(path); err == nil {

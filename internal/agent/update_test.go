@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -202,7 +201,7 @@ func TestUpdateRefusals(t *testing.T) {
 		reason string
 	}{
 		"unknown key": {goodProgram + "v2", func(w *world) *release.Envelope {
-			_, key, err := ed25519.GenerateKey(nil)
+			key, err := release.GenerateKey()
 			if err != nil {
 				w.t.Fatal(err)
 			}

@@ -239,7 +239,7 @@ func (e *engine) keepCurrent(ctx context.Context, d *decision, s *State, v *view
 	if p.mode != api.SelfUpdateOn || s.Desired == nil || s.Desired.Update == nil || s.Revoked || e.stopping {
 		return ""
 	}
-	u, err := release.OpenUpdate(s.Desired.Update, e.cfg.trustedKeys())
+	u, err := release.OpenUpdate(s.Desired.Update, e.cfg.keys)
 	if err != nil {
 		return err.Error()
 	}
