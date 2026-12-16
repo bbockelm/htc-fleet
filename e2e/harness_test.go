@@ -34,6 +34,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/htcondor/golang-htcondor/audit"
+
 	"github.com/bbockelm/htc-zygote/installer"
 	"github.com/bbockelm/htc-zygote/internal/fleettest"
 	"github.com/bbockelm/htc-zygote/release"
@@ -121,6 +123,41 @@ func (s *service) setDown(yes bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.down = yes
+}
+
+// events returns the audit trail as the service has it, each event as
+// "name subject actor: text".
+func (s *service) events(t *testing.T) (out []string) {
+	t.Helper()
+	for _, line := range s.Received().Audit {
+		ad, err := audit.ParseLine([]byte(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := func(name string) string { v, _ := ad.EvaluateAttrString(name); return v }
+		if name, ok := strings.CutPrefix(text(audit.AttrType), "app.zygote."); ok {
+			out = append(out, fmt.Sprintf("%s %s %s: %s%s", name, text(audit.AttrSubject), text(audit.AttrActor), text(audit.AttrError), text(audit.AttrReason)))
+		}
+	}
+	return out
+}
+
+// count returns how many texts contain what.
+func count(texts []string, what string) (n int) {
+	for _, s := range texts {
+		if strings.Contains(s, what) {
+			n++
+		}
+	}
+	return n
+}
+
+// log returns what the service has of a source's log.
+func (s *service) log(source string) (out []string) {
+	for _, l := range s.Received().Logs[source] {
+		out = append(out, l.Text)
+	}
+	return out
 }
 
 const serviceHost = "host.docker.internal"
@@ -263,7 +300,7 @@ func newRegistry(t *testing.T) *registry {
 		_, _ = tryDocker(t, "rm", "-f", run+"-registry", run+"-registry-local")
 		_, _ = tryDocker(t, "volume", "rm", run+"-registry")
 	})
-	serve := "trap 'exit 0' TERM; echo serving; while :; do sleep 1 & wait; done"
+	serve := "trap 'echo last words; exit 0' TERM; echo serving $(cat /token/pool 2>/dev/null); while :; do sleep 1 & wait; done"
 	for name, cmd := range map[string]string{"1": serve, "2": serve, "bad": "echo bad setting; exit 7"} {
 		tag := address + "/" + run + "/app:" + name
 		if out, err := command(t, fmt.Sprintf(appImage, name, cmd), "docker", "build", "-q", "-t", tag, "-"); err != nil {

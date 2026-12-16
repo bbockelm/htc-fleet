@@ -185,6 +185,7 @@ func TestDocker(t *testing.T) {
 	h.checkReload(t)
 	h.checkCrashes(t)
 	h.checkUpgrade(t)
+	h.checkSent(t)
 	h.checkRefusals(t)
 	h.checkPause(t)
 	h.checkRevocation(t)
@@ -298,6 +299,31 @@ func (h *agentHost) checkUpgrade(t *testing.T) {
 	eventually(t, "old image removed", 10*time.Second, h.gone(h.reg.ref["1"]))
 }
 
+// checkSent checks that the service has every line and every event once, after
+// both the agent and the component have crashed and been replaced.
+func (h *agentHost) checkSent(t *testing.T) {
+	t.Helper()
+	docker(t, "exec", h.app, "true")
+	eventually(t, "audit trail", 20*time.Second, func() bool {
+		return count(h.s.events(t), "component.altered app : a command was run in it: true") == 1
+	})
+	events := h.s.events(t)
+	starts := count(events, "component.started app")
+	if starts != 4 || count(events, "agent.started") != 3 || count(events, "component.altered app : it was stopped or sent a signal") == 0 ||
+		count(events, "component.removed") != 0 || count(events, "lost") != 0 {
+		t.Errorf("the audit trail has\n  %s", strings.Join(events, "\n  "))
+	}
+	eventually(t, "logs", 30*time.Second, func() bool { return count(h.s.log("app"), "serving") >= starts })
+	if app := h.s.log("app"); count(app, "serving [removed]") != starts || count(app, "last words") != 1 || len(app) != starts+1 {
+		t.Errorf("the component's log is\n  %s", strings.Join(app, "\n  "))
+	}
+	if own := h.s.log("agent"); count(own, "htc-zygote started") != 3 || count(own, "starting") == 0 {
+		t.Errorf("the agent's log is\n  %s", strings.Join(own, "\n  "))
+	}
+	got := h.s.Received()
+	t.Logf("%d records and %d lines in %d batches", len(got.Audit), len(got.Logs["app"])+len(got.Logs["agent"]), got.Batches)
+}
+
 // checkRefusals sends a release that does not work, and one that the policy
 // does not allow.
 func (h *agentHost) checkRefusals(t *testing.T) {
@@ -348,7 +374,14 @@ func (h *agentHost) checkRevocation(t *testing.T) {
 	if out, _ := tryDocker(t, "exec", h.ctl, "sh", "-c", "grep -r pool-secret "+h.dir+" "+h.runDir+" 2>/dev/null"); out != "" {
 		t.Errorf("the pool token is still there: %s", out)
 	}
+	if count(h.s.events(t), "host.revoked") != 0 {
+		t.Error("the machine sent something after it was removed")
+	}
 	h.s.Revoke(false)
+	eventually(t, "the rest of the audit trail", 6*time.Minute, func() bool { return count(h.s.events(t), "host.enrolled") == 2 })
+	if n := count(h.s.events(t), "host.revoked"); n != 1 {
+		t.Errorf("the removal was recorded %d times", n)
+	}
 }
 
 var codeRE = regexp.MustCompile(`CODE-\d+`)

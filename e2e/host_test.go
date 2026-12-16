@@ -240,7 +240,7 @@ func TestHost(t *testing.T) {
 	}
 	s.setDown(false)
 
-	m.checkStops(t, ref)
+	m.checkStops(t, s, ref)
 	m.checkRemove(t)
 }
 
@@ -267,7 +267,7 @@ func badUpdates(t *testing.T, s *service, app *api.Desired, offer func(version s
 }
 
 // checkStops checks every way in which the owner can stop all work.
-func (m *machine) checkStops(t *testing.T, ref string) {
+func (m *machine) checkStops(t *testing.T, s *service, ref string) {
 	t.Helper()
 	// Pause works with the agent dead, and stop stops everything.
 	job := m.job(ref)
@@ -275,15 +275,19 @@ func (m *machine) checkStops(t *testing.T, ref string) {
 	if m.container() != "" || m.runs(job) {
 		t.Error("something ran on after the service was stopped")
 	}
+	if events := s.events(t); !strings.HasPrefix(events[len(events)-1], "agent.stopped") {
+		t.Errorf("the last that the service heard is %s", events[len(events)-1])
+	}
 	m.sh("systemctl start htc-zygote")
 	eventually(t, "component", time.Minute, func() bool { return m.container() != "" })
 	job = m.job(ref)
-	m.sh("systemctl kill -s KILL htc-zygote; systemctl stop htc-zygote; docker ps -q | grep -q . && htc-zygote pause")
+	m.sh("systemctl kill -s KILL htc-zygote; systemctl stop htc-zygote; docker ps -q | grep -q . && SUDO_UID=1234 htc-zygote pause")
 	if m.container() != "" || m.runs(job) {
 		t.Error("something ran on after a pause without the agent")
 	}
 	m.sh("systemctl start htc-zygote && htc-zygote resume")
 	eventually(t, "component", time.Minute, func() bool { return m.container() != "" })
+	eventually(t, "record of the pause", time.Minute, func() bool { return count(s.events(t), "owner.paused host uid:1234") == 1 })
 
 	// Settings that others can write stop everything.
 	job = m.job(ref)
@@ -291,6 +295,7 @@ func (m *machine) checkStops(t *testing.T, ref string) {
 	eventually(t, "stop because of unsafe settings", time.Minute, func() bool { return m.container() == "" && !m.runs(job) })
 	m.sh("chmod 644 " + machineConf)
 	eventually(t, "component", 2*time.Minute, func() bool { return m.container() != "" })
+	eventually(t, "record of the settings", time.Minute, func() bool { return count(s.events(t), "config.refused") == 1 })
 }
 
 func (m *machine) checkRemove(t *testing.T) {
