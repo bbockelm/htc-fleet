@@ -151,7 +151,7 @@ func (s *Server) updateQueue(hosts []*store.Host, digest string, included func(p
 		case h.Offered == digest:
 		case !acts:
 			free = append(free, h.ID)
-		case time.Now().Sub(h.SeenAt) <= offlineAfter:
+		case time.Since(h.SeenAt) <= offlineAfter:
 			queue = append(queue, h.ID)
 		}
 	}

@@ -111,11 +111,11 @@ func (s *Store) addClient(ctx context.Context, t *sql.Tx, pub *mldsa.PublicKey, 
 	return err
 }
 
-// Ask records a client's request to be authorized, which make stores, and
+// Ask records a client's request to be authorized, which add stores, and
 // closes those it made before. If the client has a host already, the request
 // needs no answer. It returns the host, if there is one.
 func (s *Store) Ask(ctx context.Context, clientID string, m api.Machine, src Source, lim EnrollLimits,
-	make func(context.Context) (signature string, err error)) (*Host, error) {
+	add func(context.Context) (signature string, err error)) (*Host, error) {
 	var h *Host
 	err := s.InTx(ctx, func(ctx context.Context) error {
 		t := s.current(ctx).root.t
@@ -136,7 +136,7 @@ func (s *Store) Ask(ctx context.Context, clientID string, m api.Machine, src Sou
 				return errors.Join(err, ErrTooMany)
 			}
 		}
-		signature, err := make(ctx)
+		signature, err := add(ctx)
 		if err != nil {
 			return err
 		}

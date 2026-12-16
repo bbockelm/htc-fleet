@@ -154,6 +154,7 @@ func (h *Host) JWK() map[string]any {
 
 // Registration is the metadata that the host registers with.
 func (h *Host) Registration() map[string]any {
+	//nolint:gosec // the name of a method, not a credential
 	return map[string]any{"token_endpoint_auth_method": "private_key_jwt", "grant_types": []string{api.GrantDevice, api.GrantClientCredentials},
 		"scope": api.ScopeHost, "jwks": map[string]any{"keys": []any{h.JWK()}}}
 }

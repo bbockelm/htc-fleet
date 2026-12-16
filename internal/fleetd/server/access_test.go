@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -335,6 +336,46 @@ func TestSignIn(t *testing.T) {
 	_ = resp.Body.Close()
 	if q := resp.Request.URL.Query(); q.Get("reason") != "expired" {
 		t.Errorf("a foreign callback: %s", resp.Request.URL)
+	}
+}
+
+// With an https URL, the cookies are only for this host and for https.
+func TestHTTPS(t *testing.T) {
+	f := newFleet(t, withHTTPS)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.url+"/login", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := f.web.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.Header.Get("Strict-Transport-Security") == "" {
+		t.Error("no Strict-Transport-Security")
+	}
+	cookies := resp.Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("no cookie")
+	}
+	for _, c := range cookies {
+		if !strings.HasPrefix(c.Name, "__Host-") || !c.Secure || !c.HttpOnly || c.Path != "/" || c.Domain != "" {
+			t.Errorf("%v", c)
+		}
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := f.signInWith(&http.Client{Transport: f.web, Jar: jar}, "olive", "/machines/h-x"); u.RequestURI() != "/machines/h-x" {
+		t.Errorf("ended at %s", u)
+	}
+	u, err := url.Parse(f.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(jar.Cookies(u), func(c *http.Cookie) bool { return c.Name == "__Host-"+sessionCookie }) {
+		t.Error("not signed in")
 	}
 }
 

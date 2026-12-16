@@ -193,23 +193,25 @@ func newPolling(t *testing.T, change ...func(*fleet)) *polling {
 	return p
 }
 
+func testUnchanged(t *testing.T, p *polling) {
+	for _, wait := range []int{0, 1, 60} {
+		start := time.Now()
+		if got, err := p.h.Desired(t.Context(), p.d.Generation, wait); got != nil || err != nil {
+			t.Errorf("wait %d: %v %v", wait, got, err)
+		}
+		if took := time.Since(start); took != time.Duration(wait)*time.Second {
+			t.Errorf("wait %d took %v", wait, took)
+		}
+	}
+	start := time.Now()
+	if _, err := p.h.Desired(t.Context(), p.d.Generation, 3600); err != nil || time.Since(start) != api.MaxWaitSeconds*time.Second {
+		t.Errorf("%v after %v", err, time.Since(start))
+	}
+}
+
 func TestLongPoll(t *testing.T) {
 	for name, test := range map[string]func(*testing.T, *polling){
-		"no change": func(t *testing.T, p *polling) {
-			for _, wait := range []int{0, 1, 60} {
-				start := time.Now()
-				if got, err := p.h.Desired(t.Context(), p.d.Generation, wait); got != nil || err != nil {
-					t.Errorf("wait %d: %v %v", wait, got, err)
-				}
-				if took := time.Since(start); took != time.Duration(wait)*time.Second {
-					t.Errorf("wait %d took %v", wait, took)
-				}
-			}
-			start := time.Now()
-			if _, err := p.h.Desired(t.Context(), p.d.Generation, 3600); err != nil || time.Since(start) != api.MaxWaitSeconds*time.Second {
-				t.Errorf("%v after %v", err, time.Since(start))
-			}
-		},
+		"no change": testUnchanged,
 		"bad wait": func(t *testing.T, p *polling) {
 			_, err := p.h.Desired(t.Context(), p.d.Generation, -1)
 			wantCode(t, err, 400, "invalid_request")

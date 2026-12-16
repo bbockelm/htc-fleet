@@ -166,7 +166,7 @@ func (s *Server) describe(h *store.Host, a *assignment) webState {
 		return webState{"attention", "bad", "Its settings do not work with its profile: " + a.why() + ". It keeps its previous configuration."}
 	case h.SeenAt.IsZero():
 		return webState{"new", "busy", "It has not connected yet."}
-	case time.Now().Sub(h.SeenAt) > offlineAfter:
+	case time.Since(h.SeenAt) > offlineAfter:
 		return webState{"offline", "bad", "It has not been in touch."}
 	case st.Refused != "":
 		return webState{"refused", "bad", "It refused its configuration: " + st.Refused}

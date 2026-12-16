@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -71,7 +72,7 @@ func TestDeviceCodeStates(t *testing.T) {
 	s := open(t)
 	o, ctx := s.OAuth(), t.Context()
 	r := deviceCode(t, s, client(t, s), "a")
-	once(t, oauth2.ErrUserCodeClaimed, func(i int) error { return o.ClaimDeviceCodeSession(ctx, "a", string(rune('a'+i))) })
+	once(t, oauth2.ErrUserCodeClaimed, func(i int) error { return o.ClaimDeviceCodeSession(ctx, "a", strconv.Itoa(i)) })
 	once(t, oauth2.ErrDeviceAuthorizeDecided, func(i int) error {
 		d := oauth2.NewDeviceAuthorizeRequest()
 		d.Client, d.Session = r.GetClient(), r.GetSession()

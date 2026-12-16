@@ -45,7 +45,7 @@ func Wipe(uid int, shared []string, userDirs, execute, keep string) error {
 			errs = append(errs, err)
 			return
 		}
-		defer root.Close()
+		defer func() { _ = root.Close() }()
 		clean(root, func(name string) bool { return remove(root, name) })
 	}
 	for _, dir := range shared {
@@ -79,10 +79,10 @@ func Wipe(uid int, shared []string, userDirs, execute, keep string) error {
 					continue
 				}
 				clean(sub, func(name string) bool { return owner(sub, name) == uid })
-				sub.Close()
+				_ = sub.Close()
 			}
 		}
-		root.Close()
+		_ = root.Close()
 	}
 	return errors.Join(errs...)
 }

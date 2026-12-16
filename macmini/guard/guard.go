@@ -3,6 +3,7 @@
 package guard
 
 import (
+	"cmp"
 	"slices"
 	"time"
 )
@@ -105,7 +106,7 @@ func (l Limits) Verdict(s Seen) string {
 // children die and start others.
 func PIDs(members []Proc) []int {
 	members = slices.Clone(members)
-	slices.SortFunc(members, func(a, b Proc) int { return int(int64(b.Started) - int64(a.Started)) })
+	slices.SortFunc(members, func(a, b Proc) int { return cmp.Compare(b.Started, a.Started) })
 	out := make([]int, len(members))
 	for i, p := range members {
 		out[i] = p.PID

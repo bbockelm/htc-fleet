@@ -68,9 +68,9 @@ func TestVerdict(t *testing.T) {
 func TestWipe(t *testing.T) {
 	base := t.TempDir()
 	uid := os.Getuid()
-	make := func(parts ...string) string {
+	file := func(parts ...string) string {
 		p := filepath.Join(append([]string{base}, parts...)...)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
@@ -78,13 +78,13 @@ func TestWipe(t *testing.T) {
 		}
 		return p
 	}
-	precious := make("home", "precious")
+	precious := file("home", "precious")
 	gone := []string{
-		make("tmp", "left"), make("folders", "ab", "cd", "C", "com.apple.metal", "cache"),
-		make("folders", "ab", "cd", "T", "x"),
+		file("tmp", "left"), file("folders", "ab", "cd", "C", "com.apple.metal", "cache"),
+		file("folders", "ab", "cd", "T", "x"),
 	}
-	oldJob := make("execute", "dir_1", "scratch", "secret")
-	kept := []string{precious, make("execute", "dir_2", "scratch", "input"), make("execute", "other", "x"), make("folders", "ab", "cd", "other", "x")}
+	oldJob := file("execute", "dir_1", "scratch", "secret")
+	kept := []string{precious, file("execute", "dir_2", "scratch", "input"), file("execute", "other", "x"), file("folders", "ab", "cd", "other", "x")}
 	// Links must be removed, not followed.
 	if err := os.Symlink(filepath.Dir(precious), filepath.Join(base, "tmp", "link")); err != nil {
 		t.Fatal(err)

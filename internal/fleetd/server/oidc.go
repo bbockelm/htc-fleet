@@ -226,7 +226,7 @@ func (l *logins) save(state, verifier, next string) {
 	defer l.mu.Unlock()
 	for e := l.order.Front(); e != nil; e = l.order.Front() {
 		old := e.Value.(*login)
-		if l.order.Len() < maxLogins && time.Now().Sub(old.created) <= loginLife {
+		if l.order.Len() < maxLogins && time.Since(old.created) <= loginLife {
 			break
 		}
 		l.order.Remove(e)
@@ -245,7 +245,7 @@ func (l *logins) take(state string) *login {
 	}
 	l.order.Remove(e)
 	delete(l.byState, state)
-	if in := e.Value.(*login); time.Now().Sub(in.created) <= loginLife {
+	if in := e.Value.(*login); time.Since(in.created) <= loginLife {
 		return in
 	}
 	return nil
