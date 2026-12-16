@@ -103,8 +103,9 @@ type trouble struct {
 
 // work is something slow that goes on while the engine looks after the rest.
 type work struct {
-	what   string
-	cancel context.CancelFunc
+	what      string
+	cancel    context.CancelFunc
+	abandoned bool // the goal has changed since
 }
 
 // engine makes Docker match what is wanted. Each step compares the two and
@@ -356,6 +357,7 @@ func (e *engine) setGoal(g goal) {
 	if g.key != e.goal.key {
 		e.log.Info("new goal", "run", g.plan != nil, "why", g.why, "trial", g.trial)
 		for _, w := range e.busy {
+			w.abandoned = true
 			w.cancel()
 		}
 		e.troubles = map[string]*trouble{}
@@ -614,7 +616,7 @@ func (e *engine) retire(ctx context.Context, v *view) {
 			continue
 		}
 		about := "network " + n.Name
-		used := slices.ContainsFunc(v.boxes, func(b *box) bool { return slices.Contains(b.meta.Networks, n.Name) })
+		used := e.abandoning() || slices.ContainsFunc(v.boxes, func(b *box) bool { return slices.Contains(b.meta.Networks, n.Name) })
 		t := e.troubles["removing "+about]
 		if used || e.busy[about] != nil || t != nil && time.Now().Before(t.next) {
 			continue
@@ -654,8 +656,22 @@ func (e *engine) retire(ctx context.Context, v *view) {
 	}
 }
 
+// abandoning reports whether a start that the goal no longer wants has yet to
+// end. Its container may not be there to be seen, and needs what it needs.
+func (e *engine) abandoning() bool {
+	for _, w := range e.busy {
+		if w.what == "start" && w.abandoned {
+			return true
+		}
+	}
+	return false
+}
+
 // needed reports whether something that depends on b still has to go first.
 func (e *engine) needed(b *box, v *view) bool {
+	if e.abandoning() {
+		return true
+	}
 	for _, other := range v.boxes {
 		if other != b && slices.Contains(other.meta.After, b.name) {
 			return true

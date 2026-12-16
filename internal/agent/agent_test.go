@@ -525,6 +525,18 @@ func TestRevoked(t *testing.T) {
 	})
 }
 
+func TestRevokedWhileStarting(t *testing.T) {
+	inWorld(t, func(_ *testing.T, w *world) {
+		w.docker.startTime = 10 * time.Second
+		w.want(sample("1"))
+		w.start(0)
+		w.until("a network", time.Minute, func() bool { return len(w.docker.networks) == 1 })
+		time.Sleep(5 * time.Second) // ep is being started
+		w.fleet.Revoke(true)
+		w.until("a stop", time.Minute, func() bool { return len(w.docker.containers) == 0 && len(w.docker.networks) == 0 })
+	})
+}
+
 func grep(t *testing.T, dir, text string) (found string) {
 	t.Helper()
 	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
