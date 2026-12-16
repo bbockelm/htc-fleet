@@ -83,7 +83,6 @@ func (s *Server) clientIP(r *http.Request) string { return clientIP(r, s.cfg.Pro
 type limiter struct {
 	limit rate.Limit
 	burst int
-	now   func() time.Time
 
 	mu      sync.Mutex
 	buckets map[string]*list.Element
@@ -99,31 +98,44 @@ type bucket struct {
 // bucket is forgotten.
 const maxBuckets = 20000
 
-func newLimiter(perMinute, burst int, now func() time.Time) *limiter {
-	return &limiter{limit: rate.Limit(float64(perMinute) / 60), burst: burst, now: now,
+func newLimiter(perMinute, burst int) *limiter {
+	return &limiter{limit: rate.Limit(float64(perMinute) / 60), burst: burst,
 		buckets: map[string]*list.Element{}, lru: list.New()}
 }
 
-// limiterKey is what an address is counted as: itself for IPv4, its /64 for
-// IPv6, since one machine commonly holds all of a /64.
-func limiterKey(s string) string {
-	a, err := netip.ParseAddr(s)
+// networks are what an address counts as, from the narrowest to the widest:
+// itself for IPv4, and for IPv6 its /64, which one machine commonly holds, and
+// the /56 and /48 that one customer may have.
+func networks(address string) []string {
+	a, err := netip.ParseAddr(address)
 	if err != nil {
-		return s
+		return []string{address}
 	}
 	a = a.Unmap().WithZone("")
 	if a.Is4() {
-		return a.String()
+		return []string{a.String()}
 	}
-	p, err := a.Prefix(64)
-	if err != nil {
-		return s
+	var out []string
+	for _, bits := range []int{64, 56, 48} {
+		out = append(out, netip.PrefixFrom(a, bits).Masked().String())
 	}
-	return p.String()
+	return out
 }
 
-func (l *limiter) bucket(key string) *rate.Limiter {
-	key = limiterKey(key)
+// limiterKey is the narrowest network of an address, or a key as it is.
+func limiterKey(s string) string { return networks(s)[0] }
+
+// all returns the buckets that a request with a key takes from. A wider
+// network has twice what the one within it has.
+func (l *limiter) all(key string) []*rate.Limiter {
+	var out []*rate.Limiter
+	for i, n := range networks(key) {
+		out = append(out, l.bucket(n, 1<<i))
+	}
+	return out
+}
+
+func (l *limiter) bucket(key string, times int) *rate.Limiter {
 	if el := l.buckets[key]; el != nil {
 		l.lru.MoveToBack(el)
 		return el.Value.(*bucket).l
@@ -133,7 +145,7 @@ func (l *limiter) bucket(key string) *rate.Limiter {
 		l.lru.Remove(oldest)
 		delete(l.buckets, oldest.Value.(*bucket).key)
 	}
-	b := &bucket{key: key, l: rate.NewLimiter(l.limit, l.burst)}
+	b := &bucket{key: key, l: rate.NewLimiter(l.limit*rate.Limit(times), l.burst*times)}
 	l.buckets[key] = l.lru.PushBack(b)
 	return b.l
 }
@@ -142,14 +154,48 @@ func (l *limiter) bucket(key string) *rate.Limiter {
 func (l *limiter) allow(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.bucket(key).AllowN(l.now(), 1)
+	if l.missing(key) > 0 {
+		return false
+	}
+	l.spend(key, 1)
+	return true
 }
 
 // blocked reports whether no token is left, without taking one.
-func (l *limiter) blocked(key string) bool {
+func (l *limiter) blocked(key string) bool { return l.wait(key) > 0 }
+
+// wait returns how long until a key has a token again, or 0.
+func (l *limiter) wait(key string) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.bucket(key).TokensAt(l.now()) < 1
+	return l.missing(key)
+}
+
+func (l *limiter) missing(key string) (longest time.Duration) {
+	now := time.Now()
+	for _, b := range l.all(key) {
+		if t := b.TokensAt(now); t < 1 {
+			longest = max(longest, time.Duration((1-t)/float64(b.Limit())*float64(time.Second)))
+		}
+	}
+	return longest
+}
+
+// take takes n tokens, whether or not there are that many. What is missing
+// has to come in before allow or wait says yes again.
+func (l *limiter) take(key string, n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.spend(key, n)
+}
+
+func (l *limiter) spend(key string, n int) {
+	now := time.Now()
+	for _, b := range l.all(key) {
+		for left := n; left > 0; left -= b.Burst() {
+			b.ReserveN(now, min(left, b.Burst()))
+		}
+	}
 }
 
 // safeNext reports whether next is a path on this site: not a form that a
@@ -182,24 +228,4 @@ func fromThisSite(r *http.Request, origin string, sess *store.Session) bool {
 	}
 	tok := r.Header.Get(csrfHeader)
 	return tok != "" && secret.Equal(tok, sess.CSRF)
-}
-
-// wait returns how long until a key has a token again, or 0.
-func (l *limiter) wait(key string) time.Duration {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if t := l.bucket(key).TokensAt(l.now()); t < 1 {
-		return time.Duration((1 - t) / float64(l.limit) * float64(time.Second))
-	}
-	return 0
-}
-
-// take takes n tokens, whether or not there are that many. What is missing
-// has to come in before allow or wait says yes again.
-func (l *limiter) take(key string, n int) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for b := l.bucket(key); n > 0; n -= l.burst {
-		b.ReserveN(l.now(), min(n, l.burst))
-	}
 }

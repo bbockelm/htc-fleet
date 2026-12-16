@@ -115,7 +115,7 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 			return err
 		}
 	}
-	n, next := due(s.now(), st.rollout.LastOffer, rules.Spread.D(), total)
+	n, next := due(time.Now(), st.rollout.LastOffer, rules.Spread.D(), total)
 	if n = min(n, len(queue)); n > 0 {
 		if err := s.store.Offer(ctx, digest, st.update.Version, queue[:n], next); err != nil {
 			return err
@@ -151,7 +151,7 @@ func (s *Server) updateQueue(hosts []*store.Host, digest string, included func(p
 		case h.Offered == digest:
 		case !acts:
 			free = append(free, h.ID)
-		case s.now().Sub(h.SeenAt) <= offlineAfter:
+		case time.Now().Sub(h.SeenAt) <= offlineAfter:
 			queue = append(queue, h.ID)
 		}
 	}

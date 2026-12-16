@@ -22,9 +22,7 @@ var (
 	ErrNotFound = errors.New("not found")
 	ErrRevoked  = errors.New("the host is revoked")
 	ErrTooMany  = errors.New("too many open requests")
-	ErrReplay   = errors.New("already used")
 	ErrTaken    = errors.New("the machine's key is already registered")
-	ErrExpired  = errors.New("expired")
 	ErrState    = errors.New("the host is no longer in a state that allows this")
 )
 
@@ -39,28 +37,36 @@ type Store struct {
 
 // Times are milliseconds since the epoch; 0 is no time.
 const schema = `
-CREATE TABLE IF NOT EXISTS enrollments (
-	id            INTEGER PRIMARY KEY AUTOINCREMENT,
-	device_hash   TEXT NOT NULL UNIQUE,
-	user_code     TEXT NOT NULL UNIQUE,
-	public_key    BLOB NOT NULL,
-	thumbprint    TEXT NOT NULL,
-	machine       TEXT NOT NULL,
-	source_ip     TEXT NOT NULL,
-	source_net    TEXT NOT NULL,
-	denied        INTEGER NOT NULL DEFAULT 0,
-	created_at    INTEGER NOT NULL,
-	expires_at    INTEGER NOT NULL,
-	poll_seconds  INTEGER NOT NULL,
-	last_poll_at  INTEGER NOT NULL DEFAULT 0
+CREATE TABLE IF NOT EXISTS clients (
+	id          TEXT PRIMARY KEY,
+	public_key  BLOB NOT NULL,
+	source_net  TEXT NOT NULL,
+	created_at  INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS enrollments_thumbprint ON enrollments(thumbprint);
-CREATE INDEX IF NOT EXISTS enrollments_expires ON enrollments(expires_at);
+CREATE INDEX IF NOT EXISTS clients_created ON clients(created_at);
+CREATE TABLE IF NOT EXISTS device_codes (
+	signature      TEXT PRIMARY KEY,
+	user_signature TEXT NOT NULL UNIQUE,
+	client_id      TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+	status         INTEGER NOT NULL,
+	closed         INTEGER NOT NULL DEFAULT 0,
+	claimed_by     TEXT NOT NULL DEFAULT '',
+	machine        TEXT NOT NULL DEFAULT '{}',
+	source_ip      TEXT NOT NULL DEFAULT '',
+	source_net     TEXT NOT NULL DEFAULT '',
+	created_at     INTEGER NOT NULL,
+	expires_at     INTEGER NOT NULL,
+	last_poll_at   INTEGER NOT NULL DEFAULT 0,
+	poll_interval  INTEGER NOT NULL DEFAULT 0,
+	slow_downs     INTEGER NOT NULL DEFAULT 0,
+	request        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS device_codes_client ON device_codes(client_id);
+CREATE INDEX IF NOT EXISTS device_codes_expires ON device_codes(expires_at);
 CREATE TABLE IF NOT EXISTS hosts (
 	id          TEXT PRIMARY KEY,
 	label       TEXT NOT NULL,
-	public_key  BLOB NOT NULL,
-	thumbprint  TEXT NOT NULL UNIQUE,
+	client_id   TEXT NOT NULL UNIQUE REFERENCES clients(id),
 	state       TEXT NOT NULL,
 	owner       TEXT NOT NULL,
 	owner_name  TEXT NOT NULL,
@@ -98,10 +104,13 @@ CREATE TABLE IF NOT EXISTS host_events (
 );
 CREATE INDEX IF NOT EXISTS host_events_host ON host_events(host_id, id);
 CREATE TABLE IF NOT EXISTS access_tokens (
-	hash       TEXT PRIMARY KEY,
-	host_id    TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
-	expires_at INTEGER NOT NULL
+	signature  TEXT PRIMARY KEY,
+	request_id TEXT NOT NULL,
+	client_id  TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+	expires_at INTEGER NOT NULL,
+	request    TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS access_tokens_request ON access_tokens(request_id);
 CREATE TABLE IF NOT EXISTS used_assertions (
 	hash       TEXT PRIMARY KEY,
 	expires_at INTEGER NOT NULL
@@ -199,48 +208,14 @@ CREATE TABLE IF NOT EXISTS trail_usage (
 	host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
 	bytes   INTEGER NOT NULL
 );
-`
-
-// addedColumns are those that tables of an earlier version lack.
-var addedColumns = map[string][]string{
-	"audit": {"event TEXT NOT NULL DEFAULT ''", "outcome TEXT NOT NULL DEFAULT 'success'", "peer TEXT NOT NULL DEFAULT ''",
-		"fields TEXT NOT NULL DEFAULT ''", "routine INTEGER NOT NULL DEFAULT 0"},
-}
-
-// lateSchema needs the columns above.
-const lateSchema = `
 CREATE INDEX IF NOT EXISTS audit_host ON audit(host_id, id);
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at, id);
 CREATE INDEX IF NOT EXISTS audit_event ON audit(event, id);
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
 	BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
-DROP TRIGGER IF EXISTS audit_no_delete;
 CREATE TRIGGER IF NOT EXISTS audit_keep BEFORE DELETE ON audit WHEN OLD.routine = 0
 	BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 `
-
-func migrate(ctx context.Context, db *sql.DB) error {
-	if _, err := db.ExecContext(ctx, schema); err != nil {
-		return err
-	}
-	for table, columns := range addedColumns {
-		for _, c := range columns {
-			name, _, _ := strings.Cut(c, " ")
-			var n int
-			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, name).Scan(&n); err != nil {
-				return err
-			}
-			if n > 0 {
-				continue
-			}
-			if _, err := db.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+c); err != nil {
-				return err
-			}
-		}
-	}
-	_, err := db.ExecContext(ctx, lateSchema)
-	return err
-}
 
 // FileName is what the database is called in the data directory.
 const FileName = "fleet.db"
@@ -262,7 +237,7 @@ func Open(path string, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := migrate(context.Background(), db); err != nil {
+	if _, err := db.ExecContext(context.Background(), schema); err != nil {
 		return nil, errors.Join(fmt.Errorf("creating the tables in %s: %w", path, err), db.Close())
 	}
 	read, err := connect(path, 4, "busy_timeout(10000)", "query_only(1)")
@@ -308,26 +283,6 @@ func fromMillis(n int64) time.Time {
 	return time.UnixMilli(n)
 }
 
-func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {
-	t, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	// After a commit this does nothing.
-	defer func() { _ = t.Rollback() }()
-	if err := fn(t); err != nil {
-		return err
-	}
-	if err := t.Commit(); err != nil {
-		return err
-	}
-	select {
-	case s.audited <- struct{}{}:
-	default:
-	}
-	return nil
-}
-
 // execOne runs a change that must touch one row, and returns otherwise if it
 // touched none.
 func execOne(ctx context.Context, t *sql.Tx, otherwise error, query string, args ...any) error {
@@ -359,6 +314,10 @@ type Lifetimes struct {
 	RoutineAudit, Trail            time.Duration
 }
 
+// keepRequests is how long a request is kept after it expired, and a client
+// that never asked for anything.
+const keepRequests = 24 * time.Hour
+
 // Prune deletes what has expired.
 func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 	now := s.now()
@@ -374,11 +333,13 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			at    time.Time
 		}{
 			// A request is kept for a day so that its host can be told that
-			// it expired.
-			{`DELETE FROM enrollments WHERE expires_at < ?`, now.Add(-24 * time.Hour)},
+			// it expired, and so that its code is not shown again soon.
+			{`DELETE FROM device_codes WHERE expires_at < ?`, now.Add(-keepRequests)},
 			{`DELETE FROM hosts WHERE state = 'awaiting' AND created_at < ?`, now.Add(-keep.Approval)},
 			{`DELETE FROM access_tokens WHERE expires_at < ?`, now},
 			{`DELETE FROM used_assertions WHERE expires_at < ?`, now},
+			{`DELETE FROM clients WHERE created_at < ? AND id NOT IN (SELECT client_id FROM hosts) AND id NOT IN (SELECT client_id FROM device_codes)`,
+				now.Add(-keepRequests)},
 			{`DELETE FROM pool_tokens WHERE expires_at < ?`, now.Add(-90 * 24 * time.Hour)},
 			{`DELETE FROM sessions WHERE seen_at < ?`, now.Add(-keep.SessionIdle)},
 			{`DELETE FROM sessions WHERE created_at < ?`, now.Add(-keep.Session)},
@@ -400,8 +361,8 @@ func (s *Store) auditLapsed(ctx context.Context, t *sql.Tx, now time.Time, keep 
 		query  string
 		before time.Time
 	}{
-		{EnrollmentLapsed, `SELECT '', json_extract(machine, '$.hostname'), source_ip FROM enrollments WHERE denied = 0 AND expires_at < ?
-			AND thumbprint NOT IN (SELECT thumbprint FROM hosts) ORDER BY id`, now.Add(-24 * time.Hour)},
+		{EnrollmentLapsed, `SELECT '', json_extract(machine, '$.hostname'), source_ip FROM device_codes WHERE ` + undecided + ` AND expires_at < ?
+			AND client_id NOT IN (SELECT client_id FROM hosts) ORDER BY created_at`, now.Add(-keepRequests)},
 		{MachineLapsed, `SELECT id, label, source_ip FROM hosts WHERE state = 'awaiting' AND created_at < ? ORDER BY id`, now.Add(-keep.Approval)},
 	} {
 		rows, err := t.QueryContext(ctx, q.query, millis(q.before))

@@ -318,7 +318,7 @@ func TestDownloads(t *testing.T) {
 		if etag != "" {
 			req.Header.Set("If-None-Match", etag)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := f.client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -4,16 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/mldsa"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,20 +27,24 @@ import (
 
 func ptr[T any](v T) *T { return &v }
 
-// clock is the real time plus what a test adds.
-type clock struct{ offset atomic.Int64 }
+// Where the service and the identity provider are in a test's network.
+const (
+	fleetAddr = "127.0.0.1:8001"
+	idpAddr   = "127.0.0.1:8002"
+)
 
-func (c *clock) now() time.Time          { return time.Now().Add(time.Duration(c.offset.Load())) }
-func (c *clock) advance(d time.Duration) { c.offset.Add(int64(d)) }
-
-// fleet is a running service with its repository and identity provider.
+// fleet is a running service with its repository and identity provider. It is
+// in memory but for its files, so a test that has to wait can do so in a
+// synctest bubble.
 type fleet struct {
 	t       *testing.T
 	cfg     *config.Config
 	opts    Options
 	srv     *Server
 	url     string
-	clock   *clock
+	net     *memNet
+	roots   *x509.CertPool
+	web     *http.Transport // a client's, at 127.0.0.1
 	repo    string
 	key     *mldsa.PrivateKey
 	hook    func()        // the server's beforeWait, from the next start
@@ -138,7 +141,7 @@ type profile = map[string]any
 func newFleet(t *testing.T, change ...func(*fleet)) *fleet {
 	t.Helper()
 	pub, key := newKey(t)
-	f := &fleet{t: t, key: key, clock: &clock{}, repo: t.TempDir()}
+	f := &fleet{t: t, key: key, net: &memNet{}, url: "http://" + fleetAddr, repo: t.TempDir()}
 	f.git("init", "-q", "-b", "main")
 	f.commit(map[string]any{
 		"releases/1.json":       testRelease("1"),
@@ -156,13 +159,34 @@ func newFleet(t *testing.T, change ...func(*fleet)) *fleet {
 	if err := os.WriteFile(f.cfg.OIDC.ClientSecretFile, []byte("client-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.opts = Options{Logger: slog.New(slog.NewTextHandler(t.Output(), nil)), Now: f.clock.now}
+	f.opts = Options{Logger: slog.New(slog.NewTextHandler(t.Output(), nil))}
 	for _, c := range change {
 		c(f)
 	}
+	f.web = f.net.transport("127.0.0.1", f.roots)
 	f.start()
-	t.Cleanup(func() { f.stop() })
+	t.Cleanup(func() {
+		f.stop()
+		f.web.CloseIdleConnections()
+	})
 	return f
+}
+
+// withHTTPS serves the service's own certificate, at port 443.
+func withHTTPS(f *fleet) {
+	f.url = "https://fleet.example.org"
+	f.cfg.TLSCertFile, f.cfg.TLSKeyFile, f.roots = testCert(f.t, "fleet.example.org")
+}
+
+// client is an HTTP client without a session.
+func (f *fleet) client() *http.Client { return &http.Client{Transport: f.web} }
+
+// at is the fleet as seen by a client at another address.
+func (f *fleet) at(address string) *fleet {
+	out := *f
+	out.web = f.net.transport(address, f.roots)
+	f.t.Cleanup(out.web.CloseIdleConnections)
+	return &out
 }
 
 func withPoolTokens(f *fleet) {
@@ -173,28 +197,17 @@ func withPoolTokens(f *fleet) {
 	f.cfg.PoolTokens = config.PoolTokens{Enabled: true, SigningKeyFile: k, TrustDomain: "pool.example.org"}
 }
 
-// start serves on a port the system picks, and waits for the first check of
-// the repository.
+// start serves, and waits for the first check of the repository.
 func (f *fleet) start() {
 	f.t.Helper()
-	ln, err := listen(f.t, "127.0.0.1:0")
-	if err != nil {
-		f.t.Fatal(err)
+	addr := fleetAddr
+	if strings.HasPrefix(f.url, "https://") {
+		addr = strings.TrimPrefix(f.url, "https://") + ":443"
 	}
-	if f.url != "" { // a restart keeps the address
-		_ = ln.Close()
-		if ln, err = listen(f.t, strings.TrimPrefix(f.url, "http://")); err != nil {
-			f.t.Fatal(err)
-		}
-	}
-	f.url = "http://" + ln.Addr().String()
-	idpLn, err := listen(f.t, "127.0.0.1:0")
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	ln, idpLn := f.net.listen(addr), f.net.listen(idpAddr)
 	cfg := *f.cfg
 	cfg.PublicURL = f.url
-	cfg.OIDC.Issuer = "http://" + idpLn.Addr().String()
+	cfg.OIDC.Issuer = "http://" + idpAddr
 	if err := cfg.Finish(); err != nil {
 		f.t.Fatal(err)
 	}
@@ -202,9 +215,11 @@ func (f *fleet) start() {
 		Users: []idp.User{{Sub: "olive", Name: "Olive", Groups: []string{"members", "unrelated"}}, {Sub: "stan", Groups: []string{"staff"}}}})
 	idpSrv := &http.Server{Handler: provider.Handler(), ReadHeaderTimeout: time.Minute}
 	go func() { _ = idpSrv.Serve(idpLn) }()
+	var err error
 	if f.srv, err = New(f.t.Context(), &cfg, f.opts); err != nil {
 		f.t.Fatal(err)
 	}
+	f.srv.oidc.client.Transport = f.web
 	f.srv.beforeWait = f.hook
 	if f.timeout != 0 {
 		f.srv.readTimeout, f.srv.writeTimeout = f.timeout, f.timeout
@@ -277,7 +292,7 @@ func (p *browser) request(method, path string, body any) (int, string) {
 		req.Header.Set("Origin", p.f.url)
 		req.Header.Set(csrfHeader, p.csrf)
 	}
-	resp, err := http.DefaultTransport.RoundTrip(req)
+	resp, err := p.f.web.RoundTrip(req)
 	if err != nil {
 		p.f.t.Fatal(err)
 	}
@@ -322,7 +337,7 @@ func (p *browser) machine(id string) *webMachineInfo {
 
 func (f *fleet) newHost(name string) *testhost.Host {
 	h := testhost.New(f.url, name)
-	h.Now = f.clock.now
+	h.Client = f.client()
 	return h
 }
 
@@ -385,10 +400,6 @@ func (f *fleet) audit(filter store.AuditFilter) []store.AuditEntry {
 	return log
 }
 
-func listen(t *testing.T, address string) (net.Listener, error) {
-	return (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
-}
-
 // httpDo sends a request without a session, following redirects.
 func (f *fleet) httpDo(method, path, body string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(f.t.Context(), method, f.url+path, strings.NewReader(body))
@@ -398,7 +409,7 @@ func (f *fleet) httpDo(method, path, body string) (*http.Response, error) {
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return http.DefaultClient.Do(req)
+	return f.client().Do(req)
 }
 
 func newKey(t *testing.T) (*mldsa.PublicKey, *mldsa.PrivateKey) {

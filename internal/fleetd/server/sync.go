@@ -91,7 +91,7 @@ func (s *Server) Sync(ctx context.Context) {
 		if err != nil {
 			i.Failed = err.Error()
 		} else {
-			i.Checked = s.now()
+			i.Checked = time.Now()
 		}
 	})
 	if err != nil {
@@ -168,7 +168,7 @@ func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
 		return err
 	}
 	s.snap.Store(snap)
-	s.setSync(func(i *syncState) { i.BadCommit, i.BadReason, i.Since = "", "", s.now() })
+	s.setSync(func(i *syncState) { i.BadCommit, i.BadReason, i.Since = "", "", time.Now() })
 	s.log.Info("accepted a commit", "commit", snap.Commit, "changed", changed, "held", held)
 	s.hub.allChanged()
 	s.updateSoon()

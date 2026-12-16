@@ -36,8 +36,8 @@ type intake struct {
 	busy map[string]bool
 }
 
-func newIntake(slots chan struct{}, perMinute, burst int, now func() time.Time) *intake {
-	return &intake{share: newLimiter(perMinute, burst, now), slots: slots, busy: map[string]bool{}}
+func newIntake(slots chan struct{}, perMinute, burst int) *intake {
+	return &intake{share: newLimiter(perMinute, burst), slots: slots, busy: map[string]bool{}}
 }
 
 // begin admits a host, or returns after how long it may try again.

@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/release"
 )
 
@@ -336,43 +333,6 @@ func TestTrailLimits(t *testing.T) {
 	}
 }
 
-// A database from before is brought up to date, and keeps its audit log.
-func TestFirstVersion(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "old.db")
-	old, err := connect(path, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlText, err := os.ReadFile("testdata/first-version.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{string(sqlText), "INSERT INTO audit (at, actor, actor_name, action, host_id, detail) VALUES (1000, 'ann', 'Ann', 'revoked the machine', 'h-1', 'why')"} {
-		if _, err := old.ExecContext(t.Context(), q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 { // the second time there is nothing to do
-		s, err := Open(path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		log, err := s.AuditLog(t.Context(), AuditFilter{Limit: 10})
-		if err != nil || len(log) != 1 || log[0].Action != "revoked the machine" || log[0].Outcome != Success {
-			t.Errorf("%+v %v", log, err)
-		}
-		if _, err := s.db.ExecContext(t.Context(), "DELETE FROM audit"); err == nil {
-			t.Error("an old entry can be deleted")
-		}
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // Only routine entries are ever deleted, and not before the journal has them.
 func TestRoutineEntriesEnd(t *testing.T) {
 	x := openTimed(t)
@@ -433,47 +393,5 @@ func TestEventsAreDistinct(t *testing.T) {
 			t.Errorf("%+v", e)
 		}
 		seen[e.Name] = true
-	}
-}
-
-func TestEnrollmentIsRecorded(t *testing.T) {
-	x := openTimed(t)
-	ctx := t.Context()
-	key, err := release.GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	lim := EnrollLimits{CodeLifetime: time.Minute, ApprovalLifetime: time.Hour, MaxPerSource: 5, MaxTotal: 5, PollSeconds: 5}
-	e, device, err := x.Enroll(ctx, key.PublicKey(), api.Machine{Hostname: "spark"}, "192.0.2.1", "192.0.2.1", lim)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := x.Claim(ctx, Actor{Principal: "p"}, e.UserCode, "l", "p", true, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if _, err := x.IssueAccess(ctx, h.ID, "192.0.2.1", time.Minute); err != nil {
-			t.Fatal(err)
-		}
-		if err := x.Seen(ctx, h, "192.0.2.1"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	log, err := x.Unjournaled(ctx, 0, 10)
-	var names []string
-	for _, v := range log {
-		names = append(names, v.Event)
-		if len(v.Fields) > 0 && !json.Valid(v.Fields) {
-			t.Errorf("%s", v.Fields)
-		}
-		for _, secret := range []string{device, e.UserCode} {
-			if strings.Contains(fmt.Sprintf("%+v %s", v, v.Fields), secret) {
-				t.Errorf("%s has a code", v.Event)
-			}
-		}
-	}
-	if err != nil || !slices.Equal(names, []string{"fleet.enrollment.started", "fleet.machine.authorized", "fleet.enrollment.finished"}) {
-		t.Errorf("%q %v", names, err)
 	}
 }
