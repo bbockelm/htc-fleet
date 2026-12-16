@@ -28,7 +28,7 @@ type Agent struct {
 	fleet   *fleet
 	store   *store
 	offline *offline
-	files   *runDir
+	files   *shared
 	engine  *engine
 
 	kick     chan struct{} // makes the sync loop try now
@@ -95,7 +95,7 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	if a.offline, err = openOffline(cfg.StateDir, opts.Clock); err != nil {
 		return nil, err
 	}
-	if a.files, err = openRunDir(cfg.RunDir); err != nil {
+	if a.files, err = openShared(cfg); err != nil {
 		return nil, err
 	}
 	a.engine = newEngine(cfg, opts.Docker, a.fleet, a.store, a.offline, a.files, a.log)

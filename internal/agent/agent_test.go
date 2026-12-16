@@ -42,6 +42,34 @@ func TestRunsARelease(t *testing.T) {
 	})
 }
 
+func TestDependencyOutlastsWhatNeedsIt(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		with := func(vpn string) *release.Release {
+			r := sample("1")
+			r.Networks = nil
+			r.Components[0].Image = image(vpn)
+			return r
+		}
+		running(w)
+		g := w.want(with("vpn-1"))
+		w.until("no network", 5*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.job()
+		w.want(with("vpn-2"))
+		w.until("draining", 5*time.Minute, func() bool { c := w.docker.running("ep"); return c != nil && c.drained })
+		time.Sleep(10 * time.Minute)
+		w.docker.mu.Lock()
+		if c := w.docker.running("vpn"); c == nil || c.Image != image("vpn-1") {
+			t.Error("replaced while something that needs it was running")
+		}
+		w.docker.mu.Unlock()
+		w.finishJobs()
+		w.until("the new one", 5*time.Minute, func() bool {
+			c := w.docker.running("vpn")
+			return c != nil && c.Image == image("vpn-2") && w.runs("ep", "1")
+		})
+	})
+}
+
 func TestUpgradeDrainsFirst(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)
@@ -110,7 +138,7 @@ func TestReloadKeepsTheContainer(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)
 		w.job()
-		file := filepath.Join(w.cfg.RunDir, "components/ep/config/ep.conf")
+		file := filepath.Join(w.cfg.StateDir, "components/ep/config/ep.conf")
 		dir, err := os.Stat(filepath.Dir(file))
 		if err != nil {
 			t.Fatal(err)
@@ -350,6 +378,37 @@ func TestOrphanedJobs(t *testing.T) {
 			t.Errorf("%d containers after a stop", len(w.docker.containers))
 		}
 	})
+}
+
+func TestOrphanThatCannotBeRemoved(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.job()
+		w.docker.mu.Lock()
+		w.docker.noRemove = true
+		w.docker.exit(w.docker.running("ep"), 1)
+		w.docker.mu.Unlock()
+		time.Sleep(10 * time.Minute)
+		w.docker.mu.Lock()
+		if w.docker.running("ep") != nil {
+			t.Error("the component started next to containers left by its jobs")
+		}
+		w.docker.noRemove = false
+		w.docker.mu.Unlock()
+		w.until("orphans removed", 10*time.Second, func() bool { return w.docker.jobs() == 0 })
+		w.until("version 1 again", time.Minute, func() bool { return w.runs("ep", "1") })
+	})
+}
+
+// A component may carry the label of its jobs.
+func TestRemoveLabelledKeepsComponents(t *testing.T) {
+	d := newFakeDocker()
+	d.add("job", map[string]string{"job": "yes"}, true)
+	d.add("ep", map[string]string{"job": "yes", labelComponent: "ep"}, false)
+	n, err := removeLabelled(t.Context(), &session{fakeDocker: d, dead: make(chan struct{})}, "job")
+	if n != 1 || err != nil || len(d.containers) != 1 || len(d.problems) > 0 {
+		t.Errorf("removed %d, %v, %v", n, err, d.problems)
+	}
 }
 
 func TestPause(t *testing.T) {
@@ -621,7 +680,7 @@ func TestPoolToken(t *testing.T) {
 		w.want(r)
 		w.start(0)
 		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
-		file := filepath.Join(w.cfg.RunDir, "components/ep/token/pool")
+		file := filepath.Join(w.cfg.StateDir, "components/ep/token/pool")
 		check := func(want string) {
 			t.Helper()
 			data, err := os.ReadFile(file)

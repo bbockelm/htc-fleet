@@ -28,6 +28,7 @@ type fakeDocker struct {
 	containers map[string]*fakeContainer
 	networks   map[string]docker.Network
 	noReload   bool
+	noRemove   bool   // containers of jobs cannot be removed
 	noNetwork  string // why networks cannot be created
 	volumes    map[string]docker.Volume
 	watchers   map[int]func()
@@ -311,6 +312,9 @@ func (s *session) Remove(_ context.Context, id string) error {
 		}
 		if c.foreign {
 			s.bad("removed %s, which is not ours", c.Name)
+		}
+		if c.job && s.noRemove {
+			return errors.New("device is busy")
 		}
 		if c.job {
 			s.did("remove job")

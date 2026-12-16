@@ -126,8 +126,8 @@ An agent from a package is left to the package manager.
 | | |
 |---|---|
 | `/etc/htc-zygote/` | Settings |
-| `/var/lib/htc-zygote/` | Host key, state, pool token |
-| `/run/htc-zygote/` | Control socket, and the files that containers see |
+| `/var/lib/htc-zygote/` | Host key, state, pool token, and the files made for containers |
+| `/run/htc-zygote/` | Control socket, and what containers may know about the machine |
 | `/usr/local/lib/htc-zygote/` | Program, previous version and guard |
 | `/usr/local/sbin/htc-zygote` | Link to the program |
 | `/etc/systemd/system/htc-zygote.service`, `htc.slice` | Units |

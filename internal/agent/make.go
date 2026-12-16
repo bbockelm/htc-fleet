@@ -18,28 +18,29 @@ import (
 	"github.com/bbockelm/htc-zygote/release"
 )
 
-// runDir holds what containers see of this program:
+// shared holds what containers see of this program:
 //
-//	host/                      what components may know about the machine
-//	components/NAME/config/    the rendered files
-//	components/NAME/token/     the pool token
-//	components/NAME/record     what the container has been given
+//	RUN/host/                        what components may know about the machine
+//	STATE/components/NAME/config/    the rendered files
+//	STATE/components/NAME/token/     the pool token
+//	STATE/components/NAME/record     what the container has been given
 //
-// It is on a tmpfs, and so are gone after a reboot, like the containers.
-type runDir struct{ path string }
+// The files are not below RUN because that is usually mounted noexec, and some
+// of them are programs.
+type shared struct{ run, state string }
 
-func openRunDir(path string) (*runDir, error) {
-	r := &runDir{path: path}
+func openShared(cfg *Config) (*shared, error) {
+	r := &shared{run: cfg.RunDir, state: cfg.StateDir}
 	return r, errors.Join(
-		makeDir(path, 0o755),
-		makeDir(filepath.Join(path, "host"), 0o755),
-		makeDir(filepath.Join(path, "components"), 0o700),
+		makeDir(r.run, 0o755),
+		makeDir(filepath.Join(r.run, "host"), 0o755),
+		makeDir(filepath.Join(r.state, "components"), 0o700),
 	)
 }
 
-func (r *runDir) component(name string) string { return filepath.Join(r.path, "components", name) }
+func (r *shared) component(name string) string { return filepath.Join(r.state, "components", name) }
 
-func (r *runDir) record(name string) *record {
+func (r *shared) record(name string) *record {
 	var rec record
 	if readJSON(filepath.Join(r.component(name), "record"), &rec) != nil {
 		return &record{}
@@ -47,7 +48,7 @@ func (r *runDir) record(name string) *record {
 	return &rec
 }
 
-func (r *runDir) saveRecord(name string, rec *record) error {
+func (r *shared) saveRecord(name string, rec *record) error {
 	if err := makeDir(r.component(name), 0o700); err != nil {
 		return err
 	}
@@ -55,12 +56,12 @@ func (r *runDir) saveRecord(name string, rec *record) error {
 }
 
 // setOwner tells components what the owner wants.
-func (r *runDir) setOwner(paused bool) error {
+func (r *shared) setOwner(paused bool) error {
 	word := "False"
 	if paused {
 		word = "True"
 	}
-	return writeFile(filepath.Join(r.path, "components"), filepath.Join(r.path, "host", "owner"),
+	return writeFile(r.run, filepath.Join(r.run, "host", "owner"),
 		[]byte("OwnerPaused = "+word+"\n"), 0o644)
 }
 
@@ -80,7 +81,7 @@ func reloadHash(c *release.Component) string {
 type maker struct {
 	docker      dockerAPI
 	cfg         *Config
-	files       *runDir
+	files       *shared
 	info        docker.Info
 	store       *store
 	pull        func(context.Context, string) error
@@ -378,14 +379,16 @@ func profileName(names string) (string, error) {
 	return name, nil
 }
 
+// appArmorParser returns the standard output; warnings go elsewhere.
 func appArmorParser(ctx context.Context, args ...string) (string, error) {
 	parser := "/usr/sbin/apparmor_parser"
 	if _, err := os.Stat(parser); err != nil {
 		parser = "/sbin/apparmor_parser"
 	}
-	out, err := exec.CommandContext(ctx, parser, args...).CombinedOutput() //nolint:gosec // our own arguments
-	if err != nil {
-		return "", fmt.Errorf("apparmor_parser: %w%s", err, lastLine(string(out)))
+	out, err := exec.CommandContext(ctx, parser, args...).Output() //nolint:gosec // our own arguments
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return "", fmt.Errorf("apparmor_parser: %w%s", err, lastLine(string(exit.Stderr)))
 	}
-	return string(out), nil
+	return string(out), err
 }
