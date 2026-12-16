@@ -509,6 +509,19 @@ func TestRevoked(t *testing.T) {
 		w.setOffline(false)
 		w.fleet.Revoke(false)
 		w.until("version 1 again", 15*time.Minute, func() bool { return w.runs("ep", "1") })
+
+		// Somebody removes the containers while nobody watches.
+		w.kill()
+		w.docker.mu.Lock()
+		clear(w.docker.containers)
+		clear(w.docker.networks)
+		w.docker.mu.Unlock()
+		w.fleet.Revoke(true)
+		w.start(0)
+		time.Sleep(time.Minute)
+		if found := grep(t, filepath.Dir(w.cfg.StateDir), "secret"); found != "" {
+			t.Errorf("the pool token is still in %s", found)
+		}
 	})
 }
 

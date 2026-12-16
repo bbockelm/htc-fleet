@@ -433,6 +433,11 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		}
 	}
 	r.empty = len(boxes) == 0 && len(look.orphans) == 0 && len(e.busy) == 0
+	if r.empty {
+		if err := e.files.clear(); err != nil {
+			e.log.Error("could not delete the files of components", "error", err)
+		}
+	}
 	r.status.Components = e.statuses(&d, look, "")
 	return look.next, r
 }

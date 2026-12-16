@@ -40,6 +40,17 @@ func openShared(cfg *Config) (*shared, error) {
 
 func (r *shared) component(name string) string { return filepath.Join(r.state, "components", name) }
 
+// clear deletes what is left of containers that somebody else removed.
+func (r *shared) clear() error {
+	dir := filepath.Join(r.state, "components")
+	entries, err := os.ReadDir(dir)
+	errs := []error{err}
+	for _, entry := range entries {
+		errs = append(errs, os.RemoveAll(filepath.Join(dir, entry.Name())))
+	}
+	return errors.Join(errs...)
+}
+
 func (r *shared) record(name string) *record {
 	var rec record
 	if readJSON(filepath.Join(r.component(name), "record"), &rec) != nil {
