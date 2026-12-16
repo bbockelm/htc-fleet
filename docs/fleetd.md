@@ -21,7 +21,8 @@ public key file, and what the host's settings must allow. Everything is kept in
 `./fleetd-demo`; `htc-fleetd demo -h` lists the options.
 
 The demo starts with 5 pretend machines, of which 3 send audit trails and logs.
-`-machines 2000` makes more, and `-machines 0` none.
+`-machines 2000` makes more, and `-machines 0` none. It also has a list of
+known machines, and `known-machines.csv` in its directory to upload.
 
 A host on another machine needs an address that it can reach:
 
@@ -193,6 +194,39 @@ machine's page lists the identifiers of its tokens, for use in
 
 Beyond a limit the oldest is removed: of the machine that is over its own, and of
 the machine that has the most when all together are over theirs.
+
+## Lists of known machines
+
+Staff can let machines join without a person beside each, if they know the
+machines' keys from elsewhere, such as the inventory of a device management
+service. On the Machine lists page, upload a CSV file whose first line names
+the columns:
+
+| Column | |
+|---|---|
+| `thumbprint` | Required. What `htc-zygote key` prints as `Thumbprint` |
+| `serial` | The machine's serial number, if known |
+| `hostname` | Its host name, if known; case does not matter |
+| `label` | Its name in the service; the host name if empty |
+
+Commas, semicolons or tabs separate the columns; other columns are ignored. A
+list has at most 1000 machines and is good for at most 90 days.
+
+Before approving, the page shows what the list would do for each machine: join
+now, join when it asks, or not be approved because something needs a person,
+such as another serial number or a host name that another machine gives too.
+It also shows what each machine said and when its key first asked.
+
+A machine on an approved list joins as soon as it asks, if its serial number and
+host name are those of the list. It gets the list's profile and belongs to the
+person who approved the list. Each entry admits one machine, once. A machine
+that gives another serial number or host name waits for a person, and so does
+any machine after the list expired or was withdrawn. The list's page shows
+which entries were used, by which machine.
+
+The audit log records who approved and who withdrew a list
+(`fleet.approval.created`, `fleet.approval.withdrawn`), and each machine that
+joined from one (`fleet.machine.authorized`, with `Basis` `list`).
 
 ## Audit log
 
