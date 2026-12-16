@@ -1,9 +1,14 @@
 package server
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -343,6 +348,44 @@ func TestWebhook(t *testing.T) {
 		if bodySigned(strings.NewReader("hello"), "key", sig) {
 			t.Errorf("%q was accepted", sig)
 		}
+	}
+}
+
+// A signed webhook makes the service read the repository at once; the poll in
+// these tests is an hour away.
+func TestWebhookPromptsSync(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "webhook-secret")
+	if err := os.WriteFile(file, []byte("key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newFleet(t, func(f *fleet) { f.cfg.Git.WebhookSecretFile = file })
+	const body = `{"ref":"refs/heads/main"}`
+	mac := hmac.New(sha256.New, []byte("key"))
+	mac.Write([]byte(body))
+	post := func(header, value string) int {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.url+"/webhook/git", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(header, value)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, h := range [][2]string{{"X-Hub-Signature-256", "sha256=00"}, {"X-Gitlab-Token", "wrong"}, {"X-Other", ""}} {
+		if got := post(h[0], h[1]); got != http.StatusUnauthorized {
+			t.Errorf("%s: %d", h[0], got)
+		}
+	}
+	for _, h := range [][2]string{{"X-Hub-Signature-256", "sha256=" + hex.EncodeToString(mac.Sum(nil))}, {"X-Gitlab-Token", "key"}} {
+		commit := f.commit(nil)
+		if got := post(h[0], h[1]); got != http.StatusAccepted {
+			t.Fatalf("%s: %d", h[0], got)
+		}
+		eventually(t, "the commit to be in force", func() bool { return f.srv.snapshot().Commit == commit })
 	}
 }
 
