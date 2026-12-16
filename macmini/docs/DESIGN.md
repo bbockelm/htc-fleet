@@ -1,0 +1,178 @@
+# Lending lab Macs to HTCondor
+
+An idle Apple-silicon Mac in a computer lab runs one HTCondor job at a time. The job is a macOS program with the Mac's GPU, in a sandbox, under an account of its own. When somebody sits down, the job is gone within seconds.
+
+Only programs built for macOS on arm64 can run. Linux, Apptainer and CUDA jobs cannot. No change to HTCondor is needed.
+
+## What a lab Mac runs
+
+| Process | Account | Started by | Does |
+|---|---|---|---|
+| `htc-mac guard` | root | LaunchDaemon | watches the owner and the job, kills, cleans up between jobs |
+| `condor_master`, `condor_startd` | root and `_htcondor` | LaunchDaemon | one static slot, reached through CCB |
+| the job | `_htcjob1` | `condor_starter` | runs in the sandbox |
+
+`_htcondor` and `_htcjob1` are hidden accounts without a password or a shell. Each has a group of its own and is not in `staff`, whose members can read parts of each other's home directories.
+
+"Owner" below means whoever uses the Mac in person or over the network.
+
+`htc-mac` is one Go program. Under other names it is also HTCondor's job wrapper (`job-wrapper`) and its `PREPARE_JOB` hook (`prepare-job`). With other arguments it is the startd cron job that reports the owner (`owner`) and the script that describes the GPU (`gpus`).
+
+## How a job is isolated
+
+`USER_JOB_WRAPPER` runs as `_htcjob1`, puts the sandbox around itself and then becomes the job. Every child inherits the sandbox. If any step fails, the job does not start.
+
+The profile, `sandbox/job.sb`, denies everything it does not name:
+
+- **Files:** the job's directory is writable. System libraries and tools are readable. Home directories, other volumes, `/tmp`, the keychain files and HTCondor's own files are not.
+- **Processes:** the job sees and signals only its own. It cannot register anything with launchd.
+- **Services:** no Mach service can be reached except the Metal compiler. The camera, microphone, screen, clipboard, keychain and Apple events all sit behind such services.
+- **Devices:** two IOKit clients, both for the GPU.
+- **Network:** none by default, not even to the Mac itself. Unix sockets work inside the job's directory. One local port can be opened for the job's own server.
+
+The wrapper is signed with the hardened runtime, so a job's `DYLD_` variables have no effect on it.
+
+Three things HTCondor offers to jobs run outside the wrapper, and are off: user-supplied transfer plugins, pre and post commands, and `condor_ssh_to_job`. Chirp is off too. HTCondor itself transfers files by URL, outside the sandbox, as `_htcjob1`.
+
+A job that breaks out of the sandbox is still `_htcjob1`, an account that owns nothing and has no administrator rights. A hole in the macOS kernel or the GPU driver defeats both layers. A virtual machine would add a third.
+
+### The sandbox interface
+
+Apple marks `sandbox-exec` as deprecated and does not document the profile language. `htc-mac` does not use `sandbox-exec`; it calls `sandbox_init_with_parameters` in libSystem, as Chromium does. Apple supports neither as an interface for others.
+
+If Apple removes the function or changes what a rule means, the wrapper must fail closed. The function's absence stops `htc-mac` from starting, and then the Mac takes no jobs. A change in meaning is found only by running the hostile job (`probe/`), which belongs in the release test for each macOS version.
+
+The supported alternatives are these:
+
+- **App Sandbox:** an entitlement on a signed helper. Children inherit it. Its container directory and its fixed list of exceptions do not fit a scratch directory that changes with each job.
+- **Endpoint Security:** a signed system extension that approves file and process events. It needs an entitlement from Apple and an MDM profile. It does not cover Mach services or the GPU.
+- **A macOS virtual machine:** see below.
+
+## The GPU
+
+Metal works from inside the sandbox at native speed. `condor_gpu_discovery` finds no Apple GPU, so `MACHINE_RESOURCE_INVENTORY_GPUs` runs `htc-mac gpus` instead. The slot advertises one GPU with `DeviceName`, `GlobalMemoryMb` and `MetalFamily`.
+
+The GPU has no memory of its own. `GPUs_GlobalMemoryMb` is the memory lent to the job, and it is the same memory as the slot's `Memory`.
+
+## Limits
+
+macOS has no cgroups.
+
+- **Memory:** the installer lends five eighths of the Mac's memory: 10 GB of 16, 20 GB of 32. `taskpolicy -m` makes the kernel kill the first process at the limit, not counting mapped files. The guard adds up all the job's processes every half second, mapped model weights included, and kills the job when it is over the limit or the system reports critical memory pressure. A job can overshoot for up to half a second.
+- **Disk:** `EXECUTE` is an APFS volume with a quota, mounted `nosuid,nodev`.
+- **GPU:** one static slot, so one job.
+- **Processes:** `RLIMIT_NPROC` on the account.
+- **CPU:** none. The job runs only while nobody uses the Mac.
+
+## Between two jobs
+
+The `PREPARE_JOB` hook asks the guard to clean up before each job. If that fails, the job goes back to the queue. The guard
+
+1. kills every process of `_htcjob1`
+2. removes whatever the account has in launchd, and its System V segments
+3. deletes the account's files in `/tmp`, `/var/tmp` and `/Users/Shared`
+4. deletes its per-user temporary and cache directories, compiled Metal shaders included
+5. deletes every job directory but the new job's.
+
+## Giving the Mac back
+
+The owner counts as back on any of these: a key or the mouse, input to a terminal, or a screen sharing connection. If one cannot be read, the owner counts as back.
+
+1. The guard notices within half a second and tells the startd through a startd cron job.
+2. `PREEMPT` becomes true. The job gets `SIGTERM`, and HTCondor saves its files if it asked for `ON_EXIT_OR_EVICT`.
+3. Whatever still runs after 10 seconds is killed by the guard, whatever state HTCondor is in.
+
+Jobs are never suspended, because a suspended job keeps its memory. A new job starts after 15 minutes without use. `OwnerLoggedIn` is advertised too, for labs that want no job while anybody is logged in.
+
+### Sleep, power and restarts
+
+The guard holds off idle sleep while a job runs and at no other time. A Mac that has fallen asleep takes no jobs, so the lab's power settings must keep it awake during the hours it is lent.
+
+With FileVault on, nothing starts after a restart until somebody unlocks the disk. Managed updates that restart the Mac need an authenticated restart, or the Mac stays away from the pool until its next user logs in.
+
+## Which jobs may come
+
+A job must opt in:
+
+```
+requirements  = OpSys == "macOS" && Arch == "ARM64" && GPUs_MetalFamily >= 7
++WantMac      = true
+request_gpus  = 1
++is_resumable = true
+
+executable    = answer.sh
+transfer_input_files    = llama, model.gguf, prompts.txt
+transfer_output_files   = answers.jsonl
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT_OR_EVICT
+
+request_cpus   = 4
+request_memory = 2500MB
+request_disk   = 3GB
+
+queue
+```
+
+`request_memory` includes the model. The job brings its own programs; llama.cpp's macOS build works as published. `getpwuid` and POSIX shared memory do not work in a job; `HOME`, `TMPDIR` and `USER` are set.
+
+The administrator narrows it further with one expression:
+
+```
+AllowedJobs = stringListIMember(TARGET.User, "alice@example.edu, bob@example.edu")
+AllowedJobs = (TARGET.AcctGroup ?: "") == "llm-course"
+```
+
+The second is only as strong as the access point's check on who may use a group.
+
+## The network
+
+The default is no network. If jobs need one, the sandbox opens one local port and nothing else. A proxy listens there, run by us under another account, and it decides which destinations are allowed. The sandbox can filter by local port but not by remote address, so the proxy is the only place for a list of destinations.
+
+The optional virtual network takes the same shape: the proxy sends the job's connections through the tunnel. The job gets no interface and no address of its own. Programs that ignore proxy settings have no network.
+
+Packet filter rules by account are a second layer, and also cover HTCondor's own file transfers for the job. Apple does not support third-party use of the packet filter.
+
+## Installing with Jamf
+
+`package/build` makes one package: the programs, HTCondor, two LaunchDaemons, and scripts that create the accounts, the volume and the configuration. It contains no secret. The package must be signed and notarized. `package/background.mobileconfig` keeps users from switching the daemons off. `package/remove` takes everything away again, and Jamf can run it as a policy.
+
+Updates are new versions of the package. HTCondor and `htc-mac` do not update themselves on these Macs.
+
+### Enrolling a lab
+
+1. After installation each Mac makes its own ML-DSA-87 key. The private key never leaves the Mac.
+2. A Jamf extension attribute reports the key's thumbprint to Jamf with the inventory.
+3. A member of staff signs in to the fleet service and names the Jamf group "Lab 120". The service reads the group's thumbprints through the Jamf API, with an OAuth client that can only read computers.
+4. Each Mac starts the usual device flow. The service approves a request whose key is on the list and leaves all others waiting for a person. To get a token, the Mac must sign with that key.
+
+A stranger who has the package has a key that is not in Jamf, and waits. Without access to the Jamf API, staff upload the group's inventory export instead.
+
+## Measurements
+
+MacBook Pro, M2 Pro, 32 GB, macOS 27.2.1. Qwen2.5-1.5B-Instruct Q4_K_M (1.04 GiB), llama.cpp b13378, 512 tokens of prompt and 64 or 128 written. Other work kept the machine busy throughout, so speeds are comparable only between rows with the same load.
+
+| Measured | Load | Result |
+|---|---|---|
+| macOS GPU, no sandbox, median of 3 runs | 60 to 150 | reads 1424 tokens/s, writes 71 |
+| macOS GPU, the job's sandbox, median of 3 runs, alternating with the row above | 60 to 150 | reads 1468 tokens/s, writes 76 |
+| macOS GPU, no sandbox | 25 to 60 | reads 1469 tokens/s, writes 113 |
+| macOS CPU, 4 threads | 25 to 60 | reads 242 tokens/s, writes 81 |
+| Linux virtual machine, CPU, 4 threads | 25 to 60 | reads 153 to 180 tokens/s, writes 58 to 69 |
+| Owner back until the last process of the job is gone, two runs | 60 to 190 | 2.2 s and 2.8 s |
+| Owner back until the job is in the queue again, two runs | 60 to 190 | 2.4 s and 3.0 s |
+| GPU memory in use on the whole Mac before, during and after the job, two runs | 60 to 190 | 1511, 2939, 1331 MB and 1919, 2991, 1316 MB |
+| Mach services that the hostile job tried and reached | | 2736 and 0 |
+
+The sandbox made no difference that could be told from noise.
+
+## The alternatives
+
+- **Linux in a virtual machine:** runs existing arm64 Linux containers on the CPU. The virtual GPU (Venus) did not start with Fedora's own Mesa; it needs a patched one. Red Hat reports up to 75 to 80% of native speed with it. x86-64 programs need emulation, and CUDA jobs do not run.
+- **macOS in a virtual machine:** the strongest isolation that has Metal. Cua measured llama.cpp at 4 to 9% of native speed in an unmodified guest. Apple's licence allows two guests per Mac, for software development, testing, macOS Server and personal use.
+- **Linux jobs with a model service on the Mac:** runs jobs that only call a model over HTTP. The trusted service reads model files that the jobs bring, and all jobs share it. It needs both the virtual machine and everything in this design that gives the Mac back.
+
+## Not yet run
+
+The prototype ran without administrator rights: one account, a personal pool, a simulated owner. These have not run: the package's scripts, the two accounts, cleaning up as root, Metal with nobody logged in, sleep, FileVault, packet filter rules, the proxy, MLX, and enrollment.
+
+`demo/run` repeats the demonstration. `go test ./macmini/...` runs the hostile job.

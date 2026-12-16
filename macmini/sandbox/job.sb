@@ -1,0 +1,56 @@
+(version 1)
+; What a job may do. Everything else is denied, also to its children.
+; A line marked with an option is kept only if that option is on.
+(deny default)
+
+; Its own processes
+(allow process-fork)
+(allow process-exec
+  (subpath (param "JOB")) (subpath (param "SOFTWARE"))
+  (subpath "/bin") (subpath "/usr/bin") (subpath "/sbin") (subpath "/usr/sbin") (subpath "/usr/libexec"))
+(allow signal (target same-sandbox))
+; Some checks are skipped unless something denies them by name.
+(deny process-info*)
+(allow process-info* (target same-sandbox))
+(deny job-creation)
+(deny ipc-sysv*)
+
+; Its own directory
+(allow file-read* file-write* file-map-executable (subpath (param "JOB")))
+(deny file-write-setugid)
+(allow file-read-metadata (path-ancestors (param "JOB")) (path-ancestors (param "SOFTWARE")))
+
+; The system, read-only
+(allow file-read* file-map-executable
+  (subpath "/usr/lib") (subpath "/usr/share") (subpath "/usr/bin") (subpath "/bin") (subpath "/usr/sbin") (subpath "/sbin")
+  (subpath "/usr/libexec") (subpath "/System/Library") (subpath "/System/Cryptexes") (subpath "/System/Volumes/Preboot/Cryptexes")
+  (subpath (param "SOFTWARE")))
+(allow file-read*
+  (literal "/") (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone") (literal "/private/etc/localtime") (literal "/private/var/select/sh")
+  (literal "/private/etc/ssl/cert.pem") (literal "/private/etc/ssl/openssl.cnf")
+  (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom"))
+(allow file-read-metadata (literal "/tmp") (literal "/var") (literal "/etc") (literal "/dev") (literal "/usr") (literal "/System"))
+(allow file-write-data file-ioctl (literal "/dev/null") (literal "/dev/zero"))
+(allow file-read-data file-write-data (subpath "/dev/fd"))
+; What the machine is like, but not who runs what on it
+(allow sysctl-read)
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))
+(allow sysctl-read (sysctl-name "kern.procargs2") (sysctl-name-prefix "kern.proc.pid."))
+
+; Python's multiprocessing locks. They hold a number and nothing else.
+(allow ipc-posix-sem (ipc-posix-name-regex #"^/mp-"))
+
+; Sockets that live in its own directory
+(allow system-socket (socket-domain AF_UNIX))
+(allow network-bind network-inbound (local unix-socket (subpath (param "JOB"))))
+(allow network-outbound (remote unix-socket (subpath (param "JOB"))))
+
+;@gpu (allow iokit-open (iokit-user-client-class "AGXDeviceUserClient" "IOSurfaceRootUserClient"))
+;@gpu (allow mach-lookup (global-name "com.apple.MTLCompilerService"))
+
+;@port (allow system-socket (socket-domain AF_INET))
+;@port (allow network-bind network-inbound (local ip (string-append "localhost:" (param "PORT"))))
+;@port (allow network-outbound (remote ip (string-append "localhost:" (param "PORT"))))
+
+;@proxy (allow system-socket (socket-domain AF_INET))
+;@proxy (allow network-outbound (remote ip (string-append "localhost:" (param "PROXY"))))
