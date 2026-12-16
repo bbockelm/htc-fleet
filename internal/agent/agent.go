@@ -98,9 +98,10 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	}
 	hidden := &secrets{}
 	a := &Agent{
-		cfg: cfg, log: opts.Log, fleet: newFleet(cfg.Service, opts.Transport, key, hidden), secrets: hidden,
+		cfg: cfg, log: opts.Log, secrets: hidden,
 		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
+	a.fleet = newFleet(cfg.Service, opts.Transport, key, hidden, func() bool { return a.store.get().HostID != "" })
 	if a.store, err = openStore(cfg.StateDir); err != nil {
 		return nil, err
 	}

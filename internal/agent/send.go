@@ -208,7 +208,7 @@ func (s *sender) failed(l *lane, err error) bool {
 	case status == http.StatusNotFound:
 		// It may learn to take this.
 		l.hold = time.Now().Add(time.Hour)
-	case e == nil && !errors.Is(err, errStuck) && !errors.Is(err, errLocal), status >= 500, status == http.StatusTooManyRequests, status == http.StatusUnauthorized:
+	case e == nil && !errors.Is(err, errStuck) && !errors.Is(err, errLocal), errorCode(err) == errUnauthorized, status >= 500, status == http.StatusTooManyRequests, status == http.StatusUnauthorized:
 		l.tries.max = 0
 		hold(&s.audit, &s.logs)
 	default:

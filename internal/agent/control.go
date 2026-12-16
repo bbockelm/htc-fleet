@@ -114,7 +114,7 @@ func (a *Agent) enroll(ctx context.Context, show func(EnrollEvent)) {
 	err := a.fleet.enroll(ctx, describeMachine(), show)
 	switch {
 	case ctx.Err() != nil:
-	case errorCode(err) == "access_denied":
+	case errorCode(err) == errDenied:
 		show(EnrollEvent{Fail: "the request was turned down"})
 	case isRevoked(err):
 		a.refusedBy(err)
