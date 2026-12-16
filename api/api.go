@@ -162,8 +162,10 @@ type Status struct {
 	Refused       string            `json:"refused,omitempty"`        // why the desired state was not applied
 	RolledBack    bool              `json:"rolled_back,omitempty"`    // running the previous release because the desired one failed
 	OwnerPaused   bool              `json:"owner_paused"`
-	SelfUpdate    string            `json:"self_update"`            // SelfUpdateOn, SelfUpdatePackage or SelfUpdateOff
-	UpdateError   string            `json:"update_error,omitempty"` // why the offered update is not installed
+	SelfUpdate    string            `json:"self_update"`             // SelfUpdateOn, SelfUpdatePackage or SelfUpdateOff
+	UpdateError   string            `json:"update_error,omitempty"`  // why the offered update is not installed
+	UpdateDigest  string            `json:"update_digest,omitempty"` // of the update that UpdateError is about
+	SendsLogs     bool              `json:"sends_logs"`              // false if the owner turned it off
 	Components    []ComponentStatus `json:"components"`
 	Machine       Machine           `json:"machine"`
 	Time          time.Time         `json:"time"`
