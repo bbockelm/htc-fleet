@@ -205,7 +205,7 @@ func TestLoadConfig(t *testing.T) {
 
 func TestProfileName(t *testing.T) {
 	for names, want := range map[string]string{
-		"htc-ep\n": "htc-ep", "htc-ep\nhtc-ep//job\n": "htc-ep",
+		"htc-ep\n": "htc-ep", "chtc-spark\n": "chtc-spark", "htc-ep\nhtc-ep//job\n": "htc-ep",
 		"": "", "docker-default\n": "", "htc-ep\nfirefox\n": "", "htc-ep\nhtc-other\n": "", ":other:htc-ep": "",
 	} {
 		got, err := profileName(names)

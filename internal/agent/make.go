@@ -343,8 +343,8 @@ func noProfiles(context.Context, string, string) (string, error) {
 	return "", errors.New("AppArmor profiles cannot be loaded here")
 }
 
-// profilePrefix keeps a release from replacing a profile that is not its own.
-const profilePrefix = "htc-"
+// profilePrefixes keep a release from replacing a profile that is not its own.
+var profilePrefixes = []string{"htc-", "chtc-"}
 
 // appArmor returns a function that loads profiles with apparmor_parser and
 // keeps a copy of each in dir, for unloading it later.
@@ -379,8 +379,9 @@ func profileName(names string) (string, error) {
 		if parent, _, ok := strings.Cut(n, "//"); ok && parent == name {
 			continue // part of it
 		}
-		if name != "" || !strings.HasPrefix(n, profilePrefix) {
-			return "", fmt.Errorf("the AppArmor profile must define one profile, named %s...; it defines %s", profilePrefix, n)
+		ours := slices.ContainsFunc(profilePrefixes, func(p string) bool { return strings.HasPrefix(n, p) })
+		if name != "" || !ours {
+			return "", fmt.Errorf("the AppArmor profile must define one profile, named %s...; it defines %s", strings.Join(profilePrefixes, "... or "), n)
 		}
 		name = n
 	}

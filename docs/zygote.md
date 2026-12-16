@@ -63,7 +63,7 @@ only what it lists is allowed.
   go around everything else in the policy, so the signature is what protects the
   machine then.
 - `custom_profiles` allows seccomp and AppArmor profiles other than Docker's. An
-  AppArmor profile must be named `htc-...`.
+  AppArmor profile must be named `htc-...` or `chtc-...`.
 - Every directory above a bind source must belong to root and be writable only
   by root, and no part of the path may be a symbolic link.
 - The network driver `bridge`, and drivers that a component of the release
