@@ -68,7 +68,7 @@ func tryDocker(t *testing.T, args ...string) (string, error) {
 func command(t *testing.T, stdin, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // the tests choose the command
 	cmd.Stdin = strings.NewReader(stdin)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
@@ -218,13 +218,13 @@ func (s *service) offerInstaller(t *testing.T, build []byte, sum string) {
 func build(t *testing.T, version, arch string) []byte {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "htc-zygote")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-o", path,
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-o", path, //nolint:gosec // our own source
 		"-ldflags", "-s -w -X github.com/bbockelm/htc-zygote/version.Version="+version, "../cmd/htc-zygote")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // below t.TempDir
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func (r *registry) at(address, name string) string {
 func putFile(t *testing.T, container, path string, data []byte, mode string) {
 	t.Helper()
 	script := fmt.Sprintf("mkdir -p $(dirname %[1]s) && cat > %[1]s.tmp && chmod %[2]s %[1]s.tmp && mv %[1]s.tmp %[1]s", path, mode)
-	cmd := exec.CommandContext(t.Context(), "docker", "exec", "-i", container, "sh", "-c", script)
+	cmd := exec.CommandContext(t.Context(), "docker", "exec", "-i", container, "sh", "-c", script) //nolint:gosec // the tests choose the script
 	cmd.Stdin = bytes.NewReader(data)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s", path, err, out)
