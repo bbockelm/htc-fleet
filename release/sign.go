@@ -38,7 +38,11 @@ func Sign(r *Release, key ed25519.PrivateKey) (*Envelope, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(r)
+	return sign(signedPrefix, r, key)
+}
+
+func sign(prefix string, v any, key ed25519.PrivateKey) (*Envelope, error) {
+	payload, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
@@ -49,38 +53,48 @@ func Sign(r *Release, key ed25519.PrivateKey) (*Envelope, error) {
 	return &Envelope{
 		KeyID:     KeyID(pub),
 		Payload:   payload,
-		Signature: ed25519.Sign(key, append([]byte(signedPrefix), payload...)),
+		Signature: ed25519.Sign(key, append([]byte(prefix), payload...)),
 	}, nil
 }
 
 // ErrUntrusted means no trusted key made the signature.
-var ErrUntrusted = errors.New("release is not signed by a trusted key")
+var ErrUntrusted = errors.New("not signed by a trusted key")
 
 // Open verifies e against the trusted keys and only then reads the release.
 func Open(e *Envelope, trusted []ed25519.PublicKey) (*Release, error) {
+	var r Release
+	if err := open(signedPrefix, e, trusted, &r); err != nil {
+		return nil, fmt.Errorf("release: %w", err)
+	}
+	if err := r.Validate(); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func open(prefix string, e *Envelope, trusted []ed25519.PublicKey, v any) error {
 	for _, pub := range trusted {
 		if len(pub) != ed25519.PublicKeySize || KeyID(pub) != e.KeyID {
 			continue
 		}
-		if !ed25519.Verify(pub, append([]byte(signedPrefix), e.Payload...), e.Signature) {
-			return nil, ErrUntrusted
+		if !ed25519.Verify(pub, append([]byte(prefix), e.Payload...), e.Signature) {
+			return ErrUntrusted
 		}
-		return decode(e.Payload)
+		return decode(e.Payload, v)
 	}
-	return nil, ErrUntrusted
+	return ErrUntrusted
 }
 
 // decode refuses unknown fields: one this version does not know might be a
 // restriction it would fail to apply.
-func decode(payload []byte) (*Release, error) {
+func decode(payload []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
-	var r Release
-	if err := dec.Decode(&r); err != nil {
-		return nil, fmt.Errorf("reading the release: %w", err)
+	if err := dec.Decode(v); err != nil {
+		return err
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("reading the release: trailing data")
+		return errors.New("trailing data")
 	}
-	return &r, r.Validate()
+	return nil
 }
