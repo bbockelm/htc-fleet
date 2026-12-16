@@ -54,7 +54,7 @@ func truncate(s string, n int) string {
 }
 
 func cleanMachine(m api.Machine) api.Machine {
-	for _, f := range []*string{&m.Hostname, &m.Product, &m.Arch, &m.OS, &m.GPU, &m.Zygote} {
+	for _, f := range []*string{&m.Hostname, &m.Product, &m.Serial, &m.Platform, &m.Arch, &m.OS, &m.GPU, &m.Zygote} {
 		*f = cleanText(*f, maxField)
 	}
 	m.CPUs, m.MemoryMB = max(m.CPUs, 0), max(m.MemoryMB, 0)

@@ -3,7 +3,26 @@ package server
 import (
 	"strings"
 	"testing"
+
+	"github.com/bbockelm/htc-fleet/api"
 )
+
+// Every text of a machine is cleaned and bounded, so what is kept of a key
+// that nobody approved has a fixed size.
+func TestCleanMachine(t *testing.T) {
+	long := strings.Repeat("x", 15000)
+	m := cleanMachine(api.Machine{Hostname: "h‮" + long, Product: long, Serial: "S1‮\a" + long, Platform: "p​" + long,
+		Arch: long, OS: long, GPU: long, Zygote: long, CPUs: -1, MemoryMB: -1})
+	for name, v := range map[string]string{"hostname": m.Hostname, "product": m.Product, "serial": m.Serial, "platform": m.Platform,
+		"arch": m.Arch, "os": m.OS, "gpu": m.GPU, "zygote": m.Zygote} {
+		if len(v) > maxField+len("…") || strings.ContainsAny(v, "‮\a​") {
+			t.Errorf("%s: %d bytes, %q", name, len(v), v[:10])
+		}
+	}
+	if m.CPUs != 0 || m.MemoryMB != 0 {
+		t.Errorf("%+v", m)
+	}
+}
 
 func TestCleanText(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
