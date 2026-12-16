@@ -89,13 +89,55 @@ export interface RenderedComponent {
 }
 
 export interface AuditEntry {
-  id: number;
+  id: string;
+  source: 'service' | 'machine';
   at: string;
   who: string;
   principal?: string;
-  action: string;
+  address?: string;
+  event: string;
+  action?: string;
+  outcome?: string;
   host?: string;
+  label?: string;
+  target?: string;
   detail?: string;
+  fields?: Record<string, unknown>;
+  // Of a machine's record:
+  stream?: string;
+  seq?: number;
+  claimed?: string;
+  received?: string;
+  problem?: string;
+  record?: string;
+}
+
+export interface AuditPage {
+  entries: AuditEntry[];
+  total: number;
+  all: number;
+  most: number;
+  page: number;
+  size: number;
+  events: { name: string; text?: string }[];
+  machine_events: string[];
+  behind?: number;
+  problem?: string;
+}
+
+export interface LogLine {
+  time: string;
+  text: string;
+  missing?: number;
+  restarted?: boolean;
+}
+
+export interface LogPage {
+  lines: LogLine[];
+  older?: string;
+  newer?: string;
+  more?: boolean;
+  removed?: boolean;
 }
 
 export interface Machine extends MachineSummary {
@@ -113,8 +155,10 @@ export interface Machine extends MachineSummary {
   settings: Setting[];
   rendered: RenderedComponent[];
   pool_tokens: { id: string; subject: string; issued_at: string; expires: string }[];
-  audit: AuditEntry[];
   events: { at: string; text: string }[];
+  sends_logs: boolean | null;
+  logs: { name: string; bytes: number; last: string | null }[];
+  trail_at: string | null;
   profiles?: string[];
   staff: boolean;
 }
@@ -240,15 +284,17 @@ export class ApiError extends Error {
 // The session's token, which every change must carry.
 let csrf = '';
 
-async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let resp: Response;
   try {
     resp = await fetch('/web/v1' + path, {
       method,
       headers: method === 'POST' ? { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf } : {},
       body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+      signal,
     });
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) throw err;
     throw new Error('The service cannot be reached. Check the connection and try again.');
   }
   const answer = await resp.json().catch(() => null);
@@ -259,6 +305,14 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 }
 
 const id = encodeURIComponent;
+
+// Either of a machine or, without one, of the fleet.
+const auditPath = (machine: string | undefined, rest: string, query: URLSearchParams) =>
+  `${machine ? `/machines/${id(machine)}` : ''}/audit${rest}?${query}`;
+
+// Files that the browser downloads.
+export const auditExport = (machine: string | undefined, query: URLSearchParams) => '/web/v1' + auditPath(machine, '/export', query);
+export const logDownload = (machine: string, query: URLSearchParams) => `/web/v1/machines/${id(machine)}/logs/download?${query}`;
 
 export const api = {
   async session(): Promise<Session> {
@@ -289,5 +343,6 @@ export const api = {
   previewBranch: (branch: string) => call<BranchPreview>('POST', '/configuration/preview', { branch }),
   updates: () => call<Updates>('GET', '/updates'),
   resumeUpdate: (digest: string) => call('POST', '/updates/resume', { digest }),
-  audit: (before: number) => call<{ entries: AuditEntry[]; more: boolean }>('GET', `/audit?before=${before}`),
+  audit: (machine: string | undefined, query: URLSearchParams) => call<AuditPage>('GET', auditPath(machine, '', query)),
+  logs: (machine: string, query: URLSearchParams, signal?: AbortSignal) => call<LogPage>('GET', `/machines/${id(machine)}/logs?${query}`, undefined, signal),
 };

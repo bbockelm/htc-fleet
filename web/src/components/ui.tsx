@@ -6,7 +6,7 @@ import type { Agent, State } from '@/lib/api';
 
 export function Page({ title, children, actions }: { title: string; children: React.ReactNode; actions?: React.ReactNode }) {
   return (
-    <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-8">
+    <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-8">
       <title>{`${title} - Fleet`}</title>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="min-w-0 text-2xl font-semibold break-words text-strong">{title}</h1>

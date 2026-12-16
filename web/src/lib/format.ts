@@ -30,3 +30,31 @@ export function shortKey(fingerprint: string): string {
 export function shortImage(image: string): string {
   return image.split('@')[0];
 }
+
+export const number = (n: number) => n.toLocaleString();
+
+// seconds shows a moment to the second, for logs.
+export function seconds(at: string): string {
+  return new Date(at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' });
+}
+
+// toLocal and fromLocal are between a moment and what a date-and-time field
+// holds, which is in the person's own time zone.
+export function toLocal(at: string): string {
+  const t = new Date(at);
+  if (!at || Number.isNaN(t.getTime())) return '';
+  return new Date(t.getTime() - t.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+export function fromLocal(value: string): string {
+  const t = new Date(value);
+  return value && !Number.isNaN(t.getTime()) ? t.toISOString().replace('.000Z', 'Z') : '';
+}
+
+export const day = (at: string) => new Date(at).toLocaleDateString(undefined, { dateStyle: 'medium' });
+export const clock = (at: string) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+
+export function size(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  return bytes < 1e6 ? `${Math.round(bytes / 1e3)} kB` : `${(bytes / 1e6).toFixed(1)} MB`;
+}
