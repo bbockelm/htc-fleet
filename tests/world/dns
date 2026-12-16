@@ -1,0 +1,22 @@
+#!/usr/bin/python3
+"""A DNS server, over TCP as htc-ccb asks, that gives every name the address in its argument."""
+import socket
+import socketserver
+import struct
+import sys
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        while size := self.rfile.read(2):
+            query = self.rfile.read(struct.unpack("!H", size)[0])
+            end = query.index(b"\0", 12) + 5  # the name, its type and its class
+            is_a = query[end - 4:end - 2] == b"\0\1"
+            answer = query[:2] + struct.pack("!HHHHH", 0x8180, 1, int(is_a), 0, 0) + query[12:end]
+            if is_a:
+                answer += struct.pack("!HHHIH", 0xc00c, 1, 1, 60, 4) + socket.inet_aton(sys.argv[1])
+            self.wfile.write(struct.pack("!H", len(answer)) + answer)
+
+
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer(("", 53), Handler).serve_forever()

@@ -1,0 +1,106 @@
+"""What the programs in the execution point's container share."""
+
+import importlib.machinery
+import importlib.util
+import ipaddress
+import os
+import re
+import time
+
+LIB = os.path.dirname(os.path.abspath(__file__))
+CONFIG = "/etc/chtc-spark"     # rendered from the release
+SHARED = "/run/chtc-spark"     # written by guard and watch, read-only here
+LOCAL = "/run/chtc-spark-ep"   # written when this container starts
+EXECUTE = "/var/lib/chtc-spark/execute"
+LOGS = "/var/log/condor"
+
+# The Docker network for each setting of job_network: its name, its driver and its bridge
+NETWORKS = {
+    "none": ("none", "null", ""),
+    "nat": ("chtc-jobs", "bridge", "chtc-jobs0"),
+    "vpn": ("chtc-vpn", "htc-ccb-vpn", ""),
+}
+
+# An image reference as Docker defines it, with no room for options or quoting
+_PART = r"[a-z0-9]+(?:(?:\.|__?|-+)[a-z0-9]+)*"
+_HOST = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*"
+IMAGE = re.compile(
+    rf"(?:(?P<host>{_HOST}(?::[0-9]{{1,5}})?)/)?(?P<path>{_PART}(?:/{_PART})*)"
+    r"(?::(?P<tag>[A-Za-z0-9_][A-Za-z0-9._-]{0,127}))?(?:@sha256:(?P<digest>[0-9a-f]{64}))?")
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def log(name, text):
+    """Add a line to one of the logs that "logs" forwards. What cannot be written is dropped."""
+    try:
+        with open(os.path.join(LOGS, name), "a") as f:
+            f.write(time.strftime("%m/%d/%y %H:%M:%S ") + " ".join(text.split()) + "\n")
+    except OSError:
+        pass
+
+
+def program(name):
+    """Another of the programs here, as a module."""
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(LIB, name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def settings(name):
+    """NAME=value lines of a rendered file."""
+    return dict(re.findall(r"^([A-Z_]+)=(.*)$", read(os.path.join(CONFIG, name)) or "", re.M))
+
+
+def uptime():
+    return float((read("/proc/uptime") or "0").split()[0])
+
+
+def fresh(text, limit=30):
+    """Whether a report with a Time line is recent. The clock is the uptime, the same in every container."""
+    found = re.search(r"^Time = ([0-9.]+)$", text or "", re.M)
+    return bool(found) and 0 <= uptime() - float(found.group(1)) < limit
+
+
+def blocked_networks():
+    """The networks the guard keeps jobs out of, or None if the guard is not at work."""
+    report = read(os.path.join(SHARED, "guard"))
+    if not fresh(report):
+        return None
+    found = re.search(r'^BlockedNets = "([0-9./,]+)"$', report, re.M)
+    return nets(found.group(1)) if found else None
+
+
+def nets(text):
+    return [ipaddress.ip_network(n, strict=False) for n in text.split(",") if n]
+
+
+def registry(image):
+    """The host and port that an image comes from."""
+    found = IMAGE.fullmatch(image)
+    host = found.group("host") or ""
+    if "." in host or ":" in host or host == "localhost" or host != host.lower():
+        name, _, port = host.partition(":")
+        return name, int(port or 443)
+    return "registry-1.docker.io", 443
+
+
+def local_name(image):
+    """The tag that a job's image has on this machine.
+
+    Jobs' images are kept apart from the owner's, so that a job's "ubuntu:24.04"
+    neither replaces nor removes the one the owner has.
+    """
+    found = IMAGE.fullmatch(image)
+    if not found:
+        raise ValueError(f"{image[:200]!r} is not the name of an image")
+    path = "/".join(p for p in (found.group("host"), found.group("path")) if p)
+    tag = "sha256-" + found.group("digest") if found.group("digest") else found.group("tag") or "latest"
+    return f"{path.replace(':', '_').lower()}:{tag}"

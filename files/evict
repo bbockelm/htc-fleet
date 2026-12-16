@@ -1,0 +1,85 @@
+#!/usr/bin/python3 -I
+"""Kill jobs at once when the machine runs out of memory.
+
+Memory that a GB10's GPU takes is not charged to a cgroup, so no limit on a container
+catches it; MemAvailable does fall. This does without Docker, which may be too slow by
+then: the starter is killed, then every job's container through their common cgroup.
+"""
+
+import glob
+import os
+import signal
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import chtc_spark as cs  # noqa: E402  pylint: disable=wrong-import-position
+
+JOBS = "/host/cgroup/htc-jobs.slice"
+# What keeps running, as the kernel shortens their names. The startd must tell the job's
+# access point that the job is gone, or it waits out a lease of 40 minutes.
+DAEMONS = {"ep", "evict", "logs", "vpn-check", "sleep", "condor_master", "condor_procd", "condor_shared_p",
+           "condor_startd", "htc-ccb"}
+
+
+def mem_available_mb():
+    for line in (cs.read("/proc/meminfo") or "").splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) // 1024
+    return None
+
+
+def floor_mb():
+    try:
+        return int(cs.settings("limits")["KILL_FREE_MB"])
+    except (KeyError, ValueError):
+        return 6144
+
+
+def kill_starters():
+    """Kill what HTCondor runs in this container for jobs: starters first, or one might
+    report its job as finished; then transfers and downloads."""
+    victims = []
+    for path in glob.glob("/proc/[0-9]*/comm"):
+        name = (cs.read(path) or "").strip()
+        pid = int(path.split("/")[2])
+        if name and name not in DAEMONS and pid not in (1, os.getpid()):
+            victims.append((name != "condor_starter", pid))
+    killed = 0
+    for _, pid in sorted(victims):
+        try:
+            os.kill(pid, signal.SIGKILL)
+            killed += 1
+        except OSError:
+            pass
+    return killed
+
+
+def kill_containers():
+    try:
+        with open(JOBS + "/cgroup.kill", "w") as f:
+            f.write("1")
+        return True
+    except OSError:
+        return False  # no job has a container
+
+
+def main():
+    low = False
+    while True:
+        free = mem_available_mb()
+        if free is not None and free < floor_mb():
+            # Again every second while memory is short, in case something has just started.
+            killed = kill_starters()
+            contained = kill_containers()
+            if not low:
+                cs.log("MemoryLog", f"{free} MB of memory left; killed {killed} processes"
+                       f"{' and the jobs containers' if contained else ''}")
+            low = True
+        else:
+            low = False
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

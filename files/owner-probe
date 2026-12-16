@@ -1,0 +1,113 @@
+#!/usr/bin/python3 -I
+"""Decide whether jobs may run here now. The startd runs this every few seconds and acts
+on JobsMayStart, JobsMustLeave and JobsMustDie. JobsReason says why, in the machine's ad
+and, whenever the answer changes, in the log.
+
+A report that is missing or old makes its values unknown, which counts as the owner
+being here.
+"""
+
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import chtc_spark as cs  # noqa: E402  pylint: disable=wrong-import-position
+
+FROM_WATCH = ("OwnerPaused", "OwnerIdleSeconds", "OwnerGpuProcs", "OwnerLoad", "HostMemAvailableMb")
+LIMITS = ("IDLE_MINUTES", "OWNER_DISK_MB", "START_FREE_MB", "EVICT_FREE_MB", "HURRY_FREE_MB")
+BUSY = 2.0  # OwnerLoad above which no job starts
+
+
+def disk_free_mb():
+    """Free space where sandboxes are, or where Docker keeps containers, whichever is less."""
+    free = []
+    for path in (cs.EXECUTE, "/"):
+        stat = os.statvfs(path)
+        free.append(stat.f_bavail * stat.f_frsize // 2**20)
+    return min(free)
+
+
+def seen_by_watch():
+    """What the watcher reports, with None for what is not known."""
+    owner = cs.read(os.path.join(cs.SHARED, "owner"))
+    lines = dict(line.split(" = ", 1) for line in owner.splitlines() if " = " in line) if cs.fresh(owner) else {}
+    values = {}
+    for name in FROM_WATCH:
+        text = lines.get(name, "")
+        if text in ("True", "False"):
+            values[name] = text == "True"
+        elif re.fullmatch(r"\d+", text):
+            values[name] = int(text)
+        else:
+            values[name] = float(text) if re.fullmatch(r"\d+\.\d+", text) else None
+    return values
+
+
+def decide(seen, disk, fault, draining, limits, connected=True):
+    """Whether jobs may start, must leave and must die at once; and why."""
+    idle, gpu, load = seen["OwnerIdleSeconds"], seen["OwnerGpuProcs"], seen["OwnerLoad"]
+    memory = seen["HostMemAvailableMb"]
+    try:
+        limit = {name: int(limits[name]) for name in LIMITS}
+    except (KeyError, ValueError):
+        return False, True, False, "this machine is not configured"
+    leave, wait = [], []
+
+    if seen["OwnerPaused"] is None or idle is None or gpu is None:
+        leave.append("the owner's activity cannot be seen")
+    if seen["OwnerPaused"]:
+        leave.append("jobs are paused")
+    if idle is not None and idle < 60:
+        leave.append(f"the owner was active {idle} s ago")
+    elif idle is not None and idle <= limit["IDLE_MINUTES"] * 60:
+        wait.append(f"the owner was active {idle // 60} min ago")
+    if gpu:
+        leave.append(f"the owner has {gpu} processes on the GPU")
+    if fault:
+        leave.append(fault)
+    if disk <= limit["OWNER_DISK_MB"]:
+        leave.append(f"only {disk} MB of disk are free")
+
+    if memory is None:
+        wait.append("free memory is unknown")
+    elif memory < limit["EVICT_FREE_MB"]:
+        leave.append(f"only {memory} MB of memory are free")
+    elif memory <= limit["START_FREE_MB"]:
+        wait.append(f"only {memory} MB of memory are free")
+    if load is None:
+        wait.append("the owner's load is unknown")
+    elif load > BUSY:
+        wait.append(f"the owner's load is {load:.1f}")
+    if not connected:
+        wait.append("the VPN has no connection to its other end")
+    if draining:
+        wait.append("no more jobs are wanted")
+
+    why = "; ".join(leave + wait)
+    if not why:
+        why = f"idle for {idle // 60} min, load {load:.1f}, {memory} MB of memory and {disk} MB of disk free"
+    return not (leave or wait), bool(leave), memory is not None and memory < limit["HURRY_FREE_MB"], why
+
+
+def main():
+    seen = seen_by_watch()
+    disk = disk_free_mb()
+    draining = os.path.exists(os.path.join(cs.LOCAL, "draining"))
+    setting = cs.settings("settings")
+    fault = cs.program("docker").machine_fault(setting)
+    connected = setting.get("JOB_NETWORK") != "vpn" or "\nConnected = True\n" in (cs.read(cs.LOCAL + "/vpn") or "")
+    may_start, must_leave, must_die, why = decide(seen, disk, fault, draining, cs.settings("limits"), connected)
+    for name, value in seen.items():
+        print(f"{name} = {'undefined' if value is None else value}")
+    print(f"HostDiskFreeMb = {disk}\nJobsMayStart = {may_start}\nJobsMustLeave = {must_leave}\n"
+          f"JobsMustDie = {must_die}\nJobsReason = \"{why}\"\n-")
+
+    state = "jobs may start" if may_start else "jobs must leave" if must_leave else "no job may start"
+    last = (cs.read(cs.LOGS + "/PolicyLog") or "").splitlines()[-1:]
+    if not last or f" {state}: " not in last[0]:
+        cs.log("PolicyLog", f"{state}: {why}")
+
+
+if __name__ == "__main__":
+    main()

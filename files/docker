@@ -1,0 +1,285 @@
+#!/usr/bin/python3 -I
+"""Docker, as HTCondor on this machine may use it.
+
+HTCondor runs this in place of the docker command. A job's container is created from a
+fixed set of options; only its name, size, environment, sandbox, image and command come
+from the starter, and an option not expected here is refused. Images are downloaded from
+inside this container, behind the guard's rules, because the Docker daemon could be
+redirected to the owner's network.
+"""
+
+import ctypes
+import datetime
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import chtc_spark as cs  # noqa: E402  pylint: disable=wrong-import-position
+
+DOCKER = "/usr/bin/docker"
+CONTAINER = re.compile(r"HTCJob\d+_\d+_[A-Za-z0-9_]*_PID\d+")
+SANDBOX = re.compile(re.escape(cs.EXECUTE) + r"/dir_\d+(/scratch)?")
+OURS = "chtc-job/"          # jobs' images on this machine
+ANNOTATED = "htcondor.org/"  # HTCondor's second tag on each, which names the user
+FIRST_UID = 1900000000
+LABEL = "edu.wisc.chtc.spark.job=true"  # job_label in release.json
+
+# What the starter passes to "docker create". True: the option has a value.
+OPTIONS = {
+    "--cpuset-cpus": True, "--cpu-shares": True, "--memory": True, "--cap-drop": True, "--cap-add": True,
+    "--security-opt": True, "--init": False, "--name": True, "--label": True, "--log-driver": True,
+    "-e": True, "--volume": True, "--device": True, "--workdir": True, "--user": True, "--group-add": True,
+    "--network": True, "--hostname": True, "--shm-size": True, "--entrypoint": True,
+}
+
+
+def refuse(why):
+    cs.log("ContainerLog", f"refused: {why}")
+    sys.exit(f"chtc-spark: {why}")
+
+
+def parse_create(args):
+    """The starter's options as a dictionary of lists, the image, and the command."""
+    options = {}
+    args = list(args)
+    while args and args[0].startswith("-"):
+        name, sep, value = args.pop(0).partition("=")
+        if name not in OPTIONS or (sep and not OPTIONS[name]):
+            refuse(f"docker create {name} is not allowed")
+        if OPTIONS[name] and not sep:
+            if not args:
+                refuse(f"docker create {name} has no value")
+            value = args.pop(0)
+        options.setdefault(name, []).append(value)
+    if not args:
+        refuse("docker create names no image")
+    return options, args[0], args[1:]
+
+
+def one(options, name, pattern):
+    values = options.get(name, [])
+    if len(values) != 1 or not re.fullmatch(pattern, values[0]):
+        refuse(f"docker create {name} {values} is not allowed")
+    return values[0]
+
+
+def apparmor():
+    """The AppArmor profile this container runs under, which also lets Apptainer work."""
+    label = (cs.read("/proc/self/attr/apparmor/current") or cs.read("/proc/self/attr/current") or "").strip("\0\n")
+    name = label.split(" (")[0]
+    return [] if name in ("", "unconfined", "docker-default") else ["--security-opt", f"apparmor={name}"]
+
+
+def confinement(for_apptainer):
+    """The options that hold every job's container."""
+    out = ["--cap-drop=ALL", "--security-opt=no-new-privileges", "--init", "--log-driver=none",
+           "--label=org.htcondorproject=True", "--label=" + LABEL, "--pull=never", "--restart=no", "--ipc=private",
+           "--pids-limit=8192", "--shm-size=8g", "--oom-score-adj=1000",
+           "--cgroup-parent=" + (cs.read(cs.LOCAL + "/cgroup-parent") or "").strip()]
+    if for_apptainer:
+        out += ["--security-opt", f"seccomp={cs.LIB}/seccomp.json", "--device=/dev/fuse", *apparmor()]
+    gpu = (cs.read(cs.LIB + "/gpu-args") or "").split()
+    return out + gpu
+
+
+def create_command(args, setting):
+    """The docker command for a job's container."""
+    options, image, command = parse_create(args)
+    network = cs.NETWORKS[setting["JOB_NETWORK"]][0]
+    if options.get("--network") != [network]:
+        refuse(f"a job asked for network {options.get('--network')}")
+    sandboxes = options.get("--volume", [])
+    for volume in sandboxes:
+        path = volume.split(":")[0]
+        if not SANDBOX.fullmatch(path) or volume != f"{path}:{path}":
+            refuse(f"docker create --volume {volume} is not allowed")
+    sandbox = min((v.split(":")[0] for v in sandboxes), key=len, default=None)
+    if not sandbox or not all(v.startswith(sandbox) for v in sandboxes):
+        refuse("the job has no sandbox, or more than one")
+    uid, gid = one(options, "--user", r"\d+:\d+").split(":")
+    if int(uid) < FIRST_UID or int(gid) < FIRST_UID:
+        refuse(f"user {uid}:{gid} is not a slot user")
+    workdir = one(options, "--workdir", r"/[^:]*")
+    if not SANDBOX.fullmatch(workdir) or not workdir.startswith(sandbox):
+        refuse(f"docker create --workdir {workdir} is not allowed")
+    memory = one(options, "--memory", r"\d+m")
+
+    out = [DOCKER, "create", *confinement(image == setting["IMAGE"]),
+           f"--name={one(options, '--name', CONTAINER.pattern)}",
+           f"--network={network}",
+           f"--memory={memory}", f"--memory-swap={memory}",
+           f"--volume={sandbox}:{sandbox}", f"--workdir={workdir}", f"--user={uid}:{gid}"]
+    if network == "chtc-vpn":
+        out.append("--dns=10.77.0.1")
+    for name, pattern in (("--cpu-shares", r"\d+"), ("--cpuset-cpus", r"[\d,-]+"),
+                          ("--hostname", r"[A-Za-z0-9][A-Za-z0-9._-]*")):
+        if name in options:
+            out.append(f"{name}={one(options, name, pattern)}")
+    for variable in options.get("-e", []):
+        # The NVIDIA runtime takes orders from these.
+        if "=" in variable and not variable.upper().startswith("NVIDIA_"):
+            out.append("--env=" + variable)
+    if "--entrypoint" in options:
+        out.append("--entrypoint=" + one(options, "--entrypoint", r"(?s).+"))
+    return out + [local(image, setting), *command]
+
+
+def local(image, setting):
+    """What the image is called on this machine."""
+    if image == setting["IMAGE"]:
+        return image
+    if image.startswith(ANNOTATED):
+        # A digest cannot be part of a tag.
+        user, _, rest = image[len(ANNOTATED):].partition("/")
+        return f"{ANNOTATED}{user}/{cs.local_name(rest)}"
+    return OURS + cs.local_name(image)
+
+
+def machine_fault(setting):
+    """Why no job may start at the moment, or None."""
+    if cs.blocked_networks() is None:
+        return "the firewall is not in place"
+    if setting["JOB_NETWORK"] == "vpn" and not cs.fresh(cs.read(cs.LOCAL + "/vpn"), 15):
+        return "the VPN is not running"
+    name, driver, bridge = cs.NETWORKS[setting["JOB_NETWORK"]]
+    try:
+        seen = subprocess.run(
+            [DOCKER, "network", "inspect", "-f",
+             '{{.Driver}} {{index .Options "com.docker.network.bridge.name"}}', name],
+            capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return f"there is no network {name}"
+    return None if seen == f"{driver} {bridge}".strip() else f"network {name} is not ours"
+
+
+def job_of(container):
+    """The job in a container's name, such as HTCJob12_0_slot1_1_PID345."""
+    found = re.fullmatch(r"HTCJob(\d+)_(\d+)_([A-Za-z0-9_]*)_PID\d+", container)
+    return f"job {found.group(1)}.{found.group(2)} {found.group(3)}".strip() if found else container
+
+
+def seconds(start, end):
+    times = [datetime.datetime.strptime(t[:19], "%Y-%m-%dT%H:%M:%S") for t in (start, end)]
+    return int((times[1] - times[0]).total_seconds())
+
+
+def result(state):
+    """How a container ended, from Docker's account of its state."""
+    if state["Running"]:
+        return "killed"
+    if state["StartedAt"].startswith("0001"):
+        return "did not start: " + (state["Error"] or "no reason given")[:300]
+    return (f"exit code {state['ExitCode']} after {seconds(state['StartedAt'], state['FinishedAt'])} s"
+            + (", out of memory" if state["OOMKilled"] else ""))
+
+
+def log_results(containers):
+    """Log how each container ended, before it is removed."""
+    for container in containers:
+        try:
+            state, image = json.loads(subprocess.run(
+                [DOCKER, "container", "inspect", "-f", "[{{json .State}}, {{json .Config.Image}}]", container],
+                capture_output=True, text=True, timeout=10, check=True).stdout)
+            cs.log("ContainerLog", f"{job_of(container)}: {result(state)}; image {image}")
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass  # it is gone already
+
+
+def left_behind():
+    """Jobs' containers that their starters did not remove."""
+    try:
+        return subprocess.run([DOCKER, "ps", "-a", "--filter=label=" + LABEL, "--filter=status=exited", "--format={{.Names}}"],
+                              capture_output=True, text=True, timeout=10, check=True).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def present(image):
+    return subprocess.run([DOCKER, "image", "inspect", "-f", "ok", image], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, check=False).returncode == 0
+
+
+def pull(image, setting):
+    """Download an image here and hand it to Docker."""
+    name = local(image, setting)
+    found = cs.IMAGE.fullmatch(image)
+    if (image == setting["IMAGE"] or found.group("digest")) and present(name):
+        return
+    if image == setting["IMAGE"]:
+        refuse("this machine's own image is missing")
+    began = time.monotonic()
+    source = re.sub(r":[^:/@]+@", "@", image)  # skopeo takes a tag or a digest, not both
+    folder = tempfile.mkdtemp(prefix=".image-", dir=cs.EXECUTE)
+    try:
+        env = dict(os.environ, TMPDIR=folder, HOME=folder)
+        subprocess.run(["skopeo", "copy", "--quiet", "--retry-times=2", f"docker://{source}",
+                        f"docker-archive:{folder}/image:{name}"], env=env, check=True)
+        subprocess.run([DOCKER, "load", "--quiet", "--input", f"{folder}/image"], check=True)
+        cs.log("ContainerLog", f"image {image} downloaded in {time.monotonic() - began:.0f} s")
+    except subprocess.CalledProcessError as err:
+        cs.log("ContainerLog", f"image {image} could not be downloaded")
+        sys.exit(err.returncode or 1)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def die_with_parent():
+    """An evicted job's download must not go on."""
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+
+
+def main(args):
+    setting = cs.settings("settings")
+    if setting.get("JOB_NETWORK") not in cs.NETWORKS or not setting.get("IMAGE"):
+        refuse("no settings")
+    command, rest = (args[0], args[1:]) if args else ("", [])
+    try:
+        if command == "create":
+            die_with_parent()
+            out = create_command(rest, setting)
+            # The startd evicts the job over the same fault, and then it runs elsewhere.
+            # Failing at once would put it on hold.
+            for _ in range(90):
+                fault = machine_fault(setting)
+                if not fault:
+                    break
+                time.sleep(1)
+            else:
+                refuse(fault)
+            args = out[1:]
+        elif command == "pull":
+            die_with_parent()
+            pull(rest[-1], setting)
+            return
+        elif command == "tag" and len(rest) == 2:
+            args = ["tag", local(rest[0], setting), local(rest[1], setting)]
+        elif command == "rmi" and len(rest) == 1 and rest[0] != setting["IMAGE"]:
+            args = ["rmi", local(rest[0], setting)]
+        elif command == "images" and rest[:1] == ["-q"] and len(rest) == 2:
+            args = ["images", "-q", local(rest[1], setting)]
+        elif command == "inspect" and rest[:2] == ["--format", "{{.Architecture}}"] and len(rest) == 3:
+            args = [*args[:3], local(rest[2], setting)]
+        elif args[:3] == ["container", "prune", "-f"]:
+            log_results(left_behind())
+            args = [*args, "--filter=label=" + LABEL]  # the owner may use HTCondor too
+        elif command == "rm":
+            log_results(a for a in rest if CONTAINER.fullmatch(a))
+        elif command in ("start", "kill", "pause", "unpause", "inspect", "images", "info", "-v"):
+            pass
+        else:
+            refuse(f"docker {command} is not allowed")
+    except ValueError as err:
+        refuse(err)
+    os.execv(DOCKER, [DOCKER, *args])
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

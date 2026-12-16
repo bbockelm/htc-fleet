@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Show in Markdown what changes between two releases, for the person who approves the new one.
+
+    tools/release-diff OLD NEW
+
+Each is a release directory or a signed release. OLD may be "none", for the first release.
+Signatures are not checked.
+"""
+
+import base64
+import difflib
+import json
+import os
+import sys
+
+
+def load(path):
+    """A release as one value, with the texts of its files in place."""
+    if path == "none":
+        return {}
+    if not os.path.isdir(path):
+        with open(path, encoding="utf-8") as f:
+            found = json.load(f)
+        return json.loads(base64.b64decode(found["payload"])) if "payload" in found else found
+    with open(os.path.join(path, "release.json"), encoding="utf-8") as f:
+        release = json.load(f)
+
+    def inline(holder, key):
+        name = holder.get(key, "")
+        if name.startswith("@"):
+            with open(os.path.join(path, name[1:]), encoding="utf-8") as f:
+                holder[key] = f.read()
+    for component in release["components"]:
+        inline(component, "seccomp")
+        inline(component, "apparmor")
+        for file in component.get("files") or []:
+            inline(file, "template")
+    return release
+
+
+def images(release):
+    return sorted({c["image"] for c in release.get("components", [])})
+
+
+def lines(release):
+    """The release as "where: value" lines, each of which says by itself what it is about.
+
+    The images, which have been shown already, appear as IMAGE.
+    """
+    found = images(release)
+    out = []
+
+    def walk(where, value):
+        if isinstance(value, dict):
+            for key in sorted(value):
+                walk(f"{where}.{key}" if where else key, value[key])
+        elif isinstance(value, list):
+            named = all(isinstance(v, dict) for v in value)
+            for item in value:
+                if named:
+                    name = item.get("name") or item.get("target") or item.get("path") or "?"
+                    walk(f"{where}[{name}]", item)
+                else:
+                    out.append(f"{where}: {item}")
+        else:
+            text = str(value)
+            for i, image in enumerate(found):
+                text = text.replace(image, "IMAGE" if len(found) == 1 else f"IMAGE{i + 1}")
+            out.extend(f"{where}: {line}" for line in text.splitlines() or [""])
+    walk("", {k: v for k, v in release.items() if k not in ("name", "version", "epoch")})
+    return out
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    old, new = load(sys.argv[1]), load(sys.argv[2])
+    if old and old["name"] != new["name"]:
+        sys.exit(f"these are different releases: {old['name']} and {new['name']}")
+    print(f"## {new['name']} {new['version']}, epoch {new['epoch']}\n")
+    print("| | Was | Will be |\n|---|---|---|")
+    for what, was, will in (("Image", "<br>".join(images(old)), "<br>".join(images(new))),
+                            ("Version", old.get("version", ""), new["version"]),
+                            ("Epoch", old.get("epoch", ""), new["epoch"])):
+        print(f"| {what} | {was or 'none'} | {will}{' (unchanged)' if str(was) == str(will) else ''} |")
+    if old and new["epoch"] < old["epoch"]:
+        print("\n**Hosts that run the old release will refuse this one: its epoch is lower.**")
+    changes = list(difflib.unified_diff(lines(old), lines(new), "was", "will be", lineterm="", n=0))[2:]
+    print(f"\n{sum(c[0] != '@' for c in changes)} lines differ apart from these.")
+    if changes:
+        fence = "`" * 4
+        print(f"\n{fence}diff\n" + "\n".join(c for c in changes if not c.startswith("@@")) + f"\n{fence}")
+
+
+if __name__ == "__main__":
+    main()
