@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/approvals"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/approvals"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
 )
 
 // What an approval rests on, as the audit log has it.
@@ -367,15 +367,7 @@ func (s *Store) ApproveMachine(ctx context.Context, a Actor, contact string, e E
 			h, err = s.adopt(ctx, t, a, c, approvals.Label(label, &c.Machine), profile)
 			return err
 		}
-		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'active' WHERE id = ? AND state = 'awaiting'`, h.ID); err != nil {
-			return err
-		}
-		detail := "Its fingerprint was entered."
-		if basis == BasisCode {
-			detail = name(h.OwnerName, h.Owner) + " had confirmed its code."
-		}
-		h.State = StateActive
-		return s.audit(ctx, t, a, MachineApproved, h.ID, detail, Fields{"Basis": basis, "Key": c.Thumbprint, "Owner": h.Owner})
+		return s.approveAwaiting(ctx, t, a, h, basis)
 	})
 	if m, ok := errors.AsType[MismatchError](err); ok {
 		detail, f := "It was about a machine that calls itself "+quote(c.Machine.Hostname)+".", Fields{"Key": c.Thumbprint, "Hostname": c.Machine.Hostname}
@@ -393,6 +385,30 @@ func (s *Store) ApproveMachine(ctx context.Context, a Actor, contact string, e E
 		return nil, err
 	}
 	return h, nil
+}
+
+// ApproveHost lets in a host that waits for staff: one that a person claimed
+// who may not add machines.
+func (s *Store) ApproveHost(ctx context.Context, a Actor, id string) error {
+	return s.tx(ctx, func(t *sql.Tx) error {
+		h, err := hostBy(ctx, t, `id = ?`, id)
+		if err != nil {
+			return err
+		}
+		return s.approveAwaiting(ctx, t, a, h, BasisCode)
+	})
+}
+
+func (s *Store) approveAwaiting(ctx context.Context, t *sql.Tx, a Actor, h *Host, basis string) error {
+	if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'active' WHERE id = ? AND state = 'awaiting'`, h.ID); err != nil {
+		return err
+	}
+	detail := "Its fingerprint was entered."
+	if basis == BasisCode {
+		detail = name(h.OwnerName, h.Owner) + " had confirmed its code."
+	}
+	h.State = StateActive
+	return s.audit(ctx, t, a, MachineApproved, h.ID, detail, Fields{"Basis": basis, "Key": h.Thumbprint, "Owner": h.Owner})
 }
 
 // matches compares a fingerprint that a person entered with a machine's.

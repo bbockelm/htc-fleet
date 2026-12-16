@@ -307,7 +307,7 @@ func (s *Server) webDecideApproval(w http.ResponseWriter, r *http.Request, q *re
 	}
 	decide := s.store.Deny
 	if in.Approve {
-		decide = s.store.Approve
+		decide = s.store.ApproveHost
 	}
 	if err := decide(r.Context(), q.actor(), q.host.ID); err != nil {
 		s.webFail(w, r, err)

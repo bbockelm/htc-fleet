@@ -11,9 +11,9 @@ import (
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/bbockelm/htc-zygote/api"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/approvals"
-	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/approvals"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
 )
 
 // What is known of a key from its requests outlives the requests and the

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-fleet/api"
 )
 
 // MaxBytes is the largest list that Parse reads.
@@ -160,7 +160,7 @@ func readKey(record []string, columns map[string]int) (Key, string) {
 		}
 		return ""
 	}
-	k := Key{ApprovedKey: api.ApprovedKey{Thumbprint: field("thumbprint"), Serial: field("serial"), Label: field("label")}, Hostname: field("hostname")}
+	k := Key{api.ApprovedKey{Thumbprint: field("thumbprint"), Serial: field("serial"), Hostname: field("hostname"), Label: field("label")}}
 	if why := NotAThumbprint(k.Thumbprint); why != "" {
 		return k, why
 	}

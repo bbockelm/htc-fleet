@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-fleet/api"
 )
 
 // WaitingFor is how long after its last request a machine counts as waiting.
@@ -250,7 +250,8 @@ func difference(before, now *api.Machine) string {
 	return strings.Join(out, ", and ")
 }
 
-// disagreements says where a machine is not what a list has.
+// disagreements says where a machine is not what a list has, as
+// api.ApprovedKey.Admits compares them.
 func disagreements(k *Key, m api.Machine) []string {
 	var out []string
 	add := func(what, listed, said string) {
@@ -262,7 +263,7 @@ func disagreements(k *Key, m api.Machine) []string {
 	if k.Serial != "" && k.Serial != m.Serial {
 		add("serial number", k.Serial, m.Serial)
 	}
-	if k.Hostname != "" && !SameHostname(k.Hostname, m.Hostname) {
+	if k.Hostname != "" && !strings.EqualFold(k.Hostname, m.Hostname) {
 		add("host name", k.Hostname, m.Hostname)
 	}
 	return out

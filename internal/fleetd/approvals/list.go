@@ -15,20 +15,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-fleet/api"
 )
 
-// Key is an api.ApprovedKey and the host name that belongs to it, if that is
-// known. A machine that gives itself another one waits for a person.
+// Key is an api.ApprovedKey, with what this service checks of its texts.
 type Key struct {
 	api.ApprovedKey
-	Hostname string `json:"hostname,omitempty"`
-}
-
-// Admits reports whether a machine with this key, describing itself as m, is
-// let in by k.
-func (k *Key) Admits(thumbprint string, m api.Machine) bool {
-	return k.ApprovedKey.Admits(thumbprint, m) && (k.Hostname == "" || SameHostname(k.Hostname, m.Hostname))
 }
 
 // SameHostname reports whether two names are one machine's. Case does not
@@ -50,8 +42,7 @@ func shortHostname(s string) string {
 
 func canonicalHostname(s string) string { return strings.TrimSuffix(strings.ToLower(s), ".") }
 
-// List is an api.ApprovedKeys whose keys may have host names. Its JSON is the
-// same otherwise.
+// List is an api.ApprovedKeys. Its JSON is the same.
 type List struct {
 	Group   string    `json:"group"`
 	Source  string    `json:"source"`
