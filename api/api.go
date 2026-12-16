@@ -34,6 +34,13 @@
 //	  MaxWaitSeconds for a change, then answers 304.
 //	POST StatusPath  Status -> 204
 //	POST PoolTokenPath -> PoolToken, or 404 if the service issues none
+//	POST AuditPath  AuditBatch -> Ack
+//	POST LogPath  LogBatch -> Ack
+//
+// A host keeps its audit trail and its logs itself and pushes them, because
+// nobody may be able to connect to it. Both are sent until acknowledged, so the
+// service may see a batch twice. When the answer is 429 or 503 the host waits as
+// long as Retry-After says. Neither may delay anything else a host does.
 //
 // A host that gets "host_revoked" from any of these stops its components. A
 // host that cannot reach the service at all carries on with what it has, up to
@@ -56,6 +63,8 @@ const (
 	DesiredPath   = "/api/v1/host/desired"
 	StatusPath    = "/api/v1/host/status"
 	PoolTokenPath = "/api/v1/host/pool-token" //nolint:gosec // a path, not a credential
+	AuditPath     = "/api/v1/host/audit"
+	LogPath       = "/api/v1/host/logs"
 
 	// DownloadPath is followed by a build's name: "htc-zygote-linux-arm64".
 	DownloadPath = "/download/"
@@ -180,4 +189,39 @@ type ComponentStatus struct {
 type PoolToken struct {
 	Token   string    `json:"token"`
 	Expires time.Time `json:"expires"`
+}
+
+// MaxBatchBytes is the largest body that AuditPath and LogPath accept.
+const MaxBatchBytes = 1 << 20
+
+// AuditBatch is a run of records from a host's audit journal, which is in the
+// format of github.com/htcondor/golang-htcondor/audit. The lines are the
+// journal's own bytes, so that the service can check the hash chain. What they
+// say is the host's word.
+type AuditBatch struct {
+	StreamID string   `json:"stream_id"`
+	First    int64    `json:"first"` // Seq of the first line
+	Lines    []string `json:"lines"` // without the newline
+}
+
+// LogBatch is a run of lines from one source: "agent" or a component's name.
+// Lines are numbered from 1 within a stream, which the host names anew when it
+// loses count. The lines between two batches that are missing were dropped.
+type LogBatch struct {
+	StreamID string    `json:"stream_id"`
+	Source   string    `json:"source"`
+	First    int64     `json:"first"`
+	Lines    []LogLine `json:"lines"`
+}
+
+// LogLine is one line of a log.
+type LogLine struct {
+	Time time.Time `json:"time"`
+	Text string    `json:"text"` // at most 8 KiB; a longer line is cut
+}
+
+// Ack says where to go on. A host that is asked for lines it no longer has
+// sends the next that it has.
+type Ack struct {
+	Next int64 `json:"next"`
 }
