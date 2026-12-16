@@ -91,8 +91,8 @@ func (h *agentHost) zygote(args ...string) (string, error) {
 }
 
 func (h *agentHost) container() string {
-	id, _ := tryDocker(h.t, "ps", "-q", "--no-trunc", "--filter", "name=^"+h.app+"$")
-	return id
+	h.t.Helper()
+	return docker(h.t, "ps", "-q", "--no-trunc", "--filter", "name=^"+h.app+"$")
 }
 
 func (h *agentHost) inApp(cmd ...string) string {

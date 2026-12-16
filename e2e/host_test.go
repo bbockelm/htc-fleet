@@ -40,6 +40,11 @@ func newMachine(t *testing.T, s *service) *machine {
 		}
 		_, _ = tryDocker(t, "rm", "-fv", m.name)
 	})
+	// Until then, /tmp and others are still being set up.
+	eventually(t, "end of the boot", time.Minute, func() bool {
+		out, _ := m.try("systemctl is-system-running")
+		return out == "running" || out == "degraded"
+	})
 	putFile(t, m.name, machineCA, s.ca, "644")
 	putFile(t, m.name, "/etc/docker/daemon.json", []byte(`{"insecure-registries": ["`+run+`-registry:5000"]}`), "644")
 	m.sh("update-ca-certificates && systemctl restart docker")
@@ -61,8 +66,7 @@ func (m *machine) sh(script string) string {
 }
 
 func (m *machine) container() string {
-	id, _ := m.try("docker ps -q --no-trunc --filter name=^htc-app$")
-	return id
+	return m.sh("docker ps -q --no-trunc --filter name=^htc-app$")
 }
 
 func (m *machine) job(ref string) string {
@@ -229,6 +233,7 @@ func TestHost(t *testing.T) {
 	// A reboot while the service is down.
 	s.setDown(true)
 	docker(t, "restart", "-t", "90", m.name)
+	eventually(t, "Docker after a reboot", time.Minute, func() bool { _, err := m.try("docker info"); return err == nil })
 	eventually(t, "component after a reboot", 2*time.Minute, func() bool { return m.container() != "" })
 	if m.container() == first || m.runs(job) {
 		t.Error("that was no reboot")
