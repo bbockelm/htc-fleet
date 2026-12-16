@@ -1,17 +1,29 @@
 package api
 
 import (
+	"crypto/mldsa"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"testing"
 )
 
-// The key and thumbprint from RFC 8037, appendix A.3.
 func TestKeyThumbprint(t *testing.T) {
-	pub, err := base64.RawURLEncoding.DecodeString("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo")
+	key, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), make([]byte, mldsa.PrivateKeySize))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := KeyThumbprint(pub), "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"; got != want {
+	// encoding/json sorts a map's keys, which is the order RFC 7638 wants.
+	jwk, err := json.Marshal(map[string]string{
+		"kty": "AKP",
+		"alg": AssertionAlg,
+		"pub": base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(jwk)
+	if got, want := KeyThumbprint(key.PublicKey()), base64.RawURLEncoding.EncodeToString(sum[:]); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }

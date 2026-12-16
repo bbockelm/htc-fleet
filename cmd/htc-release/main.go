@@ -6,11 +6,9 @@
 package main
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -25,16 +23,16 @@ import (
 )
 
 const usage = `Usage:
-  htc-release keygen KEYFILE                          make a signing key; print its public half
+  htc-release keygen KEYFILE                          make a signing key, and KEYFILE.pub beside it
   htc-release check DIR                               report whether a release is well formed
   htc-release sign -key KEYFILE DIR                   print the signed release
   htc-release render [-set name=value]... DIR         print the release with values filled in
-  htc-release verify -pub PUBLICKEY FILE              check a signed release and print it
+  htc-release verify -pub PUBFILE FILE                check a signed release and print it
 
   htc-release sign-update -key KEYFILE -version VERSION -epoch N DIR
                                                       print the signed update for the
                                                       htc-zygote-OS-ARCH builds in DIR
-  htc-release verify-update -pub PUBLICKEY FILE       check a signed update and print it
+  htc-release verify-update -pub PUBFILE FILE         check a signed update and print it
 
 A KEYFILE of "-" is read from standard input.
 `
@@ -154,7 +152,7 @@ func print(v any) error {
 }
 
 func keygen(path string) error {
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	key, err := release.GenerateKey()
 	if err != nil {
 		return err
 	}
@@ -169,11 +167,15 @@ func keygen(path string) error {
 	if err := errors.Join(pem.Encode(f, &pem.Block{Type: "PRIVATE KEY", Bytes: der}), f.Close()); err != nil {
 		return err
 	}
-	fmt.Println(base64.StdEncoding.EncodeToString(pub))
+	pub := key.PublicKey()
+	if err := os.WriteFile(path+".pub", []byte(release.FormatPublicKey(pub)+"\n"), 0o644); err != nil { //nolint:gosec // public
+		return err
+	}
+	fmt.Println("SHA-256", release.Fingerprint(pub))
 	return nil
 }
 
-func readKey(path string) (ed25519.PrivateKey, error) {
+func readKey(path string) (*mldsa.PrivateKey, error) {
 	if path == "" {
 		return nil, errors.New("-key is required")
 	}
@@ -195,17 +197,21 @@ func readKey(path string) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	key, ok := parsed.(ed25519.PrivateKey)
+	key, ok := parsed.(*mldsa.PrivateKey)
 	if !ok {
-		return nil, fmt.Errorf("%s is not an ed25519 key", path)
+		return nil, fmt.Errorf("%s is not an ML-DSA key", path)
 	}
 	return key, nil
 }
 
-func readEnvelope(path, pub string) (*release.Envelope, []ed25519.PublicKey, error) {
-	key, err := base64.StdEncoding.DecodeString(pub)
+func readEnvelope(path, pub string) (*release.Envelope, []*mldsa.PublicKey, error) {
+	text, err := os.ReadFile(pub)
 	if err != nil {
 		return nil, nil, fmt.Errorf("-pub: %w", err)
+	}
+	key, err := release.ParsePublicKey(string(text))
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", pub, err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -215,7 +221,7 @@ func readEnvelope(path, pub string) (*release.Envelope, []ed25519.PublicKey, err
 	if err := json.Unmarshal(data, &e); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return &e, []ed25519.PublicKey{key}, nil
+	return &e, []*mldsa.PublicKey{key}, nil
 }
 
 // newUpdate describes the builds in dir, which are named htc-zygote-OS-ARCH.
