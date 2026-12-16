@@ -182,6 +182,87 @@ export interface Approval {
   machine: MachineFacts;
   source_ip: string;
   created_at: string;
+  thumbprint: string;
+  first_seen: string | null;
+}
+
+// What the service knows of a key from the requests that it signed.
+export interface Contact {
+  machine: MachineFacts & { serial?: string };
+  first_seen: string;
+  first_from: string;
+  last_seen: string;
+  last_from: string;
+  requests: number;
+}
+
+export interface ListedKey {
+  thumbprint: string;
+  serial?: string;
+  hostname?: string;
+  label?: string;
+}
+
+export interface ListWarning {
+  kind: string;
+  text: string;
+  other?: { id: string; label: string; waiting: boolean };
+  at?: string;
+}
+
+export type Outcome = 'ready' | 'expected' | 'look' | 'member' | 'revoked';
+
+export interface ListRow extends ListedKey {
+  outcome: Outcome;
+  warnings: ListWarning[];
+  contact: Contact | null;
+  machine_id?: string;
+}
+
+export interface ListInput {
+  group: string;
+  source: string;
+  profile: string;
+  expires: string;
+  csv: string;
+  token?: string;
+}
+
+export interface ListCheck {
+  group: string;
+  source: string;
+  profile: string;
+  expires: string;
+  rows: ListRow[];
+  counts: Partial<Record<Outcome, number>>;
+  others: number;
+  unused_columns: string[];
+  token: string;
+}
+
+export interface ApprovedList {
+  id: string;
+  group: string;
+  source: string;
+  profile: string;
+  by: string;
+  principal: string;
+  created_at: string;
+  expires: string;
+  used: number;
+  unused: number;
+  expired: number;
+  withdrawn: number;
+}
+
+export interface ListEntry extends ListedKey {
+  state: 'used' | 'waiting' | 'expired' | 'withdrawn';
+  used_at: string | null;
+  machine_id?: string;
+  machine_label?: string;
+  withdrawn_at: string | null;
+  contact: Contact | null;
+  disagrees: string[];
 }
 
 export interface Problem {
@@ -335,6 +416,11 @@ export const api = {
     call<{ state: string; machine_id?: string }>('POST', `/enrollments/${id(code)}`, { accept, label }),
   approvals: () => call<{ machines: Approval[] }>('GET', '/approvals').then((r) => r.machines),
   decideApproval: (m: string, approve: boolean) => call('POST', `/approvals/${id(m)}`, { approve }),
+  lists: () => call<{ lists: ApprovedList[] }>('GET', '/lists').then((r) => r.lists),
+  list: (l: string) => call<{ list: ApprovedList; keys: ListEntry[] }>('GET', `/lists/${id(l)}`),
+  checkList: (l: ListInput) => call<ListCheck>('POST', '/lists/check', l),
+  approveList: (l: ListInput) => call<{ id: string; approved: number }>('POST', '/lists', l),
+  withdrawList: (l: string) => call<{ withdrawn: number }>('POST', `/lists/${id(l)}/withdraw`),
   checkKey: (public_key: string) => call<{ fingerprint: string }>('POST', '/keys/check', { public_key }),
   registerKey: (public_key: string, label: string, profile: string) =>
     call<{ machine_id: string }>('POST', '/keys', { public_key, label, profile }),

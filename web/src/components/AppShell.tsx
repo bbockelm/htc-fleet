@@ -15,6 +15,7 @@ const mine: [string, string][] = [
 const staff: [string, string][] = [
   ['/fleet', 'Fleet'],
   ['/approvals', 'Approvals'],
+  ['/lists', 'Machine lists'],
   ['/register', 'Register a key'],
   ['/configuration', 'Configuration'],
   ['/audit', 'Audit log'],
@@ -38,7 +39,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         if (!s.signed_in) {
           return <SignIn session={s} returnTo={path + (search.size > 0 ? '?' + search : '')} />;
         }
-        const refused = !s.staff && staff.some(([href]) => href === path);
+        const refused = !s.staff && staff.some(([href]) => path === href || path.startsWith(href + '/'));
         return (
           <Frame session={s} path={path}>
             {refused ? (
@@ -65,7 +66,7 @@ function Frame({ session, path, children }: { session: Session; path: string; ch
         href={href}
         prefetch={false}
         onClick={() => setOpen(false)}
-        aria-current={path === href ? 'page' : undefined}
+        aria-current={path === href || (href === '/lists' && path.startsWith('/lists/')) ? 'page' : undefined}
         className="flex items-center justify-between rounded-sm px-3 py-2 text-ink-100 hover:bg-ink-800 aria-[current=page]:bg-brand-700 aria-[current=page]:text-white"
       >
         {label}
