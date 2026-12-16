@@ -167,13 +167,14 @@ func (s *Server) updateQueue(hosts []*store.Host, digest string, included func(p
 
 // due returns how many hosts may be offered an update now, if total are to
 // be reached in the time spread, and the moment up to which that counts. Time
-// in which the service did not run is not made up for.
+// in which the service did not run is not made up for. A last offer after now
+// means that the clock went back, and counts as one long ago.
 func due(now, last time.Time, spread time.Duration, total int) (int, time.Time) {
 	if total == 0 {
 		return 0, last
 	}
 	each := max(spread/time.Duration(total), time.Millisecond)
-	if earliest := now.Add(-each - 2*updateEvery); last.Before(earliest) {
+	if earliest := now.Add(-each - 2*updateEvery); last.Before(earliest) || last.After(now) {
 		last = earliest
 	}
 	n := now.Sub(last) / each
