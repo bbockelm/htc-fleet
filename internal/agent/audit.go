@@ -60,15 +60,17 @@ const (
 )
 
 const (
-	// The journal is at most about this many files of this size, and much
-	// smaller in fact, since all but the newest are compressed.
-	auditFileSize = 4 << 20
-	auditFiles    = 8
 	// unreachableAfter is how long the service must be silent to be worth a
 	// record.
 	unreachableAfter = 15 * time.Minute
 	maxAuditText     = 2 << 10
 )
+
+// The journal is at most about this many files of this size, and much smaller in
+// fact, since all but the newest are compressed. Tests change the size.
+const auditFiles = 8
+
+var auditFileSize int64 = 4 << 20
 
 // auditFlush is how long an event may wait to be written. Tests let it wait,
 // since each write goes to the disk for sure.

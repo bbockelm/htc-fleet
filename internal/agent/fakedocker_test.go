@@ -27,6 +27,8 @@ type fakeDocker struct {
 	stuck      map[string]bool          // image: never idle
 	containers map[string]*fakeContainer
 	networks   map[string]docker.Network
+	readTime   time.Duration // how long the log takes to come
+	noStart    time.Duration // containers fail to start after this time, unless it is zero
 	createTime time.Duration // how long making a container takes, cancelled or not
 	noReload   bool
 	noRemove   bool   // containers of jobs cannot be removed
@@ -260,6 +262,13 @@ func (s *session) Create(_ context.Context, name string, cfg *docker.ContainerCo
 }
 
 func (s *session) Start(_ context.Context, id string) error {
+	s.mu.Lock()
+	fail := s.noStart
+	s.mu.Unlock()
+	if fail > 0 {
+		time.Sleep(fail)
+		return errors.New("it cannot be started")
+	}
 	return s.change(func() error {
 		c := s.containers[id]
 		if c == nil {
@@ -405,6 +414,9 @@ func (s *session) Follow(ctx context.Context, id string, since time.Time, f func
 			return errors.New("connection lost")
 		case c == nil:
 			return notFound("container")
+		}
+		if len(lines) > 0 {
+			time.Sleep(s.readTime)
 		}
 		for _, l := range lines {
 			f(l)

@@ -50,6 +50,7 @@ func lines(prefix string, from, to int) (out []string) {
 
 func TestSends(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
+		w.docker.readTime = time.Second
 		running(w)
 		w.docker.say("ep", "hello")
 		w.docker.say("vpn", strings.Repeat("é", 5000))
@@ -139,10 +140,12 @@ func TestSendFullBuffer(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		w.cfg.LogBufferMB = 4
 		running(w)
-		time.Sleep(time.Minute)
-		w.setOffline(true)
 		const total = 1000
 		for i := range total {
+			if i == 10 {
+				time.Sleep(time.Minute)
+				w.setOffline(true)
+			}
 			w.docker.say("ep", fmt.Sprintf("%d %s", i, strings.Repeat("x", 8000)))
 			time.Sleep(time.Second)
 		}
@@ -150,7 +153,7 @@ func TestSendFullBuffer(t *testing.T) {
 			t.Errorf("the logs take %d bytes", size)
 		}
 		w.setOffline(false)
-		time.Sleep(20 * time.Minute)
+		time.Sleep(90 * time.Minute)
 		got := w.fleet.Received()
 		sent := got.Logs["ep"]
 		if len(sent) == 0 || !strings.HasPrefix(sent[len(sent)-1].Text, strconv.Itoa(total-1)+" ") {
@@ -158,6 +161,22 @@ func TestSendFullBuffer(t *testing.T) {
 		}
 		if len(sent)+int(got.Gaps["ep"]) != total || got.Gaps["ep"] == 0 {
 			t.Errorf("%d lines came, and %d are missing", len(sent), got.Gaps["ep"])
+		}
+		var lost int64
+		for _, line := range got.Audit {
+			if _, n, ok := strings.Cut(line, "Details = [Lines = "); ok {
+				var lines int64
+				if _, err := fmt.Sscan(strings.TrimRight(strings.Fields(n)[0], "];"), &lines); err != nil {
+					t.Error(err)
+				}
+				lost += lines
+			}
+		}
+		if lost != got.Gaps["ep"] {
+			t.Errorf("%d lines are recorded as lost, and %d are missing", lost, got.Gaps["ep"])
+		}
+		if size := w.size(logsDir(w.cfg)); size > 400<<10 {
+			t.Errorf("the logs still take %d bytes", size)
 		}
 		if got.Largest < api.MaxBatchBytes/16 {
 			t.Errorf("the largest batch had %d bytes", got.Largest)
@@ -264,6 +283,44 @@ func TestSendTrouble(t *testing.T) {
 		})
 		time.Sleep(2 * time.Hour)
 		w.allSent()
+	})
+}
+
+func TestSendGathers(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		time.Sleep(10 * time.Minute)
+		before := w.fleet.Received().Batches
+		for i := range 60 {
+			w.docker.say("ep", strconv.Itoa(i))
+			time.Sleep(time.Second)
+		}
+		if n := w.fleet.Received().Batches - before; n < 10 || n > 13 {
+			t.Errorf("60 lines in %d batches", n)
+		}
+	})
+}
+
+func TestSendsAuditFirst(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		time.Sleep(10 * time.Minute)
+		w.setOffline(true)
+		w.docker.say("ep", "one")
+		if err := w.agent.setPaused(true, "uid:1000"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Hour)
+		var paths []string
+		w.fleet.Trouble(func(path string) fleettest.Trouble {
+			paths = append(paths, path)
+			return fleettest.Trouble{}
+		})
+		w.setOffline(false)
+		time.Sleep(time.Hour)
+		if i := slices.Index(paths, api.LogPath); i < 1 || paths[0] != api.AuditPath {
+			t.Errorf("sent to %v", paths)
+		}
 	})
 }
 
@@ -417,7 +474,7 @@ func TestSendLogsOff(t *testing.T) {
 	})
 }
 
-func TestGateWhenTheClockIsSetBack(t *testing.T) {
+func TestGate(t *testing.T) {
 	at := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	var g gate
 	for g.pass(at, 1000) {
@@ -426,6 +483,18 @@ func TestGateWhenTheClockIsSetBack(t *testing.T) {
 	g.pass(at, 1000)
 	if at = at.Add(time.Minute); !g.pass(at, 1000) {
 		t.Error("the gate stays shut")
+	}
+	// Somebody who always writes too much is not let in for a line at a time.
+	turns, open := 0, true
+	for range 60 * 100 {
+		at = at.Add(10 * time.Millisecond)
+		if now := g.pass(at, 1000); now != open {
+			open = now
+			turns++
+		}
+	}
+	if turns < 3 || turns > 8 {
+		t.Errorf("the gate moved %d times in a minute", turns)
 	}
 }
 
@@ -477,11 +546,20 @@ func TestSpool(t *testing.T) {
 		t.Errorf("would read from %s", got)
 	}
 	add(s, "4")
-	b := batch(s)
-	if b.First != 1 || len(b.Lines) != 4 || b.Lines[3].Text != "4" {
+	hidden := &secrets{}
+	hidden.add("password")
+	add(s, "a password that was not known then")
+	b, _, err := s.batch("ep", maxBatch, hidden)
+	if err != nil || len(b.Lines) != 5 || b.Lines[4].Text != "a [removed] that was not known then" {
+		t.Errorf("batch %+v, %v", b, err)
+	}
+	if small, more, err := s.batch("ep", 60, hidden); err != nil || !more || len(small.Lines) != 1 {
+		t.Errorf("batch %+v, %t, %v", small, more, err)
+	}
+	if b = batch(s); b.First != 1 || len(b.Lines) != 5 || b.Lines[3].Text != "4" {
 		t.Errorf("batch %+v", b)
 	}
-	if ok, err := s.acknowledge(b, 5); !ok || err != nil {
+	if ok, err := s.acknowledge(b, 6); !ok || err != nil {
 		t.Error(ok, err)
 	}
 	if b := batch(s); b != nil {

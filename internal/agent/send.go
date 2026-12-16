@@ -310,20 +310,10 @@ func (s *sender) sendAudit(ctx context.Context) (bool, error) {
 	if err != nil || len(b.Lines) == 0 {
 		return false, errors.Join(errLocal, err)
 	}
-	if gone := b.First - s.mark.Next; s.mark.Stream != "" && s.mark.Next != s.asked && (b.StreamID != s.mark.Stream || gone > 0) {
-		details := map[string]any{"Stream": s.mark.Stream, "FirstSeq": s.mark.Next}
-		if b.StreamID == s.mark.Stream {
-			details["LastSeq"] = b.First - 1
-		}
-		s.trail.record(auditAuditLost, audit.AppEvent{Subject: "audit", Error: "records were gone before the service had them", Details: details})
-	}
-	if err := s.moveTo(position{Stream: b.StreamID, Next: b.First}); err != nil {
-		return false, errors.Join(errLocal, err)
-	}
 	next, err := s.post(ctx, api.AuditPath, b)
 	if tooLarge(err) && len(b.Lines) == 1 {
 		// Nothing can be done about this one.
-		s.log.Error("the service refuses a record of the audit trail because of its size", "seq", b.First)
+		s.lost(b.StreamID, s.mark.Next, b.First)
 		return more, s.moveTo(position{Stream: b.StreamID, Next: b.First + 1})
 	}
 	if err != nil {
@@ -332,12 +322,29 @@ func (s *sender) sendAudit(ctx context.Context) (bool, error) {
 	switch {
 	case next > b.First:
 		s.asked = 0
+		if s.mark.Stream != "" && s.mark.Stream != b.StreamID {
+			s.lost(s.mark.Stream, s.mark.Next, 0)
+		} else if s.mark.Stream != "" && b.First > s.mark.Next {
+			s.lost(b.StreamID, s.mark.Next, b.First-1)
+		}
 	case next == b.First || next == s.asked:
 		err = errStuck
 	default:
 		s.asked = next
 	}
 	return more || next < b.First+int64(len(b.Lines)), errors.Join(err, s.moveTo(position{Stream: b.StreamID, Next: next}))
+}
+
+// lost records that the service will never have some records. A last of zero
+// means that it is not known how many there were.
+func (s *sender) lost(stream string, first, last int64) {
+	details := map[string]any{"Stream": stream, "FirstSeq": first}
+	if last > 0 {
+		details["LastSeq"] = last
+	}
+	s.trail.record(auditAuditLost, audit.AppEvent{
+		Subject: "audit", Error: "records were deleted or refused before the service had them", Details: details,
+	})
 }
 
 func tooLarge(err error) bool {

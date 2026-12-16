@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,7 +46,19 @@ func (w *world) journal() (out []string) {
 			w.t.Errorf("not a record: %s", l.Raw)
 		}
 	}
-	if rep := audit.Verify(path); !rep.OK() {
+	files, err := filepath.Glob(path + "*")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	number := func(name string) int { // the one without a number is the newest
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, path+"."), ".zst"))
+		if err != nil {
+			return 1 << 30
+		}
+		return n
+	}
+	slices.SortFunc(files, func(a, b string) int { return number(a) - number(b) })
+	if rep := audit.Verify(files...); !rep.OK() {
 		w.t.Errorf("the chain is broken: %v", rep.Breaks)
 	}
 	return out
@@ -152,7 +165,7 @@ func TestAuditOthers(t *testing.T) {
 		w.until("another", 5*time.Minute, func() bool { return w.runs("ep", "1") })
 		w.recorded("component.removed ep somebody else removed it while the agent ran",
 			"component.removed ep somebody else removed it while the agent did not run")
-		// A crash at any point of a replacement is not somebody else's doing.
+		// Nor is a crash at any point of a start somebody else's doing.
 		before := len(w.journal())
 		for crash := 1; crash < 8; crash++ {
 			w.end()
@@ -162,8 +175,65 @@ func TestAuditOthers(t *testing.T) {
 			w.start(0)
 			w.until("another", 5*time.Minute, func() bool { return w.runs("ep", "1") })
 		}
+		// Nor one at any point of a replacement.
+		for crash := 1; crash < 14; crash++ {
+			w.docker.mu.Lock()
+			w.session.crashAt = w.session.calls + crash
+			w.docker.mu.Unlock()
+			version := strconv.Itoa(crash%2 + 2)
+			w.want(sample(version))
+			time.Sleep(5 * time.Minute)
+			w.kill()
+			w.start(0)
+			w.until("version "+version, time.Hour, func() bool { return w.runs("ep", version) })
+		}
+		// Nor a container that did not start.
+		w.docker.mu.Lock()
+		w.docker.noStart = 2 * stepLimit
+		w.docker.mu.Unlock()
+		w.want(sample("4"))
+		time.Sleep(10 * time.Minute)
+		w.docker.mu.Lock()
+		w.docker.noStart = 0
+		w.docker.mu.Unlock()
 		if i := slices.IndexFunc(w.journal()[before:], func(s string) bool { return strings.HasPrefix(s, "component.removed") }); i >= 0 {
 			t.Errorf("recorded %s", w.journal()[before+i])
+		}
+	})
+}
+
+func TestAuditFull(t *testing.T) {
+	size := auditFileSize
+	auditFileSize = 8 << 10
+	defer func() { auditFileSize = size }()
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		time.Sleep(10 * time.Minute)
+		w.setOffline(true)
+		for range 100 {
+			for _, paused := range []bool{true, false} {
+				if err := w.agent.setPaused(paused, "uid:1000"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			time.Sleep(6 * time.Minute)
+		}
+		w.setOffline(false)
+		time.Sleep(time.Hour)
+		have := w.journal()
+		time.Sleep(time.Minute)
+		sent := w.fleet.Received().Audit
+		if !strings.Contains(sent[len(sent)-1], "Seq = ") || len(sent) < len(have) {
+			t.Errorf("the service has %d records, of %d here", len(sent), len(have))
+		}
+		n := 0
+		for _, line := range sent {
+			if strings.Contains(line, `"app.zygote.audit.lost"`) {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("the loss was recorded %d times", n)
 		}
 	})
 }
