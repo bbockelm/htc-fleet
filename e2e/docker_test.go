@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +55,7 @@ func newAgentHost(t *testing.T) *agentHost {
 	copyIn := func(data []byte, path string) {
 		t.Helper()
 		// A container that has never run cannot take a file through exec.
-		cmd := exec.CommandContext(t.Context(), "docker", "cp", "-", h.ctl+":/") //nolint:gosec // our own container
+		cmd := newLimited(t, commandLimit, "docker", "cp", "-", h.ctl+":/")
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -67,8 +66,8 @@ func newAgentHost(t *testing.T) *agentHost {
 		if err := writeTar(stdin, path, data); err != nil {
 			t.Fatal(err)
 		}
-		if err := cmd.Wait(); err != nil {
-			t.Fatal(err)
+		if err := cmd.wait(); err != nil {
+			t.Fatalf("docker cp %s: %v", path, err)
 		}
 	}
 	copyIn(build(t, "v1", goarch), "htc-zygote")
@@ -77,7 +76,7 @@ func newAgentHost(t *testing.T) *agentHost {
 	config := fmt.Sprintf(`{"service": %q, "release_keys": [%q], "state_dir": "%[3]s/state", "run_dir": "%[6]s",
 		"container_prefix": "%[4]s-", "allow": {"images": ["%[5]s/%[4]s/"], "docker_socket": true,
 		"capabilities": ["CHOWN"], "binds": [{"path": "%[6]s/host"}]}}`, h.s.URL, h.s.pub, h.dir, run, address, h.runDir)
-	out, err := command(t, config, "docker", "run", "--rm", "-i", "--name", run+"-setup", "-v", h.dir+":"+h.dir, "busybox:1.37",
+	out, err := runDocker(t, commandLimit, config, "run", "--rm", "-i", "--name", run+"-setup", "-v", h.dir+":"+h.dir, "busybox:1.37",
 		"sh", "-c", "mkdir -p "+h.dir+"/etc && cat > "+h.dir+"/etc/config.json")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -179,7 +178,7 @@ func TestDocker(t *testing.T) {
 	h.s.PoolTokens(func() *api.PoolToken { return &api.PoolToken{Token: "pool-secret", Expires: time.Now().Add(time.Hour)} })
 	g := h.want(h.rel("1"), nil)
 	eventually(t, "answer from the agent", func() bool { out, _ := h.zygote("status"); return strings.Contains(out, "Not enrolled yet") })
-	enroll(t, h.s, exec.CommandContext(t.Context(), "docker", "exec", h.ctl, "/htc-zygote", "enroll", "-config", h.dir+"/etc/config.json")) //nolint:gosec // our own container
+	enroll(t, h.s, "exec", h.ctl, "/htc-zygote", "enroll", "-config", h.dir+"/etc/config.json")
 
 	h.checkRunning(t, g)
 	h.checkReload(t)
@@ -384,9 +383,12 @@ func (h *agentHost) checkRevocation(t *testing.T) {
 	}
 }
 
-// enroll runs the command and approves the code it shows.
-func enroll(t *testing.T, s *service, cmd *exec.Cmd) {
+// enroll runs docker with these arguments, to enroll, and approves the code
+// that it shows. A retry fails the test at once, as the test service is always
+// there.
+func enroll(t *testing.T, s *service, args ...string) {
 	t.Helper()
+	cmd := newLimited(t, commandLimit, "docker", args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -396,29 +398,41 @@ func enroll(t *testing.T, s *service, cmd *exec.Cmd) {
 		t.Fatal(err)
 	}
 	var text strings.Builder
-	code, approved := "", false
+	code, approved, problem := "", false, ""
+	stop := func(why string) {
+		if problem == "" {
+			problem = why
+			cmd.cancel()
+		}
+	}
 	for lines := bufio.NewScanner(stdout); lines.Scan(); {
-		text.WriteString(lines.Text() + "\n")
-		if _, query, ok := strings.Cut(lines.Text(), "?user_code="); ok {
-			if code, err = url.QueryUnescape(strings.TrimSpace(query)); err != nil {
+		line := strings.TrimSpace(lines.Text())
+		text.WriteString(line + "\n")
+		if _, query, ok := strings.Cut(line, "?user_code="); ok {
+			if code, err = url.QueryUnescape(query); err != nil {
 				t.Error(err)
 			}
 		}
 		// It is also there for the person to compare.
-		if code != "" && strings.TrimSpace(lines.Text()) == code {
+		if code != "" && line == code {
 			approved = true
 			if err := s.Decide(code, true); err != nil {
 				t.Error(err)
 			}
 		}
-		if strings.HasPrefix(lines.Text(), "Waiting.") && !approved {
-			t.Error("the code is not shown as the address has it")
-			_ = cmd.Process.Kill()
+		switch {
+		case strings.HasPrefix(line, "Waiting.") && !approved:
+			stop("the code is not shown as the address has it")
+		case strings.HasSuffix(line, "Trying again."):
+			stop("enrollment ran into a problem: " + line)
 		}
 	}
-	err = cmd.Wait()
+	err = cmd.wait()
 	t.Logf("shown at the terminal:\n%s", text.String())
-	if err != nil || !strings.Contains(text.String(), "This machine is enrolled.") {
-		t.Fatalf("not enrolled: %v", err)
+	switch {
+	case problem != "":
+		t.Fatal(problem)
+	case err != nil || !strings.Contains(text.String(), "This machine is enrolled."):
+		t.Fatalf("not enrolled: docker %s: %v", strings.Join(args, " "), err)
 	}
 }
