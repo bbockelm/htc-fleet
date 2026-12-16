@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""A small stand-in for the htc-zygote agent: start the components of a rendered release
+with exactly what release.Component expresses, and nothing it does not.
+
+    agent up RENDERED.json [--token FILE] [--no-gpu] [COMPONENT...]
+    agent configure RENDERED.json COMPONENT     replace its files; run its reload command
+    agent stop RENDERED.json COMPONENT [--kill] and remove the jobs it leaves behind
+    agent down RENDERED.json                    remove everything
+    agent host IMAGE                            run standard input as root on the Docker host
+
+--no-gpu leaves out the GPU, for a Docker host that has none.
+Containers are called spark-COMPONENT. Files go to the Docker host through a container,
+because that host may be a virtual machine.
+"""
+
+import argparse
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import time
+
+STATE = "/var/lib/spark-agent"
+SLICE = "htc.slice"
+
+
+def docker(*args, check=True, **kwargs):
+    done = subprocess.run(["docker", *args], check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    if check and done.returncode:
+        sys.exit(f"agent: docker {' '.join(args)[:300]}\n{done.stderr.decode()}")
+    return done.stdout.decode().strip()
+
+
+def on_host(image, script, data=None):
+    """Run a shell script as root on the Docker host, whose files are at /host."""
+    return docker("run", "--rm", "-i", "--privileged", "--network=host", "--pid=host", "--cgroupns=host",
+                  "--security-opt=label=disable", "-v", "/:/host", "--entrypoint=bash", image, "-euc", script,
+                  input=data)
+
+
+def put_files(image, folder, files, mode=0o644):
+    """Write files there, each replaced by rename."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as tar:
+        for path, (content, executable) in files.items():
+            info = tarfile.TarInfo(path)
+            info.size, info.mode = len(content), 0o755 if executable else mode
+            tar.addfile(info, io.BytesIO(content))
+    on_host(image, f"""
+        new=$(mktemp -d /host{STATE}/new.XXXXXX); tar -xf - -C "$new" --no-same-owner -p
+        cd "$new"; find . -type f | while read -r f; do
+            mkdir -p "/host{folder}/$(dirname "$f")"; mv "$f" "/host{folder}/$f"; done
+        cd /; rm -rf "$new" """, data.getvalue())
+
+
+def config_files(component):
+    return {f["path"]: (f["template"].encode(), f.get("executable", False)) for f in component.get("files") or []}
+
+
+def start(component, args):
+    name, image = component["name"], component["image"]
+    folder = f"{STATE}/{name}"
+    driver = docker("info", "-f", "{{.CgroupDriver}}")
+    run = ["run", "-d", "--name", f"spark-{name}", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+           "--cgroup-parent=" + (SLICE if driver == "systemd" else "/" + SLICE), f"--network={component['network']}"]
+    for cap in component.get("cap_add") or []:
+        run.append(f"--cap-add={cap}")
+    for device in component.get("devices") or []:
+        run.append(f"--device={device}")
+    for tmpfs in component.get("tmpfs") or []:
+        run.append(f"--tmpfs={tmpfs}")
+    for key, value in (component.get("env") or {}).items():
+        run += ["-e", f"{key}={value}"]
+    if component.get("gpus") and not args.no_gpu:
+        run.append("--gpus=all")
+    if component.get("host_pid"):
+        run.append("--pid=host")
+    if component.get("docker_socket"):
+        run.append("--mount=type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock")
+    if component.get("writable_cgroup"):
+        run.append("--security-opt=writable-cgroups=true")
+    for key, option in (("user", "--user"), ("pids_limit", "--pids-limit"), ("stop_timeout_seconds", "--stop-timeout")):
+        if component.get(key):
+            run.append(f"{option}={component[key]}")
+    if component.get("shm_size_mb"):
+        run.append(f"--shm-size={component['shm_size_mb']}m")
+    for mount in component.get("mounts") or []:
+        if mount["type"] == "bind":
+            path = "/host" + mount["source"]
+            if mount.get("create"):
+                on_host(image, f"[ -e {path} ] || mkdir -p -m 755 {path}")
+            elif mount.get("optional") and on_host(image, f"[ -e {path} ] && echo yes || echo no") == "no":
+                continue
+        run.append(f"--mount=type={mount['type']},source={mount['source']},target={mount['target']}"
+                   + (",readonly" if mount.get("read_only") else ""))
+    if component.get("seccomp"):
+        sys.exit("agent: no component has used a seccomp profile so far; teach me")
+    if component.get("apparmor"):
+        profile = component["apparmor"].split("\nprofile ")[1].split()[0]
+        put_files(image, folder, {"apparmor": (component["apparmor"].encode(), False)})
+        loaded = on_host(image, f"""
+            if [ -d /host/sys/kernel/security/apparmor ]; then
+                chroot /host apparmor_parser -r {folder}/apparmor >&2; echo yes; fi""")
+        if loaded:
+            run.append(f"--security-opt=apparmor={profile}")
+    if component.get("files"):
+        put_files(image, folder + "/config", config_files(component))
+        run.append(f"--mount=type=bind,source={folder}/config,target={component['config_dir']},readonly")
+    if component.get("token_file"):
+        if not args.token:
+            sys.exit(f"agent: {name} needs --token")
+        with open(args.token, "rb") as f:
+            put_files(image, folder + "/token", {os.path.basename(component["token_file"]): (f.read(), False)}, 0o600)
+        on_host(image, f"chmod 700 /host{folder}/token")
+        run.append(f"--mount=type=bind,source={folder}/token,"
+                   f"target={os.path.dirname(component['token_file'])},readonly")
+    docker(*run, image, *(component.get("command") or []))
+
+
+def stop(component, kill=False):
+    name = f"spark-{component['name']}"
+    if kill:
+        docker("kill", name, check=False)
+    else:
+        docker("stop", name, check=False)
+    docker("rm", "-f", name, check=False)
+    if component.get("job_label"):
+        left = docker("ps", "-aq", "--filter", f"label={component['job_label']}").split()
+        if left:
+            docker("rm", "-f", "-v", *left)
+
+
+def running(name):
+    return docker("inspect", "-f", "{{.State.Running}}", f"spark-{name}", check=False) == "true"
+
+
+def up(release, args):
+    image = release["components"][0]["image"]
+    on_host(image, f"mkdir -p -m 700 /host{STATE}; mkdir -p /host/sys/fs/cgroup/{SLICE}")
+    for component in release["components"]:
+        for dependency in component.get("after") or []:
+            if not running(dependency):
+                sys.exit(f"agent: {component['name']} waits for {dependency}, which is not running")
+        for network in release.get("networks") or []:
+            if network["name"] == component["network"] or network.get("after") in (None, *(component.get("after") or [])):
+                make_network(network)
+        if args.components and component["name"] not in args.components:
+            continue
+        if not running(component["name"]):
+            docker("rm", "-f", f"spark-{component['name']}", check=False)
+            start(component, args)
+            time.sleep(1)
+            if not running(component["name"]):
+                sys.exit(f"agent: {component['name']} did not stay up\n"
+                         + docker("logs", f"spark-{component['name']}", check=False))
+
+
+def make_network(network):
+    if docker("network", "ls", "-q", "--filter", f"name=^{network['name']}$"):
+        return
+    command = ["network", "create", "--label=spark-agent", "-d", network["driver"]]
+    for key in ("subnet", "gateway"):
+        if network.get(key):
+            command.append(f"--{key}={network[key]}")
+    for key, value in (network.get("options") or {}).items():
+        command += ["-o", f"{key}={value}"]
+    done = subprocess.run(["docker", *command, network["name"]], capture_output=True, text=True, check=False)
+    if done.returncode:
+        print(f"agent: network {network['name']}: {done.stderr.strip()}", file=sys.stderr)
+
+
+def down(release):
+    image = release["components"][0]["image"]
+    for component in reversed(release["components"]):
+        stop(component, kill=True)
+    for network in release.get("networks") or []:
+        if docker("network", "ls", "-q", "--filter", f"name=^{network['name']}$", "--filter", "label=spark-agent"):
+            docker("network", "rm", network["name"], check=False)
+    on_host(image, f"rm -rf /host{STATE}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["up", "configure", "stop", "down", "host"])
+    parser.add_argument("release", help="the output of htc-release render, or an image")
+    parser.add_argument("components", nargs="*")
+    parser.add_argument("--token")
+    parser.add_argument("--no-gpu", action="store_true")
+    parser.add_argument("--kill", action="store_true")
+    args = parser.parse_args()
+    if args.command == "host":
+        said = on_host(args.release, sys.stdin.read())
+        if said:
+            print(said)
+        return
+    with open(args.release, encoding="utf-8") as f:
+        release = json.load(f)
+    parts = {c["name"]: c for c in release["components"]}
+    if args.command == "up":
+        up(release, args)
+    elif args.command == "down":
+        down(release)
+    else:
+        component = parts[args.components[0]]
+        if args.command == "stop":
+            stop(component, args.kill)
+        else:
+            put_files(component["image"], f"{STATE}/{component['name']}/config", config_files(component))
+            docker("exec", f"spark-{component['name']}", *component["reload"])
+
+
+if __name__ == "__main__":
+    main()

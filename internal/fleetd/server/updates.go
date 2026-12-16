@@ -1,0 +1,330 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/release"
+)
+
+// updateEvery is how often the service looks whether more hosts are due for
+// an update.
+const updateEvery = time.Minute
+
+// updateState is the update of htc-zygote that there is to offer.
+type updateState struct {
+	update  *builds.Update // nil if there is none
+	problem string         // why there is none
+	rollout *store.Rollout
+}
+
+// followUpdates offers the update to more hosts as they become due.
+func (s *Server) followUpdates(ctx context.Context) {
+	t := time.NewTicker(updateEvery)
+	defer t.Stop()
+	for {
+		if err := s.advanceUpdate(ctx); err != nil && ctx.Err() == nil {
+			s.log.Error("offering the update of htc-zygote", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-s.promptUpdate:
+		}
+	}
+}
+
+// updateSoon asks followUpdates to look now.
+func (s *Server) updateSoon() {
+	select {
+	case s.promptUpdate <- struct{}{}:
+	default:
+	}
+}
+
+// readUpdate finds the update beside the builds, which may have been replaced.
+func (s *Server) readUpdate(ctx context.Context) (*updateState, error) {
+	old := s.update.Load()
+	st := &updateState{}
+	var err error
+	if st.update, err = s.builds.Update(s.cfg.Keys()); err != nil {
+		st.problem = err.Error()
+	} else if st.update == nil {
+		st.problem = "this service was set up without builds of htc-zygote"
+	}
+	if st.update != nil {
+		if st.rollout, err = s.store.Rollout(ctx, st.update.Digest, st.update.Version); err != nil {
+			return nil, err
+		}
+	}
+	if old == nil || old.problem != st.problem || (st.update != nil && old.update.Digest != st.update.Digest) {
+		if st.update != nil {
+			s.log.Info("there is an update of htc-zygote to offer", "version", st.update.Version, "epoch", st.update.Epoch)
+		} else {
+			s.log.Warn("no update of htc-zygote is offered", "reason", st.problem)
+		}
+	}
+	s.update.Store(st)
+	return st, nil
+}
+
+// advanceUpdate stops the update if it fails on several hosts, and otherwise
+// offers it to those that are due.
+func (s *Server) advanceUpdate(ctx context.Context) error {
+	s.updating.Lock()
+	defer s.updating.Unlock()
+	st, err := s.readUpdate(ctx)
+	snap := s.snapshot()
+	if err != nil || st.update == nil || snap == nil || !st.rollout.StoppedAt.IsZero() {
+		return err
+	}
+	rules := snap.Fleet.Updates
+	hosts, err := s.store.Hosts(ctx)
+	if err != nil {
+		return err
+	}
+	digest := st.update.Digest
+	var failing []string
+	for _, h := range hosts {
+		if updateFailed(h, digest) {
+			failing = append(failing, h.Label)
+		}
+	}
+	if len(failing) >= rules.StopAfter {
+		reason := fmt.Sprintf("%s could not install it: %s", count(len(failing), "machine"), truncate(strings.Join(failing, ", "), maxField))
+		if err := s.store.StopUpdate(ctx, st.rollout, reason); err != nil {
+			return err
+		}
+		s.log.Warn("stopped the update of htc-zygote", "version", st.update.Version, "reason", reason)
+		_, err := s.readUpdate(ctx)
+		s.hub.allChanged()
+		return err
+	}
+	free, queue, total := s.updateQueue(hosts, digest, rules.For)
+	if len(free) > 0 {
+		if err := s.store.Offer(ctx, digest, st.update.Version, free, time.Time{}); err != nil {
+			return err
+		}
+	}
+	n, next := due(time.Now(), st.rollout.LastOffer, rules.Spread.D(), total)
+	if n = min(n, len(queue)); n > 0 {
+		if err := s.store.Offer(ctx, digest, st.update.Version, queue[:n], next); err != nil {
+			return err
+		}
+		s.log.Info("offered the update of htc-zygote", "version", st.update.Version, "machines", n, "waiting", len(queue)-n)
+	}
+	for _, id := range slices.Concat(free, queue[:n]) {
+		s.hub.changed(id)
+	}
+	return nil
+}
+
+// updateFailed reports whether a host could not install the update that it
+// was offered. A report from before the offer is about an earlier try.
+func updateFailed(h *store.Host, digest string) bool {
+	return h.State == store.StateActive && h.Offered == digest && h.Status != nil && h.Status.SelfUpdate == api.SelfUpdateOn &&
+		h.Status.UpdateError != "" && h.Status.UpdateDigest == digest && h.StatusAt.After(h.OfferedAt)
+}
+
+// updateQueue sorts the hosts that have yet to be offered an update into
+// those that will not act on it, and the others in the order of their turn.
+// total is how many hosts take turns, with those that had theirs.
+func (s *Server) updateQueue(hosts []*store.Host, digest string, included func(profile string) bool) (free, queue []string, total int) {
+	for _, h := range hosts {
+		if h.State != store.StateActive || h.Status == nil || !included(h.Profile) {
+			continue
+		}
+		acts := h.Status.SelfUpdate == api.SelfUpdateOn
+		if acts {
+			total++
+		}
+		switch {
+		case h.Offered == digest:
+		case !acts:
+			free = append(free, h.ID)
+		case time.Since(h.SeenAt) <= offlineAfter:
+			queue = append(queue, h.ID)
+		}
+	}
+	// A different order for each update, so that it is not always the same
+	// hosts that go first.
+	turn := func(id string) string {
+		sum := sha256.Sum256([]byte(digest + id))
+		return string(sum[:])
+	}
+	slices.SortFunc(queue, func(a, b string) int { return strings.Compare(turn(a), turn(b)) })
+	return free, queue, total
+}
+
+// due returns how many hosts may be offered an update now, if total are to
+// be reached in the time spread, and the moment up to which that counts. Time
+// in which the service did not run is not made up for. A last offer after now
+// means that the clock went back, and counts as one long ago.
+func due(now, last time.Time, spread time.Duration, total int) (int, time.Time) {
+	if total == 0 {
+		return 0, last
+	}
+	each := max(spread/time.Duration(total), time.Millisecond)
+	if earliest := now.Add(-each - 2*updateEvery); last.Before(earliest) || last.After(now) {
+		last = earliest
+	}
+	n := now.Sub(last) / each
+	return int(n), last.Add(n * each)
+}
+
+// offer is the update for a host, or nil.
+func (s *Server) offer(h *store.Host) *release.Envelope {
+	st, snap := s.update.Load(), s.snapshot()
+	if st == nil || st.update == nil || snap == nil || h.Offered != st.update.Digest ||
+		!st.rollout.StoppedAt.IsZero() || !snap.Fleet.Updates.For(h.Profile) {
+		return nil
+	}
+	return st.update.Envelope
+}
+
+// webAgent is the htc-zygote of a host.
+type webAgent struct {
+	Version string `json:"version"`
+	// Current says whether that is the version the service has. It is nil if
+	// either is unknown.
+	Current *bool  `json:"current"`
+	Updates string `json:"updates"` // api.SelfUpdate*, or "" if unknown
+	Text    string `json:"text"`    // how it is updated
+	Error   string `json:"error,omitempty"`
+}
+
+func (s *Server) agent(h *store.Host) webAgent {
+	out := webAgent{Version: h.Machine.Zygote}
+	st := s.update.Load()
+	if st != nil && st.update != nil && out.Version != "" {
+		same := out.Version == st.update.Version
+		out.Current = &same
+	}
+	if h.Status == nil || h.State != store.StateActive {
+		return out
+	}
+	out.Updates, out.Error = h.Status.SelfUpdate, h.Status.UpdateError
+	if d := h.Status.UpdateDigest; d != "" && st != nil && st.update != nil && d != st.update.Digest {
+		out.Error = "" // it is about an update that is no longer offered
+	}
+	switch out.Updates {
+	case api.SelfUpdatePackage:
+		out.Text = "Updated by its package manager."
+	case api.SelfUpdateOff:
+		out.Text = "Updates turned off by the owner."
+	case api.SelfUpdateOn:
+		out.Text = "Updates itself."
+		if out.Current == nil || *out.Current {
+			break
+		}
+		switch snap := s.snapshot(); {
+		case !st.rollout.StoppedAt.IsZero():
+			out.Text = "Updates itself, but the update to " + st.update.Version + " is stopped."
+		case s.offer(h) != nil:
+			out.Text = "Has been offered the update to " + st.update.Version + "."
+		case snap != nil && snap.Fleet.Updates.For(h.Profile):
+			out.Text = "Will be offered the update to " + st.update.Version + " when it is its turn."
+		default:
+			out.Text = "Updates itself, but is not offered the update to " + st.update.Version + " for now."
+		}
+	}
+	return out
+}
+
+// webUpdateInfo is how the update of htc-zygote is going.
+type webUpdateInfo struct {
+	Version string `json:"version,omitempty"`
+	Digest  string `json:"digest,omitempty"`
+	Problem string `json:"problem,omitempty"` // why there is no update
+
+	Offer        bool     `json:"offer"` // the rules in the repository
+	OnlyProfiles []string `json:"only_profiles"`
+	Spread       string   `json:"spread"`
+	StopAfter    int      `json:"stop_after"`
+
+	StoppedAt *time.Time `json:"stopped_at"`
+	Reason    string     `json:"stopped_reason,omitempty"`
+
+	Current int         `json:"current"` // machines
+	Behind  int         `json:"behind"`
+	Offered int         `json:"offered"` // of those behind
+	Package int         `json:"package"` // of those behind
+	Off     int         `json:"off"`     // of those behind
+	Failing []webImpact `json:"failing"`
+}
+
+func (s *Server) webUpdates(w http.ResponseWriter, r *http.Request, _ *request) {
+	hosts, err := s.store.Hosts(r.Context())
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	out := webUpdateInfo{OnlyProfiles: []string{}, Failing: []webImpact{}}
+	if snap := s.snapshot(); snap != nil {
+		u := snap.Fleet.Updates
+		out.Offer, out.Spread, out.StopAfter = u.Offer, u.Spread.D().String(), u.StopAfter
+		out.OnlyProfiles = append(out.OnlyProfiles, u.OnlyProfiles...)
+	}
+	if st := s.update.Load(); st.update == nil {
+		out.Problem = st.problem
+	} else {
+		out.Version, out.Digest = st.update.Version, st.update.Digest
+		out.StoppedAt, out.Reason = timeOrNil(st.rollout.StoppedAt), st.rollout.Reason
+	}
+	for _, h := range hosts {
+		if h.State != store.StateActive {
+			continue
+		}
+		a := s.agent(h)
+		if a.Error != "" {
+			out.Failing = append(out.Failing, webImpact{ID: h.ID, Label: h.Label, Problem: a.Error})
+		}
+		if a.Current == nil {
+			continue
+		}
+		if *a.Current {
+			out.Current++
+			continue
+		}
+		out.Behind++
+		switch {
+		case a.Updates == api.SelfUpdatePackage:
+			out.Package++
+		case a.Updates == api.SelfUpdateOff:
+			out.Off++
+		case s.offer(h) != nil:
+			out.Offered++
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) webResumeUpdate(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Digest string `json:"digest"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	s.updating.Lock()
+	err := s.store.ResumeUpdate(r.Context(), q.actor(), in.Digest)
+	if err == nil {
+		_, err = s.readUpdate(r.Context())
+	}
+	s.updating.Unlock()
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	s.updateSoon()
+	writeJSON(w, http.StatusOK, struct{}{})
+}

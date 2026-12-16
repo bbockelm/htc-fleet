@@ -1,0 +1,94 @@
+#!/bin/sh
+# Connect this machine to @SERVICE@ so that it can run work
+# for others while you allow it. Run it as yourself; it uses sudo:
+#
+#   curl -fsSL @SERVICE@/install.sh | sh
+#
+# Run it again to upgrade. To undo everything: sudo htc-zygote remove
+
+set -eu
+
+service=@SERVICE_QUOTED@
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'htc-zygote: %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+choose_build() {
+    case $(uname -m) in
+        aarch64 | arm64) arch=arm64 ;;
+        x86_64 | amd64) arch=amd64 ;;
+        *) arch=$(uname -m) ;;
+    esac
+    case $arch in
+@BUILDS@
+        *) die "there is no build for this kind of machine ($arch)" ;;
+    esac
+}
+
+check_machine() {
+    [ "$(uname -s)" = Linux ] || die "this is for machines that run Linux"
+    for tool in curl sha256sum systemctl mktemp; do
+        have "$tool" || die "$tool is missing; install it and run this again"
+    done
+    [ -d /run/systemd/system ] || die "this machine does not run systemd"
+    have docker || die "Docker is missing; install Docker 25 or later and run this again"
+    for file in /usr/sbin/htc-zygote /usr/lib/systemd/system/htc-zygote.service; do
+        [ ! -e "$file" ] || die "htc-zygote was installed as a package; upgrade it with the package manager"
+    done
+}
+
+# Too long for a command line
+release_keys() {
+    cat <<'KEYS'
+@KEYS@
+KEYS
+}
+
+main() {
+    SUDO=
+    if [ "$(id -u)" != 0 ]; then
+        have sudo || die "run this as root, or install sudo"
+        SUDO=sudo
+    fi
+    check_machine
+    choose_build
+
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 1' INT TERM HUP
+    say "Downloading htc-zygote."
+    curl -fsSL --proto '=https' --max-time 900 -o "$tmp/htc-zygote" "$url" </dev/null || die "could not download $url"
+    printf '%s  %s\n' "$sum" "$tmp/htc-zygote" | sha256sum -c - >/dev/null 2>&1 ||
+        die "the download is damaged or has been tampered with; nothing was installed"
+
+    say "Installing. This needs administrator rights."
+    # Not run from $tmp, which may not allow it.
+    lib=/usr/local/lib/htc-zygote
+    $SUDO install -d -m 755 "$lib"
+    $SUDO install -m 755 "$tmp/htc-zygote" "$lib/install"
+    if ! release_keys | $SUDO "$lib/install" install -service "$service" -release-keys -; then
+        $SUDO rm -f "$lib/install"
+        $SUDO rmdir "$lib" 2>/dev/null || true
+        die "the installation did not finish; run this again once the problem is solved"
+    fi
+    $SUDO rm -f "$lib/install"
+
+    if $SUDO /usr/local/sbin/htc-zygote enrolled </dev/null 2>/dev/null; then
+        say "This machine is enrolled already."
+    elif [ -t 1 ]; then
+        $SUDO /usr/local/sbin/htc-zygote enroll </dev/null
+    else
+        say "Installed. To connect this machine: sudo htc-zygote enroll"
+        return
+    fi
+
+    say ""
+    say "Done."
+    say "  sudo htc-zygote status   what this machine is doing"
+    say "  sudo htc-zygote pause    stop all work for others"
+    say "  sudo htc-zygote remove   undo all of this"
+}
+
+# Nothing runs until the whole script has arrived.
+main

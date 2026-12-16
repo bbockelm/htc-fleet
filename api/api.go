@@ -55,7 +55,7 @@ import (
 	"encoding/base64"
 	"time"
 
-	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // Paths, relative to the service's base URL.

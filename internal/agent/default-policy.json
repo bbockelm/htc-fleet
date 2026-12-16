@@ -1,0 +1,34 @@
+{
+  "images": [
+    "ghcr.io/bbockelm/chtc-spark"
+  ],
+  "docker_socket": true,
+  "host_pid": true,
+  "host_network": true,
+  "gpus": true,
+  "custom_profiles": true,
+  "capabilities": [
+    "CHOWN",
+    "DAC_OVERRIDE",
+    "FOWNER",
+    "KILL",
+    "NET_ADMIN",
+    "SETGID",
+    "SETUID"
+  ],
+  "devices": [
+    "/dev/net/tun"
+  ],
+  "binds": [
+    {"path": "/dev"},
+    {"path": "/etc/hostname"},
+    {"path": "/run/chtc-spark", "writable": true},
+    {"path": "/run/docker/plugins", "writable": true},
+    {"path": "/run/htc-ccb", "writable": true},
+    {"path": "/run/htc-zygote/host"},
+    {"path": "/run/systemd/resolve"},
+    {"path": "/run/systemd/sessions"},
+    {"path": "/sys/fs/cgroup/htc.slice", "writable": true},
+    {"path": "/var/lib/chtc-spark", "writable": true}
+  ]
+}

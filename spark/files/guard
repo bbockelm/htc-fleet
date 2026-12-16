@@ -1,0 +1,31 @@
+#!/bin/bash
+# Keep the firewall loaded, and follow the networks this machine joins. The rules stay
+# when this stops. The report says that they are in place; without a recent one no job
+# starts and a running one leaves.
+set -uo pipefail
+lib=$(cd "$(dirname "$0")" && pwd)
+report=${CHTC_SPARK_SHARED:-/run/chtc-spark}/guard
+trap 'exit 0' TERM INT
+
+state=
+failed=
+while :; do
+    if problem=$("$lib/firewall" 2>&1) && blocked=$("$lib/firewall" --blocked); then
+        read -r uptime _ < /proc/uptime
+        printf 'Time = %s\nBlockedNets = "%s"\n' "$uptime" "$blocked" > "$report.new" && mv "$report.new" "$report"
+        [[ $state == "$blocked" ]] || echo "guard: rules loaded; blocking $blocked"
+        state=$blocked
+        failed=
+    else
+        rm -f "$report"
+        if [[ -z $failed || $((SECONDS - failed)) -ge 300 ]]; then
+            echo "guard: the rules could not be loaded; no job may run: ${problem:0:500}"
+            failed=$SECONDS
+        fi
+        state=
+    fi
+    # Wait, but not once the machine's addresses or routes change.
+    timeout 10 ip -4 monitor address route 2>/dev/null | read -r -n1 &
+    wait $!
+    sleep 1
+done

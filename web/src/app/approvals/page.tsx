@@ -1,0 +1,94 @@
+'use client';
+
+import { useQuery } from '@tanstack/react-query';
+import { DataTable } from '@/components/DataTable';
+import { MachineFactsList } from '@/components/MachineFactsList';
+import { Ago, Card, ErrorText, Loaded, Page } from '@/components/ui';
+import { api, type Approval } from '@/lib/api';
+import { useChange } from '@/lib/hooks';
+import type { Column, Filter } from '@/lib/table';
+import { useView } from '@/lib/useView';
+
+const columns: Column<Approval>[] = [
+  {
+    key: 'name',
+    head: 'Machine',
+    sort: (a) => a.label,
+    cell: (a) => (
+      <>
+        <p className="text-base font-semibold text-strong wrap-anywhere md:text-sm">{a.label}</p>
+        {a.machine.hostname !== a.label && <p className="break-all text-muted">{a.machine.hostname}</p>}
+        <details className="mt-1">
+          <summary className="min-h-8 cursor-pointer text-muted">What the machine says about itself</summary>
+          <MachineFactsList machine={a.machine} />
+        </details>
+      </>
+    ),
+  },
+  {
+    key: 'owner',
+    head: 'Added by',
+    sort: (a) => a.owner,
+    cell: (a) => (
+      <>
+        {a.owner}
+        {a.owner !== a.principal && <div className="break-all text-muted">{a.principal}</div>}
+      </>
+    ),
+  },
+  { key: 'address', head: 'Address', sort: (a) => a.source_ip, cell: (a) => a.source_ip },
+  { key: 'added', head: 'Added', kind: 'time', down: true, sort: (a) => a.created_at, cell: (a) => <Ago at={a.created_at} /> },
+  { key: 'decide', head: 'Decision', cell: (a) => <Decide approval={a} /> },
+];
+
+const filters: Filter<Approval>[] = [
+  { key: 'owner', head: 'Added by', values: (a) => a.owner },
+  { key: 'arch', head: 'Processor', values: (a) => a.machine.arch },
+];
+
+export default function Approvals() {
+  const waiting = useQuery({ queryKey: ['approvals'], queryFn: api.approvals, refetchInterval: 10_000 });
+  const view = useView();
+  return (
+    <Page title="Approvals">
+      <p>These machines were added by people who are in no group that may add machines.</p>
+      <Loaded query={waiting}>
+        {(list) =>
+          list.length > 0 ? (
+            <DataTable
+              label="Machines that wait"
+              noun="approvals"
+              rows={list}
+              rowKey={(a) => a.id}
+              view={view}
+              columns={columns}
+              filters={filters}
+              words={(a) => [a.id, a.label, a.owner, a.principal, a.source_ip, a.machine.hostname, a.machine.product, a.machine.os]}
+              placeholder="Name, person or address"
+              sort="added"
+            />
+          ) : (
+            <Card>No machine is waiting.</Card>
+          )
+        }
+      </Loaded>
+    </Page>
+  );
+}
+
+function Decide({ approval: a }: { approval: Approval }) {
+  const decide = useChange((approve: boolean) => api.decideApproval(a.id, approve));
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn btn-primary" aria-label={`Approve ${a.label}`} disabled={decide.isPending} onClick={() => decide.mutate(true)}>
+          Approve
+        </button>
+        <button type="button" className="btn" aria-label={`Turn down ${a.label}`} disabled={decide.isPending} onClick={() => decide.mutate(false)}>
+          Turn down
+        </button>
+      </div>
+      <ErrorText error={decide.error} />
+    </>
+  );
+}

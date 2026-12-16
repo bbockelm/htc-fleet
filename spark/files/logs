@@ -1,0 +1,121 @@
+#!/usr/bin/python3 -I
+"""Copy HTCondor's logs to standard output, with the daemon's name on each line.
+
+The daemons write files and never wait for this. What a job was given or wrote is left
+out: the starter's log has whole commands, with the job's arguments and environment.
+"""
+
+import glob
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import chtc_spark as cs  # noqa: E402  pylint: disable=wrong-import-position
+
+NAMES = {"MasterLog": "master", "StartLog": "startd", "StarterLog": "starter", "SharedPortLog": "shared_port",
+         "CcbLog": "ccb", "ContainerLog": "container", "PolicyLog": "policy", "MemoryLog": "memory"}
+STARTED = os.path.join(cs.LOCAL, "logs-started")
+PER_MINUTE = 300  # lines from one file
+LONGEST = 600
+
+STAMP = re.compile(r"\d\d/\d\d/\d\d \d\d:\d\d:\d\d ")
+NOISE = re.compile(r"STARTD_CRON job OWNER started|FILETRANSFER: (protocol|no test url|.* output:$)"
+                   r"|checking for job environment vars")
+CUT = [
+    (re.compile(re.escape(cs.LIB) + r"/docker\b.*"), "docker ..."),
+    (re.compile(r"(?i)\b(arguments|args|environment|env)\b.*"), r"\1 ..."),
+    (re.compile(r"://[^/\s'\"]*@"), "://...@"),
+    (re.compile(r"(://[^\s'\"?]*)\?[^\s'\"]*"), r"\1?..."),
+    (re.compile(r"eyJ[\w.-]{20,}"), "(token)"),
+    (re.compile(r"[^\x20-\x7e]"), "?"),
+]
+
+
+def clean(name, line):
+    """The line as it may be shown, or None."""
+    if name == "starter" and not STAMP.match(line):
+        return None  # the rest of something with a line break in it
+    if NOISE.search(line):
+        return None
+    for pattern, instead in CUT:
+        line = pattern.sub(instead, line)
+    return line[:LONGEST].rstrip()
+
+
+class Follower:
+    """One log file, followed through its rotation to another name."""
+
+    def __init__(self, path, at_end=False):
+        self.path, self.file, self.rest = path, None, b""
+        base, _, slot = os.path.basename(path).partition(".")
+        self.name = NAMES[base]
+        self.label = f"{self.name} {slot}" if slot else self.name
+        self.minute, self.count = 0, 0
+        self.open(at_end)
+
+    def open(self, at_end=False):
+        try:
+            self.file = open(self.path, "rb")  # pylint: disable=consider-using-with
+            if at_end:
+                self.file.seek(0, os.SEEK_END)
+        except OSError:
+            self.file = None
+
+    def read(self):
+        *lines, self.rest = (self.rest + self.file.read()).split(b"\n")
+        return lines
+
+    def lines(self):
+        """What has been written since the last call."""
+        if not self.file:
+            self.open()
+            if not self.file:
+                return []
+        try:
+            moved = os.stat(self.path).st_ino != os.fstat(self.file.fileno()).st_ino
+        except OSError:
+            moved = False
+        found = self.read()  # after looking, so that nothing is left in a file that has moved
+        if moved:
+            self.file.close()
+            self.rest = b""
+            self.open()
+            found += self.read() if self.file else []
+        return found
+
+    def show(self, out, clock=time.monotonic):
+        for raw in self.lines():
+            line = clean(self.name, raw.decode("utf-8", "replace"))
+            if not line:
+                continue
+            minute = int(clock() // 60)
+            if minute != self.minute:
+                if self.count > PER_MINUTE:
+                    out.write(f"{self.label}: ({self.count - PER_MINUTE} lines left out)\n")
+                self.minute, self.count = minute, 0
+            self.count += 1
+            if self.count <= PER_MINUTE:
+                out.write(f"{self.label}: {line}\n")
+
+
+def main():
+    again = os.path.exists(STARTED)  # this program died, and has shown what is there
+    with open(STARTED, "w"):
+        pass
+    following = {}
+    while True:
+        for path in glob.glob(cs.LOGS + "/*Log*"):
+            base = os.path.basename(path)
+            if base.split(".")[0] in NAMES and not base.endswith((".old", ".testing")) and path not in following:
+                following[path] = Follower(path, at_end=again)
+        again = False
+        for follower in following.values():
+            follower.show(sys.stdout)
+        sys.stdout.flush()
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

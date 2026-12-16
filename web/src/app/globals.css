@@ -1,0 +1,156 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-brand-50: #fef2f2;
+  --color-brand-100: #fde2e3;
+  --color-brand-200: #fbc8ca;
+  --color-brand-300: #f6a0a4;
+  --color-brand-400: #ee6b71;
+  --color-brand-500: #de434a;
+  --color-brand-600: #b61f24;
+  --color-brand-700: #971c20;
+  --color-brand-800: #7c1c1f;
+  --color-brand-900: #681c1e;
+  --color-brand-950: #38080a;
+
+  --color-ink-50: #f6f6f6;
+  --color-ink-100: #e7e7e7;
+  --color-ink-200: #d1d1d1;
+  --color-ink-300: #b0b0b0;
+  --color-ink-400: #888888;
+  --color-ink-500: #6d6d6d;
+  --color-ink-600: #5d5d5d;
+  --color-ink-700: #3f3f3f;
+  --color-ink-800: #2c2c2c;
+  --color-ink-900: #1a1a1a;
+  --color-ink-950: #0a0a0a;
+}
+
+/* Colours by purpose, so that a component is written once for both schemes. */
+@theme inline {
+  --color-page: var(--page);
+  --color-card: var(--card);
+  --color-sunk: var(--sunk);
+  --color-line: var(--line);
+  --color-strong: var(--strong);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-link: var(--link);
+  --color-good: var(--good);
+  --color-good-bg: var(--good-bg);
+  --color-busy: var(--busy);
+  --color-busy-bg: var(--busy-bg);
+  --color-bad: var(--bad);
+  --color-bad-bg: var(--bad-bg);
+}
+
+:root {
+  color-scheme: light dark;
+  --page: #f9fafb;
+  --card: #ffffff;
+  --sunk: #f3f4f6;
+  --line: #d9dce1;
+  --strong: #111827;
+  --text: #1f2937;
+  --muted: #5b6472;
+  --link: #971c20;
+  --good: #166534;
+  --good-bg: #dcfce7;
+  --busy: #854d0e;
+  --busy-bg: #fef3c7;
+  --bad: #991b1b;
+  --bad-bg: #fee2e2;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #111214;
+    --card: #1b1d20;
+    --sunk: #26292d;
+    --line: #3a3e44;
+    --strong: #f9fafb;
+    --text: #e2e5e9;
+    --muted: #a3abb6;
+    --link: #f6a0a4;
+    --good: #86efac;
+    --good-bg: #12351f;
+    --busy: #fcd34d;
+    --busy-bg: #3d2c08;
+    --bad: #fca5a5;
+    --bad-bg: #451a1a;
+  }
+}
+
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--line);
+  }
+
+  body {
+    color: var(--text);
+    background: var(--page);
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+
+  button:not(:disabled),
+  select {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .link {
+    color: var(--link);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.5rem;
+    border: 1px solid var(--line);
+    border-radius: 0.25rem;
+    background: var(--card);
+    color: var(--text);
+    padding: 0.375rem 0.875rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--sunk);
+  }
+  .btn:disabled {
+    opacity: 0.6;
+  }
+  .btn-primary {
+    border-color: var(--color-brand-600);
+    background: var(--color-brand-600);
+    color: #fff;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: var(--color-brand-700);
+  }
+  .field {
+    width: 100%;
+    min-height: 2.5rem;
+    border: 1px solid var(--line);
+    border-radius: 0.25rem;
+    background: var(--card);
+    color: var(--text);
+    padding: 0.375rem 0.625rem;
+    font-size: 1rem;
+  }
+  .field[aria-invalid='true'] {
+    border-color: var(--bad);
+  }
+}

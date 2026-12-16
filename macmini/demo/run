@@ -1,0 +1,150 @@
+#!/bin/bash
+# Lends this Mac to a throwaway pool of its own, without root:
+#   1. a job waits until its user is on the list of allowed users
+#   2. it answers prompts with a model on the GPU, in the sandbox
+#   3. the owner comes back; the job leaves and its memory is free again
+#   4. the owner logs out and goes away; the job goes on where it was
+#
+#   demo/run HTCONDOR LLAMA MODEL WORKDIR
+#
+# HTCONDOR is a release directory, LLAMA a directory with llama.cpp's macOS
+# programs, MODEL a .gguf file. WORKDIR must not exist; a copy of the model
+# goes into it twice. Set KEEP=1 to keep it. Nothing of the person who runs
+# this takes part: no environment, no home directory, no HTCondor settings.
+set -u
+[ $# = 4 ] || { sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2; }
+[ -n "${HTC_DEMO:-}" ] || exec env -i HTC_DEMO=1 PATH="$PATH" KEEP="${KEEP:-}" PROMPTS="${PROMPTS:-60}" "$0" "$@"
+here=$(cd "$(dirname "$0")" && pwd)
+condor=$(cd "$1" && pwd) llama=$(cd "$2" && pwd)
+model=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
+mkdir "$4" || exit 1
+work=$(cd "$4" && pwd -P)
+mkdir "$work/home" "$work/tmp"
+export HOME=$work/home TMPDIR=$work/tmp GOENV=off
+[ ${#work} -le 60 ] || { echo "WORKDIR is too long for a Unix socket: $work"; rm -r "${work:?}"; exit 1; }
+
+failed=0
+check() { if [ "$2" = 0 ]; then echo "  ok    $1"; else echo "  FAIL  $1"; failed=1; fi; }
+now() { python3 -I -c 'import time; print(time.time())'; }
+since() { python3 -I -c "import time; print(round(time.time() - $1, 1))"; }
+gpu_mb() { ioreg -r -c IOAccelerator -d 1 -w0 | sed -n 's/.*"In use system memory"=\([0-9]*\).*/\1/p' | awk '{ s += $1 } END { print int(s / 1048576) }'; }
+report() { sed -n "s/^$1 = //p" "$work/run/owner"; }
+wait_for() { # SECONDS COMMAND...
+    local end=$((SECONDS + $1)); shift
+    until "$@"; do [ $SECONDS -lt $end ] || return 1; sleep 0.1; done
+}
+
+finish() {
+    trap - EXIT
+    [ -n "${master:-}" ] && kill -QUIT "$master" 2>/dev/null && wait "$master"
+    [ -n "${guard:-}" ] && kill "$guard" 2>/dev/null && wait "$guard"
+    if [ -z "${KEEP:-}" ]; then rm -r "${work:?}"; else echo "kept $work"; fi
+    exit $failed
+}
+trap finish EXIT
+trap 'failed=1; exit' INT TERM
+
+# The machine's side
+mkdir -p "$work"/{bin,etc,run,execute,log,spool,lock,job,tokens}
+(cd "$here/.." && go build -buildvcs=false -o "$work/bin/htc-mac" ./cmd/htc-mac) || { failed=1; exit; }
+codesign -f -s - -o runtime "$work/bin/htc-mac" 2>/dev/null
+ln -s htc-mac "$work/bin/job-wrapper"
+ln -s htc-mac "$work/bin/prepare-job"
+cat > "$work/etc/htc-mac.json" <<EOF
+{"allowed_users": [], "execute": "$work/execute", "gpu": true, "memory_mb": 3000,
+ "guard_socket": "$work/run/guard", "owner_file": "$work/run/owner",
+ "idle_seconds": 5, "leave_seconds": 8, "simulate_idle": "$work/run/idle"}
+EOF
+echo 1000 > "$work/run/idle"
+"$work/bin/htc-mac" guard > "$work/log/guard" 2>&1 &
+guard=$!
+
+port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+cat > "$work/etc/condor_config" <<EOF
+RELEASE_DIR = $condor
+LOCAL_DIR = $work
+LOG = $work/log
+SPOOL = $work/spool
+LOCK = $work/lock
+EXECUTE = $work/execute
+HTC_MAC = $work
+UID_DOMAIN = demo
+CONDOR_HOST = 127.0.0.1
+COLLECTOR_HOST = 127.0.0.1:$port
+NETWORK_INTERFACE = 127.0.0.1
+BIND_ALL_INTERFACES = False
+USE_SHARED_PORT = False
+DAEMON_LIST = MASTER, COLLECTOR, NEGOTIATOR, SCHEDD, STARTD
+USER_CONFIG_FILE =
+SEC_DEFAULT_AUTHENTICATION = REQUIRED
+SEC_DEFAULT_AUTHENTICATION_METHODS = FS
+SEC_TOKEN_DIRECTORY = $work/tokens
+SEC_TOKEN_SYSTEM_DIRECTORY = $work/tokens
+SEC_PASSWORD_DIRECTORY = $work/tokens
+SEC_KNOWN_HOSTS = $work/tokens/known_hosts
+ALLOW_WRITE = $(id -un)@*, condor@*
+ALLOW_DAEMON = \$(ALLOW_WRITE)
+ALLOW_READ = *
+NEGOTIATOR_INTERVAL = 5
+NEGOTIATOR_MIN_INTERVAL = 1
+NEGOTIATOR_CYCLE_DELAY = 1
+SCHEDD_INTERVAL = 5
+MASTER_UPDATE_INTERVAL = 10
+UPDATE_INTERVAL = 10
+include : $here/../condor/50-mac.conf
+EOF
+export CONDOR_CONFIG=$work/etc/condor_config PATH=$condor/bin:$condor/sbin:$PATH
+condor_master -f > "$work/log/master.out" 2>&1 &
+master=$!
+
+# The user's side
+cp "$here/answer.sh" "$here/answer.sub" "$work/job"
+cp -R "$llama" "$work/job/llama"
+cp -c "$model" "$work/job/model.gguf"
+for i in $(seq 1 "$PROMPTS"); do echo "Write a short paragraph about the number $i."; done > "$work/job/prompts.txt"
+cd "$work/job" || exit
+
+slot() { condor_status -af "$@" 2>/dev/null; }
+ready() { [ "$(slot MacReady)" = true ]; }
+status() { condor_q -af JobStatus 2>/dev/null; }
+is() { [ "$(status)" = "$1" ]; }
+answers() { cat "$work"/execute/dir_*/scratch/answers.jsonl 2>/dev/null | grep -c .; }
+some() { [ "$(answers)" -ge "$1" ]; }
+no_job() { ! pgrep -f "$work/execute/dir_" > /dev/null && [ "$(report JobMemoryMb)" = 0 ]; }
+
+echo "The machine"
+wait_for 60 ready; check "advertises itself" $?
+slot Name OpSys Arch GPUs GPUs_DeviceName GPUs_GlobalMemoryMb | sed 's/^/        /'
+before=$(gpu_mb)
+
+echo "A job with a model"
+condor_submit answer.sub > /dev/null; check "is submitted" $?
+sleep 12; is 1; check "waits, because its user is not on the list" $?
+plutil -replace allowed_users -json "[\"$(id -un)@demo\"]" "$work/etc/htc-mac.json"
+kill -HUP "$master"
+wait_for 90 some 5; check "answers prompts" $?
+echo "        job memory $(report JobMemoryMb) MB, GPU memory in use $before -> $(gpu_mb) MB"
+
+echo "The owner comes back"
+start=$(now)
+echo 0 > "$work/run/idle"
+wait_for 20 no_job; check "every process of the job is gone after $(since "$start") s" $?
+echo "        GPU memory in use $(gpu_mb) MB"
+wait_for 20 is 1; check "the job is back in the queue after $(since "$start") s" $?
+saved=$(grep -c . "$work"/spool/*/*/*/answers.jsonl 2>/dev/null || echo 0)
+echo "        $saved answers were saved"
+sleep 6; is 1; check "it stays there while the owner is at the machine" $?
+
+echo "The owner goes away, but stays logged in"
+echo "1000 login" > "$work/run/idle"
+sleep 6; is 1; check "the job still waits" $?
+
+echo "The owner logs out"
+echo 1000 > "$work/run/idle"
+wait_for 60 is 2; check "the job runs again" $?
+gone() { [ -z "$(status)" ]; }
+wait_for 400 gone; check "and finishes" $?
+[ "$(grep -c . answers.jsonl)" = "$(grep -c . prompts.txt)" ]; check "with $(grep -c . answers.jsonl) answers" $?
+sed 's/^/        /' answer.out
+condor_history -limit 1 -af:h NumJobStarts ExitCode RemoteWallClockTime MemoryUsage | sed 's/^/        /'
+[ -s "$work/log/guard" ] && { echo "The guard says"; sed 's/^/        /' "$work/log/guard"; }

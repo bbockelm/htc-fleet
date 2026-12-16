@@ -1,0 +1,316 @@
+// Command htc-fleetd is the web service for a fleet of hosts. People sign in
+// to add their machines; staff choose which signed release each one runs.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/installer"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/demo"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/server"
+	"github.com/bbockelm/htc-fleet/version"
+)
+
+const usage = `Usage:
+  htc-fleetd serve [-config FILE] [-log-level LEVEL]   run the service
+  htc-fleetd check [-config FILE]                      check the configuration file and the repository
+  htc-fleetd check-repo -key PUBFILE [-branch NAME] REPOSITORY
+                                                       check a repository of releases and profiles
+  htc-fleetd keygen FILE                               make a signing key for pool tokens
+  htc-fleetd healthcheck [-config FILE] [URL]          exit 0 if the service is well; it is looked for
+                                                       where the configuration has it, or at URL
+  htc-fleetd demo [-dir DIR] ...                       try it on this machine (demo -h lists the options)
+  htc-fleetd version
+`
+
+const defaultConfig = "/etc/htc-fleetd/htc-fleetd.json"
+
+// renderInstaller makes the script that installs htc-zygote on a machine.
+func renderInstaller(p server.InstallerParams) ([]byte, error) {
+	builds := map[string]installer.Build{}
+	for arch, b := range p.Builds {
+		builds[arch] = installer.Build(b)
+	}
+	return installer.Render(installer.Params{ServiceURL: p.ServiceURL, ReleaseKeys: p.ReleaseKeys, Builds: builds})
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(os.Stderr, "htc-fleetd:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return errors.New("no command")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fs := flag.NewFlagSet("htc-fleetd "+args[0], flag.ContinueOnError)
+	switch args[0] {
+	case "serve":
+		return serve(ctx, fs, args[1:])
+	case "check":
+		file := fs.String("config", defaultConfig, "the configuration `file`")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		cfg, err := config.Load(*file)
+		if err != nil {
+			return err
+		}
+		return errors.Join(checkRepo(ctx, cfg), checkBuilds(cfg))
+	case "check-repo":
+		return checkRepoArgs(ctx, fs, args[1:])
+	case "keygen":
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New("want the name of the file to make")
+		}
+		return mint.CreateKey(fs.Arg(0))
+	case "healthcheck":
+		file := fs.String("config", defaultConfig, "the configuration `file`")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() > 0 {
+			return healthcheck(ctx, http.DefaultClient, fs.Arg(0))
+		}
+		cfg, err := config.Load(*file)
+		if err != nil {
+			return err
+		}
+		client, url, err := local(cfg)
+		if err != nil {
+			return err
+		}
+		return healthcheck(ctx, client, url)
+	case "demo":
+		return runDemo(ctx, fs, args[1:])
+	case "version", "-version", "--version":
+		fmt.Println("htc-fleetd", version.Version, version.Commit)
+		return nil
+	case "help", "-h", "-help", "--help":
+		fmt.Print(usage)
+		return nil
+	}
+	fmt.Fprint(os.Stderr, usage)
+	return fmt.Errorf("unknown command %q", args[0])
+}
+
+func logger(level string, json bool) (*slog.Logger, error) {
+	var l slog.Level
+	if err := l.UnmarshalText([]byte(level)); err != nil {
+		return nil, err
+	}
+	opts := &slog.HandlerOptions{Level: l}
+	if json {
+		return slog.New(slog.NewJSONHandler(os.Stderr, opts)), nil
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, opts)), nil
+}
+
+func serve(ctx context.Context, fs *flag.FlagSet, args []string) error {
+	file := fs.String("config", defaultConfig, "the configuration `file`")
+	level := fs.String("log-level", "info", "debug, info, warn or error")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	log, err := logger(*level, true)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(*file)
+	if err != nil {
+		return err
+	}
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	srv, err := server.New(ctx, cfg, server.Options{Logger: log, Installer: renderInstaller})
+	if err != nil {
+		return errors.Join(err, ln.Close())
+	}
+	return srv.Run(ctx, ln)
+}
+
+func runDemo(ctx context.Context, fs *flag.FlagSet, args []string) error {
+	var o demo.Options
+	fs.StringVar(&o.Dir, "dir", "fleetd-demo", "`directory` for everything the demo makes")
+	fs.StringVar(&o.Listen, "listen", "127.0.0.1:8380", "`address` of the service")
+	fs.StringVar(&o.IDPListen, "idp-listen", "127.0.0.1:8381", "`address` of the identity provider")
+	fs.StringVar(&o.PublicURL, "public-url", "", "`URL` at which browsers and hosts reach the service (default http://localhost:PORT)")
+	fs.StringVar(&o.ReadyFile, "ready-file", "", "write the settings to this `file`, as JSON, once the demo is up")
+	fs.StringVar(&o.ZygoteDir, "zygote-dir", "", "`directory` of htc-zygote-linux-ARCH files to offer")
+	fs.IntVar(&o.Machines, "machines", 5, "`number` of pretend machines to start with")
+	level := fs.String("log-level", "warn", "debug, info, warn or error")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var err error
+	if o.Logger, err = logger(*level, false); err != nil {
+		return err
+	}
+	o.Out, o.Installer = os.Stdout, renderInstaller
+	return demo.Run(ctx, o)
+}
+
+func checkRepoArgs(ctx context.Context, fs *flag.FlagSet, args []string) error {
+	cfg := &config.Config{}
+	fs.Func("key", "the `file` of a public key that may sign releases; may be repeated", func(s string) error {
+		if !strings.Contains(s, ":") {
+			var err error
+			if s, err = filepath.Abs(s); err != nil {
+				return err
+			}
+		}
+		cfg.ReleaseKeys = append(cfg.ReleaseKeys, s)
+		return nil
+	})
+	fs.StringVar(&cfg.Git.Branch, "branch", "main", "the `branch` to check")
+	fs.StringVar(&cfg.Git.TokenFile, "token-file", "", "a `file` with a token for an https repository")
+	fs.StringVar(&cfg.Git.SSHKeyFile, "ssh-key-file", "", "a deploy key `file`")
+	fs.StringVar(&cfg.Git.SSHKnownHostsFile, "ssh-known-hosts-file", "", "a known_hosts `file`")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("want one repository")
+	}
+	cfg.Git.Repository = fs.Arg(0)
+	if fi, err := os.Stat(cfg.Git.Repository); err == nil && fi.IsDir() {
+		if cfg.Git.Repository, err = filepath.Abs(cfg.Git.Repository); err != nil {
+			return err
+		}
+	}
+	if err := cfg.FinishRepository(); err != nil {
+		return err
+	}
+	return checkRepo(ctx, cfg)
+}
+
+func checkRepo(ctx context.Context, cfg *config.Config) error {
+	dir, err := os.MkdirTemp("", "htc-fleetd-check-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	repo := &fleetrepo.Repo{Config: cfg.Git, TempDir: dir}
+	commit, files, err := repo.Files(ctx, cfg.Git.Branch)
+	if err != nil {
+		return err
+	}
+	snap, err := fleetrepo.Parse(commit, files, cfg.Keys())
+	if err != nil {
+		return fmt.Errorf("commit %s would be refused:\n%w", commit, err)
+	}
+	fmt.Printf("commit %s is good\n", commit)
+	for _, n := range snap.ReleaseNames() {
+		fmt.Printf("  release %s  %s\n", n, snap.Releases[n].Digest)
+	}
+	for _, n := range snap.ProfileNames() {
+		fmt.Printf("  profile %s  runs %s\n", n, snap.Profiles[n].Release)
+	}
+	switch u := snap.Fleet.Updates; {
+	case !u.Offer:
+		fmt.Println("  updates of htc-zygote are not offered")
+	case len(u.OnlyProfiles) > 0:
+		fmt.Printf("  updates of htc-zygote are offered over %v to the profiles %s\n", u.Spread.D(), strings.Join(u.OnlyProfiles, ", "))
+	default:
+		fmt.Printf("  updates of htc-zygote are offered over %v\n", u.Spread.D())
+	}
+	if cfg.DefaultProfile != "" && snap.Profiles[cfg.DefaultProfile] == nil {
+		return fmt.Errorf("default_profile is %q, which is not in the repository", cfg.DefaultProfile)
+	}
+	return nil
+}
+
+// checkBuilds says what the service has to install and update hosts with. A
+// service without either is complete, so nothing here is an error but a file
+// that cannot be read.
+func checkBuilds(cfg *config.Config) error {
+	set, err := builds.New(cfg.ZygoteDir)
+	if err != nil {
+		return err
+	}
+	all, err := set.All()
+	if err != nil {
+		return err
+	}
+	if len(all) == 0 {
+		fmt.Println("there are no builds of htc-zygote to install machines with")
+		return nil
+	}
+	for _, arch := range builds.Arches {
+		if b := all[arch]; b != nil {
+			fmt.Printf("build %s  %s\n", b.Name(), b.SHA256)
+		}
+	}
+	if u, err := set.Update(cfg.Keys()); err != nil {
+		fmt.Printf("no update is offered: %v\n", err)
+	} else {
+		fmt.Printf("update to htc-zygote %s, epoch %d\n", u.Version, u.Epoch)
+	}
+	return nil
+}
+
+// local returns the URL of the service that cfg describes, and a client that
+// reaches it on this machine rather than through a proxy or the DNS.
+func local(cfg *config.Config) (*http.Client, string, error) {
+	host, port, err := net.SplitHostPort(cfg.Listen)
+	if err != nil {
+		return nil, "", err
+	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "localhost"
+	}
+	addr := net.JoinHostPort(host, port)
+	if cfg.TLSCertFile == "" {
+		return &http.Client{Transport: &http.Transport{}}, "http://" + addr, nil
+	}
+	// The certificate is for the public name.
+	return &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		},
+	}}, cfg.PublicURL, nil
+}
+
+func healthcheck(ctx context.Context, client *http.Client, url string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/healthz", nil) //nolint:gosec // the operator names the URL
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req) //nolint:gosec // as above
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the service answered %s", resp.Status)
+	}
+	return nil
+}

@@ -1,0 +1,390 @@
+// Package store keeps the service's state in one SQLite database. Secrets
+// are stored only as hashes. Every change that a person makes is written in
+// the same transaction as its audit entry.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite" // the "sqlite" driver
+)
+
+// Errors that callers tell apart.
+var (
+	ErrNotFound = errors.New("not found")
+	ErrRevoked  = errors.New("the host is revoked")
+	ErrTooMany  = errors.New("too many open requests")
+	ErrTaken    = errors.New("the machine's key is already registered")
+	ErrState    = errors.New("the host is no longer in a state that allows this")
+)
+
+// Store is the database. Changes have one connection, so transactions are
+// serialized. Long reads have others, so that they hold up nothing.
+type Store struct {
+	db      *sql.DB
+	read    *sql.DB
+	now     func() time.Time
+	audited chan struct{}
+}
+
+// Times are milliseconds since the epoch; 0 is no time.
+const schema = `
+CREATE TABLE IF NOT EXISTS clients (
+	id          TEXT PRIMARY KEY,
+	public_key  BLOB NOT NULL,
+	source_net  TEXT NOT NULL,
+	created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS clients_created ON clients(created_at);
+CREATE TABLE IF NOT EXISTS device_codes (
+	signature      TEXT PRIMARY KEY,
+	user_signature TEXT NOT NULL UNIQUE,
+	client_id      TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+	status         INTEGER NOT NULL,
+	closed         INTEGER NOT NULL DEFAULT 0,
+	claimed_by     TEXT NOT NULL DEFAULT '',
+	machine        TEXT NOT NULL DEFAULT '{}',
+	source_ip      TEXT NOT NULL DEFAULT '',
+	source_net     TEXT NOT NULL DEFAULT '',
+	created_at     INTEGER NOT NULL,
+	expires_at     INTEGER NOT NULL,
+	last_poll_at   INTEGER NOT NULL DEFAULT 0,
+	poll_interval  INTEGER NOT NULL DEFAULT 0,
+	slow_downs     INTEGER NOT NULL DEFAULT 0,
+	request        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS device_codes_client ON device_codes(client_id);
+CREATE INDEX IF NOT EXISTS device_codes_expires ON device_codes(expires_at);
+CREATE TABLE IF NOT EXISTS hosts (
+	id          TEXT PRIMARY KEY,
+	label       TEXT NOT NULL,
+	client_id   TEXT NOT NULL UNIQUE REFERENCES clients(id),
+	state       TEXT NOT NULL,
+	owner       TEXT NOT NULL,
+	owner_name  TEXT NOT NULL,
+	profile     TEXT NOT NULL,
+	suspended   INTEGER NOT NULL DEFAULT 0,
+	machine     TEXT NOT NULL DEFAULT '{}',
+	status      TEXT NOT NULL DEFAULT '',
+	status_at   INTEGER NOT NULL DEFAULT 0,
+	seen_at     INTEGER NOT NULL DEFAULT 0,
+	source_ip   TEXT NOT NULL DEFAULT '',
+	offered     TEXT NOT NULL DEFAULT '',
+	offered_at  INTEGER NOT NULL DEFAULT 0,
+	created_at  INTEGER NOT NULL,
+	revoked_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS hosts_owner ON hosts(owner);
+CREATE TABLE IF NOT EXISTS host_values (
+	host_id  TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	name     TEXT NOT NULL,
+	value    TEXT NOT NULL,
+	by_staff INTEGER NOT NULL,
+	set_by   TEXT NOT NULL,
+	set_at   INTEGER NOT NULL,
+	PRIMARY KEY (host_id, name)
+);
+CREATE TABLE IF NOT EXISTS host_desired (
+	host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+	desired TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS host_events (
+	id      INTEGER PRIMARY KEY AUTOINCREMENT,
+	host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	at      INTEGER NOT NULL,
+	text    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS host_events_host ON host_events(host_id, id);
+CREATE TABLE IF NOT EXISTS access_tokens (
+	signature  TEXT PRIMARY KEY,
+	request_id TEXT NOT NULL,
+	client_id  TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+	expires_at INTEGER NOT NULL,
+	request    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS access_tokens_request ON access_tokens(request_id);
+CREATE TABLE IF NOT EXISTS used_assertions (
+	hash       TEXT PRIMARY KEY,
+	expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pool_tokens (
+	jti        TEXT PRIMARY KEY,
+	host_id    TEXT NOT NULL,
+	subject    TEXT NOT NULL,
+	issued_at  INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pool_tokens_host ON pool_tokens(host_id, issued_at);
+CREATE TABLE IF NOT EXISTS sessions (
+	id_hash    TEXT PRIMARY KEY,
+	principal  TEXT NOT NULL,
+	name       TEXT NOT NULL,
+	groups     TEXT NOT NULL,
+	csrf       TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	seen_at    INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS configuration (
+	id      INTEGER PRIMARY KEY CHECK (id = 1),
+	commit_id TEXT NOT NULL,
+	files   TEXT NOT NULL,
+	at      INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS releases (
+	digest  TEXT PRIMARY KEY,
+	name    TEXT NOT NULL,
+	version TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS updates (
+	digest     TEXT PRIMARY KEY,
+	version    TEXT NOT NULL,
+	last_offer INTEGER NOT NULL DEFAULT 0,
+	stopped_at INTEGER NOT NULL DEFAULT 0,
+	reason     TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS audit (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	at         INTEGER NOT NULL,
+	actor      TEXT NOT NULL,
+	actor_name TEXT NOT NULL,
+	action     TEXT NOT NULL,
+	host_id    TEXT NOT NULL,
+	detail     TEXT NOT NULL,
+	event      TEXT NOT NULL DEFAULT '',
+	outcome    TEXT NOT NULL DEFAULT 'success',
+	peer       TEXT NOT NULL DEFAULT '',
+	fields     TEXT NOT NULL DEFAULT '',
+	routine    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS journaled (
+	id     INTEGER PRIMARY KEY CHECK (id = 1),
+	entry  INTEGER NOT NULL,
+	stream TEXT NOT NULL,
+	seq    INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trail (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	host_id     TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	stream      TEXT NOT NULL,
+	seq         INTEGER NOT NULL,
+	at          INTEGER NOT NULL,
+	claimed_at  INTEGER NOT NULL,
+	received_at INTEGER NOT NULL,
+	event       TEXT NOT NULL,
+	actor       TEXT NOT NULL,
+	target      TEXT NOT NULL,
+	outcome     TEXT NOT NULL,
+	detail      TEXT NOT NULL,
+	peer        TEXT NOT NULL,
+	problem     TEXT NOT NULL,
+	raw         TEXT NOT NULL,
+	UNIQUE (host_id, stream, seq)
+);
+CREATE INDEX IF NOT EXISTS trail_at ON trail(at, id);
+CREATE INDEX IF NOT EXISTS trail_host ON trail(host_id, at, id);
+CREATE INDEX IF NOT EXISTS trail_received ON trail(received_at);
+CREATE INDEX IF NOT EXISTS trail_event ON trail(event);
+CREATE INDEX IF NOT EXISTS trail_host_event ON trail(host_id, event);
+CREATE TRIGGER IF NOT EXISTS trail_no_update BEFORE UPDATE ON trail
+	BEGIN SELECT RAISE(ABORT, 'audit trails are append-only'); END;
+CREATE TABLE IF NOT EXISTS trail_streams (
+	host_id   TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	stream    TEXT NOT NULL,
+	next      INTEGER NOT NULL,
+	last_hash TEXT NOT NULL,
+	asked     INTEGER NOT NULL,
+	used_at   INTEGER NOT NULL,
+	PRIMARY KEY (host_id, stream)
+);
+CREATE TABLE IF NOT EXISTS trail_usage (
+	host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+	bytes   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_host ON audit(host_id, id);
+CREATE INDEX IF NOT EXISTS audit_at ON audit(at, id);
+CREATE INDEX IF NOT EXISTS audit_event ON audit(event, id);
+CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
+	BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_keep BEFORE DELETE ON audit WHEN OLD.routine = 0
+	BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+`
+
+// FileName is what the database is called in the data directory.
+const FileName = "fleet.db"
+
+// Open opens the database at path, creating it if needed, readable by this
+// user only.
+func Open(path string, now func() time.Time) (*Store, error) {
+	if now == nil {
+		now = time.Now
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // in the configured data directory
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	db, err := connect(path, 1, "busy_timeout(10000)", "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.ExecContext(context.Background(), schema); err != nil {
+		return nil, errors.Join(fmt.Errorf("creating the tables in %s: %w", path, err), db.Close())
+	}
+	read, err := connect(path, 4, "busy_timeout(10000)", "query_only(1)")
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return &Store{db: db, read: read, now: now, audited: make(chan struct{}, 1)}, nil
+}
+
+func connect(path string, conns int, pragmas ...string) (*sql.DB, error) {
+	q := url.Values{"_pragma": pragmas}
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Opaque: url.PathEscape(path), RawQuery: q.Encode()}).String())
+	if err != nil {
+		return nil, fmt.Errorf("opening %s: %w", path, err)
+	}
+	db.SetMaxOpenConns(conns)
+	return db, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close()) }
+
+// Audited gets a signal after a change that may have added to the audit log.
+func (s *Store) Audited() <-chan struct{} { return s.audited }
+
+// Ping reports whether the database answers.
+func (s *Store) Ping(ctx context.Context) error {
+	var n int
+	return s.db.QueryRowContext(ctx, `SELECT 1`).Scan(&n)
+}
+
+func millis(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+func fromMillis(n int64) time.Time {
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(n)
+}
+
+// execOne runs a change that must touch one row, and returns otherwise if it
+// touched none.
+func execOne(ctx context.Context, t *sql.Tx, otherwise error, query string, args ...any) error {
+	res, err := t.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(err, otherwise)
+	}
+	return nil
+}
+
+func toJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // only plain structs, maps and slices are stored
+	}
+	return string(b)
+}
+
+func isUnique(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+// Lifetimes are how long Prune keeps things.
+type Lifetimes struct {
+	SessionIdle, Session, Approval time.Duration
+	RoutineAudit, Trail            time.Duration
+}
+
+// keepRequests is how long a request is kept after it expired, and a client
+// that never asked for anything.
+const keepRequests = 24 * time.Hour
+
+// Prune deletes what has expired.
+func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
+	now := s.now()
+	return s.tx(ctx, func(t *sql.Tx) error {
+		if err := s.auditLapsed(ctx, t, now, keep); err != nil {
+			return err
+		}
+		if err := pruneTrail(ctx, t, now.Add(-keep.Trail)); err != nil {
+			return err
+		}
+		for _, q := range []struct {
+			query string
+			at    time.Time
+		}{
+			// A request is kept for a day so that its host can be told that
+			// it expired, and so that its code is not shown again soon.
+			{`DELETE FROM device_codes WHERE expires_at < ?`, now.Add(-keepRequests)},
+			{`DELETE FROM hosts WHERE state = 'awaiting' AND created_at < ?`, now.Add(-keep.Approval)},
+			{`DELETE FROM access_tokens WHERE expires_at < ?`, now},
+			{`DELETE FROM used_assertions WHERE expires_at < ?`, now},
+			{`DELETE FROM clients WHERE created_at < ? AND id NOT IN (SELECT client_id FROM hosts) AND id NOT IN (SELECT client_id FROM device_codes)`,
+				now.Add(-keepRequests)},
+			{`DELETE FROM pool_tokens WHERE expires_at < ?`, now.Add(-90 * 24 * time.Hour)},
+			{`DELETE FROM sessions WHERE seen_at < ?`, now.Add(-keep.SessionIdle)},
+			{`DELETE FROM sessions WHERE created_at < ?`, now.Add(-keep.Session)},
+			// What the journal does not have yet stays.
+			{`DELETE FROM audit WHERE routine = 1 AND at < ? AND id <= (SELECT COALESCE(MAX(entry), 0) FROM journaled)`, now.Add(-keep.RoutineAudit)},
+		} {
+			if _, err := t.ExecContext(ctx, q.query, millis(q.at)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// auditLapsed notes the requests and claims that Prune is about to delete.
+func (s *Store) auditLapsed(ctx context.Context, t *sql.Tx, now time.Time, keep Lifetimes) error {
+	for _, q := range []struct {
+		event  Event
+		query  string
+		before time.Time
+	}{
+		{EnrollmentLapsed, `SELECT '', json_extract(machine, '$.hostname'), source_ip FROM device_codes WHERE ` + undecided + ` AND expires_at < ?
+			AND client_id NOT IN (SELECT client_id FROM hosts) ORDER BY created_at`, now.Add(-keepRequests)},
+		{MachineLapsed, `SELECT id, label, source_ip FROM hosts WHERE state = 'awaiting' AND created_at < ? ORDER BY id`, now.Add(-keep.Approval)},
+	} {
+		rows, err := t.QueryContext(ctx, q.query, millis(q.before))
+		if err != nil {
+			return err
+		}
+		var lapsed [][3]string
+		for rows.Next() {
+			var l [3]string
+			if err := rows.Scan(&l[0], &l[1], &l[2]); err != nil {
+				return errors.Join(err, rows.Close())
+			}
+			lapsed = append(lapsed, l)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for _, l := range lapsed {
+			if err := s.audit(ctx, t, Service, q.event, l[0], "It was "+quote(l[1])+", from "+l[2]+".", Fields{"Name": l[1], "Address": l[2]}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

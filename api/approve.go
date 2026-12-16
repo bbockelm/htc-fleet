@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -25,7 +26,9 @@ type ApprovedKey struct {
 	// Serial is the Machine.Serial that belongs to the key, if it is known. A
 	// host that names another one waits for a person.
 	Serial string `json:"serial,omitempty"`
-	Label  string `json:"label,omitempty"` // the host's name; its hostname if empty
+	// Hostname is the same for Machine.Hostname, regardless of case.
+	Hostname string `json:"hostname,omitempty"`
+	Label    string `json:"label,omitempty"` // the host's name; its hostname if empty
 }
 
 // Limits of ApprovedKeys.
@@ -61,5 +64,6 @@ func (a *ApprovedKeys) Validate(now time.Time) error {
 // Admits reports whether a host with this key, describing itself as m, is let
 // in by k.
 func (k *ApprovedKey) Admits(thumbprint string, m Machine) bool {
-	return k.Thumbprint == thumbprint && (k.Serial == "" || k.Serial == m.Serial)
+	return k.Thumbprint == thumbprint && (k.Serial == "" || k.Serial == m.Serial) &&
+		(k.Hostname == "" || strings.EqualFold(k.Hostname, m.Hostname))
 }

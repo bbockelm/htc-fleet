@@ -1,0 +1,10 @@
+# A machine with systemd and its own Docker, for TestHost.
+FROM ubuntu:24.04
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        apparmor ca-certificates curl docker.io iptables sudo systemd systemd-sysv >/dev/null \
+    && rm -rf /var/lib/apt/lists/* \
+    && systemctl mask systemd-resolved systemd-networkd-wait-online getty.target console-getty.service >/dev/null 2>&1 \
+    && useradd -m owner && echo 'owner ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/owner
+VOLUME /var/lib/docker /var/lib/containerd
+STOPSIGNAL SIGRTMIN+3
+CMD ["/lib/systemd/systemd"]

@@ -1,0 +1,223 @@
+package server
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+)
+
+// access says who may use a route. Its zero value is refused at startup, so
+// every route states a rule.
+type access int
+
+const (
+	noRule       access = iota
+	anyone              // the handler makes its own checks, if it needs any
+	machine             // a host, with an access token
+	signedIn            // any person
+	ownerOrStaff        // the machine's owner, or staff; {id} names the machine
+	staffOnly
+)
+
+// webPrefix is where the web interface's own API is. It is not for hosts or
+// scripts, and changes with the interface.
+const webPrefix = "/web/v1"
+
+type route struct {
+	method  string // "" for any
+	path    string
+	access  access
+	handler func(http.ResponseWriter, *http.Request, *request)
+}
+
+// request is what the access check learned.
+type request struct {
+	host      *store.Host // for machine and ownerOrStaff
+	session   *store.Session
+	sessionID string
+	staff     bool
+	mayEnroll bool
+	peer      string // the address it came from
+}
+
+func (q *request) actor() store.Actor {
+	return store.Actor{Principal: q.session.Principal, Name: q.session.Name, Peer: q.peer}
+}
+
+func (s *Server) routes() []route {
+	return []route{
+		{"GET", "/healthz", anyone, s.healthz},
+		{"GET", "/login", anyone, s.startLogin},
+		{"GET", "/login/callback", anyone, s.finishLogin},
+		{"GET", "/install.sh", anyone, s.installScript},
+		{"GET", api.DownloadPath + "{file}", anyone, s.download},
+		{"POST", "/webhook/git", anyone, s.webhook},
+
+		{"GET", api.MetadataPath, anyone, s.oauthMetadata},
+		{"POST", registerPath, anyone, s.oauthRegister},
+		{"POST", devicePath, anyone, s.oauthDevice},
+		{"POST", tokenPath, anyone, s.oauthToken},
+		{"", "/oauth/", anyone, s.apiNotFound},
+		{"GET", api.DesiredPath, machine, s.apiDesired},
+		{"POST", api.StatusPath, machine, s.apiStatus},
+		{"POST", api.PoolTokenPath, machine, s.apiPoolToken},
+		{"POST", api.AuditPath, machine, s.apiAudit},
+		{"POST", api.LogPath, machine, s.apiLogs},
+		{"", "/api/", anyone, s.apiNotFound},
+
+		{"GET", webPrefix + "/session", anyone, s.webSession},
+		{"POST", webPrefix + "/logout", signedIn, s.webLogout},
+		{"GET", webPrefix + "/machines", signedIn, s.webMyMachines},
+		{"GET", webPrefix + "/enrollments/{code}", signedIn, s.webEnrollment},
+		{"POST", webPrefix + "/enrollments/{code}", signedIn, s.webDecideEnrollment},
+		{"GET", webPrefix + "/machines/{id}", ownerOrStaff, s.webMachine},
+		{"GET", webPrefix + "/machines/{id}/audit", ownerOrStaff, s.webAudit},
+		{"GET", webPrefix + "/machines/{id}/audit/export", ownerOrStaff, s.webAuditExport},
+		{"GET", webPrefix + "/machines/{id}/logs", ownerOrStaff, s.webLogs},
+		{"GET", webPrefix + "/machines/{id}/logs/download", ownerOrStaff, s.webLogDownload},
+		{"POST", webPrefix + "/machines/{id}/label", ownerOrStaff, s.webLabel},
+		{"POST", webPrefix + "/machines/{id}/values", ownerOrStaff, s.webValues},
+		{"POST", webPrefix + "/machines/{id}/revoke", ownerOrStaff, s.webRevoke},
+		{"POST", webPrefix + "/machines/{id}/suspended", staffOnly, s.webSuspend},
+		{"GET", webPrefix + "/machines/{id}/profile", staffOnly, s.webProfilePreview},
+		{"POST", webPrefix + "/machines/{id}/profile", staffOnly, s.webProfile},
+		{"GET", webPrefix + "/fleet", staffOnly, s.webFleet},
+		{"GET", webPrefix + "/approvals", staffOnly, s.webApprovals},
+		{"POST", webPrefix + "/approvals/{id}", staffOnly, s.webDecideApproval},
+		{"POST", webPrefix + "/keys", staffOnly, s.webRegisterKey},
+		{"POST", webPrefix + "/keys/check", staffOnly, s.webCheckKey},
+		{"GET", webPrefix + "/configuration", staffOnly, s.webConfiguration},
+		{"POST", webPrefix + "/configuration/check", staffOnly, s.webCheckNow},
+		{"POST", webPrefix + "/configuration/preview", staffOnly, s.webPreviewBranch},
+		{"GET", webPrefix + "/updates", staffOnly, s.webUpdates},
+		{"POST", webPrefix + "/updates/resume", staffOnly, s.webResumeUpdate},
+		{"GET", webPrefix + "/audit", staffOnly, s.webAudit},
+		{"GET", webPrefix + "/audit/export", staffOnly, s.webAuditExport},
+		{"", "/web/", anyone, s.webNotFound},
+
+		{"", "/", anyone, s.webPages},
+	}
+}
+
+func (s *Server) mux() (http.Handler, error) {
+	mux := http.NewServeMux()
+	for _, rt := range s.routes() {
+		if rt.access == noRule || rt.handler == nil {
+			return nil, fmt.Errorf("route %s %s has no access rule or handler", rt.method, rt.path)
+		}
+		mux.HandleFunc(strings.TrimSpace(rt.method+" "+rt.path), s.guard(rt))
+	}
+	return mux, nil
+}
+
+// guard lets a request through to a route only if the route's rule allows it.
+func (s *Server) guard(rt route) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := &request{peer: s.clientIP(r)}
+		if rt.access == machine {
+			if q.host = s.hostFromToken(w, r); q.host != nil {
+				rt.handler(w, r, q)
+			}
+			return
+		}
+		if err := s.identify(r, q); err != nil {
+			s.webFail(w, r, err)
+			return
+		}
+		if rt.access == anyone {
+			rt.handler(w, r, q)
+			return
+		}
+		if q.session == nil {
+			webError(w, http.StatusUnauthorized, "signed_out", "Sign in to continue.")
+			return
+		}
+		if rt.method != http.MethodGet && !fromThisSite(r, s.cfg.PublicURL, q.session) {
+			s.refused(r, q.actor(), store.AccessRefused, "", "bad_origin", "The request did not come from a page of this service.")
+			webError(w, http.StatusForbidden, "bad_origin", "The request did not come from this page. Reload the page and try again.")
+			return
+		}
+		switch rt.access {
+		case signedIn:
+		case staffOnly:
+			if !q.staff {
+				s.refused(r, q.actor(), store.AccessRefused, "", "staff_only", "Only staff can do this.")
+				webError(w, http.StatusForbidden, "staff_only", "Only staff can do this.")
+				return
+			}
+			if id := r.PathValue("id"); id != "" && !s.loadMachine(w, r, q, id) {
+				return
+			}
+		case ownerOrStaff:
+			if !s.loadMachine(w, r, q, r.PathValue("id")) {
+				return
+			}
+			if !q.staff && q.host.Owner != q.session.Principal {
+				s.refused(r, q.actor(), store.AccessRefused, q.host.ID, "not_owner", "The machine belongs to someone else.")
+				noMachine(w)
+				return
+			}
+		default:
+			webError(w, http.StatusForbidden, "refused", "Not allowed.")
+			return
+		}
+		rt.handler(w, r, q)
+	}
+}
+
+func noMachine(w http.ResponseWriter) {
+	webError(w, http.StatusNotFound, "not_found", "There is no such machine, or it belongs to someone else.")
+}
+
+func (s *Server) loadMachine(w http.ResponseWriter, r *http.Request, q *request, id string) bool {
+	h, err := s.store.Host(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		noMachine(w)
+		return false
+	}
+	if err != nil {
+		s.webFail(w, r, err)
+		return false
+	}
+	q.host = h
+	return true
+}
+
+// identify reads the session, if there is one, and what its groups allow.
+func (s *Server) identify(r *http.Request, q *request) error {
+	id := s.cookie(r, sessionCookie)
+	if id == "" {
+		return nil
+	}
+	o := s.cfg.OIDC
+	sess, err := s.store.Session(r.Context(), id, o.SessionIdle.D(), o.SessionLifetime.D())
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	q.session, q.sessionID = sess, id
+	in := func(groups []string) bool {
+		return slices.ContainsFunc(sess.Groups, func(g string) bool { return slices.Contains(groups, g) })
+	}
+	q.staff = in(o.StaffGroups)
+	q.mayEnroll = q.staff || in(o.EnrollGroups)
+	return nil
+}
+
+// relevant keeps the groups that the configuration mentions.
+func (s *Server) relevant(groups []string) []string {
+	out := []string{}
+	for _, g := range groups {
+		if slices.Contains(s.cfg.OIDC.StaffGroups, g) || slices.Contains(s.cfg.OIDC.EnrollGroups, g) {
+			out = append(out, g)
+		}
+	}
+	return out
+}

@@ -1,0 +1,3 @@
+JOB_NETWORK={{job_network}}
+IMAGE=@IMAGE@
+DEFAULT_IMAGE={{default_image}}

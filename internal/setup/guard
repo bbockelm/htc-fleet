@@ -1,0 +1,16 @@
+#!/bin/sh
+# systemd runs this before every start of htc-zygote. A version that installed
+# itself has two starts in which to prove itself, and deletes update/trial when
+# it has. After that the previous version returns. This must work when the
+# program does not, and when the disk is full.
+cd "$(dirname "$0")" || exit 0
+[ -e update/trial ] || exit 0
+if echo start >> update/starts && [ "$(wc -l < update/starts)" -le 2 ]; then
+    exit 0
+fi
+echo "The update did not work. Going back to the previous version." >&2
+[ -e htc-zygote.previous ] && mv -f htc-zygote.previous htc-zygote
+mv -f update/trial update/failed
+rm -f update/starts
+sync
+exit 0

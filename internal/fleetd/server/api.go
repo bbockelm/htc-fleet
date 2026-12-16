@@ -1,0 +1,292 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+)
+
+const maxStatusBody = 256 << 10
+
+// Error codes: OAuth's, and a few for what it does not cover.
+const (
+	errInvalidRequest     = "invalid_request"
+	errInvalidClient      = "invalid_client"
+	errInvalidGrant       = "invalid_grant"
+	errUnauthorizedClient = "unauthorized_client"
+	errInvalidToken       = "invalid_token" //nolint:gosec // an error code
+	errSlowDown           = "slow_down"
+	errUnavailableNow     = "temporarily_unavailable"
+)
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func apiError(w http.ResponseWriter, status int, code, description string) {
+	writeJSON(w, status, api.ErrorResponse{Error: code, Description: description})
+}
+
+func (s *Server) apiFail(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errUnavailable) {
+		s.log.Error("cannot answer a host", "err", err)
+	} else if r.Context().Err() == nil {
+		s.log.Error("request failed", "path", r.URL.Path, "err", err)
+	}
+	w.Header().Set("Retry-After", "30")
+	apiError(w, http.StatusServiceUnavailable, errUnavailableNow, "try again later")
+}
+
+func tooFast(w http.ResponseWriter, description string) {
+	w.Header().Set("Retry-After", "60")
+	apiError(w, http.StatusTooManyRequests, errSlowDown, description)
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v); err != nil {
+		var big *http.MaxBytesError
+		if errors.As(err, &big) {
+			apiError(w, http.StatusRequestEntityTooLarge, errInvalidRequest, "the request is too large")
+		} else {
+			apiError(w, http.StatusBadRequest, errInvalidRequest, "the body is not the JSON that was expected")
+		}
+		return false
+	}
+	return true
+}
+
+func (s *Server) apiNotFound(w http.ResponseWriter, _ *http.Request, _ *request) {
+	apiError(w, http.StatusNotFound, "not_found", "there is nothing here")
+}
+
+func revoked(w http.ResponseWriter) {
+	apiError(w, http.StatusForbidden, api.ErrHostRevoked, "this machine was revoked")
+}
+
+// apiDesired answers with what the host should run, waiting for a change if
+// the host asks for that.
+func (s *Server) apiDesired(w http.ResponseWriter, r *http.Request, q *request) {
+	if !s.desiredLimit.allow(q.host.ID) {
+		tooFast(w, "too many requests")
+		return
+	}
+	have := r.URL.Query().Get("generation")
+	seconds := 0
+	if v := r.URL.Query().Get("wait"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			apiError(w, http.StatusBadRequest, errInvalidRequest, "wait must be a number of seconds")
+			return
+		}
+		seconds = min(n, api.MaxWaitSeconds)
+	}
+	// The server's own time limits are meant for ordinary requests.
+	ctl := http.NewResponseController(w)
+	until := time.Now().Add(time.Duration(seconds)*time.Second + 30*time.Second)
+	if err := errors.Join(ctl.SetReadDeadline(until), ctl.SetWriteDeadline(until)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		s.apiFail(w, r, err)
+		return
+	}
+	t := time.NewTimer(time.Duration(seconds) * time.Second)
+	defer t.Stop()
+	// Joining before reading means that no change falls between the two.
+	wake := s.hub.join(q.host.ID)
+	defer s.hub.leave(wake)
+	for {
+		h, err := s.store.Host(r.Context(), q.host.ID)
+		if err != nil {
+			s.apiFail(w, r, err)
+			return
+		}
+		if h.State != store.StateActive {
+			revoked(w)
+			return
+		}
+		d, err := s.desiredFor(r.Context(), h)
+		if err == nil {
+			err = s.remember(r, h.ID, d)
+		}
+		if err != nil {
+			s.apiFail(w, r, err)
+			return
+		}
+		if d.Generation != have {
+			writeJSON(w, http.StatusOK, d)
+			return
+		}
+		if s.beforeWait != nil {
+			s.beforeWait()
+		}
+		select {
+		case <-wake.wake:
+			continue
+		case <-wake.gone:
+		case <-s.stopping:
+		case <-t.C:
+		case <-r.Context().Done():
+			return
+		}
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+}
+
+// remember records what a host is about to be told, once per generation.
+func (s *Server) remember(r *http.Request, id string, d *api.Desired) error {
+	if v, ok := s.told.Load(id); ok && v == d.Generation {
+		return nil
+	}
+	if err := s.store.SaveDesired(r.Context(), id, d); err != nil {
+		return err
+	}
+	s.told.Store(id, d.Generation)
+	return nil
+}
+
+// apiStatus takes a host's report.
+func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
+	if !s.statusLimit.allow(q.host.ID) {
+		tooFast(w, "too many reports")
+		return
+	}
+	var st api.Status
+	if !readJSON(w, r, maxStatusBody, &st) {
+		return
+	}
+	if len(st.Components) > maxComponents {
+		apiError(w, http.StatusBadRequest, errInvalidRequest, "too many components")
+		return
+	}
+	cleanStatus(&st)
+	err := s.store.SaveStatus(r.Context(), q.host.ID, &st, func(old *api.Status) []string { return events(old, &st) })
+	if errors.Is(err, store.ErrRevoked) {
+		revoked(w)
+		return
+	}
+	if err != nil {
+		s.apiFail(w, r, err)
+		return
+	}
+	if st.UpdateError != "" {
+		s.updateSoon()
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// events says what changed between two reports.
+func events(old, now *api.Status) (out []string) {
+	if old == nil {
+		old = &api.Status{}
+		out = append(out, "Reported for the first time.")
+	}
+	if now.Refused != old.Refused {
+		if now.Refused != "" {
+			out = append(out, "Refused its configuration: "+now.Refused)
+		} else {
+			out = append(out, "No longer refuses its configuration.")
+		}
+	}
+	if now.RolledBack != old.RolledBack {
+		if now.RolledBack {
+			out = append(out, "Went back to the previous release because the new one failed.")
+		} else {
+			out = append(out, "Is no longer on the previous release.")
+		}
+	}
+	if now.OwnerPaused != old.OwnerPaused {
+		if now.OwnerPaused {
+			out = append(out, "Was paused by its owner, on the machine.")
+		} else {
+			out = append(out, "Was resumed by its owner, on the machine.")
+		}
+	}
+	if now.Machine.Zygote != old.Machine.Zygote && old.Machine.Zygote != "" {
+		out = append(out, "Now runs htc-zygote "+now.Machine.Zygote+", and before that "+old.Machine.Zygote+".")
+	}
+	if now.UpdateError != old.UpdateError && now.UpdateError != "" {
+		out = append(out, "Could not update htc-zygote: "+now.UpdateError)
+	}
+	before := map[string]string{}
+	for _, c := range old.Components {
+		before[c.Name] = c.State
+	}
+	for _, c := range now.Components {
+		if c.State == "failed" && before[c.Name] != "failed" {
+			out = append(out, strings.TrimSuffix("Component "+c.Name+" failed: "+c.Error, ": "))
+		}
+	}
+	return out
+}
+
+// apiPoolToken issues an IDTOKEN for the host.
+func (s *Server) apiPoolToken(w http.ResponseWriter, r *http.Request, q *request) {
+	if s.minter == nil {
+		apiError(w, http.StatusNotFound, "not_found", "this service issues no pool tokens")
+		return
+	}
+	if !s.poolLimit.allow(q.host.ID) {
+		tooFast(w, "too many pool tokens")
+		return
+	}
+	tok, err := s.minter.Mint(q.host.ID)
+	if err == nil {
+		err = s.store.RecordPoolToken(r.Context(), store.HostActor(q.host, s.clientIP(r)), q.host.ID, store.PoolToken{JTI: tok.JTI, Subject: tok.Subject,
+			IssuedAt: tok.IssuedAt, Expires: tok.Expires})
+	}
+	if errors.Is(err, store.ErrRevoked) {
+		revoked(w)
+		return
+	}
+	if err != nil {
+		s.apiFail(w, r, err)
+		return
+	}
+	s.log.Info("issued a pool token", "host", q.host.ID, "jti", tok.JTI, "expires", tok.Expires)
+	writeJSON(w, http.StatusOK, api.PoolToken{Token: tok.Raw, Expires: tok.Expires})
+}
+
+// webhook prompts a check of the repository. Its body is not used.
+func (s *Server) webhook(w http.ResponseWriter, r *http.Request, _ *request) {
+	if s.cfg.Git.WebhookSecretFile == "" {
+		s.apiNotFound(w, r, nil)
+		return
+	}
+	if s.webhookLimit.blocked(s.clientIP(r)) {
+		tooFast(w, "too many failed requests from this network")
+		return
+	}
+	ok, err := s.webhookSigned(w, r)
+	if err != nil {
+		s.apiFail(w, r, err)
+		return
+	}
+	if !ok {
+		s.webhookLimit.allow(s.clientIP(r))
+		s.refused(r, stranger(s.clientIP(r)), store.AccessRefused, "", "webhook_secret", "The webhook's secret was wrong.")
+		apiError(w, http.StatusUnauthorized, "invalid_signature", "the webhook's secret is wrong")
+		return
+	}
+	s.promptSync()
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// webhookSigned checks GitHub's signature of the body, or GitLab's token.
+func (s *Server) webhookSigned(w http.ResponseWriter, r *http.Request) (bool, error) {
+	key, err := readSecretFile(s.cfg.Git.WebhookSecretFile)
+	if err != nil {
+		return false, err
+	}
+	if tok := r.Header.Get("X-Gitlab-Token"); tok != "" {
+		return secret.Equal(secret.Hash(tok), secret.Hash(key)), nil
+	}
+	return bodySigned(http.MaxBytesReader(w, r.Body, 5<<20), key, r.Header.Get("X-Hub-Signature-256")), nil
+}

@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Write a finished release directory, ready for "htc-release sign".
+
+    tools/release --image ghcr.io/owner/chtc-spark@sha256:... --version 1.2 --epoch 3 OUTDIR
+
+Two releases come from the one source. chtc-spark offers the job networks nat and none.
+With --vpn it is chtc-spark-vpn, which offers vpn and none, and adds the vpn component,
+the network it drives and a broker in the execution point.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+
+SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "release")
+LIB = "/usr/local/lib/chtc-spark/"
+
+
+def add_vpn(release):
+    """Turn chtc-spark into chtc-spark-vpn."""
+    release["name"] += "-vpn"
+    variables = release["variables"]
+    variables["job_network"].update(
+        default="vpn", enum=["vpn", "none"],
+        description="What jobs can reach: vpn is what the broker's exit allows, from the exit's address")
+    variables["broker"] = {
+        "type": "string", "pattern": r"wss://[A-Za-z0-9._:/-]+",
+        "description": "The broker at the other end of the tunnel, such as wss://ccb.example.org/ccb/tunnel"}
+    parts = {c["name"]: c for c in release["components"]}
+    sockets = {"type": "bind", "source": "/run/htc-ccb", "target": "/run/htc-ccb", "create": True}
+    plugins = {"type": "bind", "source": "/run/docker/plugins", "target": "/run/docker/plugins", "create": True}
+    release["components"].insert(2, {
+        "name": "vpn", "image": parts["guard"]["image"], "command": ["/usr/local/bin/htc-ccb-vpn", "plugin"],
+        "after": ["guard"], "network": "host", "cap_add": ["DAC_OVERRIDE", "NET_ADMIN"], "devices": ["/dev/net/tun"],
+        "mounts": [plugins, sockets], "pids_limit": 1024, "stop_timeout_seconds": 10})
+    release["networks"] = [n for n in release["networks"] if n["name"] != "chtc-jobs"] + [
+        {"name": "chtc-vpn", "driver": "htc-ccb-vpn", "subnet": "10.77.0.0/24", "gateway": "10.77.0.1", "after": "vpn"}]
+    ep = parts["ep"]
+    ep["after"].append("vpn")
+    ep["mounts"] += [sockets, dict(plugins, read_only=True)]
+    ep["files"].append({"path": "condor.d/15-vpn.conf", "template": "@ep.vpn.conf"})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--image", required=True, help="the published image, with its digest")
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--epoch", required=True, type=int)
+    parser.add_argument("--vpn", action="store_true")
+    parser.add_argument("outdir", help="a directory that does not exist yet")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[a-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}", args.image):
+        parser.error("--image must be NAME@sha256:DIGEST, with no tag")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", args.version) or args.epoch < 0:
+        parser.error("bad --version or --epoch")
+
+    def fill(text):
+        return text.replace("@IMAGE@", args.image).replace("@VERSION@", args.version)
+
+    with open(os.path.join(SOURCE, "release.json"), encoding="utf-8") as f:
+        release = json.loads(fill(f.read()))
+    release["epoch"] = args.epoch
+    if args.vpn:
+        add_vpn(release)
+    os.makedirs(args.outdir)
+    try:
+        used = set()
+        for component in release["components"]:
+            texts = [component.get("apparmor", ""), component.get("seccomp", "")]
+            texts += [file["template"] for file in component.get("files", [])]
+            used.update(t[1:] for t in texts if t.startswith("@"))
+        for name in used:
+            with open(os.path.join(SOURCE, name), encoding="utf-8") as f, \
+                    open(os.path.join(args.outdir, name), "w", encoding="utf-8") as out:
+                out.write(fill(f.read()))
+        with open(os.path.join(args.outdir, "release.json"), "w", encoding="utf-8") as f:
+            json.dump(release, f, indent=2)
+            f.write("\n")
+    except BaseException:
+        shutil.rmtree(args.outdir)
+        raise
+    print(f"{release['name']} {args.version}, epoch {args.epoch}: {args.outdir}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

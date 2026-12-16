@@ -1,0 +1,516 @@
+// Package config reads the service's configuration file.
+package config
+
+import (
+	"bytes"
+	"crypto/mldsa"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/release"
+)
+
+// Comment is a member named "//", which may hold anything and is ignored.
+type Comment struct {
+	Text json.RawMessage `json:"//,omitempty"`
+}
+
+// Config is the configuration file, in JSON.
+type Config struct {
+	Comment
+	// PublicURL is the origin that browsers and hosts use.
+	PublicURL string `json:"public_url"`
+	// Listen is the address to serve on. Without a certificate it is plain
+	// HTTP, which is refused on an address that is not loopback unless
+	// BehindTLSProxy says that a proxy terminates TLS.
+	Listen         string `json:"listen"`
+	TLSCertFile    string `json:"tls_cert_file"`
+	TLSKeyFile     string `json:"tls_key_file"`
+	BehindTLSProxy bool   `json:"behind_tls_proxy"`
+	// TrustedProxies are addresses or prefixes whose X-Forwarded-For is
+	// believed. It is used for rate limits and shown as a host's address.
+	TrustedProxies []string `json:"trusted_proxies"`
+	// DataDir holds everything the service stores.
+	DataDir string `json:"data_dir"`
+
+	OIDC OIDC `json:"oidc"`
+	Git  Git  `json:"git"`
+	// ReleaseKeys are the public keys that may sign a release or an update:
+	// each is the written form, "ml-dsa-87:...", or the name of its file.
+	ReleaseKeys []string `json:"release_keys"`
+	// DefaultProfile is given to each new host.
+	DefaultProfile string     `json:"default_profile"`
+	PoolTokens     PoolTokens `json:"pool_tokens"`
+	Enrollment     Enrollment `json:"enrollment"`
+	Audit          Audit      `json:"audit"`
+	Logs           Logs       `json:"logs"`
+	// ZygoteDir holds htc-zygote-linux-<arch> files for machines to install.
+	ZygoteDir string `json:"zygote_dir"`
+
+	// AllowPlainHTTP permits an http public URL that is not loopback. Only
+	// the demo sets it.
+	AllowPlainHTTP bool `json:"-"`
+
+	releaseKeys []*mldsa.PublicKey
+	proxies     []netip.Prefix
+}
+
+// OIDC is how people sign in and who may do what.
+type OIDC struct {
+	Comment
+	Issuer           string   `json:"issuer"`
+	ClientID         string   `json:"client_id"`
+	ClientSecretFile string   `json:"client_secret_file"`
+	Scopes           []string `json:"scopes"`
+	IdentityClaim    string   `json:"identity_claim"`
+	GroupsClaim      string   `json:"groups_claim"`
+	StaffGroups      []string `json:"staff_groups"`
+	EnrollGroups     []string `json:"enroll_groups"`
+	// A session ends SessionIdle after its last use and SessionLifetime after
+	// the sign-in. Groups are read at sign-in, so someone who leaves a group
+	// keeps its rights for at most SessionLifetime.
+	SessionIdle     Duration `json:"session_idle"`
+	SessionLifetime Duration `json:"session_lifetime"`
+}
+
+// Git is the repository of releases and profiles.
+type Git struct {
+	Comment
+	Repository        string   `json:"repository"` // an absolute path, or an https or ssh URL
+	Branch            string   `json:"branch"`
+	TokenFile         string   `json:"token_file"` // for https
+	TokenUser         string   `json:"token_user"`
+	SSHKeyFile        string   `json:"ssh_key_file"`
+	SSHKnownHostsFile string   `json:"ssh_known_hosts_file"`
+	PollInterval      Duration `json:"poll_interval"`
+	// WebhookSecretFile turns on the webhook, which prompts a poll.
+	WebhookSecretFile string `json:"webhook_secret_file"`
+}
+
+// PoolTokens is the optional issuer of HTCondor IDTOKENs.
+type PoolTokens struct {
+	Comment
+	Enabled        bool     `json:"enabled"`
+	SigningKeyFile string   `json:"signing_key_file"`
+	TrustDomain    string   `json:"trust_domain"`
+	Identity       string   `json:"identity"`
+	Scopes         []string `json:"scopes"`
+	Lifetime       Duration `json:"lifetime"`
+}
+
+// Enrollment bounds requests from machines nobody has authorized yet.
+type Enrollment struct {
+	Comment
+	CodeLifetime     Duration `json:"code_lifetime"`
+	ApprovalLifetime Duration `json:"approval_lifetime"` // how long a claim waits for staff
+	PerMinute        int      `json:"per_minute"`        // new requests from one network
+	MaxPerSource     int      `json:"max_per_source"`    // open requests from one network
+	MaxTotal         int      `json:"max_total"`         // open requests in all
+}
+
+// Audit is how much is kept of the audit log and of machines' audit trails.
+type Audit struct {
+	Comment
+	// KeepRoutine is for sign-ins, refusals, tokens and the like. Entries
+	// about changes are kept for good.
+	KeepRoutine Duration `json:"keep_routine"`
+	// The journal is the audit log once more, in files for other programs.
+	JournalFileMB int `json:"journal_file_mb"`
+	JournalFiles  int `json:"journal_files"` // full ones that are kept
+	// What machines send.
+	KeepMachines Duration `json:"keep_machines"`
+	PerMachineMB int      `json:"per_machine_mb"`
+	MachinesMB   int      `json:"machines_mb"` // all together
+	// ReadAddress serves the journal to HTCondor's audit collector, with the
+	// security settings of CondorConfig. It is off if empty.
+	ReadAddress  string `json:"read_address"`
+	CondorConfig string `json:"condor_config"`
+}
+
+// Logs is how much is kept of machines' logs.
+type Logs struct {
+	Comment
+	Keep         Duration `json:"keep"`
+	PerMachineMB int      `json:"per_machine_mb"`
+	TotalMB      int      `json:"total_mb"`
+}
+
+// Duration is a time.Duration written as "90s", "8h" or "14d".
+type Duration time.Duration
+
+// UnmarshalJSON reads a duration string.
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return errors.New(`a duration is a string such as "90s", "8h" or "14d"`)
+	}
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		days, err := strconv.ParseUint(n, 10, 16)
+		if err != nil {
+			return fmt.Errorf("%q is not a number of days", s)
+		}
+		*d = Duration(time.Duration(days) * 24 * time.Hour) //nolint:gosec // 16 bits
+		return nil
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// MarshalJSON writes a duration string.
+func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
+
+// D is d as a time.Duration.
+func (d Duration) D() time.Duration { return time.Duration(d) }
+
+// Load reads and checks a configuration file. Relative file names are taken
+// from the file's directory.
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // the operator names the file
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var c Config
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: trailing data", path)
+	}
+	dir, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range []*string{&c.TLSCertFile, &c.TLSKeyFile, &c.DataDir, &c.OIDC.ClientSecretFile, &c.Git.TokenFile,
+		&c.Git.SSHKeyFile, &c.Git.SSHKnownHostsFile, &c.Git.WebhookSecretFile, &c.PoolTokens.SigningKeyFile, &c.ZygoteDir, &c.Audit.CondorConfig} {
+		if *f != "" && !filepath.IsAbs(*f) {
+			*f = filepath.Join(dir, *f)
+		}
+	}
+	for i, k := range c.ReleaseKeys {
+		// Base64 may look like a path, but a key's written form has a colon.
+		if k != "" && !filepath.IsAbs(k) && !strings.Contains(k, ":") {
+			c.ReleaseKeys[i] = filepath.Join(dir, k)
+		}
+	}
+	if err := c.Finish(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &c, nil
+}
+
+func setDefault[T comparable](p *T, v T) {
+	var zero T
+	if *p == zero {
+		*p = v
+	}
+}
+
+// Finish fills in defaults and checks the result.
+func (c *Config) Finish() error {
+	setDefault(&c.Listen, "127.0.0.1:8080")
+	setDefault(&c.OIDC.IdentityClaim, "sub")
+	setDefault(&c.OIDC.GroupsClaim, "groups")
+	setDefault(&c.OIDC.SessionIdle, Duration(time.Hour))
+	setDefault(&c.OIDC.SessionLifetime, Duration(8*time.Hour))
+	setDefault(&c.Git.Branch, "main")
+	setDefault(&c.Git.TokenUser, "x-access-token")
+	setDefault(&c.Git.PollInterval, Duration(time.Minute))
+	setDefault(&c.PoolTokens.Identity, "{host}@"+c.PoolTokens.TrustDomain)
+	setDefault(&c.PoolTokens.Lifetime, Duration(24*time.Hour))
+	setDefault(&c.Enrollment.CodeLifetime, Duration(15*time.Minute))
+	setDefault(&c.Enrollment.ApprovalLifetime, Duration(14*24*time.Hour))
+	setDefault(&c.Enrollment.PerMinute, 20)
+	setDefault(&c.Enrollment.MaxPerSource, 50)
+	setDefault(&c.Enrollment.MaxTotal, 2000)
+	const day = 24 * time.Hour
+	setDefault(&c.Audit.KeepRoutine, Duration(90*day))
+	setDefault(&c.Audit.JournalFileMB, 10)
+	setDefault(&c.Audit.JournalFiles, 20)
+	setDefault(&c.Audit.KeepMachines, Duration(400*day))
+	setDefault(&c.Audit.PerMachineMB, 20)
+	setDefault(&c.Audit.MachinesMB, 10_000)
+	setDefault(&c.Audit.CondorConfig, "/etc/condor/condor_config")
+	setDefault(&c.Logs.Keep, Duration(14*day))
+	setDefault(&c.Logs.PerMachineMB, 50)
+	setDefault(&c.Logs.TotalMB, 20_000)
+	if c.OIDC.Scopes == nil {
+		c.OIDC.Scopes = []string{"openid", "profile", "email"}
+	}
+	if c.PoolTokens.Scopes == nil {
+		c.PoolTokens.Scopes = []string{"ADVERTISE_STARTD"}
+	}
+	if c.TrustedProxies == nil {
+		c.TrustedProxies = []string{"127.0.0.1", "::1"}
+	}
+	return errors.Join(c.checkWeb(), c.checkOIDC(), c.checkGit(), c.checkKeys(), c.checkRest())
+}
+
+func isLoopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (c *Config) checkWeb() error {
+	var errs []error
+	origin, err := Origin(c.PublicURL)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("public_url: %w", err))
+	} else {
+		u, _ := url.Parse(origin)
+		if u.Scheme != "https" && !isLoopback(u.Hostname()) && !c.AllowPlainHTTP {
+			errs = append(errs, errors.New("public_url must be https"))
+		}
+		c.PublicURL = origin
+	}
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		errs = append(errs, errors.New("tls_cert_file and tls_key_file go together"))
+	}
+	host, _, err := net.SplitHostPort(c.Listen)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("listen: %w", err))
+	case c.TLSCertFile == "" && !isLoopback(host) && !c.BehindTLSProxy && !c.AllowPlainHTTP:
+		errs = append(errs, errors.New("listen: give tls_cert_file and tls_key_file, a loopback address, or behind_tls_proxy"))
+	}
+	for _, v := range c.TrustedProxies {
+		p, err := netip.ParsePrefix(v)
+		if err != nil {
+			a, aerr := netip.ParseAddr(v)
+			if aerr != nil {
+				errs = append(errs, fmt.Errorf("trusted_proxies: %q is not an address or prefix", v))
+				continue
+			}
+			a = a.Unmap()
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		c.proxies = append(c.proxies, p.Masked())
+	}
+	if c.DataDir == "" {
+		errs = append(errs, errors.New("data_dir is required"))
+	}
+	return errors.Join(errs...)
+}
+
+// Origin returns raw's origin as a browser writes it: scheme and host in
+// lower case, without the scheme's own port. raw must have nothing more.
+func Origin(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimRight(raw, "/"))
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("want a scheme and host only, like https://fleet.example.org, not %q", raw)
+	}
+	scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
+	if scheme != "https" && scheme != "http" {
+		return "", fmt.Errorf("want https, not %q", raw)
+	}
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host, nil
+}
+
+func (c *Config) checkOIDC() error {
+	var errs []error
+	o := &c.OIDC
+	if u, err := url.Parse(o.Issuer); err != nil || u.Host == "" || (u.Scheme != "https" && !isLoopback(u.Hostname())) {
+		errs = append(errs, fmt.Errorf("oidc.issuer must be an https URL, not %q", o.Issuer))
+	}
+	if o.ClientID == "" {
+		errs = append(errs, errors.New("oidc.client_id is required"))
+	}
+	// An address can be reassigned, and a provider may not have verified it.
+	if strings.EqualFold(strings.TrimSpace(o.IdentityClaim), "email") {
+		errs = append(errs, errors.New("oidc.identity_claim must not be email: use sub, or another identifier that is never reassigned"))
+	}
+	if len(o.StaffGroups) == 0 {
+		errs = append(errs, errors.New("oidc.staff_groups is required"))
+	}
+	for _, g := range append(append([]string{}, o.StaffGroups...), o.EnrollGroups...) {
+		if strings.TrimSpace(g) == "" {
+			errs = append(errs, errors.New("oidc: a group has no name"))
+		}
+	}
+	if o.SessionLifetime.D() < time.Minute || o.SessionLifetime.D() > 24*time.Hour {
+		errs = append(errs, errors.New("oidc.session_lifetime must be between a minute and 24h, because groups are read only at sign-in"))
+	}
+	if o.SessionIdle <= 0 {
+		errs = append(errs, errors.New("oidc.session_idle must be positive"))
+	}
+	return errors.Join(errs...)
+}
+
+var sshURL = regexp.MustCompile(`^(ssh://|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:)`)
+
+// SSH reports whether the repository is reached over ssh.
+func (g *Git) SSH() bool { return sshURL.MatchString(g.Repository) }
+
+func (c *Config) checkGit() error {
+	var errs []error
+	g := &c.Git
+	u, err := url.Parse(g.Repository)
+	https := err == nil && u.Host != "" && (u.Scheme == "https" || (u.Scheme == "http" && isLoopback(u.Hostname())))
+	switch {
+	case https:
+		if u.User != nil {
+			errs = append(errs, errors.New("git.repository must not carry a name or password: use git.token_file"))
+		}
+	case g.SSH():
+		if g.SSHKeyFile == "" || g.SSHKnownHostsFile == "" {
+			errs = append(errs, errors.New("git: an ssh repository needs ssh_key_file and ssh_known_hosts_file"))
+		}
+	case !filepath.IsAbs(g.Repository):
+		errs = append(errs, fmt.Errorf("git.repository must be an absolute path, or an https or ssh URL, not %q", g.Repository))
+	}
+	if g.TokenFile != "" && !https {
+		errs = append(errs, errors.New("git.token_file is only for an https repository"))
+	}
+	if !ValidBranch(g.Branch) {
+		errs = append(errs, fmt.Errorf("git.branch %q", g.Branch))
+	}
+	if g.PollInterval.D() < time.Second {
+		errs = append(errs, errors.New("git.poll_interval must be at least 1s"))
+	}
+	return errors.Join(errs...)
+}
+
+var branchRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/+-]{0,200}$`)
+
+// ValidBranch reports whether s is a branch name this service will pass to
+// git. It is narrower than git's own rule.
+func ValidBranch(s string) bool {
+	return branchRE.MatchString(s) && !strings.Contains(s, "..") && !strings.Contains(s, "//") &&
+		!strings.HasSuffix(s, "/") && !strings.HasSuffix(s, ".") && !strings.HasSuffix(s, ".lock")
+}
+
+// FinishRepository is Finish for a Config that names only a repository and
+// the keys trusted with it.
+func (c *Config) FinishRepository() error {
+	setDefault(&c.Git.Branch, "main")
+	setDefault(&c.Git.TokenUser, "x-access-token")
+	setDefault(&c.Git.PollInterval, Duration(time.Minute))
+	return errors.Join(c.checkGit(), c.checkKeys())
+}
+
+func (c *Config) checkKeys() error {
+	var errs []error
+	if len(c.ReleaseKeys) == 0 {
+		errs = append(errs, errors.New("release_keys is required"))
+	}
+	for _, k := range c.ReleaseKeys {
+		pub, err := releaseKey(k)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("release_keys: want the file that htc-release keygen names KEYFILE.pub, or its content: %w", err))
+			continue
+		}
+		c.releaseKeys = append(c.releaseKeys, pub)
+	}
+	return errors.Join(errs...)
+}
+
+func (c *Config) checkRest() error {
+	var errs []error
+	if c.PoolTokens.Enabled {
+		if err := c.Minter().Check(); err != nil {
+			errs = append(errs, fmt.Errorf("pool_tokens: %w", err))
+		}
+	}
+	e := c.Enrollment
+	if e.CodeLifetime.D() < time.Minute || e.CodeLifetime.D() > 24*time.Hour || e.ApprovalLifetime <= 0 {
+		errs = append(errs, errors.New("enrollment.code_lifetime must be between a minute and a day, and approval_lifetime positive"))
+	}
+	if e.PerMinute < 1 || e.MaxPerSource < 1 || e.MaxTotal < 1 {
+		errs = append(errs, errors.New("enrollment limits must be positive"))
+	}
+	a, l := c.Audit, c.Logs
+	if a.KeepRoutine.D() < time.Hour || a.KeepMachines.D() < time.Hour || l.Keep.D() < time.Hour {
+		errs = append(errs, errors.New("audit.keep_routine, audit.keep_machines and logs.keep must be at least 1h"))
+	}
+	if a.JournalFileMB < 1 || a.JournalFiles < 1 || a.PerMachineMB < 1 || l.PerMachineMB < 1 {
+		errs = append(errs, errors.New("the sizes in audit and logs must be positive"))
+	}
+	if a.MachinesMB < a.PerMachineMB || l.TotalMB < l.PerMachineMB {
+		errs = append(errs, errors.New("audit.machines_mb and logs.total_mb must be at least as much as one machine may have"))
+	}
+	if a.ReadAddress != "" {
+		if _, _, err := net.SplitHostPort(a.ReadAddress); err != nil {
+			errs = append(errs, fmt.Errorf("audit.read_address: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// maxKeyFile bounds what is read as a public key.
+const maxKeyFile = 16 << 10
+
+// releaseKey reads a public key as htc-release writes it, or the file of that
+// name.
+func releaseKey(s string) (*mldsa.PublicKey, error) {
+	if !filepath.IsAbs(s) {
+		return release.ParsePublicKey(s)
+	}
+	f, err := os.Open(s) //nolint:gosec // the operator names the file
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxKeyFile))
+	if err != nil {
+		return nil, err
+	}
+	pub, err := release.ParsePublicKey(string(data))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", s, err)
+	}
+	return pub, nil
+}
+
+// Keys are the parsed release keys.
+func (c *Config) Keys() []*mldsa.PublicKey { return c.releaseKeys }
+
+// Proxies are the parsed trusted proxies.
+func (c *Config) Proxies() []netip.Prefix { return c.proxies }
+
+// Minter is the issuer that PoolTokens describes.
+func (c *Config) Minter() *mint.Minter {
+	p := c.PoolTokens
+	return &mint.Minter{KeyFile: p.SigningKeyFile, TrustDomain: p.TrustDomain, Identity: p.Identity,
+		Scopes: p.Scopes, Lifetime: p.Lifetime.D()}
+}
+
+// ReadSecret reads a file that holds one secret.
+func ReadSecret(path string) (string, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // the operator names the file
+	if err != nil {
+		return "", err
+	}
+	s := strings.TrimSpace(string(data))
+	if s == "" {
+		return "", fmt.Errorf("%s is empty", path)
+	}
+	return s, nil
+}

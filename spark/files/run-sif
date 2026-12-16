@@ -1,0 +1,106 @@
+#!/usr/bin/python3 -I
+"""Run a job in its .sif image, with Apptainer, inside the job's own Docker container.
+
+The arguments are the job's. Its command and image are in its ad. Everything here is
+the job's to change; what confines it is the container around this one.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from urllib.parse import urlparse
+
+TEST_IMAGE = "/usr/libexec/condor/exit_37.sif"
+
+
+def job_ad(path):
+    ad = {}
+    with open(path) as f:
+        for line in f:
+            name, sep, value = line.rstrip("\n").partition(" = ")
+            if sep:
+                if value.startswith('"'):
+                    value = re.sub(r"\\(.)", r"\1", value[1:-1])
+                ad[name.lower()] = value
+    return ad
+
+
+def apptainer(scratch, target="", quiet=True):
+    """The apptainer command up to the image, with HTCondor's own options."""
+    command = ["apptainer", *(["-s"] if quiet else []), "exec", "--contain", "--ipc", "-W", scratch]
+    if os.path.exists("/dev/nvidiactl"):
+        command.append("--nv")
+    if target:
+        return command + ["-B", f"{scratch}:{target}", "--pwd", target, "-H", f"{scratch}:{target}"]
+    return command + ["-B", scratch, "--pwd", scratch, "-H", scratch]
+
+
+def works(image, scratch, command, code):
+    done = subprocess.run([*apptainer(scratch), image, *command], stdin=subprocess.DEVNULL, check=False,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return done.returncode == code
+
+
+def unpack(image, folder):
+    """Unpack the image's file system, for a kernel that cannot run programs from a FUSE mount."""
+    shutil.rmtree(folder, ignore_errors=True)
+    listing = subprocess.run(["apptainer", "sif", "list", image], capture_output=True, text=True, check=True).stdout
+    found = re.search(r"\|(\d+)-\d+\s*\|FS \(Squashfs", listing)
+    if not found:
+        sys.exit(f"chtc-spark: there is no file system in {os.path.basename(image)}")
+    done = subprocess.run(["/usr/libexec/apptainer/bin/unsquashfs", "-q", "-n", "-no-xattrs", "-d", folder,
+                           "-o", found.group(1), image], stdout=subprocess.DEVNULL, check=False)
+    if done.returncode:
+        sys.exit(f"chtc-spark: could not unpack {os.path.basename(image)}")
+
+
+def self_test(scratch):
+    """Write what works here to a file, then wait to be killed."""
+    test = [TEST_IMAGE, scratch, ["/exit_37"], 37]
+    if works(*test):
+        sif = "fuse"
+    else:
+        sif = "no"
+        try:
+            unpack(TEST_IMAGE, f"{scratch}/image")
+            if works(f"{scratch}/image", *test[1:]):
+                sif = "unpacked"
+        except (OSError, subprocess.SubprocessError, SystemExit):
+            pass
+    gpu = subprocess.run("nvidia-smi -L", shell=True, capture_output=True, text=True, check=False)
+    with open(f"{scratch}/result.new", "w") as f:
+        f.write(f"SIF={sif}\nGPU={'yes' if 'GPU' in gpu.stdout else 'no'}\n")
+    os.rename(f"{scratch}/result.new", f"{scratch}/result")
+    signal_wait()
+
+
+def signal_wait():
+    import signal  # pylint: disable=import-outside-toplevel
+    signal.alarm(120)
+    signal.pause()
+
+
+def main():
+    scratch = os.getcwd()
+    os.environ.update(APPTAINER_TMPDIR=scratch, APPTAINER_CACHEDIR=f"{scratch}/.apptainer")
+    if sys.argv[1:] == ["--self-test"]:
+        self_test(scratch)
+        return
+    ad = job_ad(os.environ["_CONDOR_JOB_AD"])
+    command = ad["cmd"]
+    if ad.get("transferexecutable", "true").lower() == "true":
+        command = "./" + os.path.basename(command)
+    image = os.path.join(scratch, os.path.basename(urlparse(ad["containerimage"]).path))
+    if os.path.isfile(image) and not works(image, scratch, ["/bin/sh", "-c", "exit 37"], 37):
+        unpack(image, f"{scratch}/.image")
+        image = f"{scratch}/.image"
+    target = ad.get("containertargetdir", "")
+    if not re.fullmatch(r"/[^:,]+", target):
+        target = ""
+    os.execvp("apptainer", [*apptainer(scratch, target), image, command, *sys.argv[1:]])
+
+
+if __name__ == "__main__":
+    main()

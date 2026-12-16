@@ -1,0 +1,69 @@
+#!/usr/bin/python3 -I
+"""See every few seconds whether Docker's driver for the jobs' VPN answers and the broker
+it needs is running here. While they do not, no job starts and a running one leaves. While
+the broker is not registered with the one at the other end, no job starts."""
+
+import glob
+import http.client
+import json
+import os
+import re
+import socket
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import chtc_spark as cs  # noqa: E402  pylint: disable=wrong-import-position
+
+SOCKET = "/run/docker/plugins/htc-ccb-vpn.sock"
+BROKER = "/run/htc-ccb/vpn.sock"
+REPORT = os.path.join(cs.LOCAL, "vpn")
+STATE = re.compile(rb'msg="(?:(\*\* CCB starting|upstream registration dropped)|inside CCB registered upstream'
+                   rb'|upstream registration resumed|upstream assigned this CCB a new tunnel contact)')
+
+
+class Plugin(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(4)
+        self.sock.connect(SOCKET)
+
+
+def answers():
+    try:
+        plugin = Plugin("plugin", timeout=4)
+        plugin.request("POST", "/Plugin.Activate")
+        return "NetworkDriver" in json.load(plugin.getresponse()).get("Implements", [])
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        return False
+
+
+def broker_runs():
+    # A connection would count as a job's, so only look.
+    return os.path.exists(BROKER) and any(
+        (cs.read(path) or "").strip() == "htc-ccb" for path in glob.glob("/proc/[0-9]*/comm"))
+
+
+class FarEnd:
+    """Whether the broker says in its log that the other end has it registered."""
+
+    def __init__(self, path):
+        self.log, self.connected = cs.program("logs").Follower(path), False
+
+    def update(self):
+        for line in self.log.lines():
+            found = STATE.search(line)
+            if found:
+                self.connected = not found.group(1)
+        return self.connected
+
+
+if __name__ == "__main__":
+    far_end = FarEnd(cs.LOGS + "/CcbLog")
+    while True:
+        connected = far_end.update()
+        if broker_runs() and answers():
+            with open(REPORT + ".new", "w") as f:
+                f.write(f"Time = {cs.uptime()}\nConnected = {connected}\n")
+            os.replace(REPORT + ".new", REPORT)
+        time.sleep(5)
