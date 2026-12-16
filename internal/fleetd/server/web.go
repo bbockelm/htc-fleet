@@ -104,7 +104,7 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 	if u, err := url.Parse(s.cfg.OIDC.Issuer); err == nil {
 		out.Provider = u.Hostname()
 	}
-	if all, why := s.distribution(); why == "" {
+	if all, _, why := s.distribution(); why == "" {
 		out.Install = "curl -fsSL " + s.cfg.PublicURL + "/install.sh | sh"
 		for _, a := range builds.Arches {
 			if all[a] != nil {

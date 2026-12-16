@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -18,11 +19,20 @@ const (
 )
 
 // cleanText removes control and formatting characters, such as those that
-// change the direction of text, and limits the length.
+// change the direction of text, joins lines with semicolons, and limits the
+// length.
 func cleanText(s string, limit int) string {
+	if strings.Contains(s, "\n") {
+		lines := strings.Split(s, "\n")
+		for i := range lines {
+			lines[i] = strings.TrimSpace(lines[i])
+		}
+		s = strings.Join(slices.DeleteFunc(lines, func(l string) bool { return l == "" }), "; ")
+		s = strings.ReplaceAll(s, ":; ", ": ")
+	}
 	s = strings.Map(func(c rune) rune {
 		switch {
-		case c == '\n' || c == '\t' || c == '\r':
+		case c == '\t' || c == '\r':
 			return ' '
 		case c == utf8.RuneError || unicode.In(c, unicode.C, unicode.Zl, unicode.Zp):
 			return -1

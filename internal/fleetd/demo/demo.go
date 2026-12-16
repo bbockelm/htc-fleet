@@ -173,6 +173,8 @@ htc-fleetd demo
   Settings for a test host
     service URL          %[1]s
     release public key   %[2]s
+    it must allow        {"images": ["docker.io/library/busybox"]}
+                         ("allow" in /etc/htc-zygote/config.json)
 
   Configuration repository   %[3]s  (branch main; commit there to change it)
   Release signing key        %[4]s
@@ -268,7 +270,8 @@ func ptr[T any](v T) *T { return &v }
 
 // sampleRelease is two containers that print what they were told.
 func sampleRelease(version string) *release.Release {
-	const loop = `while :; do cat /etc/sample/sample.conf; [ -f /run/token/pool ] && echo "has a pool token"; sleep 30; done`
+	const poolFile = "/run/token/pool"
+	const loop = `while :; do cat /etc/sample/sample.conf; [ -f ` + poolFile + ` ] && echo "has a pool token"; sleep 30; done`
 	r := &release.Release{
 		Format: release.Format, Name: "sample", Version: version, Epoch: 1,
 		Variables: map[string]release.Variable{
@@ -285,13 +288,13 @@ func sampleRelease(version string) *release.Release {
 				ConfigDir: "/etc/sample",
 				Files: []release.File{{Path: "sample.conf", Reload: true,
 					Template: "GREETING = {{greeting}}\nWORKERS = {{workers}}\nACCEPT_WORK = {{accept_work}}\n"}},
-				TokenFile: "/run/token/pool", Reload: []string{"true"},
+				TokenFile: poolFile, Reload: []string{"true"},
 				Drain: []string{"true"}, Idle: []string{"true"}, DrainLimitSeconds: 30, StopTimeoutSeconds: 5,
 			},
 			{
 				Name: "monitor", Image: image, Network: "none", After: []string{"worker"},
-				Command: []string{"sh", "-c", "trap 'exit 0' TERM; while :; do uptime; sleep 60; done & wait"},
-				Mounts:  []release.Mount{{Type: "bind", Source: "/etc/os-release", Target: "/host/os-release", ReadOnly: true, Optional: true}}, StopTimeoutSeconds: 5,
+				Command:            []string{"sh", "-c", "trap 'exit 0' TERM; while :; do uptime; sleep 60; done & wait"},
+				StopTimeoutSeconds: 5,
 			},
 		},
 	}

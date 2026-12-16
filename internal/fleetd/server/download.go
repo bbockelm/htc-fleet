@@ -13,20 +13,31 @@ import (
 	"github.com/bbockelm/htc-zygote/release"
 )
 
-// distribution returns the agent builds if this service can install machines,
-// and otherwise says why it cannot.
-func (s *Server) distribution() (map[string]*builds.Build, string) {
+// distribution returns the agent builds and the script that installs them. If
+// this service cannot install machines there is no script, and why says so.
+func (s *Server) distribution() (all map[string]*builds.Build, script []byte, why string) {
 	all, err := s.builds.All()
 	if err != nil {
 		s.log.Error("reading the htc-zygote builds", "err", err)
 	}
 	switch {
 	case len(all) == 0:
-		return nil, "This service was set up without builds of htc-zygote, so it cannot install machines."
+		return nil, nil, "This service was set up without builds of htc-zygote, so it cannot install machines."
 	case s.installer == nil:
-		return all, "This build of htc-fleetd has no install script."
+		return all, nil, "This build of htc-fleetd has no install script."
 	}
-	return all, ""
+	// The address is the configured one, never what the request says.
+	p := InstallerParams{ServiceURL: s.cfg.PublicURL, Builds: map[string]InstallerBuild{}}
+	for _, k := range s.cfg.Keys() {
+		p.ReleaseKeys = append(p.ReleaseKeys, release.FormatPublicKey(k))
+	}
+	for arch, b := range all {
+		p.Builds[arch] = InstallerBuild{URL: s.cfg.PublicURL + api.DownloadPath + b.Name(), SHA256: b.SHA256}
+	}
+	if script, err = s.installer(p); err != nil {
+		return all, nil, "An install script cannot be made with this service's settings: " + err.Error()
+	}
+	return all, script, ""
 }
 
 func (s *Server) downloadAllowed(w http.ResponseWriter, r *http.Request) bool {
@@ -47,23 +58,9 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request, _ *reques
 	if !s.downloadAllowed(w, r) {
 		return
 	}
-	all, why := s.distribution()
+	_, script, why := s.distribution()
 	if why != "" {
 		http.Error(w, why, http.StatusNotFound)
-		return
-	}
-	// The address is the configured one, never what the request says.
-	p := InstallerParams{ServiceURL: s.cfg.PublicURL, Builds: map[string]InstallerBuild{}}
-	for _, k := range s.cfg.Keys() {
-		p.ReleaseKeys = append(p.ReleaseKeys, release.FormatPublicKey(k))
-	}
-	for arch, b := range all {
-		p.Builds[arch] = InstallerBuild{URL: s.cfg.PublicURL + api.DownloadPath + b.Name(), SHA256: b.SHA256}
-	}
-	script, err := s.installer(p)
-	if err != nil {
-		s.log.Error("making the install script", "err", err)
-		http.Error(w, "The install script could not be made. Tell the people who run this service.", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
@@ -75,7 +72,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, _ *request) {
 	if !s.downloadAllowed(w, r) {
 		return
 	}
-	all, why := s.distribution()
+	all, _, why := s.distribution()
 	if len(all) == 0 {
 		http.Error(w, why, http.StatusNotFound)
 		return

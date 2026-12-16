@@ -13,7 +13,7 @@ export function MachineList({ machines, owners = false }: { machines: MachineSum
         <thead className="hidden border-b border-line text-left text-muted md:table-header-group">
           <tr>
             {heads.map((h) => (
-              <th key={h} scope="col" className="px-4 py-2 font-medium">
+              <th key={h} scope="col" className="px-4 py-2 font-medium whitespace-nowrap">
                 {h}
               </th>
             ))}

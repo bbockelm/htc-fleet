@@ -145,6 +145,9 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	if s.builds, err = builds.New(cfg.ZygoteDir); err != nil {
 		return nil, err
 	}
+	if _, _, why := s.distribution(); why != "" {
+		s.log.Info("machines are not offered an installation", "reason", why)
+	}
 	files, err := webui.Export()
 	if err == nil {
 		s.pages, err = webui.New(files)

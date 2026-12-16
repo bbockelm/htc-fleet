@@ -128,7 +128,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, name string, sta
 		// The names there change with the content.
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
-	http.ServeFileFS(w, r, h.files, name)
+	http.ServeFileFS(w, r, h.files, name) //nolint:gosec // an fs.FS refuses a name that leaves it
 }
 
 func (h *handler) isFile(name string) bool {

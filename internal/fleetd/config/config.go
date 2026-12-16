@@ -21,8 +21,14 @@ import (
 	"github.com/bbockelm/htc-zygote/release"
 )
 
+// Comment is a member named "//", which may hold anything and is ignored.
+type Comment struct {
+	Text json.RawMessage `json:"//,omitempty"`
+}
+
 // Config is the configuration file, in JSON.
 type Config struct {
+	Comment
 	// PublicURL is the origin that browsers and hosts use.
 	PublicURL string `json:"public_url"`
 	// Listen is the address to serve on. Without a certificate it is plain
@@ -60,6 +66,7 @@ type Config struct {
 
 // OIDC is how people sign in and who may do what.
 type OIDC struct {
+	Comment
 	Issuer           string   `json:"issuer"`
 	ClientID         string   `json:"client_id"`
 	ClientSecretFile string   `json:"client_secret_file"`
@@ -77,6 +84,7 @@ type OIDC struct {
 
 // Git is the repository of releases and profiles.
 type Git struct {
+	Comment
 	Repository        string   `json:"repository"` // an absolute path, or an https or ssh URL
 	Branch            string   `json:"branch"`
 	TokenFile         string   `json:"token_file"` // for https
@@ -90,6 +98,7 @@ type Git struct {
 
 // PoolTokens is the optional issuer of HTCondor IDTOKENs.
 type PoolTokens struct {
+	Comment
 	Enabled        bool     `json:"enabled"`
 	SigningKeyFile string   `json:"signing_key_file"`
 	TrustDomain    string   `json:"trust_domain"`
@@ -100,6 +109,7 @@ type PoolTokens struct {
 
 // Enrollment bounds requests from machines nobody has authorized yet.
 type Enrollment struct {
+	Comment
 	CodeLifetime     Duration `json:"code_lifetime"`
 	ApprovalLifetime Duration `json:"approval_lifetime"` // how long a claim waits for staff
 	PerMinute        int      `json:"per_minute"`        // new requests from one network

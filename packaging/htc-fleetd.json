@@ -1,0 +1,51 @@
+{
+  "//": [
+    "The configuration of htc-fleetd. docs/fleetd.md describes every setting.",
+    "Replace everything that says example.org or example/, then run:  htc-fleetd check",
+    "A member named // is a comment. The files named here must be readable by the group htc-fleetd, and by nobody else."
+  ],
+
+  "public_url": "https://fleet.example.org",
+  "listen": "127.0.0.1:8080",
+  "data_dir": "/var/lib/htc-fleetd",
+
+  "oidc": {
+    "//": [
+      "Where people sign in. Register a client there with the redirect address https://fleet.example.org/login/callback",
+      "and put its secret in client_secret_file. Members of staff_groups run the fleet. Members of enroll_groups may",
+      "add machines; anybody else who signs in may ask to, and staff decide."
+    ],
+    "issuer": "https://cilogon.org",
+    "client_id": "cilogon:/client_id/example/replace-me",
+    "client_secret_file": "/etc/htc-fleetd/oidc-client-secret",
+    "scopes": ["openid", "profile", "email", "org.cilogon.userinfo"],
+    "groups_claim": "groups",
+    "staff_groups": ["example-fleet-staff"],
+    "enroll_groups": ["example-fleet-members"]
+  },
+
+  "git": {
+    "//": [
+      "The repository of signed releases and of profiles. For a private one, put a read-only token in a file and name it",
+      "as token_file, or use an ssh address with ssh_key_file and ssh_known_hosts_file."
+    ],
+    "repository": "https://git.example.org/example/fleet-configuration.git",
+    "branch": "main"
+  },
+
+  "release_keys": [
+    "/usr/share/htc-fleet/keys/ci.pub",
+    "/usr/share/htc-fleet/keys/offline.pub"
+  ],
+  "default_profile": "default",
+
+  "pool_tokens": {
+    "//": [
+      "Tokens with which machines join an HTCondor pool. Make a signing key with:  htc-fleetd keygen /etc/htc-fleetd/pool-key",
+      "The pool's central manager needs the same key, and trust_domain must be its TRUST_DOMAIN."
+    ],
+    "enabled": false,
+    "signing_key_file": "/etc/htc-fleetd/pool-key",
+    "trust_domain": "pool.example.org"
+  }
+}
