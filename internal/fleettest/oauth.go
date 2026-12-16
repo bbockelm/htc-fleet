@@ -23,11 +23,11 @@ import (
 	"github.com/bbockelm/htc-zygote/api"
 )
 
-// The endpoints, which a host must take from the metadata.
+// The endpoints, below a prefix that a host must take from the metadata.
 const (
-	tokenPath    = "/oauth/token" //nolint:gosec // a path, not a credential
-	registerPath = "/oauth/register"
-	devicePath   = "/oauth/device_authorization"
+	tokenPath    = "/token"
+	registerPath = "/register"
+	devicePath   = "/device_authorization"
 )
 
 var errRevoked = &oauth2.RFC6749Error{ErrorField: api.ErrHostRevoked, DescriptionField: "This machine was revoked.", CodeField: http.StatusForbidden}
@@ -60,7 +60,7 @@ func newProvider(issuer string) *provider {
 	_, _ = rand.Read(secret)
 	p := &provider{store: storage.NewMemoryStore(), cfg: &oauth2.Config{
 		Issuer: issuer, GlobalSecret: secret,
-		EndpointURLs:                         oauth2.EndpointURLs{Token: issuer + tokenPath, DeviceAuthorization: issuer + devicePath},
+		EndpointURLs:                         oauth2.EndpointURLs{Token: issuer + "/oauth" + tokenPath, DeviceAuthorization: issuer + "/oauth" + devicePath},
 		ClientAssertionSigningAlgValues:      []string{api.AssertionAlg},
 		JWKSFetcherStrategy:                  noFetcher{},
 		AccessTokenLifespan:                  10 * time.Minute,
@@ -104,6 +104,15 @@ func (s *Server) LoseHosts(all bool) {
 	if all {
 		clear(s.enrolled)
 	}
+}
+
+// Move puts the OAuth endpoints below another prefix, and makes every access
+// token invalid.
+func (s *Server) Move(prefix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prefix = prefix
+	clear(s.oauth.store.AccessTokens)
 }
 
 // Amnesia is LoseHosts now and after every registration.
@@ -184,9 +193,10 @@ func (s *Server) SlowDowns() int {
 }
 
 func (s *Server) metadata(w http.ResponseWriter) {
+	at := s.URL + s.prefix
 	m := map[string]any{
-		"issuer": s.URL, "token_endpoint": s.URL + tokenPath, "registration_endpoint": s.URL + registerPath,
-		"device_authorization_endpoint":                    s.URL + devicePath,
+		"issuer": s.URL, "token_endpoint": at + tokenPath, "registration_endpoint": at + registerPath,
+		"device_authorization_endpoint":                    at + devicePath,
 		"grant_types_supported":                            []string{api.GrantDevice, api.GrantClientCredentials},
 		"scopes_supported":                                 []string{api.ScopeHost},
 		"response_types_supported":                         []string{},

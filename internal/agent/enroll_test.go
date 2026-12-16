@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -228,6 +229,7 @@ func TestServiceForgets(t *testing.T) {
 		// Now it does not remember that anybody authorized this host either.
 		w.fleet.LoseHosts(true)
 		time.Sleep(2 * time.Minute) // no request from before is left
+		w.docker.say("ep", "in between")
 		w.fleet.Want(api.Desired{})
 		time.Sleep(6 * time.Hour)
 		if o := w.agent.overview(); !o.Enrolled || !strings.Contains(o.ServiceProblem, "htc-zygote enroll") {
@@ -245,6 +247,20 @@ func TestServiceForgets(t *testing.T) {
 			}
 		})
 		w.until("what it wants now", 5*time.Minute, func() bool { return !w.runs("ep", "1") })
+		w.until("the log", 5*time.Minute, func() bool { return slices.Contains(w.sentLogs("ep"), "in between") })
+	})
+}
+
+// The service moves its endpoints, which its metadata tells.
+func TestServiceMoves(t *testing.T) {
+	inWorld(t, func(_ *testing.T, w *world) {
+		w.start(0)
+		time.Sleep(time.Minute)
+		w.fleet.Move("/oauth2")
+		time.Sleep(2 * time.Minute) // no request from before is left
+		w.want(sample("1"))
+		w.until("version 1", 15*time.Minute, func() bool { return w.runs("ep", "1") })
+		w.fleet.Forgive() // the request to where the endpoint was
 	})
 }
 

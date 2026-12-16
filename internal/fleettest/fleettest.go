@@ -20,6 +20,7 @@ type Server struct {
 	mu       sync.Mutex
 	changed  chan struct{} // closed and replaced on every change
 	oauth    *provider
+	prefix   string               // of the OAuth endpoints
 	alter    func(map[string]any) // the metadata
 	requests map[string]int       // to the OAuth endpoints
 	enrolled map[string]bool      // by thumbprint
@@ -45,7 +46,7 @@ type Server struct {
 // New returns a service that knows no hosts.
 func New(url string) *Server {
 	return &Server{
-		URL: url, changed: make(chan struct{}), oauth: newProvider(url), enrolled: map[string]bool{}, requests: map[string]int{},
+		URL: url, changed: make(chan struct{}), oauth: newProvider(url), prefix: "/oauth", enrolled: map[string]bool{}, requests: map[string]int{},
 		desired: api.Desired{Generation: "none"}, CodeLife: 10 * time.Minute, Interval: 5,
 	}
 }
@@ -116,13 +117,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET " + api.MetadataPath:
 		s.metadata(w)
 		return
-	case "POST " + registerPath:
+	case "POST " + s.prefix + registerPath:
 		s.register(w, r)
 		return
-	case "POST " + devicePath:
+	case "POST " + s.prefix + devicePath:
 		s.authorizeDevice(w, r)
 		return
-	case "POST " + tokenPath:
+	case "POST " + s.prefix + tokenPath:
 		s.token(w, r)
 		return
 	}

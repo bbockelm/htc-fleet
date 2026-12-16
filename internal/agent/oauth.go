@@ -114,7 +114,7 @@ func (f *fleet) oauth(ctx context.Context, endpoint func(*metadata) string, cont
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
 	_, err = f.send(req, out)
-	if err != nil && errorCode(err) == "" {
+	if code := errorCode(err); err != nil && code != errPending && code != errSlowDown {
 		// The endpoint may have moved.
 		f.mu.Lock()
 		f.meta = nil
