@@ -249,8 +249,12 @@ net_hosts() { # addresses a job should not reach: the host's own, its bridges' a
 net_hosts
 control() { # what, network, address, port: something listens there, when no rules are in the way
     docker run --rm --network "$2" spark-test-desktop nc -w 2 -z "$3" "$4" && return
-    host "set +e; sysctl net.ipv4.ip_forward; ip -4 route; ip -4 addr
-          iptables-save 2>&1; nft list ruleset 2>&1" 2>&1 | sed 's/^/   host: /' >&2 || true
+    docker run --rm --network "$2" spark-test-desktop sh -c "ip -4 route; nc -v -w 2 -z $3 $4" 2>&1 | sed 's/^/   from the container: /' >&2 || true
+    host "set +e; sysctl net.ipv4.ip_forward net.ipv4.conf.all.rp_filter; ip -4 route; nc -v -w 2 -z $3 $4 2>&1
+          nft list ruleset 2>&1" 2>&1 | sed 's/^/   host: /' >&2 || true
+    if [[ $1 == neighbour ]]; then
+        docker exec spark-lan sh -c 'ip -4 addr; ip -4 route; ss -ltn; cat /lan.log' 2>&1 | sed 's/^/   neighbour: /' >&2 || true
+    fi
     die "the test's $1 does not answer"
 }
 read -r -d '' at_host at_gateway at_ep <<< "$(as_user cat hosts | tr '\n' ' ')" || true
