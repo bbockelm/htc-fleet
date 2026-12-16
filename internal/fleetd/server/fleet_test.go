@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/testhost"
 	"github.com/bbockelm/htc-zygote/release"
 )
@@ -217,15 +218,8 @@ func TestBadCommit(t *testing.T) {
 	f.stop()
 	f.start()
 	check()
-	refusals := 0
-	log, err := f.srv.store.AuditLog(t.Context(), "", 0, 100)
-	for _, e := range log {
-		if e.Action == "refused a commit" {
-			refusals++
-		}
-	}
-	if err != nil || refusals != 1 {
-		t.Errorf("%d refusals in the log (%v)", refusals, err)
+	if log := f.audit(store.AuditFilter{Events: []string{"fleet.configuration.refused"}}); len(log) != 1 {
+		t.Errorf("%d refusals in the log", len(log))
 	}
 	f.commit(map[string]any{"profiles/zzz.json": nil})
 	stan.post("/configuration/check", map[string]any{})

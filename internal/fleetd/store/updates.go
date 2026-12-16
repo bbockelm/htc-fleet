@@ -26,7 +26,7 @@ func (s *Store) Rollout(ctx context.Context, digest, version string) (*Rollout, 
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil || n > 0 {
-			return errors.Join(err, s.audit(ctx, t, Service, "found an update of htc-zygote", "", "Version "+version+"."))
+			return errors.Join(err, s.audit(ctx, t, Service, UpdateFound, "", "Version "+version+".", Fields{"Version": version, "Digest": digest}))
 		}
 		var last, stopped int64
 		err = t.QueryRowContext(ctx, `SELECT last_offer, stopped_at, reason FROM updates WHERE digest = ?`, digest).
@@ -39,11 +39,14 @@ func (s *Store) Rollout(ctx context.Context, digest, version string) (*Rollout, 
 
 // Offer records that hosts are offered an update. Unless last is zero, it is
 // the time from which the next offer is counted.
-func (s *Store) Offer(ctx context.Context, digest string, hosts []string, last time.Time) error {
+func (s *Store) Offer(ctx context.Context, digest, version string, hosts []string, last time.Time) error {
 	now := millis(s.now())
 	return s.tx(ctx, func(t *sql.Tx) error {
 		for _, id := range hosts {
 			if _, err := t.ExecContext(ctx, `UPDATE hosts SET offered = ?, offered_at = ? WHERE id = ?`, digest, now, id); err != nil {
+				return err
+			}
+			if err := s.audit(ctx, t, Service, UpdateOffered, id, "Version "+version+".", Fields{"Version": version, "Digest": digest}); err != nil {
 				return err
 			}
 		}
@@ -65,7 +68,8 @@ func (s *Store) StopUpdate(ctx context.Context, r *Rollout, reason string) error
 		if _, err := t.ExecContext(ctx, `UPDATE hosts SET offered = '', offered_at = 0 WHERE offered = ?`, r.Digest); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, Service, "stopped an update of htc-zygote", "", fmt.Sprintf("Version %s: %s", r.Version, reason))
+		return s.audit(ctx, t, Service, UpdateStopped, "", fmt.Sprintf("Version %s: %s", r.Version, reason),
+			Fields{"Version": r.Version, "Digest": r.Digest, "Reason": reason})
 	})
 }
 
@@ -79,6 +83,6 @@ func (s *Store) ResumeUpdate(ctx context.Context, a Actor, digest string) error 
 		if err := t.QueryRowContext(ctx, `SELECT version FROM updates WHERE digest = ?`, digest).Scan(&version); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, "resumed an update of htc-zygote", "", "Version "+version+".")
+		return s.audit(ctx, t, a, UpdateResumed, "", "Version "+version+".", Fields{"Version": version, "Digest": digest})
 	})
 }

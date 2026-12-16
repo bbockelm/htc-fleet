@@ -31,6 +31,10 @@ type Host struct {
 	Now     func() time.Time
 	// SelfUpdate and UpdateError are what it reports about updates of itself.
 	SelfUpdate, UpdateError string
+	// SendsLogs is false if its owner turned the logs off.
+	SendsLogs bool
+	// Feed, if it is set, is what Run sends besides.
+	Feed *Feed
 	// Registered makes Run wait until staff register the key, rather than
 	// enroll.
 	Registered bool
@@ -45,7 +49,7 @@ func New(serviceURL, name string) *Host {
 	if err != nil {
 		panic(err) // the system has no randomness
 	}
-	return &Host{URL: serviceURL, Key: key, Client: &http.Client{Timeout: 90 * time.Second}, Now: time.Now, SelfUpdate: api.SelfUpdateOn,
+	return &Host{URL: serviceURL, Key: key, Client: &http.Client{Timeout: 90 * time.Second}, Now: time.Now, SelfUpdate: api.SelfUpdateOn, SendsLogs: true,
 		Machine: api.Machine{Hostname: name, Product: "Test Machine", Arch: "arm64", OS: "Test Linux 1", CPUs: 20, MemoryMB: 122880,
 			GPU: "Test GPU", Zygote: "test"}}
 }
@@ -199,7 +203,10 @@ func (h *Host) PoolToken(ctx context.Context) (*api.PoolToken, error) {
 // StatusFor is the report of a host that runs what d says.
 func (h *Host) StatusFor(d *api.Desired) (*api.Status, error) {
 	s := &api.Status{Generation: d.Generation, Machine: h.Machine, Time: h.Now(), Components: []api.ComponentStatus{},
-		SelfUpdate: h.SelfUpdate, UpdateError: h.UpdateError}
+		SelfUpdate: h.SelfUpdate, UpdateError: h.UpdateError, SendsLogs: h.SendsLogs}
+	if d.Update != nil && s.UpdateError != "" {
+		s.UpdateDigest = d.Update.Digest()
+	}
 	if d.Release == nil {
 		return s, nil
 	}
@@ -284,8 +291,13 @@ func (h *Host) join(ctx context.Context, say func(event string, v any)) error {
 
 func (h *Host) follow(ctx context.Context, say func(event string, v any)) error {
 	generation := ""
+	wait := 30
+	if h.Feed != nil {
+		wait = 1
+	}
+	var last *api.Status
 	for {
-		d, err := h.Desired(ctx, generation, 30)
+		d, err := h.Desired(ctx, generation, wait)
 		if Code(err) == "invalid_token" {
 			err = h.Login(ctx)
 		}
@@ -294,6 +306,11 @@ func (h *Host) follow(ctx context.Context, say func(event string, v any)) error 
 		}
 		if err != nil {
 			return err
+		}
+		if h.Feed != nil && h.Token.AccessToken != "" {
+			if err := h.Feed.push(ctx, h, last); err != nil && Code(err) != "invalid_token" {
+				return err
+			}
 		}
 		if d == nil {
 			continue
@@ -308,7 +325,10 @@ func (h *Host) follow(ctx context.Context, say func(event string, v any)) error 
 		if err := h.Report(ctx, s); err != nil {
 			return err
 		}
-		generation = d.Generation
+		generation, last = d.Generation, s
+		if h.Feed != nil {
+			h.Feed.applied(d, s)
+		}
 		say("applied", map[string]any{"generation": d.Generation, "values": d.Values, "suspended": d.Suspended, "release": s.ReleaseDigest,
 			"zygote": h.Machine.Zygote})
 	}

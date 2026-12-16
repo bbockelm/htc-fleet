@@ -20,13 +20,17 @@ type Session struct {
 	seenAt    time.Time
 }
 
-// CreateSession starts a session and returns its id, the cookie's value.
-func (s *Store) CreateSession(ctx context.Context, principal, display string, groups []string) (string, error) {
+// CreateSession starts a session for a and returns its id, the cookie's value.
+func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string) (string, error) {
 	id := secret.New()
 	now := millis(s.now())
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at)
-		VALUES (?,?,?,?,?,?,?)`, secret.Hash(id), principal, display, toJSON(groups), secret.New(), now, now)
-	return id, err
+	return id, s.tx(ctx, func(t *sql.Tx) error {
+		if _, err := t.ExecContext(ctx, `INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at)
+			VALUES (?,?,?,?,?,?,?)`, secret.Hash(id), a.Principal, a.Name, toJSON(groups), secret.New(), now, now); err != nil {
+			return err
+		}
+		return s.audit(ctx, t, a, SignedIn, "", "", Fields{"Groups": groups})
+	})
 }
 
 // Session returns the live session with an id, or ErrNotFound.
@@ -55,7 +59,17 @@ func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Dura
 	return &sess, json.Unmarshal([]byte(groups), &sess.Groups)
 }
 
-// EndSession signs a browser out.
+// SignOut ends a session because a asked for it.
+func (s *Store) SignOut(ctx context.Context, a Actor, id string) error {
+	return s.tx(ctx, func(t *sql.Tx) error {
+		if err := execOne(ctx, t, ErrNotFound, `DELETE FROM sessions WHERE id_hash = ?`, secret.Hash(id)); err != nil {
+			return err
+		}
+		return s.audit(ctx, t, a, SignedOut, "", "", nil)
+	})
+}
+
+// EndSession forgets a session that has expired or is replaced.
 func (s *Store) EndSession(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id_hash = ?`, secret.Hash(id))
 	return err
@@ -74,7 +88,7 @@ type ReleaseName struct {
 }
 
 // SaveConfiguration replaces the configuration in force.
-func (s *Store) SaveConfiguration(ctx context.Context, commit string, files map[string][]byte, releases []ReleaseName, detail string) error {
+func (s *Store) SaveConfiguration(ctx context.Context, commit string, files map[string][]byte, releases []ReleaseName, detail string, f Fields) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		if _, err := t.ExecContext(ctx, `INSERT INTO configuration (id, commit_id, files, at) VALUES (1,?,?,?)
 			ON CONFLICT (id) DO UPDATE SET commit_id = excluded.commit_id, files = excluded.files, at = excluded.at`,
@@ -87,7 +101,7 @@ func (s *Store) SaveConfiguration(ctx context.Context, commit string, files map[
 				return err
 			}
 		}
-		return s.audit(ctx, t, Service, "accepted a commit", "", detail)
+		return s.audit(ctx, t, Service, CommitAccepted, "", detail, f)
 	})
 }
 

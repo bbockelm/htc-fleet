@@ -153,13 +153,31 @@ func (s *Store) HostsAwaiting(ctx context.Context) ([]*Host, error) {
 	return hostsWhere(ctx, s.db, `state = 'awaiting'`)
 }
 
+// Labels returns the names of the hosts with some ids.
+func (s *Store) Labels(ctx context.Context, ids []string) (map[string]string, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT id, label FROM hosts WHERE id IN (SELECT value FROM json_each(?))`, toJSON(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, label string
+		if err := rows.Scan(&id, &label); err != nil {
+			return nil, err
+		}
+		out[id] = label
+	}
+	return out, rows.Err()
+}
+
 // Approve lets an awaiting host in.
 func (s *Store) Approve(ctx context.Context, a Actor, id string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'active' WHERE id = ? AND state = 'awaiting'`, id); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, "approved the machine", id, "")
+		return s.audit(ctx, t, a, MachineApproved, id, "", nil)
 	})
 }
 
@@ -179,8 +197,8 @@ func (s *Store) Deny(ctx context.Context, a Actor, id string) error {
 		if _, err := t.ExecContext(ctx, `DELETE FROM hosts WHERE id = ?`, id); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, "turned the machine down", id,
-			fmt.Sprintf("It was %s, claimed by %s.", quote(h.Label), name(h.OwnerName, h.Owner)))
+		return s.audit(ctx, t, a, MachineDenied, id,
+			fmt.Sprintf("It was %s, claimed by %s.", quote(h.Label), name(h.OwnerName, h.Owner)), Fields{"Name": h.Label, "Owner": h.Owner})
 	})
 }
 
@@ -191,7 +209,7 @@ func (s *Store) Revoke(ctx context.Context, a Actor, id string) error {
 			millis(s.now()), id); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, "revoked the machine", id, "")
+		return s.audit(ctx, t, a, MachineRevoked, id, "", nil)
 	})
 }
 
@@ -201,22 +219,22 @@ func (s *Store) SetLabel(ctx context.Context, a Actor, id, label string) error {
 		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET label = ? WHERE id = ? AND state != 'revoked'`, label, id); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, "renamed the machine", id, "To "+quote(label)+".")
+		return s.audit(ctx, t, a, MachineRenamed, id, "To "+quote(label)+".", Fields{"Name": label})
 	})
 }
 
 // SetSuspended suspends a host or lets it run again.
 func (s *Store) SetSuspended(ctx context.Context, a Actor, id string, suspended bool) error {
-	action := "resumed the machine"
+	event := MachineResumed
 	if suspended {
-		action = "suspended the machine"
+		event = MachineSuspended
 	}
 	return s.tx(ctx, func(t *sql.Tx) error {
 		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET suspended = ? WHERE id = ? AND state = 'active' AND suspended != ?`,
 			suspended, id, suspended); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, action, id, "")
+		return s.audit(ctx, t, a, event, id, "", nil)
 	})
 }
 
@@ -237,7 +255,7 @@ func (s *Store) SetProfile(ctx context.Context, a Actor, id, profile string, rem
 			}
 			detail += " Removed the machine's own value of " + n + "."
 		}
-		return s.audit(ctx, t, a, "changed the profile", id, detail)
+		return s.audit(ctx, t, a, MachineProfile, id, detail, Fields{"From": h.Profile, "To": profile, "Removed": remove})
 	})
 }
 
@@ -252,6 +270,7 @@ func (s *Store) SetValues(ctx context.Context, a Actor, id string, changes map[s
 			return err
 		}
 		var detail []string
+		set, removed := map[string]string{}, []string{}
 		names := make([]string, 0, len(changes))
 		for n := range changes {
 			names = append(names, n)
@@ -269,15 +288,17 @@ func (s *Store) SetValues(ctx context.Context, a Actor, id string, changes map[s
 					by_staff = excluded.by_staff, set_by = excluded.set_by, set_at = excluded.set_at`,
 					id, n, *v, byStaff, name(a.Name, a.Principal), millis(s.now()))
 				detail = append(detail, fmt.Sprintf("%s: %s to %s.", n, before, quote(*v)))
+				set[n] = *v
 			} else {
 				_, err = t.ExecContext(ctx, `DELETE FROM host_values WHERE host_id = ? AND name = ?`, id, n)
 				detail = append(detail, fmt.Sprintf("%s: %s to the default.", n, before))
+				removed = append(removed, n)
 			}
 			if err != nil {
 				return err
 			}
 		}
-		return s.audit(ctx, t, a, "changed values", id, strings.Join(detail, " "))
+		return s.audit(ctx, t, a, MachineValues, id, strings.Join(detail, " "), Fields{"Set": set, "Removed": removed})
 	})
 }
 
@@ -297,8 +318,8 @@ func orNone(s string) string {
 	return s
 }
 
-// IssueAccess returns a new access token for an active host.
-func (s *Store) IssueAccess(ctx context.Context, id string, ttl time.Duration) (string, error) {
+// IssueAccess returns a new access token for an active host, from an address.
+func (s *Store) IssueAccess(ctx context.Context, id, ip string, ttl time.Duration) (string, error) {
 	tok := secret.New()
 	err := s.tx(ctx, func(t *sql.Tx) error {
 		if err := mustBeActive(ctx, t, id); err != nil {
@@ -306,9 +327,21 @@ func (s *Store) IssueAccess(ctx context.Context, id string, ttl time.Duration) (
 		}
 		_, err := t.ExecContext(ctx, `INSERT INTO access_tokens (hash, host_id, expires_at) VALUES (?,?,?)`,
 			secret.Hash(tok), id, millis(s.now().Add(ttl)))
-		return err
+		if err != nil {
+			return err
+		}
+		h, err := hostBy(ctx, t, `id = ?`, id)
+		if err != nil || !h.SeenAt.IsZero() {
+			return err
+		}
+		return s.audit(ctx, t, HostActor(h, ip), EnrollmentFinished, id, "", nil)
 	})
 	return tok, err
+}
+
+// HostActor is a host as the one who does something.
+func HostActor(h *Host, ip string) Actor {
+	return Actor{Principal: "machine:" + h.ID, Name: h.Label, Peer: ip}
 }
 
 func mustBeActive(ctx context.Context, t *sql.Tx, id string) error {
@@ -369,8 +402,8 @@ func (s *Store) Seen(ctx context.Context, h *Host, ip string) error {
 // maxEvents is how many events are kept for a host.
 const maxEvents = 200
 
-// Event is something a host reported.
-type Event struct {
+// HostEvent is something a host reported.
+type HostEvent struct {
 	At   time.Time
 	Text string
 }
@@ -407,15 +440,15 @@ func (s *Store) SaveStatus(ctx context.Context, id string, st *api.Status, event
 }
 
 // Events returns a host's events, newest first.
-func (s *Store) Events(ctx context.Context, id string, limit int) ([]Event, error) {
+func (s *Store) Events(ctx context.Context, id string, limit int) ([]HostEvent, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT at, text FROM host_events WHERE host_id = ? ORDER BY id DESC LIMIT ?`, id, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var out []Event
+	var out []HostEvent
 	for rows.Next() {
-		var e Event
+		var e HostEvent
 		var at int64
 		if err := rows.Scan(&at, &e.Text); err != nil {
 			return nil, err
@@ -455,16 +488,21 @@ type PoolToken struct {
 	Expires  time.Time
 }
 
-// RecordPoolToken records a token before it is handed out. It fails if the
-// host is not active.
-func (s *Store) RecordPoolToken(ctx context.Context, id string, p PoolToken) error {
+// RecordPoolToken records a token before it is handed out to the host a. It
+// fails if the host is not active.
+func (s *Store) RecordPoolToken(ctx context.Context, a Actor, id string, p PoolToken) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		if err := mustBeActive(ctx, t, id); err != nil {
 			return err
 		}
 		_, err := t.ExecContext(ctx, `INSERT INTO pool_tokens (jti, host_id, subject, issued_at, expires_at) VALUES (?,?,?,?,?)`,
 			p.JTI, id, p.Subject, millis(p.IssuedAt), millis(p.Expires))
-		return err
+		if err != nil {
+			return err
+		}
+		life := p.Expires.Sub(p.IssuedAt)
+		return s.audit(ctx, t, a, TokenMinted, id, fmt.Sprintf("Token %s, for %s.", p.JTI, life),
+			Fields{"Id": p.JTI, "Identity": p.Subject, "Lifetime": int64(life / time.Second), "Expires": p.Expires.Unix()})
 	})
 }
 

@@ -47,6 +47,8 @@ type fleet struct {
 	hook    func()        // the server's beforeWait, from the next start
 	timeout time.Duration // the server's limits on a request, if not 0
 	stop    func()
+	// stopBroken is stop for a service that cannot stop without an error.
+	stopBroken func()
 }
 
 func testRelease(version string) *release.Release {
@@ -212,17 +214,18 @@ func (f *fleet) start() {
 	done := make(chan error, 1)
 	go func() { done <- f.srv.Run(ctx, ln) }()
 	stopped := false
-	f.stop = func() {
+	end := func(fails bool) {
 		if stopped {
 			return
 		}
 		stopped = true
 		cancel()
-		if err := <-done; err != nil {
+		if err := <-done; (err != nil) != fails {
 			f.t.Errorf("Run: %v", err)
 		}
 		_ = idpSrv.Close()
 	}
+	f.stop, f.stopBroken = func() { end(false) }, func() { end(true) }
 }
 
 // browser is a person who is signed in.
@@ -237,7 +240,7 @@ type browser struct {
 func (f *fleet) signIn(name string, groups ...string) *browser {
 	f.t.Helper()
 	p := &browser{f: f, who: store.Actor{Principal: "https://idp.example.org," + name, Name: name}}
-	id, err := f.srv.store.CreateSession(f.t.Context(), p.who.Principal, name, groups)
+	id, err := f.srv.store.CreateSession(f.t.Context(), p.who, groups)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -367,6 +370,19 @@ func mustHost(f *fleet, h *testhost.Host) *store.Host {
 		f.t.Fatal(err)
 	}
 	return out
+}
+
+// audit returns what a filter finds, newest first.
+func (f *fleet) audit(filter store.AuditFilter) []store.AuditEntry {
+	f.t.Helper()
+	if filter.Limit == 0 {
+		filter.Limit = 10_000
+	}
+	log, err := f.srv.store.AuditLog(f.t.Context(), filter)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return log
 }
 
 func listen(t *testing.T, address string) (net.Listener, error) {

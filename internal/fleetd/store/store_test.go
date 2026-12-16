@@ -27,7 +27,7 @@ func open(t *testing.T) *Store {
 
 func TestAuditIsAppendOnly(t *testing.T) {
 	s := open(t)
-	if err := s.Audit(t.Context(), Service, "did it", "h", "detail"); err != nil {
+	if err := s.Audit(t.Context(), Service, MachineRenamed, "h", "detail", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{`UPDATE audit SET actor = 'x'`, `DELETE FROM audit`} {
@@ -35,7 +35,7 @@ func TestAuditIsAppendOnly(t *testing.T) {
 			t.Errorf("%s worked", q)
 		}
 	}
-	if log, err := s.AuditLog(t.Context(), "", 0, 10); err != nil || len(log) != 1 || log[0].Actor != Service {
+	if log, err := s.AuditLog(t.Context(), AuditFilter{Limit: 10}); err != nil || len(log) != 1 || log[0].Actor != Service {
 		t.Errorf("%+v %v", log, err)
 	}
 }
@@ -62,11 +62,11 @@ func TestSecretsAreHashed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	access, err := s.IssueAccess(ctx, h.ID, time.Minute)
+	access, err := s.IssueAccess(ctx, h.ID, "192.0.2.1", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := s.CreateSession(ctx, "p", "P", nil)
+	session, err := s.CreateSession(ctx, a, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -28,11 +28,13 @@ var (
 	ErrState    = errors.New("the host is no longer in a state that allows this")
 )
 
-// Store is the database. It has one connection, so transactions are
-// serialized.
+// Store is the database. Changes have one connection, so transactions are
+// serialized. Long reads have others, so that they hold up nothing.
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
+	db      *sql.DB
+	read    *sql.DB
+	now     func() time.Time
+	audited chan struct{}
 }
 
 // Times are milliseconds since the epoch; 0 is no time.
@@ -146,14 +148,99 @@ CREATE TABLE IF NOT EXISTS audit (
 	actor_name TEXT NOT NULL,
 	action     TEXT NOT NULL,
 	host_id    TEXT NOT NULL,
-	detail     TEXT NOT NULL
+	detail     TEXT NOT NULL,
+	event      TEXT NOT NULL DEFAULT '',
+	outcome    TEXT NOT NULL DEFAULT 'success',
+	peer       TEXT NOT NULL DEFAULT '',
+	fields     TEXT NOT NULL DEFAULT '',
+	routine    INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS journaled (
+	id     INTEGER PRIMARY KEY CHECK (id = 1),
+	entry  INTEGER NOT NULL,
+	stream TEXT NOT NULL,
+	seq    INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trail (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	host_id     TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	stream      TEXT NOT NULL,
+	seq         INTEGER NOT NULL,
+	at          INTEGER NOT NULL,
+	claimed_at  INTEGER NOT NULL,
+	received_at INTEGER NOT NULL,
+	event       TEXT NOT NULL,
+	actor       TEXT NOT NULL,
+	target      TEXT NOT NULL,
+	outcome     TEXT NOT NULL,
+	detail      TEXT NOT NULL,
+	peer        TEXT NOT NULL,
+	problem     TEXT NOT NULL,
+	raw         TEXT NOT NULL,
+	UNIQUE (host_id, stream, seq)
+);
+CREATE INDEX IF NOT EXISTS trail_at ON trail(at, id);
+CREATE INDEX IF NOT EXISTS trail_host ON trail(host_id, at, id);
+CREATE INDEX IF NOT EXISTS trail_received ON trail(received_at);
+CREATE INDEX IF NOT EXISTS trail_event ON trail(event);
+CREATE INDEX IF NOT EXISTS trail_host_event ON trail(host_id, event);
+CREATE TRIGGER IF NOT EXISTS trail_no_update BEFORE UPDATE ON trail
+	BEGIN SELECT RAISE(ABORT, 'audit trails are append-only'); END;
+CREATE TABLE IF NOT EXISTS trail_streams (
+	host_id   TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	stream    TEXT NOT NULL,
+	next      INTEGER NOT NULL,
+	last_hash TEXT NOT NULL,
+	asked     INTEGER NOT NULL,
+	used_at   INTEGER NOT NULL,
+	PRIMARY KEY (host_id, stream)
+);
+CREATE TABLE IF NOT EXISTS trail_usage (
+	host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+	bytes   INTEGER NOT NULL
+);
+`
+
+// addedColumns are those that tables of an earlier version lack.
+var addedColumns = map[string][]string{
+	"audit": {"event TEXT NOT NULL DEFAULT ''", "outcome TEXT NOT NULL DEFAULT 'success'", "peer TEXT NOT NULL DEFAULT ''",
+		"fields TEXT NOT NULL DEFAULT ''", "routine INTEGER NOT NULL DEFAULT 0"},
+}
+
+// lateSchema needs the columns above.
+const lateSchema = `
 CREATE INDEX IF NOT EXISTS audit_host ON audit(host_id, id);
+CREATE INDEX IF NOT EXISTS audit_at ON audit(at, id);
+CREATE INDEX IF NOT EXISTS audit_event ON audit(event, id);
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
 	BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
-CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
+DROP TRIGGER IF EXISTS audit_no_delete;
+CREATE TRIGGER IF NOT EXISTS audit_keep BEFORE DELETE ON audit WHEN OLD.routine = 0
 	BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 `
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		return err
+	}
+	for table, columns := range addedColumns {
+		for _, c := range columns {
+			name, _, _ := strings.Cut(c, " ")
+			var n int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, name).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				continue
+			}
+			if _, err := db.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+c); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := db.ExecContext(ctx, lateSchema)
+	return err
+}
 
 // Open opens the database at path, creating it if needed, readable by this
 // user only.
@@ -168,20 +255,35 @@ func Open(path string, now func() time.Time) (*Store, error) {
 	if err := f.Close(); err != nil {
 		return nil, err
 	}
-	q := url.Values{"_pragma": {"busy_timeout(10000)", "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)"}}
+	db, err := connect(path, 1, "busy_timeout(10000)", "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	if err := migrate(context.Background(), db); err != nil {
+		return nil, errors.Join(fmt.Errorf("creating the tables in %s: %w", path, err), db.Close())
+	}
+	read, err := connect(path, 4, "busy_timeout(10000)", "query_only(1)")
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return &Store{db: db, read: read, now: now, audited: make(chan struct{}, 1)}, nil
+}
+
+func connect(path string, conns int, pragmas ...string) (*sql.DB, error) {
+	q := url.Values{"_pragma": pragmas}
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Opaque: url.PathEscape(path), RawQuery: q.Encode()}).String())
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
-	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(context.Background(), schema); err != nil {
-		return nil, errors.Join(fmt.Errorf("creating the tables in %s: %w", path, err), db.Close())
-	}
-	return &Store{db: db, now: now}, nil
+	db.SetMaxOpenConns(conns)
+	return db, nil
 }
 
 // Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close()) }
+
+// Audited gets a signal after a change that may have added to the audit log.
+func (s *Store) Audited() <-chan struct{} { return s.audited }
 
 // Ping reports whether the database answers.
 func (s *Store) Ping(ctx context.Context) error {
@@ -208,11 +310,19 @@ func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
+	// After a commit this does nothing.
+	defer func() { _ = t.Rollback() }()
 	if err := fn(t); err != nil {
-		_ = t.Rollback()
 		return err
 	}
-	return t.Commit()
+	if err := t.Commit(); err != nil {
+		return err
+	}
+	select {
+	case s.audited <- struct{}{}:
+	default:
+	}
+	return nil
 }
 
 // execOne runs a change that must touch one row, and returns otherwise if it
@@ -240,62 +350,22 @@ func isUnique(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
-// Actor is who made a change.
-type Actor struct {
-	Principal string
-	Name      string
-}
-
-// Service is the actor for what the service does by itself.
-var Service = Actor{Principal: "service", Name: "this service"}
-
-// AuditEntry is one line of the audit log.
-type AuditEntry struct {
-	ID     int64
-	At     time.Time
-	Actor  Actor
-	Action string
-	HostID string
-	Detail string
-}
-
-func (s *Store) audit(ctx context.Context, t *sql.Tx, a Actor, action, hostID, detail string) error {
-	_, err := t.ExecContext(ctx, `INSERT INTO audit (at, actor, actor_name, action, host_id, detail) VALUES (?,?,?,?,?,?)`,
-		millis(s.now()), a.Principal, a.Name, action, hostID, detail)
-	return err
-}
-
-// Audit adds an entry for something that changes nothing else here.
-func (s *Store) Audit(ctx context.Context, a Actor, action, hostID, detail string) error {
-	return s.tx(ctx, func(t *sql.Tx) error { return s.audit(ctx, t, a, action, hostID, detail) })
-}
-
-// AuditLog returns up to limit entries, newest first, older than the entry
-// before (0 for the newest), and for one host unless hostID is empty.
-func (s *Store) AuditLog(ctx context.Context, hostID string, before int64, limit int) ([]AuditEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, at, actor, actor_name, action, host_id, detail FROM audit
-		WHERE (?1 = '' OR host_id = ?1) AND (?2 = 0 OR id < ?2) ORDER BY id DESC LIMIT ?3`, hostID, before, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []AuditEntry
-	for rows.Next() {
-		var e AuditEntry
-		var at int64
-		if err := rows.Scan(&e.ID, &at, &e.Actor.Principal, &e.Actor.Name, &e.Action, &e.HostID, &e.Detail); err != nil {
-			return nil, err
-		}
-		e.At = fromMillis(at)
-		out = append(out, e)
-	}
-	return out, rows.Err()
+// Lifetimes are how long Prune keeps things.
+type Lifetimes struct {
+	SessionIdle, Session, Approval time.Duration
+	RoutineAudit, Trail            time.Duration
 }
 
 // Prune deletes what has expired.
-func (s *Store) Prune(ctx context.Context, sessionIdle, sessionLifetime, approvalLifetime time.Duration) error {
+func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 	now := s.now()
 	return s.tx(ctx, func(t *sql.Tx) error {
+		if err := s.auditLapsed(ctx, t, now, keep); err != nil {
+			return err
+		}
+		if err := pruneTrail(ctx, t, now.Add(-keep.Trail)); err != nil {
+			return err
+		}
 		for _, q := range []struct {
 			query string
 			at    time.Time
@@ -303,12 +373,14 @@ func (s *Store) Prune(ctx context.Context, sessionIdle, sessionLifetime, approva
 			// A request is kept for a day so that its host can be told that
 			// it expired.
 			{`DELETE FROM enrollments WHERE expires_at < ?`, now.Add(-24 * time.Hour)},
-			{`DELETE FROM hosts WHERE state = 'awaiting' AND created_at < ?`, now.Add(-approvalLifetime)},
+			{`DELETE FROM hosts WHERE state = 'awaiting' AND created_at < ?`, now.Add(-keep.Approval)},
 			{`DELETE FROM access_tokens WHERE expires_at < ?`, now},
 			{`DELETE FROM used_assertions WHERE expires_at < ?`, now},
 			{`DELETE FROM pool_tokens WHERE expires_at < ?`, now.Add(-90 * 24 * time.Hour)},
-			{`DELETE FROM sessions WHERE seen_at < ?`, now.Add(-sessionIdle)},
-			{`DELETE FROM sessions WHERE created_at < ?`, now.Add(-sessionLifetime)},
+			{`DELETE FROM sessions WHERE seen_at < ?`, now.Add(-keep.SessionIdle)},
+			{`DELETE FROM sessions WHERE created_at < ?`, now.Add(-keep.Session)},
+			// What the journal does not have yet stays.
+			{`DELETE FROM audit WHERE routine = 1 AND at < ? AND id <= (SELECT COALESCE(MAX(entry), 0) FROM journaled)`, now.Add(-keep.RoutineAudit)},
 		} {
 			if _, err := t.ExecContext(ctx, q.query, millis(q.at)); err != nil {
 				return err
@@ -318,12 +390,37 @@ func (s *Store) Prune(ctx context.Context, sessionIdle, sessionLifetime, approva
 	})
 }
 
-// LastAudit returns the detail of the newest entry with an action, or "".
-func (s *Store) LastAudit(ctx context.Context, action string) (string, error) {
-	var detail string
-	err := s.db.QueryRowContext(ctx, `SELECT detail FROM audit WHERE action = ? ORDER BY id DESC LIMIT 1`, action).Scan(&detail)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+// auditLapsed notes the requests and claims that Prune is about to delete.
+func (s *Store) auditLapsed(ctx context.Context, t *sql.Tx, now time.Time, keep Lifetimes) error {
+	for _, q := range []struct {
+		event  Event
+		query  string
+		before time.Time
+	}{
+		{EnrollmentLapsed, `SELECT '', json_extract(machine, '$.hostname'), source_ip FROM enrollments WHERE denied = 0 AND expires_at < ?
+			AND thumbprint NOT IN (SELECT thumbprint FROM hosts) ORDER BY id`, now.Add(-24 * time.Hour)},
+		{MachineLapsed, `SELECT id, label, source_ip FROM hosts WHERE state = 'awaiting' AND created_at < ? ORDER BY id`, now.Add(-keep.Approval)},
+	} {
+		rows, err := t.QueryContext(ctx, q.query, millis(q.before))
+		if err != nil {
+			return err
+		}
+		var lapsed [][3]string
+		for rows.Next() {
+			var l [3]string
+			if err := rows.Scan(&l[0], &l[1], &l[2]); err != nil {
+				return errors.Join(err, rows.Close())
+			}
+			lapsed = append(lapsed, l)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for _, l := range lapsed {
+			if err := s.audit(ctx, t, Service, q.event, l[0], "It was "+quote(l[1])+", from "+l[2]+".", Fields{"Name": l[1], "Address": l[2]}); err != nil {
+				return err
+			}
+		}
 	}
-	return detail, err
+	return nil
 }

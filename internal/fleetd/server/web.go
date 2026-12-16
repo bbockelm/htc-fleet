@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/bbockelm/htc-zygote/api"
@@ -128,7 +127,7 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 }
 
 func (s *Server) webLogout(w http.ResponseWriter, r *http.Request, q *request) {
-	if err := s.store.EndSession(r.Context(), q.sessionID); err != nil {
+	if err := s.store.SignOut(r.Context(), q.actor(), q.sessionID); err != nil {
 		s.webFail(w, r, err)
 		return
 	}
@@ -331,6 +330,7 @@ type webEnrollmentInfo struct {
 func (s *Server) enrollment(w http.ResponseWriter, r *http.Request, q *request) *webEnrollmentInfo {
 	// Both the person and the network are limited, against guessing.
 	if !s.codeLimit.allow(q.session.Principal) || !s.codeLimit.allow(s.clientIP(r)) {
+		s.refused(r, q.actor(), store.AccessRefused, "", "too_many_codes", "Too many machines' codes were tried.")
 		webError(w, http.StatusTooManyRequests, "busy", "Too many codes were tried. Wait a minute.")
 		return nil
 	}
@@ -535,46 +535,6 @@ func (s *Server) webRegisterKey(w http.ResponseWriter, r *http.Request, q *reque
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"machine_id": h.ID})
-}
-
-type webAuditEntry struct {
-	ID     int64     `json:"id"`
-	At     time.Time `json:"at"`
-	Who    string    `json:"who"`
-	Action string    `json:"action"`
-	Host   string    `json:"host,omitempty"`
-	Detail string    `json:"detail,omitempty"`
-}
-
-func auditEntries(log []store.AuditEntry) []webAuditEntry {
-	out := make([]webAuditEntry, len(log))
-	for i, e := range log {
-		out[i] = webAuditEntry{e.ID, e.At, display(e.Actor.Name, e.Actor.Principal), e.Action, e.HostID, e.Detail}
-	}
-	return out
-}
-
-func (s *Server) webAudit(w http.ResponseWriter, r *http.Request, _ *request) {
-	const page = 100
-	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	log, err := s.store.AuditLog(r.Context(), "", before, page+1)
-	if err != nil {
-		s.webFail(w, r, err)
-		return
-	}
-	more := len(log) > page
-	if more {
-		log = log[:page]
-	}
-	type entry struct {
-		webAuditEntry
-		Principal string `json:"principal"`
-	}
-	out := make([]entry, len(log))
-	for i, e := range auditEntries(log) {
-		out[i] = entry{e, log[i].Actor.Principal}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": out, "more": more})
 }
 
 type webRelease struct {

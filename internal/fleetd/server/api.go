@@ -125,8 +125,12 @@ func (s *Server) apiToken(w http.ResponseWriter, r *http.Request, _ *request) {
 		tooFast(w, "too many failed requests from this network")
 		return
 	}
+	known := "" // the host whose key was named
 	fail := func(status int, code, description string) {
 		s.failLimit.allow(ip)
+		if code == errInvalidClient || code == errInvalidGrant {
+			s.refused(r, stranger(ip), store.AssertionRefused, known, code, description)
+		}
 		apiError(w, status, code, description)
 	}
 	if t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || t != "application/x-www-form-urlencoded" {
@@ -180,6 +184,9 @@ func (s *Server) apiToken(w http.ResponseWriter, r *http.Request, _ *request) {
 		s.apiFail(w, r, err)
 		return
 	}
+	if host != nil {
+		known = host.ID
+	}
 	var key []byte
 	switch {
 	case enrolled != nil:
@@ -208,6 +215,7 @@ func (s *Server) apiToken(w http.ResponseWriter, r *http.Request, _ *request) {
 		return
 	}
 	if host != nil && host.State == store.StateRevoked {
+		s.refusedRevoked(r, host)
 		revoked(w)
 		return
 	}
@@ -246,7 +254,7 @@ func revoked(w http.ResponseWriter) {
 }
 
 func (s *Server) issue(w http.ResponseWriter, r *http.Request, h *store.Host, ip string) {
-	tok, err := s.store.IssueAccess(r.Context(), h.ID, accessLife)
+	tok, err := s.store.IssueAccess(r.Context(), h.ID, ip, accessLife)
 	if errors.Is(err, store.ErrRevoked) {
 		revoked(w)
 		return
@@ -274,6 +282,7 @@ func (s *Server) hostFromToken(w http.ResponseWriter, r *http.Request) *store.Ho
 		h, err = s.store.HostByAccess(r.Context(), tok)
 	}
 	if errors.Is(err, store.ErrRevoked) {
+		s.refusedRevoked(r, h)
 		revoked(w)
 		return nil
 	}
@@ -455,7 +464,7 @@ func (s *Server) apiPoolToken(w http.ResponseWriter, r *http.Request, q *request
 	}
 	tok, err := s.minter.Mint(q.host.ID)
 	if err == nil {
-		err = s.store.RecordPoolToken(r.Context(), q.host.ID, store.PoolToken{JTI: tok.JTI, Subject: tok.Subject,
+		err = s.store.RecordPoolToken(r.Context(), store.HostActor(q.host, s.clientIP(r)), q.host.ID, store.PoolToken{JTI: tok.JTI, Subject: tok.Subject,
 			IssuedAt: tok.IssuedAt, Expires: tok.Expires})
 	}
 	if errors.Is(err, store.ErrRevoked) {
@@ -487,6 +496,7 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request, _ *request) {
 	}
 	if !ok {
 		s.failLimit.allow(s.clientIP(r))
+		s.refused(r, stranger(s.clientIP(r)), store.AccessRefused, "", "webhook_secret", "The webhook's secret was wrong.")
 		apiError(w, http.StatusUnauthorized, "invalid_signature", "the webhook's secret is wrong")
 		return
 	}

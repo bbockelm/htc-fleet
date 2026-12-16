@@ -54,6 +54,19 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
+func TestLimitsOfWhatIsKept(t *testing.T) {
+	m := good()
+	m["logs"] = map[string]any{"keep": "3d", "//": "a comment"}
+	c, err := load(t, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Logs.Keep.D() != 72*time.Hour || c.Logs.PerMachineMB != 50 || c.Logs.TotalMB != 20_000 || c.Audit.ReadAddress != "" ||
+		c.Audit.KeepRoutine.D() != 90*24*time.Hour {
+		t.Errorf("%+v %+v", c.Logs, c.Audit)
+	}
+}
+
 func TestRefuses(t *testing.T) {
 	set := func(path string, v any) func(map[string]any) {
 		return func(m map[string]any) {
@@ -71,28 +84,35 @@ func TestRefuses(t *testing.T) {
 		change func(map[string]any)
 		want   string
 	}{
-		"unknown field":      {set("pubic_url", "x"), "unknown field"},
-		"plain http":         {set("public_url", "http://fleet.example.org"), "must be https"},
-		"a path":             {set("public_url", "https://example.org/fleet"), "scheme and host only"},
-		"open port":          {set("listen", ":8080"), "behind_tls_proxy"},
-		"half a certificate": {set("tls_cert_file", "x"), "go together"},
-		"bad proxy":          {set("trusted_proxies", []string{"x"}), "trusted_proxies"},
-		"email identity":     {set("oidc.identity_claim", "Email"), "must not be email"},
-		"no staff":           {set("oidc.staff_groups", []string{}), "staff_groups"},
-		"empty group":        {set("oidc.enroll_groups", []string{" "}), "no name"},
-		"long session":       {set("oidc.session_lifetime", "48h"), "session_lifetime"},
-		"plain http issuer":  {set("oidc.issuer", "http://idp.example.org"), "oidc.issuer"},
-		"token in the URL":   {set("git.repository", "https://u:p@git.example.org/x"), "must not carry"},
-		"relative path":      {set("git.repository", "fleet"), "absolute path"},
-		"an option":          {set("git.repository", "--upload-pack=x"), "absolute path"},
-		"a helper":           {set("git.repository", "ext::sh -c x"), "absolute path"},
-		"ssh without a key":  {set("git.repository", "git@git.example.org:x"), "ssh_key_file"},
-		"bad branch":         {set("git.branch", "-x"), "git.branch"},
-		"bad key":            {set("release_keys", []string{"rsa:x"}), "starts with ml-dsa-87:"},
-		"no key file":        {set("release_keys", []string{"x.pub"}), "x.pub"},
-		"no key":             {set("release_keys", []string{}), "release_keys is required"},
-		"number as time":     {set("git.poll_interval", 5), "a duration is a string"},
-		"pool key missing":   {set("pool_tokens", map[string]any{"enabled": true, "signing_key_file": "nope", "trust_domain": "x"}), "pool_tokens"},
+		"unknown field":       {set("pubic_url", "x"), "unknown field"},
+		"plain http":          {set("public_url", "http://fleet.example.org"), "must be https"},
+		"a path":              {set("public_url", "https://example.org/fleet"), "scheme and host only"},
+		"open port":           {set("listen", ":8080"), "behind_tls_proxy"},
+		"half a certificate":  {set("tls_cert_file", "x"), "go together"},
+		"bad proxy":           {set("trusted_proxies", []string{"x"}), "trusted_proxies"},
+		"email identity":      {set("oidc.identity_claim", "Email"), "must not be email"},
+		"no staff":            {set("oidc.staff_groups", []string{}), "staff_groups"},
+		"empty group":         {set("oidc.enroll_groups", []string{" "}), "no name"},
+		"long session":        {set("oidc.session_lifetime", "48h"), "session_lifetime"},
+		"plain http issuer":   {set("oidc.issuer", "http://idp.example.org"), "oidc.issuer"},
+		"token in the URL":    {set("git.repository", "https://u:p@git.example.org/x"), "must not carry"},
+		"relative path":       {set("git.repository", "fleet"), "absolute path"},
+		"an option":           {set("git.repository", "--upload-pack=x"), "absolute path"},
+		"a helper":            {set("git.repository", "ext::sh -c x"), "absolute path"},
+		"ssh without a key":   {set("git.repository", "git@git.example.org:x"), "ssh_key_file"},
+		"bad branch":          {set("git.branch", "-x"), "git.branch"},
+		"bad key":             {set("release_keys", []string{"rsa:x"}), "starts with ml-dsa-87:"},
+		"no key file":         {set("release_keys", []string{"x.pub"}), "x.pub"},
+		"no key":              {set("release_keys", []string{}), "release_keys is required"},
+		"number as time":      {set("git.poll_interval", 5), "a duration is a string"},
+		"bad days":            {set("logs.keep", "xd"), "not a number of days"},
+		"a short time":        {set("audit.keep_routine", "5m"), "at least 1h"},
+		"negative size":       {set("logs.per_machine_mb", -1), "must be positive"},
+		"less than for one":   {set("logs.total_mb", 10), "at least as much as one machine"},
+		"bad read address":    {set("audit.read_address", "9700"), "audit.read_address"},
+		"a setting for tests": {set("AllowPlainHTTP", true), "unknown field"},
+		"the same, in JSON":   {set("allow_plain_http", true), "unknown field"},
+		"pool key missing":    {set("pool_tokens", map[string]any{"enabled": true, "signing_key_file": "nope", "trust_domain": "x"}), "pool_tokens"},
 	} {
 		m := good()
 		tc.change(m)

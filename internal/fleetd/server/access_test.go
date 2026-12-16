@@ -20,43 +20,50 @@ import (
 // rules is who may use each route, written down a second time on purpose: a
 // route that is added or changed must be added or changed here too.
 var rules = map[string]access{
-	"GET /healthz":                         anyone,
-	"GET /login":                           anyone,
-	"GET /login/callback":                  anyone,
-	"GET /install.sh":                      anyone,
-	"GET /download/{file}":                 anyone,
-	"POST /webhook/git":                    anyone,
-	"POST /api/v1/enroll":                  anyone,
-	"POST /api/v1/token":                   anyone,
-	"GET /api/v1/host/desired":             machine,
-	"POST /api/v1/host/status":             machine,
-	"POST /api/v1/host/pool-token":         machine,
-	" /api/":                               anyone,
-	"GET /web/v1/session":                  anyone,
-	"POST /web/v1/logout":                  signedIn,
-	"GET /web/v1/machines":                 signedIn,
-	"GET /web/v1/enrollments/{code}":       signedIn,
-	"POST /web/v1/enrollments/{code}":      signedIn,
-	"GET /web/v1/machines/{id}":            ownerOrStaff,
-	"POST /web/v1/machines/{id}/label":     ownerOrStaff,
-	"POST /web/v1/machines/{id}/values":    ownerOrStaff,
-	"POST /web/v1/machines/{id}/revoke":    ownerOrStaff,
-	"POST /web/v1/machines/{id}/suspended": staffOnly,
-	"GET /web/v1/machines/{id}/profile":    staffOnly,
-	"POST /web/v1/machines/{id}/profile":   staffOnly,
-	"GET /web/v1/fleet":                    staffOnly,
-	"GET /web/v1/approvals":                staffOnly,
-	"POST /web/v1/approvals/{id}":          staffOnly,
-	"POST /web/v1/keys/check":              staffOnly,
-	"POST /web/v1/keys":                    staffOnly,
-	"GET /web/v1/configuration":            staffOnly,
-	"POST /web/v1/configuration/check":     staffOnly,
-	"POST /web/v1/configuration/preview":   staffOnly,
-	"GET /web/v1/updates":                  staffOnly,
-	"POST /web/v1/updates/resume":          staffOnly,
-	"GET /web/v1/audit":                    staffOnly,
-	" /web/":                               anyone,
-	" /":                                   anyone,
+	"GET /healthz":                            anyone,
+	"GET /login":                              anyone,
+	"GET /login/callback":                     anyone,
+	"GET /install.sh":                         anyone,
+	"GET /download/{file}":                    anyone,
+	"POST /webhook/git":                       anyone,
+	"POST /api/v1/enroll":                     anyone,
+	"POST /api/v1/token":                      anyone,
+	"GET /api/v1/host/desired":                machine,
+	"POST /api/v1/host/status":                machine,
+	"POST /api/v1/host/pool-token":            machine,
+	"POST /api/v1/host/audit":                 machine,
+	"POST /api/v1/host/logs":                  machine,
+	" /api/":                                  anyone,
+	"GET /web/v1/session":                     anyone,
+	"POST /web/v1/logout":                     signedIn,
+	"GET /web/v1/machines":                    signedIn,
+	"GET /web/v1/enrollments/{code}":          signedIn,
+	"POST /web/v1/enrollments/{code}":         signedIn,
+	"GET /web/v1/machines/{id}":               ownerOrStaff,
+	"GET /web/v1/machines/{id}/audit":         ownerOrStaff,
+	"GET /web/v1/machines/{id}/audit/export":  ownerOrStaff,
+	"GET /web/v1/machines/{id}/logs":          ownerOrStaff,
+	"GET /web/v1/machines/{id}/logs/download": ownerOrStaff,
+	"POST /web/v1/machines/{id}/label":        ownerOrStaff,
+	"POST /web/v1/machines/{id}/values":       ownerOrStaff,
+	"POST /web/v1/machines/{id}/revoke":       ownerOrStaff,
+	"POST /web/v1/machines/{id}/suspended":    staffOnly,
+	"GET /web/v1/machines/{id}/profile":       staffOnly,
+	"POST /web/v1/machines/{id}/profile":      staffOnly,
+	"GET /web/v1/fleet":                       staffOnly,
+	"GET /web/v1/approvals":                   staffOnly,
+	"POST /web/v1/approvals/{id}":             staffOnly,
+	"POST /web/v1/keys/check":                 staffOnly,
+	"POST /web/v1/keys":                       staffOnly,
+	"GET /web/v1/configuration":               staffOnly,
+	"POST /web/v1/configuration/check":        staffOnly,
+	"POST /web/v1/configuration/preview":      staffOnly,
+	"GET /web/v1/updates":                     staffOnly,
+	"POST /web/v1/updates/resume":             staffOnly,
+	"GET /web/v1/audit":                       staffOnly,
+	"GET /web/v1/audit/export":                staffOnly,
+	" /web/":                                  anyone,
+	" /":                                      anyone,
 }
 
 // TestAccess sends a request to every route as everyone who might, and
@@ -203,17 +210,22 @@ func TestGetChangesNothing(t *testing.T) {
 	f := newFleet(t)
 	h := f.joined(f.owner(), "one")
 	stan := f.staff()
-	before, err := f.srv.store.AuditLog(t.Context(), "", 0, 1000)
-	if err != nil {
-		t.Fatal(err)
+	// What was refused is noted, and nothing else.
+	changes := func() (n int) {
+		for _, e := range f.audit(store.AuditFilter{}) {
+			if e.Outcome == store.Success {
+				n++
+			}
+		}
+		return n
 	}
+	before := changes()
 	for _, rt := range f.srv.routes() {
 		path := strings.NewReplacer("{id}", h.Token.HostID, "{code}", h.Enrolled.UserCode, "{file}", "x").Replace(rt.path)
 		stan.request("GET", path, nil)
 	}
-	after, err := f.srv.store.AuditLog(t.Context(), "", 0, 1000)
-	if err != nil || len(after) != len(before) {
-		t.Errorf("%d audit entries, then %d (%v)", len(before), len(after), err)
+	if after := changes(); after != before {
+		t.Errorf("%d audit entries, then %d", before, after)
 	}
 }
 
@@ -453,8 +465,8 @@ func TestRegisterKey(t *testing.T) {
 	}
 	// Somebody else cannot take it over with the code.
 	f.owner().expect(409, "POST", "/enrollments/"+h.Enrolled.UserCode, map[string]any{"accept": true}, nil)
-	log, err := f.srv.store.AuditLog(t.Context(), h.Token.HostID, 0, 10)
-	if err != nil || len(log) != 1 || log[0].Actor != (store.Actor{Principal: stan.who.Principal, Name: "stan"}) {
-		t.Errorf("%+v %v", log, err)
+	log := f.audit(store.AuditFilter{HostID: h.Token.HostID, Events: []string{"fleet.machine.registered"}})
+	if len(log) != 1 || log[0].Actor != (store.Actor{Principal: stan.who.Principal, Name: "stan", Peer: "127.0.0.1"}) {
+		t.Errorf("%+v", log)
 	}
 }

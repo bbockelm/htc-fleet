@@ -18,6 +18,7 @@ import (
 
 	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
 )
 
 const (
@@ -297,6 +298,12 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, _ *request) 
 	http.Redirect(w, r, conf.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier)), http.StatusFound)
 }
 
+// signInRefused records a sign-in that did not finish, and explains it.
+func (s *Server) signInRefused(w http.ResponseWriter, r *http.Request, reason, next, detail string) {
+	s.refused(r, stranger(s.clientIP(r)), store.SignInRefused, "", reason, detail)
+	s.loginFailed(w, r, reason, next)
+}
+
 // loginFailed sends the browser to a page that explains.
 func (s *Server) loginFailed(w http.ResponseWriter, r *http.Request, reason, next string) {
 	q := url.Values{"reason": {reason}}
@@ -321,17 +328,17 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, req *reques
 		in = s.logins.take(state)
 	}
 	if in == nil {
-		s.loginFailed(w, r, "expired", "")
+		s.signInRefused(w, r, "expired", "", "The sign-in had expired, or began in another browser.")
 		return
 	}
 	if e := q.Get("error"); e != "" || code == "" {
 		s.log.Warn("the identity provider refused a sign-in", "error", cleanText(e, maxField),
 			"description", cleanText(q.Get("error_description"), maxField))
-		reason := "refused"
+		reason, detail := "refused", "The identity provider answered: "+cleanText(e+" "+q.Get("error_description"), maxField)
 		if e == "access_denied" {
 			reason = "cancelled"
 		}
-		s.loginFailed(w, r, reason, in.next)
+		s.signInRefused(w, r, reason, in.next, detail)
 		return
 	}
 	ep, err := s.oidc.endpoints(r.Context())
@@ -342,13 +349,13 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, req *reques
 	who, err := s.oidc.finish(r.Context(), ep, s.redirectURL(), code, in.verifier)
 	if err != nil {
 		s.log.Warn("a sign-in failed", "err", err)
-		s.loginFailed(w, r, "refused", in.next)
+		s.signInRefused(w, r, "refused", in.next, "The identity provider did not say who it is.")
 		return
 	}
 	if req.sessionID != "" {
 		_ = s.store.EndSession(r.Context(), req.sessionID)
 	}
-	id, err := s.store.CreateSession(r.Context(), who.Principal, who.Name, s.relevant(who.Groups))
+	id, err := s.store.CreateSession(r.Context(), store.Actor{Principal: who.Principal, Name: who.Name, Peer: s.clientIP(r)}, s.relevant(who.Groups))
 	if err != nil {
 		s.log.Error("creating a session", "err", err)
 		s.loginFailed(w, r, "unavailable", in.next)

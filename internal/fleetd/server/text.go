@@ -67,6 +67,7 @@ func cleanStatus(s *api.Status) {
 	s.ReleaseDigest = cleanText(s.ReleaseDigest, maxField)
 	s.Refused = cleanText(s.Refused, maxMessage)
 	s.UpdateError = cleanText(s.UpdateError, maxMessage)
+	s.UpdateDigest = cleanText(s.UpdateDigest, maxField)
 	switch s.SelfUpdate {
 	case api.SelfUpdateOn, api.SelfUpdatePackage, api.SelfUpdateOff:
 	default:

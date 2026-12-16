@@ -309,7 +309,7 @@ func TestDevicePolling(t *testing.T) {
 		wantCode(t, h.Login(t.Context()), 401, "invalid_client")
 		olive.expect(409, "POST", "/enrollments/"+h.Enrolled.UserCode, map[string]any{"accept": true}, nil)
 		f.clock.advance(30 * time.Hour) // longer than the code's own life
-		if err := f.srv.store.Prune(t.Context(), time.Hour, 8*time.Hour, 14*24*time.Hour); err != nil {
+		if err := f.srv.pruneOnce(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		// The host gave up on the code and asks again.

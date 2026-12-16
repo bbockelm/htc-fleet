@@ -111,13 +111,13 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 	}
 	free, queue, total := s.updateQueue(hosts, digest, rules.For)
 	if len(free) > 0 {
-		if err := s.store.Offer(ctx, digest, free, time.Time{}); err != nil {
+		if err := s.store.Offer(ctx, digest, st.update.Version, free, time.Time{}); err != nil {
 			return err
 		}
 	}
 	n, next := due(s.now(), st.rollout.LastOffer, rules.Spread.D(), total)
 	if n = min(n, len(queue)); n > 0 {
-		if err := s.store.Offer(ctx, digest, queue[:n], next); err != nil {
+		if err := s.store.Offer(ctx, digest, st.update.Version, queue[:n], next); err != nil {
 			return err
 		}
 		s.log.Info("offered the update of htc-zygote", "version", st.update.Version, "machines", n, "waiting", len(queue)-n)
@@ -129,10 +129,10 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 }
 
 // updateFailed reports whether a host could not install the update that it
-// was offered. A report from before the offer is about an earlier one.
+// was offered. A report from before the offer is about an earlier try.
 func updateFailed(h *store.Host, digest string) bool {
 	return h.State == store.StateActive && h.Offered == digest && h.Status != nil && h.Status.SelfUpdate == api.SelfUpdateOn &&
-		h.Status.UpdateError != "" && h.StatusAt.After(h.OfferedAt)
+		h.Status.UpdateError != "" && h.Status.UpdateDigest == digest && h.StatusAt.After(h.OfferedAt)
 }
 
 // updateQueue sorts the hosts that have yet to be offered an update into
@@ -212,6 +212,9 @@ func (s *Server) agent(h *store.Host) webAgent {
 		return out
 	}
 	out.Updates, out.Error = h.Status.SelfUpdate, h.Status.UpdateError
+	if d := h.Status.UpdateDigest; d != "" && st != nil && st.update != nil && d != st.update.Digest {
+		out.Error = "" // it is about an update that is no longer offered
+	}
 	switch out.Updates {
 	case api.SelfUpdatePackage:
 		out.Text = "Updated by its package manager."

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/testhost"
 	"github.com/bbockelm/htc-zygote/release"
 )
@@ -63,15 +64,25 @@ func (f *fleet) group(n int) *group {
 
 func (f *fleet) report(h *testhost.Host, selfUpdate, version, problem string) {
 	f.t.Helper()
+	f.reportAbout(h, selfUpdate, version, problem, "")
+}
+
+// reportAbout reports a problem with an update, which is the offered one if
+// digest is empty.
+func (f *fleet) reportAbout(h *testhost.Host, selfUpdate, version, problem, digest string) {
+	f.t.Helper()
 	h.Machine.Zygote = version
 	if err := h.Login(f.t.Context()); err != nil {
 		f.t.Fatal(err)
 	}
+	h.SelfUpdate, h.UpdateError = selfUpdate, problem
 	s, err := h.StatusFor(f.desired(h))
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	s.SelfUpdate, s.UpdateError = selfUpdate, problem
+	if digest != "" {
+		s.UpdateDigest = digest
+	}
 	if err := h.Report(f.t.Context(), s); err != nil {
 		f.t.Fatal(err)
 	}
@@ -209,8 +220,13 @@ func TestUpdateStopsAfterFailures(t *testing.T) {
 		}
 	}
 	f.report(offered[2], api.SelfUpdatePackage, "v1", "a package manager looks after this")
+	// Nor does one about another update, from a host that was offered this one.
+	f.reportAbout(offered[2], api.SelfUpdateOn, "v1", "that one failed, too", "sha256:another")
 	if n := len(g.offered()); n != 4 {
 		t.Fatalf("stopped too early: %d", n)
+	}
+	if u := f.updates(); len(u.Failing) != 3 {
+		t.Errorf("failing = %+v", u.Failing)
 	}
 	waiting := f.wait(offered[3], f.desired(offered[3]).Generation)
 	f.report(offered[2], api.SelfUpdateOn, "v1", "no space")
@@ -247,15 +263,12 @@ func TestUpdateStopsAfterFailures(t *testing.T) {
 		t.Errorf("updates = %+v", u)
 	}
 	var actions []string
-	log, err := f.srv.store.AuditLog(t.Context(), "", 0, 100)
-	for _, e := range log {
-		if strings.Contains(e.Action, "update") {
-			actions = append(actions, e.Actor.Name+" "+e.Action)
-		}
+	for _, e := range f.audit(store.AuditFilter{Events: []string{"fleet.update.found", "fleet.update.stopped", "fleet.update.resumed"}}) {
+		actions = append(actions, e.Actor.Name+" "+e.Action)
 	}
-	if err != nil || !slices.Equal(actions, []string{"stan resumed an update of htc-zygote", "this service stopped an update of htc-zygote",
+	if !slices.Equal(actions, []string{"stan resumed an update of htc-zygote", "this service stopped an update of htc-zygote",
 		"this service found an update of htc-zygote"}) {
-		t.Errorf("%q %v", actions, err)
+		t.Errorf("%q", actions)
 	}
 	// The next update starts with a clean slate.
 	f.putUpdate("v3", f.key)

@@ -183,3 +183,23 @@ func fromThisSite(r *http.Request, origin string, sess *store.Session) bool {
 	tok := r.Header.Get(csrfHeader)
 	return tok != "" && secret.Equal(tok, sess.CSRF)
 }
+
+// wait returns how long until a key has a token again, or 0.
+func (l *limiter) wait(key string) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if t := l.bucket(key).TokensAt(l.now()); t < 1 {
+		return time.Duration((1 - t) / float64(l.limit) * float64(time.Second))
+	}
+	return 0
+}
+
+// take takes n tokens, whether or not there are that many. What is missing
+// has to come in before allow or wait says yes again.
+func (l *limiter) take(key string, n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for b := l.bucket(key); n > 0; n -= l.burst {
+		b.ReserveN(l.now(), min(n, l.burst))
+	}
+}

@@ -133,11 +133,11 @@ func (s *Server) refuse(ctx context.Context, commit string, reason error) error 
 	s.refusedHere = true
 	s.setSync(func(i *syncState) { i.BadCommit, i.BadReason = commit, reason.Error() })
 	s.log.Warn("refused a commit", "commit", commit, "reason", reason.Error())
-	const action = "refused a commit"
-	if last, err := s.store.LastAudit(ctx, action); err != nil || strings.HasPrefix(last, commit) {
+	if last, err := s.store.LastAudit(ctx, store.CommitRefused); err != nil || strings.HasPrefix(last, commit) {
 		return err // noted before a restart
 	}
-	return s.store.Audit(ctx, store.Service, action, "", commit+": "+truncate(reason.Error(), 2000))
+	why := truncate(reason.Error(), maxMessage)
+	return s.store.Audit(ctx, store.Service, store.CommitRefused, "", commit+": "+why, store.Fields{"Commit": commit, "Reason": why})
 }
 
 func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
@@ -163,7 +163,8 @@ func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
 	if held > 0 {
 		detail += fmt.Sprintf(", %s kept on the previous configuration", count(held, "machine"))
 	}
-	if err := s.store.SaveConfiguration(ctx, snap.Commit, snap.Files, names, detail+"."); err != nil {
+	if err := s.store.SaveConfiguration(ctx, snap.Commit, snap.Files, names, detail+".",
+		store.Fields{"Commit": snap.Commit, "Changed": changed, "Held": held}); err != nil {
 		return err
 	}
 	s.snap.Store(snap)

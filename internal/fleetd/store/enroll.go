@@ -76,8 +76,11 @@ func (s *Store) Enroll(ctx context.Context, pub *mldsa.PublicKey, m api.Machine,
 			if err != nil {
 				return err
 			}
-			e.ID, err = res.LastInsertId()
-			return err
+			if e.ID, err = res.LastInsertId(); err != nil {
+				return err
+			}
+			return s.audit(ctx, t, Actor{Principal: "key:" + e.Thumbprint, Name: "a machine nobody has authorized", Peer: sourceIP}, EnrollmentStarted, "",
+				"It called itself "+quote(m.Hostname)+".", Fields{"Hostname": m.Hostname})
 		}
 		return ErrTooMany
 	})
@@ -163,9 +166,9 @@ func (s *Store) Claim(ctx context.Context, a Actor, userCode, label, profile str
 		case e.Denied || !s.now().Before(e.ExpiresAt):
 			return ErrExpired
 		}
-		state, action := StateActive, "authorized the machine"
+		state, event := StateActive, MachineAuthorized
 		if !approved {
-			state, action = StateAwaiting, "asked to add the machine"
+			state, event = StateAwaiting, MachineRequested
 			var n int
 			if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts WHERE state = 'awaiting' AND owner = ?`, a.Principal).Scan(&n); err != nil {
 				return err
@@ -183,7 +186,8 @@ func (s *Store) Claim(ctx context.Context, a Actor, userCode, label, profile str
 		if err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, action, id, "It called itself "+quote(e.Machine.Hostname)+", from "+e.SourceIP+".")
+		return s.audit(ctx, t, a, event, id, "It called itself "+quote(e.Machine.Hostname)+", from "+e.SourceIP+".",
+			Fields{"Name": label, "Hostname": e.Machine.Hostname, "Address": e.SourceIP, "Key": e.Thumbprint, "Profile": profile})
 	})
 	if err != nil {
 		return nil, err
@@ -204,7 +208,8 @@ func (s *Store) RefuseEnrollment(ctx context.Context, a Actor, userCode string) 
 		if _, err := t.ExecContext(ctx, `UPDATE enrollments SET denied = 1 WHERE id = ?`, e.ID); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, "refused a machine", "", "It called itself "+quote(e.Machine.Hostname)+", from "+e.SourceIP+".")
+		return s.audit(ctx, t, a, MachineRefused, "", "It called itself "+quote(e.Machine.Hostname)+", from "+e.SourceIP+".",
+			Fields{"Hostname": e.Machine.Hostname, "Address": e.SourceIP, "Key": e.Thumbprint})
 	})
 }
 
@@ -231,7 +236,8 @@ func (s *Store) Register(ctx context.Context, a Actor, pub *mldsa.PublicKey, lab
 		if id, err = s.addHost(ctx, t, a, pub.Bytes(), api.KeyThumbprint(pub), label, profile, StateActive, api.Machine{}, ""); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, "registered the machine's key", id, "Key "+api.KeyThumbprint(pub)+".")
+		return s.audit(ctx, t, a, MachineRegistered, id, "Key "+api.KeyThumbprint(pub)+".",
+			Fields{"Name": label, "Key": api.KeyThumbprint(pub), "Profile": profile})
 	})
 	if err != nil {
 		return nil, err
