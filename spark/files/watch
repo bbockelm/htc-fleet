@@ -1,0 +1,240 @@
+#!/usr/bin/python3 -I
+"""Watch the owner of this machine, and tell the execution point what is seen.
+
+This has a container of its own because it needs the host's process numbers, and what
+runs next to HTCondor can be read by jobs through file transfer.
+"""
+
+import glob
+import os
+import re
+import subprocess
+import time
+
+REPORT = "/run/chtc-spark/owner"
+AGENT = "/run/htc-zygote/host/owner"       # whether the owner has paused this machine
+SESSIONS = "/run/systemd/sessions"
+OURS = "/host/cgroup"                      # /sys/fs/cgroup/htc.slice, where everything of CHTC's runs
+TERMINALS = ("/host/dev/pts/[0-9]*", "/host/dev/tty[0-9]*")
+
+
+def run(args, timeout=3, **kwargs):
+    """Output of a command, or None if it failed."""
+    try:
+        done = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False, **kwargs)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def paused():
+    """Whether the owner has paused the machine; True unless the agent says otherwise."""
+    return not re.search(r"^OwnerPaused = False$", read(AGENT) or "", re.M)
+
+
+def mem_available_mb(text=None):
+    text = text if text is not None else read("/proc/meminfo") or ""
+    found = re.search(r"^MemAvailable:\s+(\d+) kB", text, re.M)
+    return int(found.group(1)) // 1024 if found else None
+
+
+def our_pids():
+    """The processes under htc.slice, or None if it cannot be read."""
+    pids = set()
+    if not os.path.exists(OURS + "/cgroup.procs"):
+        return None
+    for path in glob.glob(OURS + "/**/cgroup.procs", recursive=True):
+        pids.update(int(p) for p in (read(path) or "").split())
+    return pids
+
+
+def owner_gpu_procs():
+    """How many processes outside our slice are using the GPU; None if unknown."""
+    out = run(["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"])
+    ours = our_pids()
+    if out is None or ours is None:
+        return None
+    return len({int(p) for p in re.findall(r"^\s*(\d+)\s*$", out, re.M)
+                if os.path.exists(f"/proc/{p}")} - ours)
+
+
+class Load:
+    """How many processors the owner keeps busy, averaged over a minute."""
+
+    def __init__(self):
+        self.samples = []
+
+    def sample(self):
+        """(time, busy seconds of all processors, of them ours), or None."""
+        stat = re.match(r"cpu +(.*)", read("/proc/stat") or "")
+        ours = re.search(r"^usage_usec (\d+)$", read(OURS + "/cpu.stat") or "", re.M)
+        if not stat or not ours:
+            return None
+        ticks = [int(n) for n in stat.group(1).split()]
+        # user, nice, system, idle, iowait, irq, softirq, steal; guest time is in user time
+        busy = sum(ticks[:3]) + sum(ticks[5:8])
+        return time.monotonic(), busy / os.sysconf("SC_CLK_TCK"), int(ours.group(1)) / 1e6
+
+    def measure(self):
+        now = self.sample()
+        if now is None:
+            self.samples = []
+            return None
+        self.samples = [s for s in self.samples if now[0] - s[0] <= 60] + [now]
+        first = self.samples[0]
+        if now[0] - first[0] < 10:
+            return None
+        return round(max(0.0, (now[1] - first[1]) - (now[2] - first[2])) / (now[0] - first[0]), 2)
+
+
+def graphical_sessions():
+    """The users with a desktop open, as uids; None if logind's records cannot be read."""
+    try:
+        names = [n for n in os.listdir(SESSIONS) if not n.startswith(".") and not n.endswith(".ref")]
+    except OSError:
+        return None
+    uids = set()
+    for name in names:
+        text = read(os.path.join(SESSIONS, name))
+        if text is None:
+            continue  # it has just ended
+        props = dict(re.findall(r"^([A-Z_]+)=(.*)$", text, re.M))
+        if (props.get("TYPE") in ("x11", "wayland", "mir") and props.get("CLASS", "").startswith("user")
+                and props.get("STATE") != "closing"):
+            uids.add(int(props["UID"]))
+    return uids
+
+
+def processes_of(uid):
+    """A user's processes and their groups, the likeliest to be in the desktop session first."""
+    found = []
+    for path in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.stat(path).st_uid == uid:
+                name = (read(path + "/comm") or "").strip()
+                gid = re.search(r"^Gid:\s+(\d+)", read(path + "/status") or "", re.M)
+                found.append((name not in ("dbus-daemon", "dbus-broker", "gnome-shell"),
+                              int(path[6:]), int(gid.group(1))))
+        except (OSError, AttributeError):
+            pass
+    return [(pid, gid) for _, pid, gid in sorted(found)]
+
+
+def desktop_idle(uid):
+    """Seconds since the last key or pointer event, from GNOME; None if it will not say.
+
+    The session's bus answers only its own user, so the question is asked as that user, and
+    the bus is reached through the file system that one of the user's processes sees.
+    """
+    for pid, gid in processes_of(uid)[:20]:
+        out = run(["gdbus", "call", "--session", "--dest", "org.gnome.Mutter.IdleMonitor",
+                   "--object-path", "/org/gnome/Mutter/IdleMonitor/Core",
+                   "--method", "org.gnome.Mutter.IdleMonitor.GetIdletime"],
+                  user=uid, group=gid, extra_groups=[], cwd="/",
+                  env={"PATH": os.environ.get("PATH", "/usr/bin"),
+                       "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/proc/{pid}/root/run/user/{uid}/bus"})
+        found = re.search(r"uint64 (\d+)", out or "")
+        if found:
+            return int(found.group(1)) // 1000
+    return None
+
+
+def terminal_idle(now, paths=None):
+    """Seconds since anything was typed in any terminal, SSH sessions included; None if none is open."""
+    if paths is None:
+        paths = [p for pattern in TERMINALS for p in glob.glob(pattern)]
+    idles = []
+    for path in paths:
+        try:
+            idles.append(max(0, int(now - os.stat(path).st_atime)))
+        except OSError:
+            pass
+    return min(idles, default=None)
+
+
+def owner_idle():
+    """Seconds since the owner did anything. A desktop that cannot be read counts as in use."""
+    sessions = graphical_sessions()
+    terminal = terminal_idle(time.time())
+    if sessions is None or terminal is None:
+        return None
+    idles = [int(float((read("/proc/uptime") or "0").split()[0])), terminal]
+    for uid in sessions:
+        idles.append(desktop_idle(uid) or 0)
+    return min(idles)
+
+
+def report(values):
+    """Write the report where the execution point reads it, all at once."""
+    lines = [f"{k} = {'undefined' if v is None else v}\n" for k, v in values.items()]
+    with open(REPORT + ".new", "w") as f:
+        f.writelines(lines)
+    os.replace(REPORT + ".new", REPORT)
+
+
+class Presence:
+    """Says when the owner comes, and when the owner has been away for a while."""
+
+    AWAY = 300
+
+    def __init__(self):
+        self.here, self.last = None, 0.0
+
+    def update(self, values, now):
+        """A line for the log, or None."""
+        idle, gpu = values["OwnerIdleSeconds"], values["OwnerGpuProcs"]
+        why = []
+        if values["OwnerPaused"]:
+            why.append("jobs are paused")
+        if idle is None or gpu is None:
+            why.append("their activity cannot be seen")
+        if idle is not None and idle < 60:
+            why.append(f"active {idle} s ago")
+        if gpu:
+            why.append(f"{gpu} processes on the GPU")
+        if why:
+            self.last = now
+            if self.here is not True:
+                self.here = True
+                return "the owner is here: " + ", ".join(why)
+        elif self.here is None or (self.here and now - self.last >= self.AWAY):
+            self.here = False
+            return f"the owner is away: idle for {idle} s, nothing on the GPU"
+        return None
+
+
+def main():
+    load = Load()
+    presence = Presence()
+    said = None
+    while True:
+        values = {
+            "OwnerPaused": paused(),
+            "OwnerIdleSeconds": owner_idle(),
+            "OwnerGpuProcs": owner_gpu_procs(),
+            "OwnerLoad": load.measure(),
+            "HostMemAvailableMb": mem_available_mb(),
+            "Time": (read("/proc/uptime") or "0").split()[0],
+        }
+        report(values)
+        line = presence.update(values, time.monotonic())
+        if line:
+            print("watch: " + line, flush=True)
+        unknown = sorted(k for k, v in values.items() if v is None)
+        if unknown != said:
+            print("watch: cannot tell: " + ", ".join(unknown) if unknown else "watch: everything can be seen",
+                  flush=True)
+            said = unknown
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,3 @@
+POOL={{pool}}
+ALLOW_NETS={{allow_nets}}
+BLOCK_NETS={{block_nets}}

@@ -1,0 +1,2 @@
+--gpus all
+--env NVIDIA_DRIVER_CAPABILITIES=compute,utility
