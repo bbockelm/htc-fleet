@@ -4,7 +4,7 @@
 set -u
 var=/private/var/htc-mac
 volume=$(cat /opt/htc-mac/etc/volume) || exit 1
-[ -e "$var/pool.conf" ] || { sleep 60; exit 0; }
+[ -e "$var/pool.d/pool.conf" ] || { sleep 60; exit 0; }
 export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config PATH=/opt/htc-mac/condor/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 # The quota holds jobs to their share of the disk; nosuid makes a setuid program harmless.

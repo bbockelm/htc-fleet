@@ -44,7 +44,9 @@ func (w *Watcher) Look() Presence {
 		w.looked = now
 		// What cannot be found out counts as somebody being there.
 		sessions, err := run("show State:/Users/ConsoleUser\n", "/usr/sbin/scutil")
-		w.last.LoggedIn = err != nil || loggedIn(sessions)
+		// who lists the sessions that have a terminal, SSH among them.
+		terminals, werr := run("", "/usr/bin/who")
+		w.last.LoggedIn = err != nil || werr != nil || loggedIn(sessions) || strings.TrimSpace(terminals) != ""
 		connections, err := run("", "/usr/sbin/netstat", "-an", "-p", "tcp")
 		w.last.ScreenSharing = err != nil || shared(connections)
 	}

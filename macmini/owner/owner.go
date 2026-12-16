@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -17,13 +18,14 @@ import (
 type Presence struct {
 	InputIdle     int  // seconds since the last key, click or movement, at the login window too
 	TerminalIdle  int  // seconds since anything was typed in a terminal, SSH included
-	LoggedIn      bool // somebody has a session on the screen or behind it
+	LoggedIn      bool // somebody has a session on the screen, behind it or over SSH
 	ScreenSharing bool // somebody is connected to the screen from elsewhere
 }
 
-// Idle returns for how many seconds nobody has used the machine.
-func (p Presence) Idle() int {
-	if p.ScreenSharing || p.InputIdle < 0 || p.TerminalIdle < 0 {
+// Idle returns for how many seconds nobody has used the machine. Unless
+// whileLoggedIn, somebody who is logged in uses it.
+func (p Presence) Idle(whileLoggedIn bool) int {
+	if p.LoggedIn && !whileLoggedIn || p.ScreenSharing || p.InputIdle < 0 || p.TerminalIdle < 0 {
 		return 0
 	}
 	return min(p.InputIdle, p.TerminalIdle)
@@ -40,6 +42,20 @@ func loggedIn(text string) bool {
 		}
 	}
 	return false
+}
+
+// Simulate reads a presence for tests: the seconds since the last input, and
+// "login" if somebody is logged in. Anything else is somebody being there.
+func Simulate(text string) Presence {
+	f := strings.Fields(text)
+	if len(f) == 0 {
+		return Presence{InputIdle: -1}
+	}
+	n, err := strconv.Atoi(f[0])
+	if err != nil {
+		n = -1
+	}
+	return Presence{InputIdle: n, TerminalIdle: n, LoggedIn: len(f) > 1}
 }
 
 // shared reads netstat's list of TCP connections.

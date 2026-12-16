@@ -1,27 +1,32 @@
 #!/bin/bash
 # Lends this Mac to a throwaway pool of its own, without root:
-#   1. a job answers prompts with a model on the GPU, in the sandbox
-#   2. the owner comes back; the job leaves and its memory is free again
-#   3. the owner goes away; the job goes on where it was
+#   1. a job waits until its user is on the list of allowed users
+#   2. it answers prompts with a model on the GPU, in the sandbox
+#   3. the owner comes back; the job leaves and its memory is free again
+#   4. the owner logs out and goes away; the job goes on where it was
 #
 #   demo/run HTCONDOR LLAMA MODEL WORKDIR
 #
 # HTCONDOR is a release directory, LLAMA a directory with llama.cpp's macOS
 # programs, MODEL a .gguf file. WORKDIR must not exist; a copy of the model
-# goes into it twice. Set KEEP=1 to keep it.
+# goes into it twice. Set KEEP=1 to keep it. Nothing of the person who runs
+# this takes part: no environment, no home directory, no HTCondor settings.
 set -u
-[ $# = 4 ] || { sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# = 4 ] || { sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2; }
+[ -n "${HTC_DEMO:-}" ] || exec env -i HTC_DEMO=1 PATH="$PATH" KEEP="${KEEP:-}" PROMPTS="${PROMPTS:-60}" "$0" "$@"
 here=$(cd "$(dirname "$0")" && pwd)
 condor=$(cd "$1" && pwd) llama=$(cd "$2" && pwd)
 model=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 mkdir "$4" || exit 1
 work=$(cd "$4" && pwd -P)
-[ ${#work} -le 60 ] || { echo "WORKDIR is too long for a Unix socket: $work"; rmdir "$work"; exit 1; }
+mkdir "$work/home" "$work/tmp"
+export HOME=$work/home TMPDIR=$work/tmp GOENV=off
+[ ${#work} -le 60 ] || { echo "WORKDIR is too long for a Unix socket: $work"; rm -r "${work:?}"; exit 1; }
 
 failed=0
 check() { if [ "$2" = 0 ]; then echo "  ok    $1"; else echo "  FAIL  $1"; failed=1; fi; }
-now() { python3 -c 'import time; print(time.time())'; }
-since() { python3 -c "import time; print(round(time.time() - $1, 1))"; }
+now() { python3 -I -c 'import time; print(time.time())'; }
+since() { python3 -I -c "import time; print(round(time.time() - $1, 1))"; }
 gpu_mb() { ioreg -r -c IOAccelerator -d 1 -w0 | sed -n 's/.*"In use system memory"=\([0-9]*\).*/\1/p' | awk '{ s += $1 } END { print int(s / 1048576) }'; }
 report() { sed -n "s/^$1 = //p" "$work/run/owner"; }
 wait_for() { # SECONDS COMMAND...
@@ -41,12 +46,12 @@ trap 'failed=1; exit' INT TERM
 
 # The machine's side
 mkdir -p "$work"/{bin,etc,run,execute,log,spool,lock,job,tokens}
-(cd "$here/.." && go build -o "$work/bin/htc-mac" ./cmd/htc-mac) || { failed=1; exit; }
+(cd "$here/.." && go build -buildvcs=false -o "$work/bin/htc-mac" ./cmd/htc-mac) || { failed=1; exit; }
 codesign -f -s - -o runtime "$work/bin/htc-mac" 2>/dev/null
 ln -s htc-mac "$work/bin/job-wrapper"
 ln -s htc-mac "$work/bin/prepare-job"
 cat > "$work/etc/htc-mac.json" <<EOF
-{"execute": "$work/execute", "gpu": true, "memory_mb": 3000,
+{"allowed_users": [], "execute": "$work/execute", "gpu": true, "memory_mb": 3000,
  "guard_socket": "$work/run/guard", "owner_file": "$work/run/owner",
  "idle_seconds": 5, "leave_seconds": 8, "simulate_idle": "$work/run/idle"}
 EOF
@@ -54,7 +59,7 @@ echo 1000 > "$work/run/idle"
 "$work/bin/htc-mac" guard > "$work/log/guard" 2>&1 &
 guard=$!
 
-port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 cat > "$work/etc/condor_config" <<EOF
 RELEASE_DIR = $condor
 LOCAL_DIR = $work
@@ -63,7 +68,7 @@ SPOOL = $work/spool
 LOCK = $work/lock
 EXECUTE = $work/execute
 HTC_MAC = $work
-MEMORY = 3000
+UID_DOMAIN = demo
 CONDOR_HOST = 127.0.0.1
 COLLECTOR_HOST = 127.0.0.1:$port
 NETWORK_INTERFACE = 127.0.0.1
@@ -76,6 +81,7 @@ SEC_DEFAULT_AUTHENTICATION_METHODS = FS
 SEC_TOKEN_DIRECTORY = $work/tokens
 SEC_TOKEN_SYSTEM_DIRECTORY = $work/tokens
 SEC_PASSWORD_DIRECTORY = $work/tokens
+SEC_KNOWN_HOSTS = $work/tokens/known_hosts
 ALLOW_WRITE = $(id -un)@*, condor@*
 ALLOW_DAEMON = \$(ALLOW_WRITE)
 ALLOW_READ = *
@@ -95,7 +101,7 @@ master=$!
 cp "$here/answer.sh" "$here/answer.sub" "$work/job"
 cp -R "$llama" "$work/job/llama"
 cp -c "$model" "$work/job/model.gguf"
-for i in $(seq 1 "${PROMPTS:-60}"); do echo "Write a short paragraph about the number $i."; done > "$work/job/prompts.txt"
+for i in $(seq 1 "$PROMPTS"); do echo "Write a short paragraph about the number $i."; done > "$work/job/prompts.txt"
 cd "$work/job" || exit
 
 slot() { condor_status -af "$@" 2>/dev/null; }
@@ -113,6 +119,9 @@ before=$(gpu_mb)
 
 echo "A job with a model"
 condor_submit answer.sub > /dev/null; check "is submitted" $?
+sleep 12; is 1; check "waits, because its user is not on the list" $?
+plutil -replace allowed_users -json "[\"$(id -un)@demo\"]" "$work/etc/htc-mac.json"
+kill -HUP "$master"
 wait_for 90 some 5; check "answers prompts" $?
 echo "        job memory $(report JobMemoryMb) MB, GPU memory in use $before -> $(gpu_mb) MB"
 
@@ -126,7 +135,11 @@ saved=$(grep -c . "$work"/spool/*/*/*/answers.jsonl 2>/dev/null || echo 0)
 echo "        $saved answers were saved"
 sleep 6; is 1; check "it stays there while the owner is at the machine" $?
 
-echo "The owner goes away"
+echo "The owner goes away, but stays logged in"
+echo "1000 login" > "$work/run/idle"
+sleep 6; is 1; check "the job still waits" $?
+
+echo "The owner logs out"
 echo 1000 > "$work/run/idle"
 wait_for 60 is 2; check "the job runs again" $?
 gone() { [ -z "$(status)" ]; }

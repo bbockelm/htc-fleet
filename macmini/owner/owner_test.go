@@ -11,17 +11,24 @@ import (
 
 func TestIdle(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		p    Presence
-		want int
+		name            string
+		p               Presence
+		strict, lenient int // without and with jobs while somebody is logged in
 	}{
-		{"away", Presence{InputIdle: 900, TerminalIdle: 1200}, 900},
-		{"types over SSH", Presence{InputIdle: 900, TerminalIdle: 3}, 3},
-		{"watches the screen from elsewhere", Presence{InputIdle: 900, TerminalIdle: 900, ScreenSharing: true}, 0},
-		{"input cannot be read", Presence{InputIdle: -1, TerminalIdle: 900}, 0},
+		{"away", Presence{InputIdle: 900, TerminalIdle: 1200}, 900, 900},
+		{"left without logging out", Presence{InputIdle: 900, TerminalIdle: 1200, LoggedIn: true}, 0, 900},
+		{"types over SSH", Presence{InputIdle: 900, TerminalIdle: 3, LoggedIn: true}, 0, 3},
+		{"watches the screen from elsewhere", Presence{InputIdle: 900, TerminalIdle: 900, ScreenSharing: true}, 0, 0},
+		{"input cannot be read", Presence{InputIdle: -1, TerminalIdle: 900}, 0, 0},
+		{"simulated", Simulate("900\n"), 900, 900},
+		{"simulated login", Simulate("900 login\n"), 0, 900},
+		{"simulation missing", Simulate(""), 0, 0},
 	} {
-		if got := c.p.Idle(); got != c.want {
-			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		if got := c.p.Idle(false); got != c.strict {
+			t.Errorf("%s: %d, want %d", c.name, got, c.strict)
+		}
+		if got := c.p.Idle(true); got != c.lenient {
+			t.Errorf("%s, login allowed: %d, want %d", c.name, got, c.lenient)
 		}
 	}
 }

@@ -16,7 +16,28 @@ Only programs built for macOS on arm64 can run. Linux, Apptainer and CUDA jobs c
 
 "Owner" below means whoever uses the Mac in person or over the network.
 
-`htc-mac` is one Go program. Under other names it is also HTCondor's job wrapper (`job-wrapper`) and its `PREPARE_JOB` hook (`prepare-job`). With other arguments it is the startd cron job that reports the owner (`owner`) and the script that describes the GPU (`gpus`).
+`htc-mac` is one Go program. Under other names it is also HTCondor's job wrapper (`job-wrapper`) and its `PREPARE_JOB` hook (`prepare-job`). With other arguments it is the startd cron job that reports the owner (`owner`), the script that describes the GPU (`gpus`), and the command from which HTCondor reads the settings (`settings`).
+
+## What a lab decides
+
+Three settings in `/opt/htc-mac/etc/htc-mac.json`. A new installation runs no jobs until somebody is on the list.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `allowed_users` | `[]` | Whose jobs may run, as `name@domain`. `["*"]` is everybody. |
+| `while_logged_in` | `false` | With `false`, jobs run only while nobody is logged in. With `true`, they also run while somebody is logged in and has not used the Mac for 15 minutes. |
+| `proxy` | `0` | The local port of the proxy that leads to the network. With `0`, jobs have no network. |
+
+A Jamf policy can set them with a script:
+
+```
+cd /opt/htc-mac/etc
+plutil -replace allowed_users -json '["alice@example.edu", "bob@example.edu"]' htc-mac.json
+launchctl kickstart -k system/edu.wisc.chtc.htc-mac.guard
+/opt/htc-mac/libexec/reload-condor
+```
+
+Restarting the guard ends a running job. A new version of the package keeps the file. A misspelled setting or a malformed user stops both daemons from starting.
 
 ## How a job is isolated
 
@@ -28,7 +49,7 @@ The profile, `sandbox/job.sb`, denies everything it does not name:
 - **Processes:** the job sees and signals only its own. It cannot register anything with launchd.
 - **Services:** no Mach service can be reached except the Metal compiler. The camera, microphone, screen, clipboard, keychain and Apple events all sit behind such services.
 - **Devices:** two IOKit clients, both for the GPU.
-- **Network:** none by default, not even to the Mac itself. Unix sockets work inside the job's directory. One local port can be opened for the job's own server.
+- **Network:** none unless `proxy` is set, not even to the Mac itself. Unix sockets work inside the job's directory. One local port can be opened for the job's own server.
 
 The wrapper is signed with the hardened runtime, so a job's `DYLD_` variables have no effect on it.
 
@@ -76,13 +97,13 @@ The `PREPARE_JOB` hook asks the guard to clean up before each job. If that fails
 
 ## Giving the Mac back
 
-The owner counts as back on any of these: a key or the mouse, input to a terminal, or a screen sharing connection. If one cannot be read, the owner counts as back.
+The owner counts as back on any of these: a key or the mouse, input to a terminal, or a screen sharing connection. With `while_logged_in` off, so does any login: on the screen, put aside by fast user switching, or over SSH with a terminal. If one cannot be read, the owner counts as back.
 
 1. The guard notices within half a second and tells the startd through a startd cron job.
 2. `PREEMPT` becomes true. The job gets `SIGTERM`, and HTCondor saves its files if it asked for `ON_EXIT_OR_EVICT`.
 3. Whatever still runs after 10 seconds is killed by the guard, whatever state HTCondor is in.
 
-Jobs are never suspended, because a suspended job keeps its memory. A new job starts after 15 minutes without use. `OwnerLoggedIn` is advertised too, for labs that want no job while anybody is logged in.
+Jobs are never suspended, because a suspended job keeps its memory. A new job starts after 15 minutes without use.
 
 ### Sleep, power and restarts
 
@@ -115,18 +136,17 @@ queue
 
 `request_memory` includes the model. The job brings its own programs; llama.cpp's macOS build works as published. `getpwuid` and POSIX shared memory do not work in a job; `HOME`, `TMPDIR` and `USER` are set.
 
-The administrator narrows it further with one expression:
+The job's user must also be in `allowed_users`. `User` in the job is set by the access point, so the list is as strong as the access point's authentication.
+
+An expression in `/private/var/htc-mac/pool.d/pool.conf` can narrow it further, for example to a project:
 
 ```
-AllowedJobs = stringListIMember(TARGET.User, "alice@example.edu, bob@example.edu")
 AllowedJobs = (TARGET.AcctGroup ?: "") == "llm-course"
 ```
 
-The second is only as strong as the access point's check on who may use a group.
-
 ## The network
 
-The default is no network. If jobs need one, the sandbox opens one local port and nothing else. A proxy listens there, run by us under another account, and it decides which destinations are allowed. The sandbox can filter by local port but not by remote address, so the proxy is the only place for a list of destinations.
+The default is no network. With `proxy` set, the sandbox opens that local port and nothing else. A proxy listens there, run by us under another account, and it decides which destinations are allowed. The sandbox can filter by local port but not by remote address, so the proxy is the only place for a list of destinations.
 
 The optional virtual network takes the same shape: the proxy sends the job's connections through the tunnel. The job gets no interface and no address of its own. Programs that ignore proxy settings have no network.
 
@@ -147,6 +167,8 @@ Updates are new versions of the package. HTCondor and `htc-mac` do not update th
 
 A stranger who has the package has a key that is not in Jamf, and waits. Without access to the Jamf API, staff upload the group's inventory export instead.
 
+[CONTRACT.md](CONTRACT.md) has the changes to the fleet service's interface that this needs.
+
 ## Measurements
 
 MacBook Pro, M2 Pro, 32 GB, macOS 27.2.1. Qwen2.5-1.5B-Instruct Q4_K_M (1.04 GiB), llama.cpp b13378, 512 tokens of prompt and 64 or 128 written. Other work kept the machine busy throughout, so speeds are comparable only between rows with the same load.
@@ -158,9 +180,9 @@ MacBook Pro, M2 Pro, 32 GB, macOS 27.2.1. Qwen2.5-1.5B-Instruct Q4_K_M (1.04 GiB
 | macOS GPU, no sandbox | 25 to 60 | reads 1469 tokens/s, writes 113 |
 | macOS CPU, 4 threads | 25 to 60 | reads 242 tokens/s, writes 81 |
 | Linux virtual machine, CPU, 4 threads | 25 to 60 | reads 153 to 180 tokens/s, writes 58 to 69 |
-| Owner back until the last process of the job is gone, two runs | 60 to 190 | 2.2 s and 2.8 s |
-| Owner back until the job is in the queue again, two runs | 60 to 190 | 2.4 s and 3.0 s |
-| GPU memory in use on the whole Mac before, during and after the job, two runs | 60 to 190 | 1511, 2939, 1331 MB and 1919, 2991, 1316 MB |
+| Owner back until the last process of the job is gone, three runs | 40 to 190 | 1.1, 2.2 and 2.8 s |
+| Owner back until the job is in the queue again, three runs | 40 to 190 | 1.8, 2.4 and 3.0 s |
+| GPU memory in use on the whole Mac before, during and after the job, median of three runs | 40 to 190 | 1608, 2991 and 1331 MB |
 | Mach services that the hostile job tried and reached | | 2736 and 0 |
 
 The sandbox made no difference that could be told from noise.
@@ -168,11 +190,11 @@ The sandbox made no difference that could be told from noise.
 ## The alternatives
 
 - **Linux in a virtual machine:** runs existing arm64 Linux containers on the CPU. The virtual GPU (Venus) did not start with Fedora's own Mesa; it needs a patched one. Red Hat reports up to 75 to 80% of native speed with it. x86-64 programs need emulation, and CUDA jobs do not run.
-- **macOS in a virtual machine:** the strongest isolation that has Metal. Cua measured llama.cpp at 4 to 9% of native speed in an unmodified guest. Apple's licence allows two guests per Mac, for software development, testing, macOS Server and personal use.
+- **macOS in a virtual machine:** the strongest isolation that has Metal. Cua measured llama.cpp at 4 to 9% of native speed in an unmodified guest.
 - **Linux jobs with a model service on the Mac:** runs jobs that only call a model over HTTP. The trusted service reads model files that the jobs bring, and all jobs share it. It needs both the virtual machine and everything in this design that gives the Mac back.
 
 ## Not yet run
 
-The prototype ran without administrator rights: one account, a personal pool, a simulated owner. These have not run: the package's scripts, the two accounts, cleaning up as root, Metal with nobody logged in, sleep, FileVault, packet filter rules, the proxy, MLX, and enrollment.
+The prototype ran without administrator rights: one account, a personal pool, a simulated owner and simulated logins. These have not run: the package's scripts, the two accounts, cleaning up as root, Metal with nobody logged in, sleep, FileVault, packet filter rules, the proxy, MLX, and enrollment.
 
 `demo/run` repeats the demonstration. `go test ./macmini/...` runs the hostile job.

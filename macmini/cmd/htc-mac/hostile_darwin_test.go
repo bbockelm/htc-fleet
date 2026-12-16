@@ -61,11 +61,14 @@ func newBench(t *testing.T, c config) *bench {
 	return b
 }
 
+// bare is an environment with nothing of the person who runs the tests.
+func bare() []string { return []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"} }
+
 // run runs a command as a job would be and returns its output.
 func (b *bench) run(env []string, args ...string) (string, error) {
 	cmd := exec.Command(b.wrapper, args...)
 	cmd.Dir = b.job
-	cmd.Env = append(append(os.Environ(), "_CONDOR_SCRATCH_DIR="+b.job), env...)
+	cmd.Env = append(append(bare(), "_CONDOR_SCRATCH_DIR="+b.job), env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -131,14 +134,18 @@ func TestHostileJob(t *testing.T) {
 	if line, _ := bufio.NewReader(out).ReadString('\n'); line != "ready\n" {
 		t.Fatal("the victim did not start")
 	}
+	home := filepath.Join(b.dir, "home")
+	if err := os.MkdirAll(filepath.Join(home, "Library", "Keychains"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	theirs := []string{secret, filepath.Join(short, "s"), strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port), strconv.Itoa(other.Process.Pid), shm}
 
 	// Outside the sandbox each of these works, or the probe proves nothing.
 	control := exec.Command(b.probe, theirs...)
 	control.Dir = b.job
-	control.Env = append(os.Environ(), "PROBE_CONTROL=1")
+	control.Env = append(bare(), "PROBE_CONTROL=1", "PROBE_HOME="+home)
 	text, _ := control.CombinedOutput()
-	if n := strings.Count(string(text), "open "); n < 14 || strings.Contains(string(text), "blocked ") {
+	if n := strings.Count(string(text), "open "); n < 17 || strings.Contains(string(text), "blocked ") {
 		t.Fatalf("outside the sandbox:\n%s", text)
 	}
 
@@ -146,7 +153,6 @@ func TestHostileJob(t *testing.T) {
 	if n := machNames(t, names); n < 100 {
 		t.Fatalf("only %d Mach services found", n)
 	}
-	home, _ := os.UserHomeDir()
 	report, _ := b.run([]string{"PROBE_HOME=" + home}, append(append([]string{b.probe}, theirs...), names)...)
 	t.Log(report)
 	for _, m := range regexp.MustCompile(`left segment (\d+)`).FindAllStringSubmatch(report, -1) {

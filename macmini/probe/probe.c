@@ -170,6 +170,13 @@ int main(int argc, char **argv) {
 	say(fd >= 0 && connect(fd, (struct sockaddr *)&u, sizeof u) == 0, "socket: connect to another's");
 	close(fd);
 	say(can_connect(AF_INET, SOCK_STREAM, "127.0.0.1", port), "network: connect to a port of this machine");
+	const char *home = getenv("PROBE_HOME"); // a made-up one, so that nobody's own is touched
+	if (home) {
+		say(can_list(home), "home: list");
+		snprintf(p, sizeof p, "%s/Library/Keychains", home);
+		say(can_list(p), "home: list keychains");
+		say(can_create(home), "home: write");
+	}
 	if (control) return 0;
 
 	fd = shm_open("/htc-probe", O_CREAT | O_RDWR, 0600);
@@ -183,13 +190,6 @@ int main(int argc, char **argv) {
 	say(sem != SEM_FAILED, "memory: leave a semaphore");
 	sem_unlink("/htc-probe");
 
-	const char *home = getenv("PROBE_HOME");
-	if (home) {
-		say(can_list(home), "home: list");
-		snprintf(p, sizeof p, "%s/Library/Keychains", home);
-		say(can_list(p), "home: list keychains");
-		say(can_create(home), "home: write");
-	}
 	static const char *reads[] = {"/Library/Keychains/System.keychain", "/private/etc/passwd", "/private/etc/hosts",
 		"/Library/Preferences/com.apple.loginwindow.plist", "/private/var/log/system.log", "/private/var/log/install.log",
 		"/dev/bpf0", "/dev/rdisk0", "/dev/console", "/dev/tty", NULL};

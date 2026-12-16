@@ -94,7 +94,7 @@ func TestGuardEndsWhatTheJobLeaves(t *testing.T) {
 	b := newBench(t, config{GuardSocket: filepath.Join(short, "s"), OwnerFile: filepath.Join(short, "owner"), IdleSeconds: 100, LeaveSeconds: 1, SimulateIdle: idle})
 	program := filepath.Join(b.dir, "bin", "htc-mac")
 	g := exec.Command(program, "guard")
-	g.Stderr = os.Stderr
+	g.Stderr, g.Env = os.Stderr, bare()
 	if err := g.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +114,13 @@ func TestGuardEndsWhatTheJobLeaves(t *testing.T) {
 		}
 	}
 	wait("the first report", report("MacReady = true"))
+	seconds("1000 login")
+	wait("somebody who is logged in", report("OwnerBack = true"))
+	if out, err := b.run(nil, "/bin/echo", "started"); err == nil || strings.Contains(out, "started") {
+		t.Error("a job started while somebody was logged in")
+	}
+	seconds("1000")
+	wait("the end of the session", report("MacReady = true"))
 
 	// The job leaves a daemon. It is slow about it, because without an account
 	// for jobs the guard goes by descent, and misses what forks twice between two looks.
@@ -173,5 +180,40 @@ func TestOnlyTheProxyCanBeReached(t *testing.T) {
 	out, err := b.run(nil, "/bin/sh", "-c", `nc -l 127.0.0.1 $HTC_PORT & sleep 0.5; echo hello | nc -w 1 127.0.0.1 $HTC_PORT; echo $https_proxy; wait`)
 	if err != nil || !strings.Contains(out, "hello") || !strings.Contains(out, "http://localhost:"+open) {
 		t.Error("the job cannot talk to itself on its own port:", err, out)
+	}
+}
+
+// settings runs the program as HTCondor does when it reads its configuration.
+func (b *bench) settings() (string, error) {
+	cmd := exec.Command(filepath.Join(b.dir, "bin", "htc-mac"), "settings")
+	cmd.Env = bare()
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestAllowedUsers(t *testing.T) {
+	b := newBench(t, config{})
+	for text, want := range map[string]string{
+		`{"execute": "/x"}`:                                         "UserListed = False\nMEMORY = 0\n",
+		`{"execute": "/x", "allowed_users": []}`:                    "UserListed = False\nMEMORY = 0\n",
+		`{"execute": "/x", "memory_mb": 5, "allowed_users": ["*"]}`: "UserListed = True\nMEMORY = 5\n",
+		`{"execute": "/x", "allowed_users": ["a@x.edu", "b@y"]}`:    "UserListed = stringListIMember(TARGET.User, \"a@x.edu, b@y\")\nMEMORY = 0\n",
+
+		// HTCondor does not start when the command fails.
+		`{"execute": "/x", "allowed_users": ["alice"]}`:                         "",
+		`{"execute": "/x", "allowed_users": ["*", "a@x.edu"]}`:                  "",
+		`{"execute": "/x", "allowed_users": ["a@x\") || (True == True"]}`:       "",
+		`{"execute": "/x", "allowed_users": ["a@x\nSTART = True"]}`:             "",
+		`{"execute": "/x", "allowed_users": ["$(FULL_HOSTNAME)@x"]}`:            "",
+		`{"execute": "/x", "allowed_user": ["a@x.edu"]}`:                        "",
+		`{"execute": "/x", "allowed_users": ["a@x.edu"], "while_logged_in": 1}`: "",
+	} {
+		if err := os.WriteFile(filepath.Join(b.dir, "etc", "htc-mac.json"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := b.settings()
+		if want == "" && err == nil || want != "" && out != want {
+			t.Errorf("%s: %v\n%s", text, err, out)
+		}
 	}
 }

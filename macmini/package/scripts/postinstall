@@ -39,17 +39,20 @@ uid=$(dscl . -read /Users/_htcondor UniqueID | awk '{ print $2 }')
 install -d -o root -g wheel -m 755 "$var" "$var/execute"
 install -d -o _htcondor -g _htcondor -m 700 "$var/log" "$var/spool" "$var/lock"
 install -d -o root -g wheel -m 700 "$var/tokens.d" "$var/passwords.d"
-install -d -o root -g wheel -m 755 "$var/run"
+install -d -o root -g wheel -m 755 "$var/run" "$var/pool.d"
 
-# What is lent, unless somebody has decided already: five eighths of the memory.
-memory=$(($(sysctl -n hw.memsize) * 5 / 8 / 1048576))
+# The settings, unless somebody has decided already: no users, no jobs while
+# anybody is logged in, no network, and five eighths of the memory.
 if [ ! -e "$etc/htc-mac.json" ]; then
     cat > "$etc/htc-mac.json" <<EOF
 {
+  "allowed_users": [],
+  "while_logged_in": false,
+  "proxy": 0,
   "execute": "$var/execute",
   "job_user": "_htcjob1",
   "gpu": true,
-  "memory_mb": $memory,
+  "memory_mb": $(($(sysctl -n hw.memsize) * 5 / 8 / 1048576)),
   "max_processes": 512,
   "guard_socket": "$var/run/guard",
   "owner_file": "$var/run/owner",
@@ -58,10 +61,8 @@ if [ ! -e "$etc/htc-mac.json" ]; then
   "free_disk_mb": 10000
 }
 EOF
-else
-    memory=$(plutil -extract memory_mb raw -o - "$etc/htc-mac.json")
 fi
-printf 'CONDOR_IDS = %s.%s\nMEMORY = %s\n' "$uid" "$uid" "$memory" > "$etc/installed.conf"
+printf 'CONDOR_IDS = %s.%s\n' "$uid" "$uid" > "$etc/installed.conf"
 
 # The jobs' volume, which cannot grow over a third of the disk's free space. It is
 # known by its UUID, because anybody can plug in a disk with the same name.

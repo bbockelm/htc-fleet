@@ -83,15 +83,14 @@ type keeper struct {
 }
 
 func (g *keeper) look() {
-	seen := g.watcher.Look()
-	idle := seen.Idle()
+	var seen owner.Presence
 	if g.c.SimulateIdle != "" {
-		idle = 0
-		if data, err := os.ReadFile(g.c.SimulateIdle); err == nil {
-			idle, _ = strconv.Atoi(strings.TrimSpace(string(data)))
-		}
-		seen.LoggedIn = false
+		text, _ := os.ReadFile(g.c.SimulateIdle)
+		seen = owner.Simulate(string(text))
+	} else {
+		seen = g.watcher.Look()
 	}
+	idle := seen.Idle(g.c.WhileLoggedIn)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
