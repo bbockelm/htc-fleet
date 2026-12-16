@@ -1,0 +1,319 @@
+//go:build e2e
+
+// Package e2e runs the real program against a real Docker, and as a service
+// under a real systemd.
+package e2e
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bbockelm/htc-zygote/installer"
+	"github.com/bbockelm/htc-zygote/internal/fleettest"
+	"github.com/bbockelm/htc-zygote/release"
+)
+
+// goarch is also what Docker runs, here as on a Mac.
+const goarch = runtime.GOARCH
+
+// run is a test's own name for everything it makes in Docker.
+var run = "zyg-" + randomHex(4)
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// docker runs the docker command and fails the test if that fails.
+func docker(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := tryDocker(t, args...)
+	if err != nil {
+		t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+func tryDocker(t *testing.T, args ...string) (string, error) {
+	return command(t, "", "docker", args...)
+}
+
+func command(t *testing.T, stdin, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = strings.NewReader(stdin)
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// eventually waits for something, and fails the test after the limit.
+func eventually(t *testing.T, what string, limit time.Duration, f func() bool) {
+	t.Helper()
+	began := time.Now()
+	for !f() {
+		if time.Since(began) > limit {
+			t.Fatalf("no %s after %s", what, limit)
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatal("test ended")
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	t.Logf("%s after %s", what, time.Since(began).Round(time.Second/10))
+}
+
+// service is a fleet service with TLS that containers can reach.
+type service struct {
+	*fleettest.Server
+	key ed25519.PrivateKey
+	pub string
+	ca  []byte // PEM
+
+	mu     sync.Mutex
+	down   bool
+	script []byte
+}
+
+func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	down, script := s.down, s.script
+	s.mu.Unlock()
+	switch {
+	case down:
+		http.Error(w, "down", http.StatusBadGateway)
+	case r.URL.Path == "/install.sh":
+		_, _ = w.Write(script)
+	default:
+		s.Server.ServeHTTP(w, r)
+	}
+}
+
+func (s *service) setDown(yes bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.down = yes
+}
+
+const serviceHost = "host.docker.internal"
+
+func newService(t *testing.T) *service {
+	t.Helper()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	must(err)
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(err)
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "zyg test"}, DNSNames: []string{serviceHost},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &tlsKey.PublicKey, tlsKey)
+	must(err)
+	// Docker Desktop forwards to the loopback interface; elsewhere containers
+	// come in through the bridge.
+	address := "127.0.0.1:0"
+	if runtime.GOOS == "linux" {
+		address = "0.0.0.0:0"
+	}
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
+	must(err)
+	url := fmt.Sprintf("https://%s:%d", serviceHost, listener.Addr().(*net.TCPAddr).Port)
+	s := &service{
+		Server: fleettest.New(url), key: key, pub: base64.StdEncoding.EncodeToString(pub),
+		ca: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+	}
+	s.Interval = 1
+	server := &http.Server{
+		Handler: s, ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(t.Output(), "", 0),
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: tlsKey}}},
+	}
+	go func() { _ = server.ServeTLS(listener, "", "") }()
+	t.Cleanup(func() {
+		_ = server.Close()
+		for _, p := range s.Problems() {
+			t.Error("the host broke the protocol:", p)
+		}
+	})
+	return s
+}
+
+func (s *service) signed(t *testing.T, r *release.Release) *release.Envelope {
+	t.Helper()
+	e, err := release.Sign(r, s.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func (s *service) update(t *testing.T, version string, epoch int, build []byte) *release.Envelope {
+	t.Helper()
+	e, err := release.SignUpdate(&release.Update{
+		Format: release.Format, Version: version, Epoch: epoch, Builds: map[string]string{"linux/" + goarch: sum(build)},
+	}, s.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func sum(data []byte) string {
+	s := sha256.Sum256(data)
+	return hex.EncodeToString(s[:])
+}
+
+// offerInstaller makes the service hand out an installer for a build.
+func (s *service) offerInstaller(t *testing.T, build []byte, sum string) {
+	t.Helper()
+	name := "htc-zygote-linux-" + goarch
+	s.Offer(name, build)
+	script, err := installer.Render(installer.Params{
+		ServiceURL: s.URL, ReleaseKeys: []string{s.pub},
+		Builds: map[string]installer.Build{goarch: {URL: s.URL + "/download/" + name, SHA256: sum}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.script = script
+}
+
+// build compiles htc-zygote for Linux.
+func build(t *testing.T, version, arch string) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "htc-zygote")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-o", path,
+		"-ldflags", "-s -w -X github.com/bbockelm/htc-zygote/version.Version="+version, "../cmd/htc-zygote")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// registry is a registry in Docker, with images that act as components.
+type registry struct {
+	inside string // its name on the network run
+	ref    map[string]string
+}
+
+// The component of version 1, 2, ... runs until it is told to stop; "bad"
+// exits at once.
+const appImage = `FROM busybox:1.37
+ENV VERSION=%s
+RUN printf '#!/bin/sh\ntouch /tmp/drained\n' > /bin/drain \
+ && printf '#!/bin/sh\ntest -e /tmp/drained && ! test -e /host/busy\n' > /bin/idle \
+ && printf '#!/bin/sh\ncat /config/app.conf >> /tmp/reloads\n' > /bin/reload \
+ && chmod 755 /bin/drain /bin/idle /bin/reload
+CMD ["sh", "-c", "%s"]
+`
+
+func newRegistry(t *testing.T) *registry {
+	t.Helper()
+	r := &registry{inside: run + "-registry:5000", ref: map[string]string{}}
+	docker(t, "network", "create", run)
+	t.Cleanup(func() { _, _ = tryDocker(t, "network", "rm", run) })
+	// Two on the same data: one where Docker itself reaches it without TLS, which
+	// is only on its own loopback interface, and one for machines in containers.
+	data := run + "-registry:/var/lib/registry"
+	address := fmt.Sprintf("127.0.0.1:%d", 20000+time.Now().UnixNano()/1000%20000)
+	docker(t, "run", "-d", "--name", run+"-registry-local", "--network", "host", "-v", data, "-e", "REGISTRY_HTTP_ADDR="+address, "registry:2")
+	docker(t, "run", "-d", "--name", run+"-registry", "--network", run, "-v", data, "registry:2")
+	t.Cleanup(func() {
+		_, _ = tryDocker(t, "rm", "-f", run+"-registry", run+"-registry-local")
+		_, _ = tryDocker(t, "volume", "rm", run+"-registry")
+	})
+	serve := "trap 'exit 0' TERM; echo serving; while :; do sleep 1 & wait; done"
+	for name, cmd := range map[string]string{"1": serve, "2": serve, "bad": "echo bad setting; exit 7"} {
+		tag := address + "/" + run + "/app:" + name
+		if out, err := command(t, fmt.Sprintf(appImage, name, cmd), "docker", "build", "-q", "-t", tag, "-"); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		eventually(t, "push of "+name, time.Minute, func() bool { _, err := tryDocker(t, "push", "-q", tag); return err == nil })
+		digests := docker(t, "inspect", "--format", "{{join .RepoDigests \"\\n\"}}", tag)
+		_, digest, ok := strings.Cut(digests, "@")
+		if !ok {
+			t.Fatalf("no digest for %s: %s", tag, digests)
+		}
+		digest, _, _ = strings.Cut(digest, "\n")
+		r.ref[name] = address + "/" + run + "/app@" + digest
+		docker(t, "rmi", tag) // the agent is to download it
+	}
+	return r
+}
+
+// at returns the reference of an image for another way to reach the registry.
+func (r *registry) at(address, name string) string {
+	_, path, _ := strings.Cut(r.ref[name], "/")
+	return address + "/" + path
+}
+
+// putFile writes a file in a container.
+func putFile(t *testing.T, container, path string, data []byte, mode string) {
+	t.Helper()
+	script := fmt.Sprintf("mkdir -p $(dirname %[1]s) && cat > %[1]s.tmp && chmod %[2]s %[1]s.tmp && mv %[1]s.tmp %[1]s", path, mode)
+	cmd := exec.CommandContext(t.Context(), "docker", "exec", "-i", container, "sh", "-c", script)
+	cmd.Stdin = bytes.NewReader(data)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", path, err, out)
+	}
+}
+
+// writeTar writes one program as a tar archive, for docker cp.
+func writeTar(w io.WriteCloser, path string, data []byte) error {
+	archive := tar.NewWriter(w)
+	err := archive.WriteHeader(&tar.Header{Name: path, Mode: 0o755, Size: int64(len(data))})
+	if err == nil {
+		_, err = archive.Write(data)
+	}
+	return errors.Join(err, archive.Close(), w.Close())
+}
+
+// addHost lets a container find the service by name.
+func addHost() []string {
+	if runtime.GOOS == "linux" {
+		return []string{"--add-host", serviceHost + ":host-gateway"}
+	}
+	return nil
+}
