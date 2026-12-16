@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -88,7 +87,8 @@ func (f *fleet) populate(ctx context.Context, dbPath, repo string, n int) error 
 			return fmt.Errorf("machine %s: %w", id, err)
 		}
 	}
-	return nil
+	clock = start
+	return f.knownMachines(ctx, db, &clock)
 }
 
 func (f *fleet) liveHost(i int) (*testhost.Host, error) {
@@ -179,7 +179,7 @@ func (f *fleet) add(ctx context.Context, p *pretender, db *store.Store, owner st
 	if p.next {
 		profile, version, values = "next", "1.1", map[string]string{"log_level": "debug", "site": fmt.Sprintf("building-%d", p.n%9)}
 	}
-	staff := store.Actor{Principal: strings.TrimSuffix(f.actors[0].Principal, people[0].Sub) + people[1].Sub, Name: people[1].Name}
+	staff := f.staff()
 	key, err := release.GenerateKey()
 	if err != nil {
 		return p.name, err
