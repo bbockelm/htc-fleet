@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/testhost"
@@ -23,15 +24,27 @@ func main() {
 	updates := flag.String("self-update", api.SelfUpdateOn, "on, package or off")
 	problem := flag.String("update-error", "", "why it cannot install an update; none if empty")
 	registered := flag.Bool("registered", false, "print the key and wait until staff register it")
+	feed := flag.String("feed", "", "send an audit trail and logs, and keep the trail in this `directory`")
+	logs := flag.Bool("logs", true, "false if the owner turned the logs off")
 	flag.Parse()
 	h := testhost.New(*url, *name)
 	h.Machine.Zygote, h.SelfUpdate, h.UpdateError, h.Registered = *version, *updates, *problem, *registered
-	if err := run(h); err != nil {
+	h.SendsLogs = *logs
+	if err := run(h, *feed); err != nil {
 		os.Exit(1)
 	}
 }
 
-func run(h *testhost.Host) error {
+func run(h *testhost.Host, feed string) error {
+	if feed != "" {
+		t, err := testhost.OpenTrail(feed, h.Machine.Hostname)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return err
+		}
+		defer func() { _ = t.Close() }()
+		h.Feed = &testhost.Feed{Trail: t, Every: time.Second}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	out := json.NewEncoder(os.Stdout)

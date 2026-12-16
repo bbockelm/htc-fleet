@@ -41,7 +41,7 @@ for (const look of looks) {
       for (const [name, at, seen] of [
         ['machines', '/', host],
         ['add', '/add', 'Install htc-zygote'],
-        ['authorize', `/authorize?code=${user_code}`, 'Make it yours'],
+        ['authorize', `/authorize?user_code=${user_code}`, 'Make it yours'],
         ['fleet', '/fleet', 'Find'],
         ['approvals', '/approvals', 'No machine is waiting.'],
         ['register', '/register', 'public key'],

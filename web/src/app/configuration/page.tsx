@@ -3,11 +3,16 @@
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useState } from 'react';
+import { CommitLog } from '@/components/AuditLog';
+import { DataTable } from '@/components/DataTable';
+import { Impacts } from '@/components/Impacts';
 import { UpdateStatus } from '@/components/UpdateStatus';
 import { Ago, Badge, Card, ErrorText, Facts, Loaded, Notice, Page, SignedElsewhere } from '@/components/ui';
-import { api, type Configuration, type Impact, type Profile, type Release } from '@/lib/api';
-import { count } from '@/lib/format';
+import { api, type Configuration, type Profile, type Release } from '@/lib/api';
+import { count, number } from '@/lib/format';
 import { useChange } from '@/lib/hooks';
+import type { Column } from '@/lib/table';
+import { useView } from '@/lib/useView';
 
 export default function ConfigurationPage() {
   const configuration = useQuery({ queryKey: ['configuration'], queryFn: api.configuration, refetchInterval: 10_000 });
@@ -23,6 +28,9 @@ export default function ConfigurationPage() {
         </Loaded>
       </Card>
       <Branch />
+      <Card title="History">
+        <CommitLog prefix="commit" />
+      </Card>
     </Page>
   );
 }
@@ -63,7 +71,7 @@ function InForce({ configuration: c }: { configuration: Configuration }) {
       {!!c.held?.length && (
         <Card title="Machines on an earlier configuration">
           <p className="mb-2 text-sm">Their own values do not fit their profile, so they keep what they had.</p>
-          <Impacts list={c.held} />
+          <Impacts list={c.held} prefix="held" label="Machines on an earlier configuration" />
         </Card>
       )}
       {c.profiles && <Contents profiles={c.profiles} releases={c.releases ?? []} />}
@@ -71,60 +79,74 @@ function InForce({ configuration: c }: { configuration: Configuration }) {
   );
 }
 
-function Impacts({ list }: { list: Impact[] }) {
-  return (
-    <ul className="list-disc space-y-1 pl-5 text-sm">
-      {list.map((i) => (
-        <li key={i.id} className="break-words">
-          <Link href={`/machines/${i.id}`} prefetch={false} className="link">
-            {i.label}
-          </Link>
-          {i.problem ? `: ${i.problem}` : i.from === i.to ? `: other values for ${i.to}` : `: ${i.from} becomes ${i.to}`}
-        </li>
-      ))}
-    </ul>
-  );
-}
+const profileColumns: Column<Profile>[] = [
+  {
+    key: 'name',
+    head: 'Profile',
+    sort: (p) => p.name,
+    cell: (p) => (
+      <>
+        <strong className="mr-2">{p.name}</strong>
+        {p.default && <Badge tone="idle">for new machines</Badge>}
+        {p.description && <p>{p.description}</p>}
+      </>
+    ),
+  },
+  { key: 'release', head: 'Release', kind: 'version', sort: (p) => p.release, cell: (p) => p.release.replace('/', ' ') },
+  { key: 'machines', head: 'Machines', kind: 'number', down: true, sort: (p) => p.machines, cell: (p) => number(p.machines) },
+  {
+    key: 'values',
+    head: 'Values',
+    cell: (p) => (
+      <>
+        {Object.entries(p.values ?? {}).map(([k, v]) => (
+          <p key={k} className="font-mono text-xs break-all">
+            {k} = {v}
+          </p>
+        ))}
+        {!!p.owner_may_set?.length && <p className="text-muted">Owners may set {p.owner_may_set.join(', ')}</p>}
+      </>
+    ),
+  },
+];
+
+const releaseColumns: Column<Release>[] = [
+  { key: 'name', head: 'Release', sort: (r) => `${r.name} ${r.version}`, kind: 'version', cell: (r) => <strong>{`${r.name} ${r.version}`}</strong> },
+  { key: 'epoch', head: 'Epoch', kind: 'number', down: true, sort: (r) => r.epoch, cell: (r) => r.epoch },
+  { key: 'machines', head: 'Machines', kind: 'number', down: true, sort: (r) => r.machines, cell: (r) => number(r.machines) },
+  { key: 'digest', head: 'Digest', cell: (r) => <code className="text-xs break-all">{r.digest}</code> },
+];
 
 function Contents({ profiles, releases }: { profiles: Profile[]; releases: Release[] }) {
+  const profileView = useView('profile');
+  const releaseView = useView('release');
   return (
     <>
       <Card title="Profiles">
-        <ul className="divide-y divide-line text-sm">
-          {profiles.map((p) => (
-            <li key={p.name} className="space-y-1 py-3 first:pt-0 last:pb-0">
-              <p>
-                <strong className="mr-2">{p.name}</strong>
-                {p.default && <Badge tone="idle">for new machines</Badge>}
-              </p>
-              {p.description && <p>{p.description}</p>}
-              <p className="text-muted">
-                Runs {p.release.replace('/', ' ')} on {count(p.machines, 'machine')}
-              </p>
-              {Object.entries(p.values ?? {}).map(([k, v]) => (
-                <p key={k} className="font-mono text-xs break-all">
-                  {k} = {v}
-                </p>
-              ))}
-              {!!p.owner_may_set?.length && <p className="text-muted">Owners may set {p.owner_may_set.join(', ')}</p>}
-            </li>
-          ))}
-        </ul>
+        <DataTable
+          label="Profiles"
+          noun="profiles"
+          rows={profiles}
+          rowKey={(p) => p.name}
+          small={5}
+          view={profileView}
+          columns={profileColumns}
+          words={(p) => [p.name, p.description, p.release]}
+          sort="name"
+        />
       </Card>
       <Card title="Releases">
-        <ul className="divide-y divide-line text-sm">
-          {releases.map((r) => (
-            <li key={r.digest} className="py-3 first:pt-0 last:pb-0">
-              <strong>
-                {r.name} {r.version}
-              </strong>
-              <p className="text-muted">
-                Assigned to {count(r.machines, 'machine')}, epoch {r.epoch}
-              </p>
-              <p className="font-mono text-xs break-all">{r.digest}</p>
-            </li>
-          ))}
-        </ul>
+        <DataTable
+          label="Releases"
+          noun="releases"
+          rows={releases}
+          rowKey={(r) => r.digest}
+          small={5}
+          view={releaseView}
+          columns={releaseColumns}
+          words={(r) => [r.name, r.version, r.digest]}
+          sort="-name"
+        />
       </Card>
     </>
   );
@@ -165,10 +187,10 @@ function Branch() {
               <p>
                 Commit <code>{short(p.commit)}</code> is good. It would change {count(p.changed?.length ?? 0, 'machine')}.
               </p>
-              <Impacts list={p.changed ?? []} />
+              {!!p.changed?.length && <Impacts list={p.changed} prefix="changed" label="Machines that would change" />}
               {!!p.held?.length && (
                 <Notice tone="bad" title={`${count(p.held.length, 'machine')} would keep the previous configuration:`}>
-                  <Impacts list={p.held} />
+                  <Impacts list={p.held} prefix="kept" label="Machines that would not change" />
                 </Notice>
               )}
             </>

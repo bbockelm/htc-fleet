@@ -17,8 +17,11 @@ This runs the service on <http://localhost:8380> with an identity provider that
 asks for no password, and a sample repository signed with a key made on the
 spot. Sign in as `olive` (may add machines), `stan` (staff) or `otto` (in no
 group). It prints the settings that a test host needs: the service URL, the
-public key file, and what the host's settings must allow. Everything is kept in `./fleetd-demo`; `htc-fleetd demo -h` lists the
-options.
+public key file, and what the host's settings must allow. Everything is kept in
+`./fleetd-demo`; `htc-fleetd demo -h` lists the options.
+
+The demo starts with 5 pretend machines, of which 3 send audit trails and logs.
+`-machines 2000` makes more, and `-machines 0` none.
 
 A host on another machine needs an address that it can reach:
 
@@ -84,8 +87,8 @@ Hosts go on with what they have while the service is away.
 ## Configuration file
 
 JSON. Unknown members are errors; a member named `//` is a comment. File names
-may be relative to the configuration file. Durations are written like `90s` or
-`8h`.
+may be relative to the configuration file. Durations are written like `90s`,
+`8h` or `14d`.
 
 | Setting | Default | |
 |---|---|---|
@@ -151,6 +154,9 @@ Make a key with `htc-fleetd keygen FILE`, and copy it under the same name to
 ALLOW_ADVERTISE_STARTD = $(ALLOW_ADVERTISE_STARTD), *@pool.example.org
 ```
 
+A suspended machine goes on getting tokens, because it needs them to finish its
+work. Revoking a machine ends that.
+
 A token stays valid until it expires, also after its machine is revoked. The
 machine's page lists the identifiers of its tokens, for use in
 `SEC_TOKEN_REVOCATION_EXPR`.
@@ -164,6 +170,82 @@ machine's page lists the identifiers of its tokens, for use in
 | `per_minute` | `20` | New requests from one network |
 | `max_per_source` | `50` | Open requests from one network |
 | `max_total` | `2000` | Open requests in all |
+
+### `audit`
+
+| Setting | Default | |
+|---|---|---|
+| `keep_routine` | `90d` | Sign-ins, refusals, tokens and offers. Entries about changes are kept for good |
+| `journal_file_mb`, `journal_files` | `10`, `20` | Size of a journal file, and how many full ones are kept |
+| `keep_machines` | `400d` | Machines' audit trails |
+| `per_machine_mb` | `20` | Trail of one machine |
+| `machines_mb` | `10000` | Trails of all machines |
+| `read_address` | off | Address on which HTCondor's audit collector may read the journal |
+| `condor_config` | `/etc/condor/condor_config` | For `read_address` |
+
+### `logs`
+
+| Setting | Default | |
+|---|---|---|
+| `keep` | `14d` | |
+| `per_machine_mb` | `50` | |
+| `total_mb` | `20000` | Logs of all machines |
+
+Beyond a limit the oldest is removed: of the machine that is over its own, and of
+the machine that has the most when all together are over theirs.
+
+## Audit log
+
+The Audit log page shows what the service recorded and what machines say about
+themselves, and can download either as JSON lines. A machine's owner sees what
+is about that machine.
+
+The service records every change and who made it, and sign-ins, refusals, steps
+of enrollment, tokens, updates and commits. An entry is written in the same
+database transaction as its change. Events have names such as
+`fleet.machine.authorized`, which do not change. When refusals are many, some are
+only counted, in `fleet.audit.omitted`.
+
+### The journal
+
+The same entries go to `audit/` in `data_dir` as an HTCondor audit journal, whose
+records are numbered and each hold the hash of the one before. There the names
+start with `app.`, as in `app.fleet.machine.authorized`.
+
+The database comes first. If the service stops before an entry is in the journal,
+it adds the entry when it starts again, once. If the journal cannot be written,
+the service goes on, the Audit log page says how many entries the journal lacks,
+and they are added when it can be written again. A journal that was replaced or
+cut short is reported as `fleet.audit.journal_cut`.
+
+With `read_address`, `condor_auditd` can collect the journal over the network with
+the command `AUDIT_READ`. The security settings are those of `condor_config`,
+read at the start, with the subsystem name `FLEETD`:
+
+```
+ALLOW_READ = auditd@pool.example.org
+ALLOW_AUDIT_FLEETD = auditd@pool.example.org
+```
+
+A reader needs both. Without `ALLOW_AUDIT_FLEETD` and `ALLOW_AUDIT`, the level
+`DAEMON` decides instead of them.
+
+### What machines send
+
+A machine sends the journal that it keeps itself. The service stores the records
+byte for byte, checks their numbers and hashes, and shows where records are
+missing or were changed. This does not show what somebody who controls the
+machine left out or made up; the pages mark these entries as the machine's.
+
+## Logs
+
+Machines send the logs of `htc-zygote` and of the components they run, but not the
+output of jobs. The machine's owner can turn that off on the machine. Staff and
+the owner can read, search, follow and download them on the machine's page.
+
+They are kept as files in `logs/` in `data_dir`. Lines are cut at 8 KiB, and
+control characters are removed. Where a machine dropped lines, the log says how
+many. A machine that sends too much is told to wait.
 
 ## The repository
 
@@ -272,4 +354,4 @@ browsers (`chromium`, `webkit`, `firefox`), and `E2E_SCREENSHOTS` a directory fo
 pictures of every page.
 
 `go run ./e2e/fleetd/testhost -url http://localhost:8380` plays a machine that
-runs nothing.
+runs nothing. With `-feed DIR` it also sends an audit trail and logs.

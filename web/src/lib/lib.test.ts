@@ -1,8 +1,7 @@
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError, type MachineSummary } from './api';
-import { matches } from './filter';
-import { ago, count, memory, shortImage, shortKey } from './format';
+import { api, ApiError } from './api';
+import { ago, count, fromLocal, memory, shortImage, shortKey, size, toLocal } from './format';
 import { useResolvedParams } from './useResolvedParams';
 
 const nav = vi.hoisted(() => ({ params: {} as Record<string, string>, path: '/' }));
@@ -26,6 +25,19 @@ describe('format', () => {
   });
 });
 
+describe('times in fields', () => {
+  it('turns them into UTC and back', () => {
+    const at = fromLocal('2026-05-01T12:30');
+    expect(at).toBe(new Date(2026, 4, 1, 12, 30).toISOString().replace('.000Z', 'Z'));
+    expect(toLocal(at)).toBe('2026-05-01T12:30');
+    expect(fromLocal('')).toBe('');
+    expect(toLocal('nonsense')).toBe('');
+  });
+  it('shows sizes', () => {
+    expect([999, 12_345, 5_240_000].map(size)).toEqual(['999 B', '12 kB', '5.2 MB']);
+  });
+});
+
 describe('useResolvedParams', () => {
   it.each([
     ['a direct load', { id: '_' }, 'h-1'],
@@ -34,21 +46,6 @@ describe('useResolvedParams', () => {
     nav.params = params;
     nav.path = '/machines/h-1';
     expect(renderHook(() => useResolvedParams<{ id: string }>('/machines/[id]')).result.current.id).toBe(want);
-  });
-});
-
-describe('matches', () => {
-  const m = {
-    id: 'h-1', label: 'Lab 4', hostname: 'lab4', owner: 'Olive', product: '', profile: 'default', release: 'sample 1.0', running: '',
-    state: { key: 'running' }, agent: { version: '1.2.0', current: false },
-  } as unknown as MachineSummary;
-  it('wants every word and the state', () => {
-    expect(matches(m, '', '')).toBe(true);
-    expect(matches(m, 'olive SAMPLE', 'running')).toBe(true);
-    expect(matches(m, 'olive other', '')).toBe(false);
-    expect(matches(m, '', 'offline')).toBe(false);
-    expect(matches(m, '', 'older')).toBe(true);
-    expect(matches(m, '', 'update-failing')).toBe(false);
   });
 });
 

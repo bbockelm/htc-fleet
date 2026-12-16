@@ -10,7 +10,7 @@ import { api, type Enrollment } from '@/lib/api';
 import { useChange, useSession } from '@/lib/hooks';
 
 export default function Authorize() {
-  const code = useSearchParams().get('code') ?? '';
+  const code = useSearchParams().get('user_code') ?? '';
   const request = useQuery({ queryKey: ['enrollment', code], queryFn: () => api.enrollment(code), enabled: code !== '', staleTime: Infinity });
   return (
     <Page title="Authorize a machine">
@@ -81,6 +81,10 @@ function Request({ request: r }: { request: Enrollment }) {
           <p className="text-sm">
             The staff of this service then choose which release the machine runs, and its software works there as the release says. You can pause it on the
             machine, or revoke it here, at any time.
+          </p>
+          <p className="text-sm">
+            The machine sends this service an audit trail of what it does, and the logs of the software it runs, but not the output of jobs. You can turn
+            the logs off on the machine.
           </p>
           <SignedElsewhere />
           {session && !session.may_enroll && <Notice tone="busy">You are not in a group that may add machines, so staff have to approve this one.</Notice>}

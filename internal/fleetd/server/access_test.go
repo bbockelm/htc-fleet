@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
 	"github.com/bbockelm/htc-zygote/release"
 )
@@ -20,43 +22,53 @@ import (
 // rules is who may use each route, written down a second time on purpose: a
 // route that is added or changed must be added or changed here too.
 var rules = map[string]access{
-	"GET /healthz":                         anyone,
-	"GET /login":                           anyone,
-	"GET /login/callback":                  anyone,
-	"GET /install.sh":                      anyone,
-	"GET /download/{file}":                 anyone,
-	"POST /webhook/git":                    anyone,
-	"POST /api/v1/enroll":                  anyone,
-	"POST /api/v1/token":                   anyone,
-	"GET /api/v1/host/desired":             machine,
-	"POST /api/v1/host/status":             machine,
-	"POST /api/v1/host/pool-token":         machine,
-	" /api/":                               anyone,
-	"GET /web/v1/session":                  anyone,
-	"POST /web/v1/logout":                  signedIn,
-	"GET /web/v1/machines":                 signedIn,
-	"GET /web/v1/enrollments/{code}":       signedIn,
-	"POST /web/v1/enrollments/{code}":      signedIn,
-	"GET /web/v1/machines/{id}":            ownerOrStaff,
-	"POST /web/v1/machines/{id}/label":     ownerOrStaff,
-	"POST /web/v1/machines/{id}/values":    ownerOrStaff,
-	"POST /web/v1/machines/{id}/revoke":    ownerOrStaff,
-	"POST /web/v1/machines/{id}/suspended": staffOnly,
-	"GET /web/v1/machines/{id}/profile":    staffOnly,
-	"POST /web/v1/machines/{id}/profile":   staffOnly,
-	"GET /web/v1/fleet":                    staffOnly,
-	"GET /web/v1/approvals":                staffOnly,
-	"POST /web/v1/approvals/{id}":          staffOnly,
-	"POST /web/v1/keys/check":              staffOnly,
-	"POST /web/v1/keys":                    staffOnly,
-	"GET /web/v1/configuration":            staffOnly,
-	"POST /web/v1/configuration/check":     staffOnly,
-	"POST /web/v1/configuration/preview":   staffOnly,
-	"GET /web/v1/updates":                  staffOnly,
-	"POST /web/v1/updates/resume":          staffOnly,
-	"GET /web/v1/audit":                    staffOnly,
-	" /web/":                               anyone,
-	" /":                                   anyone,
+	"GET /healthz":                            anyone,
+	"GET /login":                              anyone,
+	"GET /login/callback":                     anyone,
+	"GET /install.sh":                         anyone,
+	"GET /download/{file}":                    anyone,
+	"POST /webhook/git":                       anyone,
+	"GET " + api.MetadataPath:                 anyone,
+	"POST /oauth/register":                    anyone,
+	"POST /oauth/device":                      anyone,
+	"POST /oauth/token":                       anyone,
+	" /oauth/":                                anyone,
+	"GET /api/v1/host/desired":                machine,
+	"POST /api/v1/host/status":                machine,
+	"POST /api/v1/host/pool-token":            machine,
+	"POST /api/v1/host/audit":                 machine,
+	"POST /api/v1/host/logs":                  machine,
+	" /api/":                                  anyone,
+	"GET /web/v1/session":                     anyone,
+	"POST /web/v1/logout":                     signedIn,
+	"GET /web/v1/machines":                    signedIn,
+	"GET /web/v1/enrollments/{code}":          signedIn,
+	"POST /web/v1/enrollments/{code}":         signedIn,
+	"GET /web/v1/machines/{id}":               ownerOrStaff,
+	"GET /web/v1/machines/{id}/audit":         ownerOrStaff,
+	"GET /web/v1/machines/{id}/audit/export":  ownerOrStaff,
+	"GET /web/v1/machines/{id}/logs":          ownerOrStaff,
+	"GET /web/v1/machines/{id}/logs/download": ownerOrStaff,
+	"POST /web/v1/machines/{id}/label":        ownerOrStaff,
+	"POST /web/v1/machines/{id}/values":       ownerOrStaff,
+	"POST /web/v1/machines/{id}/revoke":       ownerOrStaff,
+	"POST /web/v1/machines/{id}/suspended":    staffOnly,
+	"GET /web/v1/machines/{id}/profile":       staffOnly,
+	"POST /web/v1/machines/{id}/profile":      staffOnly,
+	"GET /web/v1/fleet":                       staffOnly,
+	"GET /web/v1/approvals":                   staffOnly,
+	"POST /web/v1/approvals/{id}":             staffOnly,
+	"POST /web/v1/keys/check":                 staffOnly,
+	"POST /web/v1/keys":                       staffOnly,
+	"GET /web/v1/configuration":               staffOnly,
+	"POST /web/v1/configuration/check":        staffOnly,
+	"POST /web/v1/configuration/preview":      staffOnly,
+	"GET /web/v1/updates":                     staffOnly,
+	"POST /web/v1/updates/resume":             staffOnly,
+	"GET /web/v1/audit":                       staffOnly,
+	"GET /web/v1/audit/export":                staffOnly,
+	" /web/":                                  anyone,
+	" /":                                      anyone,
 }
 
 // TestAccess sends a request to every route as everyone who might, and
@@ -124,7 +136,7 @@ func TestAccess(t *testing.T) {
 		if rule == anyone {
 			continue
 		}
-		if got := statusAsHost(t, method, f.url+path, someone.Token.AccessToken); (got != 401) != (rule == machine) {
+		if got := f.statusAsHost(method, path, someone.Token.AccessToken); (got != 401) != (rule == machine) {
 			t.Errorf("%s as a host: %d", name, got)
 		}
 		if method == "POST" && rule != machine {
@@ -144,14 +156,15 @@ func TestAccess(t *testing.T) {
 
 // statusAsHost sends a request with a host's token. It is good for the host
 // API and nothing else, and a session is not good for that.
-func statusAsHost(t *testing.T, method, url, token string) int {
+func (f *fleet) statusAsHost(method, path, token string) int {
+	t := f.t
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader("{"))
+	req, err := http.NewRequestWithContext(t.Context(), method, f.url+path, strings.NewReader("{"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := f.client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +193,7 @@ func checkForgeries(t *testing.T, f *fleet, path string, who, other *browser) {
 		req.Header.Set("Origin", f.url)
 		req.Header.Set(csrfHeader, who.csrf)
 		req.Header.Set(header[0], header[1])
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := f.client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,17 +216,22 @@ func TestGetChangesNothing(t *testing.T) {
 	f := newFleet(t)
 	h := f.joined(f.owner(), "one")
 	stan := f.staff()
-	before, err := f.srv.store.AuditLog(t.Context(), "", 0, 1000)
-	if err != nil {
-		t.Fatal(err)
+	// What was refused is noted, and nothing else.
+	changes := func() (n int) {
+		for _, e := range f.audit(store.AuditFilter{}) {
+			if e.Outcome == store.Success {
+				n++
+			}
+		}
+		return n
 	}
+	before := changes()
 	for _, rt := range f.srv.routes() {
 		path := strings.NewReplacer("{id}", h.Token.HostID, "{code}", h.Enrolled.UserCode, "{file}", "x").Replace(rt.path)
 		stan.request("GET", path, nil)
 	}
-	after, err := f.srv.store.AuditLog(t.Context(), "", 0, 1000)
-	if err != nil || len(after) != len(before) {
-		t.Errorf("%d audit entries, then %d (%v)", len(before), len(after), err)
+	if after := changes(); after != before {
+		t.Errorf("%d audit entries, then %d", before, after)
 	}
 }
 
@@ -277,7 +295,7 @@ func TestSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &http.Client{Jar: jar}
+	c := &http.Client{Transport: f.web, Jar: jar}
 	if u := f.signInWith(c, "olive", "/machines/h-x?a=b"); u.RequestURI() != "/machines/h-x?a=b" {
 		t.Fatalf("ended at %s", u)
 	}
@@ -320,19 +338,21 @@ func TestSignIn(t *testing.T) {
 	}
 }
 
-func TestSessionsEnd(t *testing.T) {
+func TestSessionsEnd(t *testing.T) { synctest.Test(t, testSessionsEnd) }
+
+func testSessionsEnd(t *testing.T) {
 	f := newFleet(t)
 	b := f.staff()
-	f.clock.advance(50 * time.Minute)
+	pass(50 * time.Minute)
 	b.get("/fleet", nil)
-	f.clock.advance(61 * time.Minute)
+	pass(61 * time.Minute)
 	b.expect(401, "GET", "/fleet", nil, nil) // idle
 	b = f.staff()
 	for range 9 {
-		f.clock.advance(50 * time.Minute)
+		pass(50 * time.Minute)
 		b.get("/fleet", nil)
 	}
-	f.clock.advance(40 * time.Minute)
+	pass(40 * time.Minute)
 	b.expect(401, "GET", "/fleet", nil, nil) // 8 hours
 }
 
@@ -368,7 +388,7 @@ func TestWebhookPromptsSync(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set(header, value)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := f.client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -389,12 +409,14 @@ func TestWebhookPromptsSync(t *testing.T) {
 	}
 }
 
-func TestOutsiderLimit(t *testing.T) {
+func TestOutsiderLimit(t *testing.T) { synctest.Test(t, testOutsiderLimit) }
+
+func testOutsiderLimit(t *testing.T) {
 	f := newFleet(t)
 	otto := f.signIn("otto")
 	codes := make([]string, 0, 21)
 	for range 21 {
-		f.clock.advance(5 * time.Second)
+		pass(5 * time.Second)
 		h := f.host("x")
 		codes = append(codes, h.Enrolled.UserCode)
 	}
@@ -403,7 +425,7 @@ func TestOutsiderLimit(t *testing.T) {
 		if i == 20 {
 			want = 409
 		}
-		f.clock.advance(3 * time.Second)
+		pass(3 * time.Second)
 		otto.expect(want, "POST", "/enrollments/"+c, map[string]any{"accept": true}, nil)
 	}
 	if hosts, err := f.srv.store.HostsAwaiting(t.Context()); err != nil || len(hosts) != 20 {
@@ -453,8 +475,8 @@ func TestRegisterKey(t *testing.T) {
 	}
 	// Somebody else cannot take it over with the code.
 	f.owner().expect(409, "POST", "/enrollments/"+h.Enrolled.UserCode, map[string]any{"accept": true}, nil)
-	log, err := f.srv.store.AuditLog(t.Context(), h.Token.HostID, 0, 10)
-	if err != nil || len(log) != 1 || log[0].Actor != (store.Actor{Principal: stan.who.Principal, Name: "stan"}) {
-		t.Errorf("%+v %v", log, err)
+	log := f.audit(store.AuditFilter{HostID: h.Token.HostID, Events: []string{"fleet.machine.registered"}})
+	if len(log) != 1 || log[0].Actor != (store.Actor{Principal: stan.who.Principal, Name: "stan", Peer: "127.0.0.1"}) {
+		t.Errorf("%+v", log)
 	}
 }

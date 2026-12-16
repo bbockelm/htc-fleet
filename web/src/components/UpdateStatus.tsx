@@ -1,8 +1,8 @@
 'use client';
 
-import Link from 'next/link';
 import type { Updates } from '@/lib/api';
 import { count, dateTime } from '@/lib/format';
+import { Impacts } from './Impacts';
 import { ErrorText, Notice } from './ui';
 
 // spread turns Go's way of writing a duration into words.
@@ -56,17 +56,8 @@ export function UpdateStatus({ updates: u, onResume, pending, error }: { updates
       )}
       {u.failing.length > 0 && (
         <div>
-          <p className="font-medium">Machines that could not update</p>
-          <ul className="list-disc pl-5">
-            {u.failing.map((f) => (
-              <li key={f.id} className="break-words">
-                <Link href={`/machines/${f.id}`} prefetch={false} className="link">
-                  {f.label}
-                </Link>
-                : {f.problem}
-              </li>
-            ))}
-          </ul>
+          <p className="mb-2 font-medium">Machines that could not update</p>
+          <Impacts list={u.failing} prefix="failing" label="Machines that could not update" />
         </div>
       )}
     </div>

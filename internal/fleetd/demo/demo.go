@@ -40,6 +40,7 @@ type Options struct {
 	PublicURL string
 	ReadyFile string // gets a Ready, in JSON, once everything is up
 	ZygoteDir string
+	Machines  int // pretend ones
 	Installer func(server.InstallerParams) ([]byte, error)
 	Out       io.Writer
 	Logger    *slog.Logger
@@ -122,6 +123,11 @@ func Run(ctx context.Context, o Options) error {
 	if err := cfg.Finish(); err != nil {
 		return err
 	}
+	stopFleet, err := startFleet(ctx, &o, cfg, dir)
+	if err != nil {
+		return err
+	}
+	defer stopFleet()
 	srv, err := server.New(ctx, cfg, server.Options{Logger: o.Logger, Installer: o.Installer})
 	if err != nil {
 		return err

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/testhost"
 	"github.com/bbockelm/htc-zygote/release"
 )
@@ -217,15 +218,8 @@ func TestBadCommit(t *testing.T) {
 	f.stop()
 	f.start()
 	check()
-	refusals := 0
-	log, err := f.srv.store.AuditLog(t.Context(), "", 0, 100)
-	for _, e := range log {
-		if e.Action == "refused a commit" {
-			refusals++
-		}
-	}
-	if err != nil || refusals != 1 {
-		t.Errorf("%d refusals in the log (%v)", refusals, err)
+	if log := f.audit(store.AuditFilter{Events: []string{"fleet.configuration.refused"}}); len(log) != 1 {
+		t.Errorf("%d refusals in the log", len(log))
 	}
 	f.commit(map[string]any{"profiles/zzz.json": nil})
 	stan.post("/configuration/check", map[string]any{})
@@ -297,12 +291,12 @@ func TestGenerationCoversEverything(t *testing.T) {
 		default:
 			t.Fatalf("%s has a type this test does not know", typ.Field(i).Name)
 		}
-		if other, ok := seen[generation(d)]; ok {
+		if other, ok := seen[Generation(d)]; ok {
 			t.Errorf("%s and %s give the same generation", typ.Field(i).Name, other)
 		}
-		seen[generation(d)] = typ.Field(i).Name
+		seen[Generation(d)] = typ.Field(i).Name
 	}
-	if len(seen) != typ.NumField() || seen[generation(&api.Desired{})] != "Generation" {
+	if len(seen) != typ.NumField() || seen[Generation(&api.Desired{})] != "Generation" {
 		t.Errorf("%v", seen)
 	}
 }
@@ -324,7 +318,7 @@ func TestDownloads(t *testing.T) {
 		if etag != "" {
 			req.Header.Set("If-None-Match", etag)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := f.client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}

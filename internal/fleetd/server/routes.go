@@ -42,10 +42,11 @@ type request struct {
 	sessionID string
 	staff     bool
 	mayEnroll bool
+	peer      string // the address it came from
 }
 
 func (q *request) actor() store.Actor {
-	return store.Actor{Principal: q.session.Principal, Name: q.session.Name}
+	return store.Actor{Principal: q.session.Principal, Name: q.session.Name, Peer: q.peer}
 }
 
 func (s *Server) routes() []route {
@@ -57,11 +58,16 @@ func (s *Server) routes() []route {
 		{"GET", api.DownloadPath + "{file}", anyone, s.download},
 		{"POST", "/webhook/git", anyone, s.webhook},
 
-		{"POST", api.EnrollPath, anyone, s.apiEnroll},
-		{"POST", api.TokenPath, anyone, s.apiToken},
+		{"GET", api.MetadataPath, anyone, s.oauthMetadata},
+		{"POST", registerPath, anyone, s.oauthRegister},
+		{"POST", devicePath, anyone, s.oauthDevice},
+		{"POST", tokenPath, anyone, s.oauthToken},
+		{"", "/oauth/", anyone, s.apiNotFound},
 		{"GET", api.DesiredPath, machine, s.apiDesired},
 		{"POST", api.StatusPath, machine, s.apiStatus},
 		{"POST", api.PoolTokenPath, machine, s.apiPoolToken},
+		{"POST", api.AuditPath, machine, s.apiAudit},
+		{"POST", api.LogPath, machine, s.apiLogs},
 		{"", "/api/", anyone, s.apiNotFound},
 
 		{"GET", webPrefix + "/session", anyone, s.webSession},
@@ -70,6 +76,10 @@ func (s *Server) routes() []route {
 		{"GET", webPrefix + "/enrollments/{code}", signedIn, s.webEnrollment},
 		{"POST", webPrefix + "/enrollments/{code}", signedIn, s.webDecideEnrollment},
 		{"GET", webPrefix + "/machines/{id}", ownerOrStaff, s.webMachine},
+		{"GET", webPrefix + "/machines/{id}/audit", ownerOrStaff, s.webAudit},
+		{"GET", webPrefix + "/machines/{id}/audit/export", ownerOrStaff, s.webAuditExport},
+		{"GET", webPrefix + "/machines/{id}/logs", ownerOrStaff, s.webLogs},
+		{"GET", webPrefix + "/machines/{id}/logs/download", ownerOrStaff, s.webLogDownload},
 		{"POST", webPrefix + "/machines/{id}/label", ownerOrStaff, s.webLabel},
 		{"POST", webPrefix + "/machines/{id}/values", ownerOrStaff, s.webValues},
 		{"POST", webPrefix + "/machines/{id}/revoke", ownerOrStaff, s.webRevoke},
@@ -87,6 +97,7 @@ func (s *Server) routes() []route {
 		{"GET", webPrefix + "/updates", staffOnly, s.webUpdates},
 		{"POST", webPrefix + "/updates/resume", staffOnly, s.webResumeUpdate},
 		{"GET", webPrefix + "/audit", staffOnly, s.webAudit},
+		{"GET", webPrefix + "/audit/export", staffOnly, s.webAuditExport},
 		{"", "/web/", anyone, s.webNotFound},
 
 		{"", "/", anyone, s.webPages},
@@ -107,7 +118,7 @@ func (s *Server) mux() (http.Handler, error) {
 // guard lets a request through to a route only if the route's rule allows it.
 func (s *Server) guard(rt route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		q := &request{}
+		q := &request{peer: s.clientIP(r)}
 		if rt.access == machine {
 			if q.host = s.hostFromToken(w, r); q.host != nil {
 				rt.handler(w, r, q)
@@ -127,6 +138,7 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 			return
 		}
 		if rt.method != http.MethodGet && !fromThisSite(r, s.cfg.PublicURL, q.session) {
+			s.refused(r, q.actor(), store.AccessRefused, "", "bad_origin", "The request did not come from a page of this service.")
 			webError(w, http.StatusForbidden, "bad_origin", "The request did not come from this page. Reload the page and try again.")
 			return
 		}
@@ -134,6 +146,7 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 		case signedIn:
 		case staffOnly:
 			if !q.staff {
+				s.refused(r, q.actor(), store.AccessRefused, "", "staff_only", "Only staff can do this.")
 				webError(w, http.StatusForbidden, "staff_only", "Only staff can do this.")
 				return
 			}
@@ -145,6 +158,7 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 				return
 			}
 			if !q.staff && q.host.Owner != q.session.Principal {
+				s.refused(r, q.actor(), store.AccessRefused, q.host.ID, "not_owner", "The machine belongs to someone else.")
 				noMachine(w)
 				return
 			}

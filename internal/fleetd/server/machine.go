@@ -175,10 +175,13 @@ type webMachineInfo struct {
 	Settings    []webSetting          `json:"settings"`
 	Rendered    []webRendered         `json:"rendered"`
 	PoolTokens  []webPoolToken        `json:"pool_tokens"`
-	Audit       []webAuditEntry       `json:"audit"`
-	Events      []webEvent            `json:"events"`
-	Profiles    []string              `json:"profiles,omitempty"` // for staff
-	Staff       bool                  `json:"staff"`
+	// SendsLogs is nil until the machine has reported.
+	SendsLogs *bool          `json:"sends_logs"`
+	Logs      []webLogSource `json:"logs"`
+	TrailAt   *time.Time     `json:"trail_at"` // when a record of its audit trail last came
+	Events    []webEvent     `json:"events"`
+	Profiles  []string       `json:"profiles,omitempty"` // for staff
+	Staff     bool           `json:"staff"`
 }
 
 const historyLength = 50
@@ -235,11 +238,18 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 	for _, t := range tokens {
 		out.PoolTokens = append(out.PoolTokens, webPoolToken{t.JTI, t.Subject, t.IssuedAt, t.Expires})
 	}
-	log, err := s.store.AuditLog(ctx, h.ID, 0, historyLength)
+	if h.Status != nil {
+		sends := h.Status.SendsLogs
+		out.SendsLogs = &sends
+	}
+	out.Logs = s.logSources(h.ID)
+	trails, last, err := s.store.TrailStreams(ctx, h.ID)
 	if err != nil {
 		return nil, err
 	}
-	out.Audit = auditEntries(log)
+	if trails > 0 {
+		out.TrailAt = timeOrNil(last)
+	}
 	events, err := s.store.Events(ctx, h.ID, historyLength)
 	for _, e := range events {
 		out.Events = append(out.Events, webEvent{e.At, e.Text})
@@ -294,6 +304,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 		old, had := own[name]
 		mine := had && !old.ByStaff && value == nil // an owner may always take back a value
 		if !q.staff && !mine && !slices.Contains(before.Profile.OwnerMaySet, name) {
+			s.refused(r, q.actor(), store.AccessRefused, h.ID, "staff_only", "Only staff can change "+cleanText(name, maxField)+".")
 			webError(w, http.StatusForbidden, "staff_only", "Only staff can change "+cleanText(name, maxField)+".")
 			return
 		}

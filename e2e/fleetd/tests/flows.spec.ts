@@ -95,9 +95,9 @@ test('a machine of an outsider waits for staff', async ({ page, demo, browser })
   const staff = await context.newPage();
   await signIn(staff, demo, 'stan');
   await staff.getByRole('link', { name: /Approvals/ }).click();
-  const card = staff.getByRole('region', { name: 'garage' });
-  await expect(card).toContainText('Otto Outsider');
-  await card.getByRole('button', { name: 'Approve' }).click();
+  const row = staff.getByRole('row', { name: /garage/ });
+  await expect(row).toContainText('Otto Outsider');
+  await row.getByRole('button', { name: 'Approve' }).click();
   await expect(staff.getByText('No machine is waiting.')).toBeVisible();
   await context.close();
 
@@ -133,9 +133,9 @@ test('staff see the effect of another profile before they choose it', async ({ p
 
 test('staff find machines in the fleet', async ({ page, demo }) => {
   await signIn(page, demo, 'stan', '/fleet');
-  await expect(page.getByRole('status')).toHaveText('2 machines');
+  await expect(page.getByRole('status')).toHaveText('2 in all');
   await page.getByLabel('Find').fill('otto');
-  await expect(page.getByRole('status')).toHaveText('1 of 2 machines');
+  await expect(page.getByRole('status')).toHaveText('1 of 2');
   await expect(page.getByRole('row', { name: /garage/ })).toBeVisible();
 });
 
@@ -228,7 +228,7 @@ test('an owner revokes a machine, which loses its access', async ({ page, demo }
 
   await signOut(page);
   await signIn(page, demo, 'stan', '/audit');
-  await expect(page.getByRole('listitem').filter({ hasText: /Olive Owner.*revoked/ }).first()).toBeVisible();
+  await expect(page.getByRole('row').filter({ hasText: /Olive Owner.*revoked the machine/ }).first()).toBeVisible();
 });
 
 test('a machine can be turned down', async ({ page, demo }) => {

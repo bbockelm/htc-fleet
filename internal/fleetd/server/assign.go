@@ -81,12 +81,13 @@ func (a *assignment) desired(suspended bool, update *release.Envelope) *api.Desi
 			d.Values = a.Values
 		}
 	}
-	d.Generation = generation(d)
+	d.Generation = Generation(d)
 	return d
 }
 
-// generation is a hash of everything else in d.
-func generation(d *api.Desired) string {
+// Generation is what identifies a desired state: a hash of everything else
+// in d.
+func Generation(d *api.Desired) string {
 	c := *d
 	c.Generation = ""
 	b, err := json.Marshal(c) // maps are written in order
@@ -124,7 +125,7 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, e
 		}
 	}
 	last.Suspended, last.Update = h.Suspended, s.offer(h)
-	last.Generation = generation(last)
+	last.Generation = Generation(last)
 	return last, nil
 }
 

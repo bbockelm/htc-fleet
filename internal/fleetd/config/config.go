@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +54,8 @@ type Config struct {
 	DefaultProfile string     `json:"default_profile"`
 	PoolTokens     PoolTokens `json:"pool_tokens"`
 	Enrollment     Enrollment `json:"enrollment"`
+	Audit          Audit      `json:"audit"`
+	Logs           Logs       `json:"logs"`
 	// ZygoteDir holds htc-zygote-linux-<arch> files for machines to install.
 	ZygoteDir string `json:"zygote_dir"`
 
@@ -117,14 +120,49 @@ type Enrollment struct {
 	MaxTotal         int      `json:"max_total"`         // open requests in all
 }
 
-// Duration is a time.Duration written as "90s" or "8h".
+// Audit is how much is kept of the audit log and of machines' audit trails.
+type Audit struct {
+	Comment
+	// KeepRoutine is for sign-ins, refusals, tokens and the like. Entries
+	// about changes are kept for good.
+	KeepRoutine Duration `json:"keep_routine"`
+	// The journal is the audit log once more, in files for other programs.
+	JournalFileMB int `json:"journal_file_mb"`
+	JournalFiles  int `json:"journal_files"` // full ones that are kept
+	// What machines send.
+	KeepMachines Duration `json:"keep_machines"`
+	PerMachineMB int      `json:"per_machine_mb"`
+	MachinesMB   int      `json:"machines_mb"` // all together
+	// ReadAddress serves the journal to HTCondor's audit collector, with the
+	// security settings of CondorConfig. It is off if empty.
+	ReadAddress  string `json:"read_address"`
+	CondorConfig string `json:"condor_config"`
+}
+
+// Logs is how much is kept of machines' logs.
+type Logs struct {
+	Comment
+	Keep         Duration `json:"keep"`
+	PerMachineMB int      `json:"per_machine_mb"`
+	TotalMB      int      `json:"total_mb"`
+}
+
+// Duration is a time.Duration written as "90s", "8h" or "14d".
 type Duration time.Duration
 
 // UnmarshalJSON reads a duration string.
 func (d *Duration) UnmarshalJSON(b []byte) error {
 	var s string
 	if err := json.Unmarshal(b, &s); err != nil {
-		return errors.New(`a duration is a string such as "90s" or "8h"`)
+		return errors.New(`a duration is a string such as "90s", "8h" or "14d"`)
+	}
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		days, err := strconv.ParseUint(n, 10, 16)
+		if err != nil {
+			return fmt.Errorf("%q is not a number of days", s)
+		}
+		*d = Duration(time.Duration(days) * 24 * time.Hour) //nolint:gosec // 16 bits
+		return nil
 	}
 	v, err := time.ParseDuration(s)
 	if err != nil {
@@ -161,7 +199,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	for _, f := range []*string{&c.TLSCertFile, &c.TLSKeyFile, &c.DataDir, &c.OIDC.ClientSecretFile, &c.Git.TokenFile,
-		&c.Git.SSHKeyFile, &c.Git.SSHKnownHostsFile, &c.Git.WebhookSecretFile, &c.PoolTokens.SigningKeyFile, &c.ZygoteDir} {
+		&c.Git.SSHKeyFile, &c.Git.SSHKnownHostsFile, &c.Git.WebhookSecretFile, &c.PoolTokens.SigningKeyFile, &c.ZygoteDir, &c.Audit.CondorConfig} {
 		if *f != "" && !filepath.IsAbs(*f) {
 			*f = filepath.Join(dir, *f)
 		}
@@ -202,6 +240,17 @@ func (c *Config) Finish() error {
 	setDefault(&c.Enrollment.PerMinute, 20)
 	setDefault(&c.Enrollment.MaxPerSource, 50)
 	setDefault(&c.Enrollment.MaxTotal, 2000)
+	const day = 24 * time.Hour
+	setDefault(&c.Audit.KeepRoutine, Duration(90*day))
+	setDefault(&c.Audit.JournalFileMB, 10)
+	setDefault(&c.Audit.JournalFiles, 20)
+	setDefault(&c.Audit.KeepMachines, Duration(400*day))
+	setDefault(&c.Audit.PerMachineMB, 20)
+	setDefault(&c.Audit.MachinesMB, 10_000)
+	setDefault(&c.Audit.CondorConfig, "/etc/condor/condor_config")
+	setDefault(&c.Logs.Keep, Duration(14*day))
+	setDefault(&c.Logs.PerMachineMB, 50)
+	setDefault(&c.Logs.TotalMB, 20_000)
 	if c.OIDC.Scopes == nil {
 		c.OIDC.Scopes = []string{"openid", "profile", "email"}
 	}
@@ -396,6 +445,21 @@ func (c *Config) checkRest() error {
 	}
 	if e.PerMinute < 1 || e.MaxPerSource < 1 || e.MaxTotal < 1 {
 		errs = append(errs, errors.New("enrollment limits must be positive"))
+	}
+	a, l := c.Audit, c.Logs
+	if a.KeepRoutine.D() < time.Hour || a.KeepMachines.D() < time.Hour || l.Keep.D() < time.Hour {
+		errs = append(errs, errors.New("audit.keep_routine, audit.keep_machines and logs.keep must be at least 1h"))
+	}
+	if a.JournalFileMB < 1 || a.JournalFiles < 1 || a.PerMachineMB < 1 || l.PerMachineMB < 1 {
+		errs = append(errs, errors.New("the sizes in audit and logs must be positive"))
+	}
+	if a.MachinesMB < a.PerMachineMB || l.TotalMB < l.PerMachineMB {
+		errs = append(errs, errors.New("audit.machines_mb and logs.total_mb must be at least as much as one machine may have"))
+	}
+	if a.ReadAddress != "" {
+		if _, _, err := net.SplitHostPort(a.ReadAddress); err != nil {
+			errs = append(errs, fmt.Errorf("audit.read_address: %w", err))
+		}
 	}
 	return errors.Join(errs...)
 }

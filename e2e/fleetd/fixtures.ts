@@ -84,9 +84,11 @@ async function stop(proc: ChildProcess) {
 // The version of htc-zygote that the demo offers.
 export const zygoteVersion = 'v1.2.0';
 
-export const test = base.extend<{ clean: void; demoLog: void }, { demo: Demo }>({
+export const test = base.extend<{ clean: void; demoLog: void }, { machines: number; demo: Demo }>({
+  // How many pretend machines the demo starts with.
+  machines: [0, { scope: 'worker', option: true }],
   demo: [
-    async ({}, use, info) => {
+    async ({ machines }, use, info) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), `fleetd-e2e-${info.project.name}-`));
       const log = path.join(dir, 'demo.log');
       const state = path.join(dir, 'demo');
@@ -104,7 +106,7 @@ export const test = base.extend<{ clean: void; demoLog: void }, { demo: Demo }>(
       const out = fs.openSync(log, 'a');
       const proc = spawn(
         fleetd,
-        ['demo', '-dir', state, '-listen', '127.0.0.1:0', '-idp-listen', '127.0.0.1:0', '-ready-file', readyFile, '-zygote-dir', zygote],
+        ['demo', '-dir', state, '-listen', '127.0.0.1:0', '-idp-listen', '127.0.0.1:0', '-ready-file', readyFile, '-zygote-dir', zygote, '-machines', String(machines)],
         { stdio: ['ignore', out, out] },
       );
       let demo: Demo | undefined;

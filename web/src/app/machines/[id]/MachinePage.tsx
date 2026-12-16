@@ -2,15 +2,20 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { AuditLog } from '@/components/AuditLog';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { DataTable } from '@/components/DataTable';
+import { LogViewer } from '@/components/LogViewer';
 import { MachineFactsList } from '@/components/MachineFactsList';
 import { ProfileForm } from '@/components/ProfileForm';
-import { SettingsForm, type Changes } from '@/components/SettingsForm';
+import { SettingsForm, type Changes as NewValues } from '@/components/SettingsForm';
 import { AgentVersion, Ago, Badge, Card, ErrorText, Facts, Loaded, Notice, Page, SignedElsewhere, StateBadge } from '@/components/ui';
 import { api, type Machine } from '@/lib/api';
 import { dateTime, shortImage, shortKey } from '@/lib/format';
 import { useChange } from '@/lib/hooks';
+import type { Column } from '@/lib/table';
 import { useResolvedParams } from '@/lib/useResolvedParams';
+import { useView } from '@/lib/useView';
 
 export function MachinePage() {
   const { id } = useResolvedParams<{ id: string }>('/machines/[id]');
@@ -24,7 +29,7 @@ export function MachinePage() {
 
 function Details({ machine: m }: { machine: Machine }) {
   const revoked = m.state.key === 'revoked';
-  const save = useChange((changes: Changes) => api.setValues(m.id, changes));
+  const save = useChange((changes: NewValues) => api.setValues(m.id, changes));
   return (
     <>
       <Notice tone={m.state.tone}>
@@ -140,8 +145,21 @@ function Details({ machine: m }: { machine: Machine }) {
         </Card>
       )}
 
-      <Card title="History">
-        <History machine={m} />
+      {m.state.key !== 'awaiting' && (
+        <Card title="Logs">
+          <LogViewer machine={m} />
+        </Card>
+      )}
+
+      <Card title="What changed on it">
+        <Changes machine={m} />
+      </Card>
+
+      <Card title="Audit log">
+        <p className="mb-3 text-sm text-muted">
+          Entries marked <em>From the machine</em> are what it says about itself.
+        </p>
+        <AuditLog machine={m.id} prefix="audit" />
       </Card>
 
       {!revoked && m.state.key !== 'awaiting' && <Revoke machine={m} />}
@@ -179,7 +197,9 @@ function Suspend({ machine: m }: { machine: Machine }) {
   return (
     <div className="space-y-2">
       <p className="text-sm">
-        {m.suspended ? 'The machine is suspended. It keeps its place and its settings.' : 'A suspended machine finishes its work, stops, and keeps its settings.'}
+        {m.suspended
+          ? 'The machine is suspended. It keeps its place, its settings and its access.'
+          : 'A suspended machine finishes its work, stops, and keeps its settings. It also keeps its access to this service and the pool; only revoking it ends that.'}
       </p>
       <button type="button" className="btn" disabled={change.isPending} onClick={() => change.mutate(!m.suspended)}>
         {m.suspended ? 'Resume' : 'Suspend'}
@@ -214,23 +234,25 @@ function Revoke({ machine: m }: { machine: Machine }) {
   );
 }
 
-function History({ machine: m }: { machine: Machine }) {
-  const lines = [
-    ...m.audit.map((e) => ({ key: `a${e.id}`, at: e.at, text: `${e.who} ${e.action}. ${e.detail ?? ''}` })),
-    ...m.events.map((e, i) => ({ key: `e${i}`, at: e.at, text: e.text })),
-  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  return lines.length === 0 ? (
-    <p className="text-sm text-muted">Nothing has happened yet.</p>
-  ) : (
-    <ol className="space-y-2 text-sm">
-      {lines.map((l) => (
-        <li key={l.key} className="sm:flex sm:gap-4">
-          <time dateTime={l.at} className="block shrink-0 text-muted sm:w-44">
-            {dateTime(l.at)}
-          </time>
-          <span className="min-w-0 break-words">{l.text}</span>
-        </li>
-      ))}
-    </ol>
+const events: Column<Machine['events'][number] & { key: number }>[] = [
+  { key: 'at', head: 'Time', kind: 'time', down: true, sort: (e) => e.at, cell: (e) => <time dateTime={e.at} className="text-muted md:whitespace-nowrap">{dateTime(e.at)}</time> },
+  { key: 'text', head: 'What', sort: (e) => e.text, cell: (e) => e.text },
+];
+
+function Changes({ machine: m }: { machine: Machine }) {
+  const view = useView('change');
+  if (m.events.length === 0) return <p className="text-sm text-muted">The machine has reported nothing yet.</p>;
+  return (
+    <DataTable
+      label="What changed on the machine"
+      noun="changes"
+      rows={m.events.map((e, key) => ({ ...e, key }))}
+      rowKey={(e) => String(e.key)}
+      small={10}
+      view={view}
+      columns={events}
+      words={(e) => [e.text]}
+      sort="-at"
+    />
   );
 }
