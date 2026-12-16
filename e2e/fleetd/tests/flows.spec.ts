@@ -1,4 +1,4 @@
-import { authorize, expect, signIn, test, zygoteVersion, type Host } from '../fixtures';
+import { authorize, expect, signIn, signOut, test, zygoteVersion, type Host } from '../fixtures';
 
 // The tests share one demo, and each builds on those before it.
 test.describe.configure({ mode: 'serial' });
@@ -12,8 +12,7 @@ test('a visitor signs in and comes back to the page they asked for', async ({ pa
   await expect(page.getByRole('navigation')).toContainText('Olive Owner');
   await expect(page.getByRole('link', { name: 'Fleet', exact: true })).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Sign out' }).click();
-  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
+  await signOut(page);
   await page.goBack();
   await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
 });
@@ -70,7 +69,7 @@ test('an owner changes a value, and the machine gets it', async ({ page, demo })
   await workers.fill('400');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(workers).toHaveAccessibleDescription(/16/);
-  await expect(page.getByRole('alert').first()).toBeVisible();
+  await expect(page.getByRole('main').getByRole('alert').first()).toBeVisible();
 
   await workers.fill('4');
   await page.getByLabel('greeting', { exact: true }).fill('good day');
@@ -114,7 +113,7 @@ test('staff see the effect of another profile before they choose it', async ({ p
 
   await page.getByRole('combobox', { name: 'Profile' }).selectOption('next');
   await expect(page.getByText('It would run sample 1.1 instead of sample 1.0.')).toBeVisible();
-  const bad = page.getByRole('alert').filter({ hasText: 'do not fit' });
+  const bad = page.getByRole('main').getByRole('alert').filter({ hasText: 'do not fit' });
   await expect(bad).toContainText('greeting');
   await page.getByRole('button', { name: 'Remove them and change the profile' }).click();
 
@@ -148,7 +147,7 @@ test('machines get the update of htc-zygote, and staff see who has not', async (
   await page.getByRole('link', { name: 'See the machine' }).click();
   await expect(page.getByText('Updated by its package manager')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  await signOut(page);
   await signIn(page, demo, 'stan', '/configuration');
   const card = page.getByRole('region', { name: 'htc-zygote' });
   await expect(card).toContainText(zygoteVersion);
@@ -160,7 +159,7 @@ test('a bad commit is refused and the last good one stays', async ({ page, demo 
   await expect(page.getByRole('region', { name: 'Profiles' })).toContainText('sample 1.0');
   demo.commit({ 'profiles/broken.json': { description: 'Bad', release: 'sample/9.9', values: {} } });
   await page.getByRole('button', { name: 'Check now' }).click();
-  const refused = page.getByRole('alert').filter({ hasText: 'was refused' });
+  const refused = page.getByRole('main').getByRole('alert').filter({ hasText: 'was refused' });
   await expect(refused).toContainText('sample/9.9');
   await expect(page.getByRole('region', { name: 'Profiles' })).toContainText('sample 1.0');
   demo.commit({ 'profiles/broken.json': null });
@@ -178,7 +177,7 @@ test('staff register a key, and the machine joins by itself', async ({ page, dem
   const box = page.getByLabel(/^Paste it/);
   await box.fill('ssh-rsa AAAA');
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
 
   await page.getByLabel('Public key file').setInputFiles({ name: 'host.pub', mimeType: 'text/plain', buffer: Buffer.from(key + '\n') });
   await expect(box).toHaveValue(key);
@@ -227,7 +226,7 @@ test('an owner revokes a machine, which loses its access', async ({ page, demo }
   expect((await lab.said('ended')).code).toBe('host_revoked');
   await expect(page.getByRole('button', { name: 'Save' })).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  await signOut(page);
   await signIn(page, demo, 'stan', '/audit');
   await expect(page.getByRole('listitem').filter({ hasText: /Olive Owner.*revoked/ }).first()).toBeVisible();
 });

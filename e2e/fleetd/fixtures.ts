@@ -171,3 +171,11 @@ export async function authorize(page: Page, host: Host, button = 'Authorize') {
   await page.goto(verification_uri_complete);
   await page.getByRole('button', { name: button, exact: true }).click();
 }
+
+// signOut waits for the page that follows, so that it does not replace the
+// next one a test goes to.
+export async function signOut(page: Page) {
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
+}
