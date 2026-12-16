@@ -107,10 +107,16 @@ func TestListAdmitsOnce(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 
-	// The entry is used up: asking again makes no second host, and a later
-	// list of the same key approves nothing.
+	usedUp(x, id, h.ID, first)
+}
+
+// usedUp checks that the entry of a key is used up: asking again makes no
+// second host, and a later list of the same key approves nothing.
+func usedUp(x *timed, id, host string, first time.Time) {
+	t, ctx := x.t, x.t.Context()
+	t.Helper()
 	x.at = x.at.Add(time.Minute)
-	if again, _ := x.ask(id, api.Machine{Hostname: "lab-1.example.edu", Serial: "C02X1"}); again == nil || again.ID != h.ID {
+	if again, _ := x.ask(id, api.Machine{Hostname: "lab-1.example.edu", Serial: "C02X1"}); again == nil || again.ID != host {
 		t.Errorf("%+v", again)
 	}
 	if n := len(x.audited(MachineAuthorized)); n != 1 {

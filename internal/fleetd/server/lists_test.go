@@ -66,6 +66,14 @@ func TestApproveList(t *testing.T) {
 	}
 	wantCode(t, wrong.Poll(t.Context()), 400, "authorization_pending")
 
+	followList(t, stan, made.ID)
+}
+
+// followList reads a list that staff approved, in which the first machine
+// joined and the second waits, and withdraws it.
+func followList(t *testing.T, stan *browser, id string) {
+	t.Helper()
+	f := stan.f
 	var lists struct{ Lists []webList }
 	stan.get("/lists", &lists)
 	if len(lists.Lists) != 1 || lists.Lists[0].Used != 2 || lists.Lists[0].Unused != 1 || lists.Lists[0].By != "stan" {
@@ -75,7 +83,7 @@ func TestApproveList(t *testing.T) {
 		List webList
 		Keys []webListKey
 	}
-	stan.get("/lists/"+made.ID, &detail)
+	stan.get("/lists/"+id, &detail)
 	states := []string{}
 	for _, k := range detail.Keys {
 		states = append(states, k.State)
@@ -87,11 +95,11 @@ func TestApproveList(t *testing.T) {
 	stan.expect(404, "GET", "/lists/nope", nil, nil)
 
 	var withdrawn struct{ Withdrawn int }
-	stan.expect(200, "POST", "/lists/"+made.ID+"/withdraw", struct{}{}, &withdrawn)
+	stan.expect(200, "POST", "/lists/"+id+"/withdraw", struct{}{}, &withdrawn)
 	if withdrawn.Withdrawn != 1 {
 		t.Errorf("%+v", withdrawn)
 	}
-	stan.expect(409, "POST", "/lists/"+made.ID+"/withdraw", struct{}{}, nil)
+	stan.expect(409, "POST", "/lists/"+id+"/withdraw", struct{}{}, nil)
 	for _, e := range []string{store.ApprovalCreated.Name, store.ApprovalWithdrawn.Name} {
 		if log := f.audit(store.AuditFilter{Events: []string{e}}); len(log) != 1 || log[0].Actor.Principal != stan.who.Principal {
 			t.Errorf("%s: %+v", e, log)
