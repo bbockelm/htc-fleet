@@ -417,6 +417,12 @@ func (s *session) Follow(ctx context.Context, id string, since time.Time, f func
 		}
 		if len(lines) > 0 {
 			time.Sleep(s.readTime)
+			s.mu.Lock()
+			c = s.containers[id]
+			s.mu.Unlock()
+			if c == nil {
+				return notFound("container")
+			}
 		}
 		for _, l := range lines {
 			f(l)

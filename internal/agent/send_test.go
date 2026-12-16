@@ -498,39 +498,52 @@ func TestGate(t *testing.T) {
 	}
 }
 
-func TestSpool(t *testing.T) {
-	cfg := &Config{StateDir: t.TempDir(), LogBufferMB: 4}
-	open := func() *spool {
-		t.Helper()
-		s, err := openSpool(cfg, func(string, int64) { t.Error("lines were dropped") })
-		if err != nil {
+// spoolTest writes to a spool, a line a second.
+type spoolTest struct {
+	*testing.T
+	cfg *Config
+	at  time.Time
+}
+
+func newSpoolTest(t *testing.T) *spoolTest {
+	return &spoolTest{T: t, cfg: &Config{StateDir: t.TempDir(), LogBufferMB: 4}, at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+}
+
+func (t *spoolTest) open() *spool {
+	t.Helper()
+	s, err := openSpool(t.cfg, func(string, int64) { t.Error("lines were dropped") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func (t *spoolTest) add(s *spool, texts ...string) {
+	t.Helper()
+	for _, text := range texts {
+		t.at = t.at.Add(time.Second)
+		if err := s.add("ep", storedLine{Container: "c1", Time: t.at, Text: text}); err != nil {
 			t.Fatal(err)
 		}
-		return s
 	}
-	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	add := func(s *spool, texts ...string) {
-		t.Helper()
-		for _, text := range texts {
-			at = at.Add(time.Second)
-			if err := s.add("ep", storedLine{Container: "c1", Time: at, Text: text}); err != nil {
-				t.Fatal(err)
-			}
-		}
+}
+
+func (t *spoolTest) batch(s *spool) *api.LogBatch {
+	t.Helper()
+	b, _, err := s.batch("ep", maxBatch, &secrets{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	batch := func(s *spool) *api.LogBatch {
-		t.Helper()
-		b, _, err := s.batch("ep", maxBatch, &secrets{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	s := open()
+	return b
+}
+
+func TestSpool(tt *testing.T) {
+	t := newSpoolTest(tt)
+	s := t.open()
 	if got := s.resume("ep", "c1"); !got.Equal(s.since) {
 		t.Errorf("would read from %s", got)
 	}
-	add(s, "1", "2", "3")
+	t.add(s, "1", "2", "3")
 	// The power fails in the middle of a line.
 	file := s.sources["ep"].segments[0].path
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND, 0) //nolint:gosec // ours
@@ -541,14 +554,14 @@ func TestSpool(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	s = open()
-	if got := s.resume("ep", "c1"); !got.Equal(at.Add(1)) {
+	s = t.open()
+	if got := s.resume("ep", "c1"); !got.Equal(t.at.Add(1)) {
 		t.Errorf("would read from %s", got)
 	}
-	add(s, "4")
+	t.add(s, "4")
 	hidden := &secrets{}
 	hidden.add("password")
-	add(s, "a password that was not known then")
+	t.add(s, "a password that was not known then")
 	b, _, err := s.batch("ep", maxBatch, hidden)
 	if err != nil || len(b.Lines) != 5 || b.Lines[4].Text != "a [removed] that was not known then" {
 		t.Errorf("batch %+v, %v", b, err)
@@ -556,16 +569,27 @@ func TestSpool(t *testing.T) {
 	if small, more, err := s.batch("ep", 60, hidden); err != nil || !more || len(small.Lines) != 1 {
 		t.Errorf("batch %+v, %t, %v", small, more, err)
 	}
-	if b = batch(s); b.First != 1 || len(b.Lines) != 5 || b.Lines[3].Text != "4" {
+	if b = t.batch(s); b.First != 1 || len(b.Lines) != 5 || b.Lines[3].Text != "4" {
 		t.Errorf("batch %+v", b)
 	}
 	if ok, err := s.acknowledge(b, 6); !ok || err != nil {
 		t.Error(ok, err)
 	}
-	if b := batch(s); b != nil {
+	if b = t.batch(s); b != nil {
 		t.Errorf("batch %+v", b)
 	}
-	// Less is on disk than the service has: the numbers cannot be used again.
+}
+
+// Less is on disk than the service has: the numbers cannot be used again.
+func TestSpoolCutShort(tt *testing.T) {
+	t := newSpoolTest(tt)
+	s := t.open()
+	t.add(s, "1", "2", "3", "4")
+	b := t.batch(s)
+	if ok, err := s.acknowledge(b, 5); !ok || err != nil {
+		t.Error(ok, err)
+	}
+	file := s.sources["ep"].segments[0].path
 	data, err := os.ReadFile(file) //nolint:gosec // ours
 	if err != nil {
 		t.Fatal(err)
@@ -573,23 +597,29 @@ func TestSpool(t *testing.T) {
 	if err := os.Truncate(file, int64(strings.Index(string(data), "\n")+1)); err != nil {
 		t.Fatal(err)
 	}
-	s = open()
-	add(s, "5")
-	if next := batch(s); next.StreamID == b.StreamID || next.First != 1 || next.Lines[0].Text != "5" {
+	s = t.open()
+	t.add(s, "5")
+	if next := t.batch(s); next.StreamID == b.StreamID || next.First != 1 || next.Lines[0].Text != "5" {
 		t.Errorf("batch %+v", next)
 	}
+}
+
+func TestSpoolForgets(tt *testing.T) {
+	t := newSpoolTest(tt)
+	s := t.open()
+	t.add(s, "5")
 	// The service says that it has more than there is.
-	b = batch(s)
+	b := t.batch(s)
 	if ok, err := s.acknowledge(b, 100); ok || err != nil {
 		t.Error(ok, err)
 	}
-	if next := batch(s); next.StreamID == b.StreamID || next.First != 1 || next.Lines[0].Text != "5" {
+	if next := t.batch(s); next.StreamID == b.StreamID || next.First != 1 || next.Lines[0].Text != "5" {
 		t.Errorf("batch %+v", next)
 	}
 	if err := s.forget(func(string) bool { return false }); err != nil || len(s.sources) != 1 {
 		t.Error("forgot lines that wait to be sent", err)
 	}
-	b = batch(s)
+	b = t.batch(s)
 	if _, err := s.acknowledge(b, 2); err != nil {
 		t.Error(err)
 	}
