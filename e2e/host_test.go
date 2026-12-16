@@ -4,8 +4,8 @@ package e2e
 
 import (
 	"fmt"
-	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,18 +25,27 @@ const (
 type machine struct {
 	t    *testing.T
 	name string
+
+	mu  sync.Mutex
+	ran []ran // the last commands run in it, for when the test fails
 }
+
+type ran struct {
+	text  string
+	times int
+}
+
+const keepRan = 15
 
 func newMachine(t *testing.T, s *service) *machine {
 	t.Helper()
-	m := &machine{t, run + "-host-" + randomHex(2)}
-	docker(t, "build", "-q", "-t", hostImage, "-f", "Dockerfile.host", ".")
-	docker(t, append(append([]string{"run", "-d", "--privileged", "--name", m.name, "--network", run}, addHost()...),
+	m := &machine{t: t, name: run + "-host-" + randomHex(2)}
+	dockerWithin(t, buildLimit, "build", "-q", "-t", hostImage, "-f", "Dockerfile.host", ".")
+	docker(t, append(append([]string{"run", "-d", "--privileged", "--name", m.name, "--network", run}, addHost(t, run)...),
 		"--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp", hostImage)...)
 	t.Cleanup(func() {
 		if t.Failed() {
-			log, _ := m.try("journalctl --no-pager -n 150 -u htc-zygote")
-			t.Log(log)
+			t.Log(m.diagnosis())
 		}
 		_, _ = tryDocker(t, "rm", "-fv", m.name)
 	})
@@ -49,11 +58,65 @@ func newMachine(t *testing.T, s *service) *machine {
 	putFile(t, m.name, "/etc/docker/daemon.json", []byte(`{"insecure-registries": ["`+run+`-registry:5000"]}`), "644")
 	m.sh("update-ca-certificates && systemctl restart docker")
 	eventually(t, "Docker in the machine", func() bool { _, err := m.try("docker info"); return err == nil })
+	// Its own Docker has made its bridges by now.
+	if out, err := m.try("curl -sS -o /dev/null -m 20 " + s.URL + "/"); err != nil {
+		t.Fatalf("the machine cannot reach the test service at %s: %v\n%s", s.URL, err, out)
+	}
 	return m
 }
 
 func (m *machine) try(script string) (string, error) {
-	return tryDocker(m.t, "exec", m.name, "sh", "-c", script)
+	out, err := tryDocker(m.t, "exec", m.name, "sh", "-c", script)
+	m.record("$ "+script, out, err)
+	return out, err
+}
+
+// record keeps what ran in the machine and the end of what it wrote.
+func (m *machine) record(what, out string, err error) {
+	if err != nil {
+		what += "\n[" + err.Error() + "]"
+	}
+	if out != "" {
+		what += "\n" + lastLines(out, 20)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n := len(m.ran); n > 0 && m.ran[n-1].text == what {
+		m.ran[n-1].times++
+		return
+	}
+	m.ran = append(m.ran, ran{what, 1})
+	if len(m.ran) > keepRan {
+		m.ran = m.ran[1:]
+	}
+}
+
+// diagnosis describes the machine, for a test that failed.
+func (m *machine) diagnosis() string {
+	var b strings.Builder
+	for _, c := range []struct{ title, script string }{
+		{"systemd", "systemctl is-system-running; systemctl --failed --no-legend --no-pager"},
+		{"journalctl -u htc-zygote", "journalctl --no-pager -n 150 -u htc-zygote"},
+		{"docker ps -a", "docker ps -a"},
+		{"the service's name and the machine's addresses", "getent hosts " + serviceHost + "; hostname -I"},
+		{"AppArmor denials", `dmesg 2>&1 | grep 'apparmor="DENIED"' | tail -10 || true`},
+	} {
+		out, err := runDocker(m.t, lookLimit, "", "exec", m.name, "sh", "-c", c.script)
+		if err != nil {
+			out += "\n[" + err.Error() + "]"
+		}
+		fmt.Fprintf(&b, "--- %s in %s:\n%s\n", c.title, m.name, out)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fmt.Fprintf(&b, "--- the last %d commands that the test ran in it:\n", len(m.ran))
+	for _, r := range m.ran {
+		if r.times > 1 {
+			fmt.Fprintf(&b, "(%d times) ", r.times)
+		}
+		b.WriteString(r.text + "\n")
+	}
+	return b.String()
 }
 
 func (m *machine) sh(script string) string {
@@ -79,14 +142,21 @@ func (m *machine) runs(id string) bool {
 	return err == nil && out == "true"
 }
 
-// install runs the installer as the machine's owner would, at a terminal if
-// tty is set.
-func (m *machine) install(s *service, tty bool) *exec.Cmd {
+// installer returns the docker arguments that run the installer as the
+// machine's owner would, at a terminal if tty is set.
+func (m *machine) installer(s *service, tty bool) []string {
 	args := []string{"exec", "-u", "owner"}
 	if tty {
 		args = append(args, "-t")
 	}
-	return exec.CommandContext(m.t.Context(), "docker", append(args, m.name, "sh", "-c", "curl -fsSL "+s.URL+"/install.sh | sh")...) //nolint:gosec // the test's own service
+	return append(args, m.name, "sh", "-c", "curl -fsSL "+s.URL+"/install.sh | sh")
+}
+
+// install runs the installer where nobody can answer it.
+func (m *machine) install(s *service) (string, error) {
+	out, err := tryDocker(m.t, m.installer(s, false)...)
+	m.record("the installer", out, err)
+	return out, err
 }
 
 func hostRelease(ref string) *release.Release {
@@ -128,7 +198,7 @@ func TestHost(t *testing.T) {
 
 	// A damaged download changes nothing.
 	s.offerInstaller(t, v2, sum(v1))
-	if out, err := m.install(s, false).CombinedOutput(); err == nil || !strings.Contains(string(out), "nothing was installed") {
+	if out, err := m.install(s); err == nil || !strings.Contains(out, "nothing was installed") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if out := m.sh("ls -d /usr/local/lib/htc-zygote /usr/local/sbin/htc-zygote /etc/htc-zygote 2>/dev/null || true"); out != "" {
@@ -140,7 +210,7 @@ func TestHost(t *testing.T) {
 	s.offerInstaller(t, v1, sum(v1))
 	app := api.Desired{Release: s.signed(t, hostRelease(ref))}
 	s.Want(app)
-	enroll(t, s, m.install(s, true))
+	enroll(t, s, m.installer(s, true)...)
 	if got := m.sh("cat " + machineConf); got != settings {
 		t.Errorf("the settings changed: %s", got)
 	}
@@ -220,8 +290,8 @@ func TestHost(t *testing.T) {
 	app.Update = nil
 	s.Want(app)
 	s.offerInstaller(t, v2, sum(v2))
-	out, err := m.install(s, false).CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "enrolled already") {
+	out, err := m.install(s)
+	if err != nil || !strings.Contains(out, "enrolled already") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	eventually(t, "v2 again", reports("v2"))
@@ -328,7 +398,7 @@ func TestPackage(t *testing.T) {
 	if out, err := m.try("ls /usr/local/lib/htc-zygote /usr/local/sbin/htc-zygote /etc/systemd/system/htc*"); err == nil {
 		t.Errorf("files beside the package's: %s", out)
 	}
-	enroll(t, s, exec.CommandContext(t.Context(), "docker", "exec", m.name, "htc-zygote", "enroll")) //nolint:gosec // the test's own container
+	enroll(t, s, "exec", m.name, "htc-zygote", "enroll")
 	s.offerInstaller(t, v2, sum(v2))
 	g := s.Want(api.Desired{Update: s.update(t, "v2", 2, v2)})
 	eventually(t, "report", func() bool { st := s.Status(); return st != nil && st.Generation == g })
@@ -336,8 +406,8 @@ func TestPackage(t *testing.T) {
 	if st := s.Status(); st.SelfUpdate != api.SelfUpdatePackage || st.UpdateError != "" || st.Machine.Zygote != "v1" {
 		t.Errorf("status %+v", st)
 	}
-	out, err := m.install(s, false).CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "installed as a package") {
+	out, err := m.install(s)
+	if err == nil || !strings.Contains(out, "installed as a package") {
 		t.Errorf("the installer: %v\n%s", err, out)
 	}
 	if got, _, _ := strings.Cut(m.sh("sha256sum /usr/sbin/htc-zygote"), " "); got != sum(v1) {
