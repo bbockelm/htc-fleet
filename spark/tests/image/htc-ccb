@@ -1,0 +1,7 @@
+#!/bin/bash
+# Stands in for a broker that starts, and carries nothing.
+python3 -c 'import os, socket
+path = "/run/htc-ccb/vpn.sock"
+if os.path.exists(path): os.unlink(path)
+socket.socket(socket.AF_UNIX).bind(path)'
+while :; do sleep 60; done

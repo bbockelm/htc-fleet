@@ -1,0 +1,122 @@
+#!/usr/bin/python3 -I
+"""Decide how a job runs. The starter calls this as the slot user, with the job's ad on
+standard input, and merges what it prints into the ad. A job cannot turn it off.
+
+Everything printed is a constant, except the name of the image, which must first match
+the pattern for one. Whatever the job says about networks, ports or mounts is replaced.
+"""
+
+import os
+import re
+import socket
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import chtc_spark as cs  # noqa: E402  pylint: disable=wrong-import-position
+
+HOLD, REQUEUE = 1, 300  # how the starter reads HookStatusCode
+
+
+class Refused(Exception):
+    def __init__(self, code, why):
+        super().__init__(why)
+        self.code = code
+
+
+def parse(text):
+    """The ad's attributes, names in lower case, values as they are written."""
+    ad = {}
+    for line in text.split("\n"):
+        name, sep, value = line.partition(" = ")
+        if sep and re.fullmatch(r"\w+", name):
+            ad[name.lower()] = value
+    return ad
+
+
+def flag(ad, name):
+    value = ad.get(name.lower(), "false").lower()
+    if value in ("true", "false", "undefined"):
+        return value == "true"
+    raise Refused(HOLD, f"{name} must be true or false")
+
+
+def image_of(ad):
+    """The image a Docker job names."""
+    for name in ("dockerimage", "containerimage"):
+        value = ad.get(name, "undefined")
+        if value.lower() != "undefined":
+            found = re.fullmatch(r'"(?:docker://)?([^"\\]*)"', value)
+            if not found or not cs.IMAGE.fullmatch(found.group(1)):
+                raise Refused(HOLD, "the container image is not the name of an image in a registry")
+            return found.group(1)
+    raise Refused(HOLD, "the job names no container image")
+
+
+def check_registry(image, blocked, allowed):
+    """Refuse a registry on this machine or near it."""
+    host, port = cs.registry(image)
+    try:
+        found = {a[4][0] for a in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+    except (OSError, UnicodeError):
+        return  # the download will fail, and say so
+    for text in found:
+        address = cs.ipaddress.ip_address(text)
+        if any(address in n for n in allowed if n.version == address.version):
+            continue
+        if not address.is_global or any(address in n for n in blocked if n.version == address.version):
+            raise Refused(HOLD, "the container image is in a registry on a private or local network")
+
+
+def decide(ad):
+    if ad.get("jobuniverse") != "5":
+        raise Refused(HOLD, "only vanilla, docker and container jobs run here")
+    setting = cs.settings("settings")
+    network = cs.NETWORKS.get(setting.get("JOB_NETWORK"))
+    if not network or not setting.get("IMAGE"):
+        raise Refused(REQUEUE, "this machine is not configured")
+    blocked = cs.blocked_networks()
+    if blocked is None:
+        raise Refused(REQUEUE, "this machine's firewall is not in place")
+
+    out = {
+        "JobUniverse": "5",
+        "WantDocker": "True",
+        "WantDockerImage": "True",
+        "WantContainer": "False",
+        "WantSIF": "False",
+        "WantSandboxImage": "False",
+        "DockerNetworkType": f'"{network[0]}"',
+        "DockerSendCredentials": "False",
+        "DockerPullPolicy": '""',
+        "DockerOverrideEntrypoint": "False",
+        "ContainerServiceNames": '""',
+        "MountUnderScratch": '""',
+        # These would run in the execution point's own container.
+        "PreCmd": "undefined",
+        "PostCmd": "undefined",
+        "ToolDaemonCmd": "undefined",
+    }
+    if flag(ad, "WantSIF") or flag(ad, "WantSandboxImage"):
+        image = setting["IMAGE"]
+        out["Cmd"] = f'"{cs.LIB}/run-sif"'  # which reads the job's own command from its ad
+        out["TransferExecutable"] = "False"
+    elif flag(ad, "WantDocker") or flag(ad, "WantDockerImage") or flag(ad, "WantContainer"):
+        image = image_of(ad)
+        check_registry(image, blocked, cs.nets(cs.settings("limits").get("ALLOW_NETS", "")))
+        out["DockerOverrideEntrypoint"] = str(flag(ad, "DockerOverrideEntrypoint"))
+    else:
+        image = setting.get("DEFAULT_IMAGE") or setting["IMAGE"]
+    out["DockerImage"] = f'"{image}"'
+    return out
+
+
+def main():
+    try:
+        out = decide(parse(sys.stdin.read()))
+    except Refused as why:
+        out = {"HookStatusCode": str(why.code), "HookStatusMessage": f'"{why}"'}
+    print("".join(f"{k} = {v}\n" for k, v in out.items()), end="")
+
+
+if __name__ == "__main__":
+    main()

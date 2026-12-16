@@ -1,0 +1,136 @@
+# Design
+
+```
+ host network, NET_ADMIN        no network, host processes
+ guard                          watch
+   nftables rules                 idle time, GPU use, load, free memory
+   │ /run/chtc-spark/guard         │ /run/chtc-spark/owner
+   ▼                               ▼
+ ep (network chtc-ep, Docker socket) ────────── docker create ──▶ job containers
+   startd, starter, hook, docker wrapper, evict                   (network chtc-jobs,
+                                                                   none or chtc-vpn;
+                                                                   cgroup htc-jobs.slice)
+```
+
+## Starting in order
+
+The contract starts a component after the ones it names, but not after they are
+ready. So `guard` and `watch` each write a file every few seconds with the
+machine's uptime in it, and a file that is missing or 30 seconds old counts as
+"no". The startd accepts no job, and evicts a running one, unless
+
+- the guard has checked that its rules are loaded,
+- the network that `job_network` names exists and has the expected driver and
+  bridge, and the VPN plugin answers if that is the network,
+- and the watcher says that the owner is away.
+
+The rules stay in the kernel when the guard stops.
+
+## A job's container
+
+1. `prepare-job`, the starter's hook, turns every job into a Docker job. It sets
+   the network from `job_network`, clears what the job says about mounts, ports
+   and helper commands, and holds a job whose image is in a registry at a private
+   or local address. It prints constants and an image name that has matched the
+   pattern for one.
+2. `docker` stands in for the Docker command. It creates a container from a
+   fixed set of options and takes only the name, size, environment, sandbox,
+   image and command from the starter. It refuses options it does not know, and
+   any network but the one that is set.
+
+The two do not depend on each other for the network, the mounts or the
+capabilities.
+
+The job gets no capabilities, `no-new-privileges`, its own process, IPC and
+network namespaces, one mount (its sandbox, at the same path as on the host),
+and a user number that nobody on the host has. All job containers are in the
+cgroup `htc-jobs.slice` below `htc.slice` and are the kernel's first choice when
+memory runs out.
+
+**Images** are downloaded in the `ep` container, behind the guard's rules, and
+then loaded into Docker. The Docker daemon itself uses the host's network and
+follows redirects. Jobs' images are named `chtc-job/...` on the machine, so
+they neither replace nor remove the owner's.
+
+**`.sif` images** run in a container of the release's own image, which starts
+Apptainer on the file. That container gets `/dev/fuse` and profiles that allow
+user namespaces and mounts. Where FUSE does not work, the image is unpacked
+first. `self-test` finds out which when `ep` starts, with a container made the
+way a job's is, and also that such a container can be killed.
+
+**The GPU** goes to the job through `--gpus all`, so that it gets the driver's
+libraries as well as the devices.
+
+## The owner's activity
+
+`watch` reads GNOME's idle time from each desktop session's bus, the last use of
+every terminal, the GPU's processes, the load and `MemAvailable`. A GPU process
+belongs to the owner unless its cgroup is below `htc.slice`. Anything that cannot
+be read counts as the owner being there.
+
+It is separate from `ep` because it sees the host's processes, and `ep`, which
+handles jobs' files, should not.
+
+`/run/htc-zygote/host/owner` holds `OwnerPaused = True` or `False`. Missing means
+paused.
+
+## Memory
+
+`cudaMalloc` memory on GB10 has been
+[reported](https://forums.developer.nvidia.com/t/gb10-cudamalloc-memory-is-not-charged-to-the-process-or-its-cgroup-so-the-oom-killer-and-container-limits-cant-stop-a-unified-memory-freeze-580-17/387182)
+not to be charged to the process or its cgroup, so no container's limit can be
+relied on for it. `MemAvailable` does fall.
+
+| Free memory | |
+|---|---|
+| below `evict_free_mb` | the startd evicts the job, which has a minute to save its work |
+| below `hurry_free_mb` | the startd kills the job |
+| below `kill_free_mb` | `evict` kills the starter and every job container through `cgroup.kill` |
+
+`evict` does not use Docker, which may be too slow by then. It spares the startd,
+because only the startd can tell the access point that the job is gone. If the
+startd dies too, the access point waits out the job's lease, 40 minutes by
+default. Jobs are evicted and never suspended, because a suspended job keeps its
+memory.
+
+## Networks
+
+| | Can reach |
+|---|---|
+| `chtc-ep` | the pool and the internet, for HTCondor's own traffic, images and file transfers |
+| `chtc-jobs` (`nat`) | the internet |
+| `chtc-vpn` (`vpn`) | what the broker's exit allows |
+| none (`none`) | nothing |
+
+The rules on the first two refuse traffic to the host, to every network the host
+is directly on, to private ranges, to the other bridge and to port 25, and
+everything over IPv6. DNS to the host's resolvers is allowed. Nothing outside
+can open a connection to them. The pool reaches the startd through CCB.
+
+With `vpn`, `htc-ccb` runs in `ep` as one of HTCondor's daemons and carries the
+jobs' traffic to the broker at the other end. The `vpn` component makes each
+container's interface and hands it over. A job's only name server is the VPN's
+gateway. When the plugin or the broker in `ep` is missing, a job has no network
+and leaves. When the other end is missing, a job has no network until it
+returns, and the startd takes no new one. HTCondor's own traffic, with the images and URLs that it downloads for
+a job, uses `chtc-ep` in both releases.
+
+There are two releases because a component cannot depend on a variable: an idle
+`vpn` component would still hold the host's network and `NET_ADMIN`, and Docker
+cannot create a network whose driver is missing.
+
+## Logs
+
+Each component writes to its standard output what one needs to find a fault from
+afar. HTCondor's daemons write files, and `logs` copies them, so a daemon never
+waits for a reader. `logs` cuts what could hold a job's arguments, environment
+or output, and leaves out the rest after 300 lines in a minute from one file.
+
+`owner-probe` decides whether jobs may start, must leave or must die, and the
+startd's policy only follows. The reason is in the machine's ad and in the log.
+
+## When the execution point dies
+
+Job containers outlive `ep`. They carry the label
+`edu.wisc.chtc.spark.job=true`, which the release names in `job_label`, and
+htc-zygote removes them whenever `ep` is not running.
