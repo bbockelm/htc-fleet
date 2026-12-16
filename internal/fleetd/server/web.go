@@ -1,0 +1,687 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"maps"
+	"mime"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/builds"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-zygote/release"
+	"github.com/bbockelm/htc-zygote/version"
+)
+
+const maxWebBody = 64 << 10
+
+// webFailure is the body of every answer that is not a success.
+type webFailure struct {
+	Error    string       `json:"error"`
+	Message  string       `json:"message"`
+	Problems []webProblem `json:"problems,omitempty"`
+}
+
+type webProblem struct {
+	Variable string `json:"variable"`
+	Reason   string `json:"reason"`
+}
+
+func webError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, webFailure{Error: code, Message: message})
+}
+
+func (s *Server) webFail(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, store.ErrState):
+		webError(w, http.StatusConflict, "changed", "The machine changed meanwhile. Reload the page.")
+		return
+	case errors.Is(err, errUnavailable):
+		webError(w, http.StatusServiceUnavailable, "no_configuration", "There is no valid configuration yet, so this cannot be done now.")
+		return
+	}
+	if r.Context().Err() == nil {
+		s.log.Error("request failed", "route", r.Pattern, "err", err)
+	}
+	webError(w, http.StatusInternalServerError, "internal", "Something went wrong. Try again later.")
+}
+
+// webRead reads a JSON body. The content type is required because a page of
+// another site cannot send it.
+func webRead(w http.ResponseWriter, r *http.Request, v any) bool {
+	t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err == nil && t == "application/json" {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxWebBody))
+		dec.DisallowUnknownFields()
+		if dec.Decode(v) == nil {
+			return true
+		}
+	}
+	webError(w, http.StatusBadRequest, "bad_request", "The request could not be read.")
+	return false
+}
+
+func (s *Server) webNotFound(w http.ResponseWriter, _ *http.Request, _ *request) {
+	webError(w, http.StatusNotFound, "not_found", "There is nothing here.")
+}
+
+func (s *Server) webPages(w http.ResponseWriter, r *http.Request, _ *request) {
+	s.pages.ServeHTTP(w, r)
+}
+
+type webSessionInfo struct {
+	SignedIn  bool   `json:"signed_in"`
+	Name      string `json:"name,omitempty"`
+	Principal string `json:"principal,omitempty"`
+	Staff     bool   `json:"staff"`
+	MayEnroll bool   `json:"may_enroll"`
+	CSRF      string `json:"csrf,omitempty"`
+	// Provider is where people sign in.
+	Provider string `json:"provider"`
+	Version  string `json:"version"`
+	// Install is the command that installs a machine, if there is one.
+	Install  string   `json:"install,omitempty"`
+	Arches   []string `json:"arches,omitempty"`
+	Awaiting int      `json:"awaiting,omitempty"` // for staff
+}
+
+func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) {
+	out := webSessionInfo{Version: version.Version}
+	if u, err := url.Parse(s.cfg.OIDC.Issuer); err == nil {
+		out.Provider = u.Hostname()
+	}
+	if all, why := s.distribution(); why == "" {
+		out.Install = "curl -fsSL " + s.cfg.PublicURL + "/install.sh | sh"
+		for _, a := range builds.Arches {
+			if all[a] != nil {
+				out.Arches = append(out.Arches, a)
+			}
+		}
+	}
+	if q.session != nil {
+		out.SignedIn, out.Name, out.Principal = true, q.session.Name, q.session.Principal
+		out.Staff, out.MayEnroll, out.CSRF = q.staff, q.mayEnroll, q.session.CSRF
+	}
+	if q.staff {
+		waiting, err := s.store.HostsAwaiting(r.Context())
+		if err != nil {
+			s.webFail(w, r, err)
+			return
+		}
+		out.Awaiting = len(waiting)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) webLogout(w http.ResponseWriter, r *http.Request, q *request) {
+	if err := s.store.EndSession(r.Context(), q.sessionID); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	s.setCookie(w, sessionCookie, "", -1)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// offlineAfter is how long a silent host is taken to be reachable. Hosts
+// report every five minutes.
+const offlineAfter = 11 * time.Minute
+
+// webState is a host's condition in a word and a sentence.
+type webState struct {
+	Key  string `json:"key"`
+	Tone string `json:"tone"` // "good", "busy", "idle" or "bad"
+	Text string `json:"text"`
+}
+
+// describe finds the condition that matters most.
+func (s *Server) describe(h *store.Host, a *assignment) webState {
+	st := h.Status
+	if st == nil {
+		st = &api.Status{}
+	}
+	switch {
+	case h.State == store.StateRevoked:
+		return webState{"revoked", "idle", "Revoked. It may not join again with the same key."}
+	case h.State == store.StateAwaiting:
+		return webState{"awaiting", "busy", "Waiting for staff to approve it."}
+	case a == nil:
+		return webState{"unknown", "busy", "The service has no valid configuration yet. The machine carries on with what it has."}
+	case !a.ok():
+		return webState{"attention", "bad", "Its settings do not work with its profile: " + a.why() + ". It keeps its previous configuration."}
+	case h.SeenAt.IsZero():
+		return webState{"new", "busy", "It has not connected yet."}
+	case s.now().Sub(h.SeenAt) > offlineAfter:
+		return webState{"offline", "bad", "It has not been in touch."}
+	case st.Refused != "":
+		return webState{"refused", "bad", "It refused its configuration: " + st.Refused}
+	case st.RolledBack:
+		return webState{"rolled-back", "bad", "The release failed there, so it went back to the previous one."}
+	case slices.ContainsFunc(st.Components, func(c api.ComponentStatus) bool { return c.State == "failed" }):
+		return webState{"failed", "bad", "Part of the release is failing."}
+	case h.Suspended:
+		return webState{"suspended", "idle", "Suspended by staff. It finishes its work and stops."}
+	case st.OwnerPaused:
+		return webState{"paused", "idle", "Paused by its owner, on the machine."}
+	case a.Release == nil:
+		return webState{"unassigned", "idle", "It has no profile, so it runs nothing."}
+	case st.Generation != a.desired(h.Suspended).Generation:
+		return webState{"updating", "busy", "It has yet to apply its current configuration."}
+	}
+	return webState{"running", "good", "It runs what it should."}
+}
+
+// webHost is a host in a list.
+type webHost struct {
+	ID        string     `json:"id"`
+	Label     string     `json:"label"`
+	Owner     string     `json:"owner"`
+	State     webState   `json:"state"`
+	Hostname  string     `json:"hostname"`
+	Product   string     `json:"product"`
+	Arch      string     `json:"arch"`
+	Profile   string     `json:"profile"`
+	Release   string     `json:"release"` // what it should run
+	Running   string     `json:"running"` // what it says it runs
+	Paused    bool       `json:"paused"`
+	SeenAt    *time.Time `json:"seen_at"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+func timeOrNil(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+func display(name, principal string) string {
+	if name != "" {
+		return name
+	}
+	return principal
+}
+
+func (s *Server) assignment(h *store.Host) *assignment {
+	if snap := s.snapshot(); snap != nil {
+		return assign(snap, h.Profile, h.Values)
+	}
+	return nil
+}
+
+func (s *Server) summary(h *store.Host, names map[string]store.ReleaseName) webHost {
+	a := s.assignment(h)
+	out := webHost{ID: h.ID, Label: h.Label, Owner: display(h.OwnerName, h.Owner), State: s.describe(h, a),
+		Hostname: h.Machine.Hostname, Product: h.Machine.Product, Arch: h.Machine.Arch, Profile: h.Profile,
+		SeenAt: timeOrNil(h.SeenAt), CreatedAt: h.CreatedAt}
+	if a != nil && a.Release != nil {
+		out.Release = a.releaseName()
+	}
+	if h.Status != nil {
+		out.Running = releaseLabel(h.Status.ReleaseDigest, names)
+		out.Paused = h.Status.OwnerPaused
+	}
+	return out
+}
+
+func releaseLabel(digest string, names map[string]store.ReleaseName) string {
+	if digest == "" {
+		return ""
+	}
+	if n, ok := names[digest]; ok {
+		return n.Name + " " + n.Version
+	}
+	return "a release this service does not know"
+}
+
+func (s *Server) webList(w http.ResponseWriter, r *http.Request, hosts []*store.Host, err error) {
+	var names map[string]store.ReleaseName
+	if err == nil {
+		names, err = s.store.ReleaseNames(r.Context())
+	}
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	out := make([]webHost, len(hosts))
+	for i, h := range hosts {
+		out[i] = s.summary(h, names)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"machines": out})
+}
+
+func (s *Server) webMyMachines(w http.ResponseWriter, r *http.Request, q *request) {
+	hosts, err := s.store.HostsOwnedBy(r.Context(), q.session.Principal)
+	s.webList(w, r, hosts, err)
+}
+
+func (s *Server) webFleet(w http.ResponseWriter, r *http.Request, _ *request) {
+	hosts, err := s.store.Hosts(r.Context())
+	s.webList(w, r, hosts, err)
+}
+
+func (s *Server) webApprovals(w http.ResponseWriter, r *http.Request, _ *request) {
+	hosts, err := s.store.HostsAwaiting(r.Context())
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	type waiting struct {
+		ID        string      `json:"id"`
+		Label     string      `json:"label"`
+		Owner     string      `json:"owner"`
+		Principal string      `json:"principal"`
+		Machine   api.Machine `json:"machine"`
+		SourceIP  string      `json:"source_ip"`
+		CreatedAt time.Time   `json:"created_at"`
+	}
+	out := make([]waiting, len(hosts))
+	for i, h := range hosts {
+		out[i] = waiting{h.ID, h.Label, display(h.OwnerName, h.Owner), h.Owner, h.Machine, h.SourceIP, h.CreatedAt}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"machines": out})
+}
+
+func (s *Server) webDecideApproval(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Approve bool `json:"approve"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	decide := s.store.Deny
+	if in.Approve {
+		decide = s.store.Approve
+	}
+	if err := decide(r.Context(), q.actor(), q.host.ID); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// webEnrollmentInfo is a machine that asks to join.
+type webEnrollmentInfo struct {
+	Code      string      `json:"code"`
+	Machine   api.Machine `json:"machine"`
+	SourceIP  string      `json:"source_ip"`
+	SameIP    bool        `json:"same_ip"` // as the person's
+	CreatedAt time.Time   `json:"created_at"`
+	ExpiresAt time.Time   `json:"expires_at"`
+	// State is "open", "expired", "refused", "awaiting", "joined" or "revoked".
+	State     string `json:"state"`
+	MachineID string `json:"machine_id,omitempty"` // if this person may see it
+}
+
+// enrollment finds the request with the code in the path, or answers.
+func (s *Server) enrollment(w http.ResponseWriter, r *http.Request, q *request) *webEnrollmentInfo {
+	// Both the person and the network are limited, against guessing.
+	if !s.codeLimit.allow(q.session.Principal) || !s.codeLimit.allow(s.clientIP(r)) {
+		webError(w, http.StatusTooManyRequests, "busy", "Too many codes were tried. Wait a minute.")
+		return nil
+	}
+	code := secret.NormalizeUserCode(r.PathValue("code"))
+	if code == "" {
+		webError(w, http.StatusNotFound, "bad_code", "A code has eight letters, like BCDF-GHJK.")
+		return nil
+	}
+	e, err := s.store.EnrollmentByUserCode(r.Context(), code)
+	if errors.Is(err, store.ErrNotFound) {
+		webError(w, http.StatusNotFound, "not_found", "No machine is showing the code "+code+". Codes expire; look at the machine again.")
+		return nil
+	}
+	var h *store.Host
+	if err == nil {
+		if h, err = s.store.HostByThumbprint(r.Context(), e.Thumbprint); errors.Is(err, store.ErrNotFound) {
+			err = nil
+		}
+	}
+	if err != nil {
+		s.webFail(w, r, err)
+		return nil
+	}
+	out := &webEnrollmentInfo{Code: code, Machine: e.Machine, SourceIP: e.SourceIP, SameIP: e.SourceIP == s.clientIP(r),
+		CreatedAt: e.CreatedAt, ExpiresAt: e.ExpiresAt, State: "open"}
+	switch {
+	case h != nil:
+		out.State = map[string]string{store.StateActive: "joined", store.StateAwaiting: "awaiting", store.StateRevoked: "revoked"}[h.State]
+		if q.staff || h.Owner == q.session.Principal {
+			out.MachineID = h.ID
+		}
+	case e.Denied:
+		out.State = "refused"
+	case !s.now().Before(e.ExpiresAt):
+		out.State = "expired"
+	}
+	return out
+}
+
+func (s *Server) webEnrollment(w http.ResponseWriter, r *http.Request, q *request) {
+	if e := s.enrollment(w, r, q); e != nil {
+		writeJSON(w, http.StatusOK, e)
+	}
+}
+
+func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Accept bool   `json:"accept"`
+		Label  string `json:"label"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	e := s.enrollment(w, r, q)
+	if e == nil {
+		return
+	}
+	if e.State != "open" {
+		webError(w, http.StatusConflict, "closed", "This request is no longer open. Reload the page.")
+		return
+	}
+	if !in.Accept {
+		if err := s.store.RefuseEnrollment(r.Context(), q.actor(), e.Code); err != nil && !errors.Is(err, store.ErrTaken) {
+			s.webFail(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"state": "refused"})
+		return
+	}
+	label := cleanText(in.Label, maxLabel)
+	if label == "" {
+		label = cleanText(e.Machine.Hostname, maxLabel)
+	}
+	if label == "" {
+		label = "unnamed machine"
+	}
+	h, err := s.store.Claim(r.Context(), q.actor(), e.Code, label, s.cfg.DefaultProfile, q.mayEnroll, s.cfg.Enrollment.ApprovalLifetime.D())
+	switch {
+	case errors.Is(err, store.ErrTaken), errors.Is(err, store.ErrExpired), errors.Is(err, store.ErrNotFound):
+		webError(w, http.StatusConflict, "closed", "This request is no longer open. Reload the page.")
+		return
+	case errors.Is(err, store.ErrTooMany):
+		webError(w, http.StatusConflict, "too_many", "Too many of your machines are waiting for staff. Ask them to look at those first.")
+		return
+	case err != nil:
+		s.webFail(w, r, err)
+		return
+	}
+	s.log.Info("a machine was claimed", "host", h.ID, "by", q.session.Principal, "state", h.State)
+	state := "joined"
+	if h.State == store.StateAwaiting {
+		state = "awaiting"
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"state": state, "machine_id": h.ID})
+}
+
+const maxLabel = 80
+
+func (s *Server) webLabel(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Label string `json:"label"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	label := cleanText(in.Label, maxLabel)
+	if label == "" {
+		webError(w, http.StatusUnprocessableEntity, "empty", "Give the machine a name.")
+		return
+	}
+	if err := s.store.SetLabel(r.Context(), q.actor(), q.host.ID, label); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+func (s *Server) webRevoke(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct{}
+	if !webRead(w, r, &in) {
+		return
+	}
+	if err := s.store.Revoke(r.Context(), q.actor(), q.host.ID); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	s.hub.changed(q.host.ID)
+	s.log.Info("a machine was revoked", "host", q.host.ID, "by", q.session.Principal)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+func (s *Server) webSuspend(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Suspended bool `json:"suspended"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	if err := s.store.SetSuspended(r.Context(), q.actor(), q.host.ID, in.Suspended); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	s.hub.changed(q.host.ID)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+func (s *Server) webRegisterKey(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		PublicKey string `json:"public_key"`
+		Label     string `json:"label"`
+		Profile   string `json:"profile"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	label := cleanText(in.Label, maxLabel)
+	pub, err := config.ParseKey(in.PublicKey)
+	if err != nil {
+		webError(w, http.StatusUnprocessableEntity, "bad_key", "That is not a machine's public key: it is 44 characters of base64.")
+		return
+	}
+	if label == "" {
+		webError(w, http.StatusUnprocessableEntity, "empty", "Give the machine a name.")
+		return
+	}
+	s.changing.Lock()
+	defer s.changing.Unlock()
+	if snap := s.snapshot(); in.Profile != "" && (snap == nil || snap.Profiles[in.Profile] == nil) {
+		webError(w, http.StatusUnprocessableEntity, "no_profile", "There is no such profile.")
+		return
+	}
+	h, err := s.store.Register(r.Context(), q.actor(), pub, label, in.Profile)
+	if errors.Is(err, store.ErrTaken) {
+		webError(w, http.StatusConflict, "taken", "A machine with this key is registered already.")
+		return
+	}
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"machine_id": h.ID})
+}
+
+type webAuditEntry struct {
+	ID     int64     `json:"id"`
+	At     time.Time `json:"at"`
+	Who    string    `json:"who"`
+	Action string    `json:"action"`
+	Host   string    `json:"host,omitempty"`
+	Detail string    `json:"detail,omitempty"`
+}
+
+func auditEntries(log []store.AuditEntry) []webAuditEntry {
+	out := make([]webAuditEntry, len(log))
+	for i, e := range log {
+		out[i] = webAuditEntry{e.ID, e.At, display(e.Actor.Name, e.Actor.Principal), e.Action, e.HostID, e.Detail}
+	}
+	return out
+}
+
+func (s *Server) webAudit(w http.ResponseWriter, r *http.Request, _ *request) {
+	const page = 100
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	log, err := s.store.AuditLog(r.Context(), "", before, page+1)
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	more := len(log) > page
+	if more {
+		log = log[:page]
+	}
+	type entry struct {
+		webAuditEntry
+		Principal string `json:"principal"`
+	}
+	out := make([]entry, len(log))
+	for i, e := range auditEntries(log) {
+		out[i] = entry{e, log[i].Actor.Principal}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": out, "more": more})
+}
+
+type webRelease struct {
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	Epoch    int    `json:"epoch"`
+	Digest   string `json:"digest"`
+	KeyID    string `json:"key_id"`
+	Machines int    `json:"machines"`
+}
+
+type webProfile struct {
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Release     string            `json:"release"`
+	Values      map[string]string `json:"values"`
+	OwnerMaySet []string          `json:"owner_may_set"`
+	Machines    int               `json:"machines"`
+	Default     bool              `json:"default"`
+}
+
+type webImpact struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	From    string `json:"from,omitempty"`
+	To      string `json:"to,omitempty"`
+	Problem string `json:"problem,omitempty"`
+}
+
+func webSnapshot(snap *fleetrepo.Snapshot, hosts []*store.Host, defaultProfile string) ([]webRelease, []webProfile) {
+	perProfile, perRelease := map[string]int{}, map[string]int{}
+	for _, h := range hosts {
+		if h.State == store.StateRevoked {
+			continue
+		}
+		perProfile[h.Profile]++
+		if p := snap.Profiles[h.Profile]; p != nil {
+			perRelease[p.Release]++
+		}
+	}
+	releases, profiles := []webRelease{}, []webProfile{}
+	for _, n := range snap.ReleaseNames() {
+		r := snap.Releases[n]
+		releases = append(releases, webRelease{r.Name, r.Version, r.Epoch, r.Digest, r.Envelope.KeyID, perRelease[n]})
+	}
+	for _, n := range snap.ProfileNames() {
+		p := snap.Profiles[n]
+		profiles = append(profiles, webProfile{n, p.Description, p.Release, p.Values, p.OwnerMaySet, perProfile[n], n == defaultProfile})
+	}
+	return releases, profiles
+}
+
+func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *request) {
+	hosts, err := s.store.Hosts(r.Context())
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	info := s.syncState()
+	keys := []string{}
+	for _, k := range s.cfg.Keys() {
+		keys = append(keys, release.KeyID(k))
+	}
+	out := map[string]any{
+		"repository": s.repositoryName(), "branch": s.cfg.Git.Branch, "checked_at": timeOrNil(info.Checked),
+		"check_error": info.Failed, "refused_commit": info.BadCommit, "refused_reason": info.BadReason,
+		"keys": keys, "default_profile": s.cfg.DefaultProfile,
+	}
+	if snap := s.snapshot(); snap != nil {
+		releases, profiles := webSnapshot(snap, hosts, s.cfg.DefaultProfile)
+		held := []webImpact{}
+		for _, h := range hosts {
+			if h.State != store.StateActive {
+				continue
+			}
+			if a := assign(snap, h.Profile, h.Values); !a.ok() {
+				held = append(held, webImpact{ID: h.ID, Label: h.Label, Problem: a.why()})
+			}
+		}
+		out["commit"], out["since"] = snap.Commit, timeOrNil(info.Since)
+		out["releases"], out["profiles"], out["held"] = releases, profiles, held
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) webCheckNow(w http.ResponseWriter, r *http.Request, _ *request) {
+	var in struct{}
+	if !webRead(w, r, &in) {
+		return
+	}
+	s.Sync(r.Context())
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// webPreviewBranch says what would happen if a branch were merged.
+func (s *Server) webPreviewBranch(w http.ResponseWriter, r *http.Request, _ *request) {
+	var in struct {
+		Branch string `json:"branch"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	if !config.ValidBranch(in.Branch) {
+		webError(w, http.StatusUnprocessableEntity, "bad_branch", "That is not the name of a branch.")
+		return
+	}
+	if !s.previewing.TryLock() {
+		webError(w, http.StatusConflict, "busy", "Another branch is being checked. Try again in a moment.")
+		return
+	}
+	defer s.previewing.Unlock()
+	commit, files, err := s.repo.Files(r.Context(), in.Branch)
+	var snap *fleetrepo.Snapshot
+	if err == nil {
+		snap, err = fleetrepo.Parse(commit, files, s.cfg.Keys())
+	}
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"commit": commit, "refused_reason": err.Error()})
+		return
+	}
+	hosts, err := s.store.Hosts(r.Context())
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	changed, held := []webImpact{}, []webImpact{}
+	for _, i := range impacts(s.snapshot(), snap, hosts) {
+		v := webImpact{ID: i.Host.ID, Label: i.Host.Label, From: i.From, To: i.To, Problem: i.Problem}
+		if i.Problem != "" {
+			held = append(held, v)
+		} else {
+			changed = append(changed, v)
+		}
+	}
+	releases, profiles := webSnapshot(snap, hosts, s.cfg.DefaultProfile)
+	writeJSON(w, http.StatusOK, map[string]any{"commit": commit, "changed": changed, "held": held,
+		"releases": releases, "profiles": profiles})
+}
+
+func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

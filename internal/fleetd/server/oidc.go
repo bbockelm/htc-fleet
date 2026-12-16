@@ -1,0 +1,388 @@
+package server
+
+import (
+	"container/list"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/oauth2"
+	"golang.org/x/sync/singleflight"
+
+	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/secret"
+)
+
+const (
+	maxProviderResponse = 1 << 20
+	discoveryRetry      = 10 * time.Second // between two failed discoveries
+	discoveryTimeout    = 30 * time.Second
+	loginLife           = 10 * time.Minute // at the identity provider
+	maxLogins           = 10000            // in flight
+	maxGroups           = 1000
+)
+
+type oidcEndpoints struct {
+	Issuer      string `json:"issuer"`
+	AuthURL     string `json:"authorization_endpoint"`
+	TokenURL    string `json:"token_endpoint"`
+	UserInfoURL string `json:"userinfo_endpoint"`
+}
+
+// oidcProvider signs people in with the authorization-code flow and PKCE, and
+// reads who they are from the userinfo endpoint.
+type oidcProvider struct {
+	cfg       config.OIDC
+	client    *http.Client
+	discovery singleflight.Group
+
+	mu       sync.Mutex
+	ep       *oidcEndpoints
+	failedAt time.Time
+	lastErr  error
+}
+
+// endpoints returns the provider's endpoints, discovering them on first use.
+// Discovery serves every browser, so one that goes away does not end it.
+func (p *oidcProvider) endpoints(ctx context.Context) (*oidcEndpoints, error) {
+	p.mu.Lock()
+	ep, failedAt, lastErr := p.ep, p.failedAt, p.lastErr
+	p.mu.Unlock()
+	if ep != nil {
+		return ep, nil
+	}
+	if !failedAt.IsZero() && time.Since(failedAt) < discoveryRetry {
+		return nil, lastErr
+	}
+	ch := p.discovery.DoChan("discover", func() (any, error) {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoveryTimeout)
+		defer cancel()
+		ep, err := p.discover(dctx)
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if err != nil {
+			p.failedAt, p.lastErr = time.Now(), err
+			return nil, err
+		}
+		p.ep = ep
+		return ep, nil
+	})
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*oidcEndpoints), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func trimSlash(s string) string { return strings.TrimRight(s, "/") }
+
+func (p *oidcProvider) discover(ctx context.Context) (*oidcEndpoints, error) {
+	u := trimSlash(p.cfg.Issuer) + "/.well-known/openid-configuration"
+	var ep oidcEndpoints
+	if err := p.getJSON(ctx, u, "", &ep); err != nil {
+		return nil, fmt.Errorf("OIDC discovery: %w", err)
+	}
+	// OpenID Connect Discovery 1.0, section 4.3.
+	if trimSlash(ep.Issuer) != trimSlash(p.cfg.Issuer) {
+		return nil, fmt.Errorf("OIDC discovery: %s describes issuer %q, not %q", u, ep.Issuer, p.cfg.Issuer)
+	}
+	if ep.AuthURL == "" || ep.TokenURL == "" || ep.UserInfoURL == "" {
+		return nil, fmt.Errorf("OIDC discovery: %s lacks an authorization, token or userinfo endpoint", u)
+	}
+	return &ep, nil
+}
+
+func (p *oidcProvider) getJSON(ctx context.Context, u, bearer string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s returned HTTP %d", u, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProviderResponse+1))
+	if err != nil {
+		return err
+	}
+	if len(body) > maxProviderResponse {
+		return fmt.Errorf("%s returned more than %d bytes", u, maxProviderResponse)
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("%s: %w", u, err)
+	}
+	return nil
+}
+
+// client configuration for one login. The secret is read each time, so a
+// replaced file takes effect at once.
+func (p *oidcProvider) oauth2Config(ep *oidcEndpoints, redirect string) (*oauth2.Config, error) {
+	c := &oauth2.Config{ClientID: p.cfg.ClientID, RedirectURL: redirect, Scopes: p.cfg.Scopes,
+		Endpoint: oauth2.Endpoint{AuthURL: ep.AuthURL, TokenURL: ep.TokenURL}}
+	if p.cfg.ClientSecretFile != "" {
+		var err error
+		if c.ClientSecret, err = config.ReadSecret(p.cfg.ClientSecretFile); err != nil {
+			return nil, fmt.Errorf("oidc.client_secret_file: %w", err)
+		}
+	}
+	return c, nil
+}
+
+// person is who signed in.
+type person struct {
+	Principal string
+	Name      string
+	Groups    []string
+}
+
+// finish redeems an authorization code and reads the person's claims.
+func (p *oidcProvider) finish(ctx context.Context, ep *oidcEndpoints, redirect, code, verifier string) (*person, error) {
+	conf, err := p.oauth2Config(ep, redirect)
+	if err != nil {
+		return nil, err
+	}
+	tok, err := conf.Exchange(context.WithValue(ctx, oauth2.HTTPClient, p.client), code, oauth2.VerifierOption(verifier))
+	if err != nil {
+		return nil, err
+	}
+	if tok.AccessToken == "" {
+		return nil, errors.New("the token response has no access token")
+	}
+	claims := map[string]any{}
+	if err := p.getJSON(ctx, ep.UserInfoURL, tok.AccessToken, &claims); err != nil {
+		return nil, fmt.Errorf("userinfo: %w", err)
+	}
+	return p.read(ep, claims)
+}
+
+func (p *oidcProvider) read(ep *oidcEndpoints, claims map[string]any) (*person, error) {
+	id, _ := claims[p.cfg.IdentityClaim].(string)
+	if id = strings.TrimSpace(id); id == "" || id != cleanText(id, 500) {
+		return nil, fmt.Errorf("the identity provider returned no usable %q claim", p.cfg.IdentityClaim)
+	}
+	who := &person{Principal: id}
+	if p.cfg.IdentityClaim == "sub" {
+		// A subject is unique only within its issuer.
+		who.Principal = ep.Issuer + "," + id
+	}
+	for _, c := range []string{"name", "email", "preferred_username"} {
+		if s, _ := claims[c].(string); cleanText(s, maxField) != "" {
+			who.Name = cleanText(s, maxField)
+			break
+		}
+	}
+	switch g := claims[p.cfg.GroupsClaim].(type) {
+	case string:
+		who.Groups = []string{g}
+	case []any:
+		for _, v := range g {
+			if s, ok := v.(string); ok && len(who.Groups) < maxGroups {
+				who.Groups = append(who.Groups, s)
+			}
+		}
+	}
+	return who, nil
+}
+
+// logins holds the sign-ins in flight, in memory. When it is full the oldest
+// is dropped; whoever it belonged to starts again.
+type logins struct {
+	now func() time.Time
+
+	mu      sync.Mutex
+	byState map[string]*list.Element
+	order   *list.List // of *login, oldest first
+}
+
+type login struct {
+	state, verifier, next string
+	created               time.Time
+}
+
+func newLogins(now func() time.Time) *logins {
+	return &logins{now: now, byState: map[string]*list.Element{}, order: list.New()}
+}
+
+func (l *logins) save(state, verifier, next string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for e := l.order.Front(); e != nil; e = l.order.Front() {
+		old := e.Value.(*login)
+		if l.order.Len() < maxLogins && l.now().Sub(old.created) <= loginLife {
+			break
+		}
+		l.order.Remove(e)
+		delete(l.byState, old.state)
+	}
+	l.byState[state] = l.order.PushBack(&login{state: state, verifier: verifier, next: next, created: l.now()})
+}
+
+// take returns and forgets a sign-in, so each is finished at most once.
+func (l *logins) take(state string) *login {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.byState[state]
+	if e == nil {
+		return nil
+	}
+	l.order.Remove(e)
+	delete(l.byState, state)
+	if in := e.Value.(*login); l.now().Sub(in.created) <= loginLife {
+		return in
+	}
+	return nil
+}
+
+func (s *Server) redirectURL() string { return s.cfg.PublicURL + "/login/callback" }
+
+// onPublicHost reports whether r was sent to the public URL's host.
+func (s *Server) onPublicHost(r *http.Request) bool {
+	scheme, _, _ := strings.Cut(s.cfg.PublicURL, "://")
+	o, err := config.Origin(scheme + "://" + r.Host)
+	return err == nil && o == s.cfg.PublicURL
+}
+
+// startLogin sends the browser to the identity provider.
+func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, _ *request) {
+	if !s.loginLimit.allow(s.clientIP(r)) {
+		s.loginFailed(w, r, "busy", "")
+		return
+	}
+	next := r.URL.Query().Get("return_to")
+	if !safeNext(next) {
+		next = "/"
+	}
+	if !s.onPublicHost(r) && r.URL.Query().Get("public") == "" {
+		// The provider returns the browser to the public URL, and the cookie
+		// set below goes back only to this host, so a sign-in under another
+		// name for this server could not finish. The marker stops a second
+		// redirect when a proxy rewrites the Host header.
+		http.Redirect(w, r, s.cfg.PublicURL+"/login?"+url.Values{"return_to": {next}, "public": {"1"}}.Encode(), http.StatusSeeOther)
+		return
+	}
+	ep, err := s.oidc.endpoints(r.Context())
+	var conf *oauth2.Config
+	if err == nil {
+		conf, err = s.oidc.oauth2Config(ep, s.redirectURL())
+	}
+	if err != nil {
+		s.log.Error("signing in is unavailable", "err", err)
+		s.loginFailed(w, r, "unavailable", next)
+		return
+	}
+	state, verifier := secret.New(), oauth2.GenerateVerifier()
+	s.logins.save(state, verifier, next)
+	// The callback must bring the state both in the URL and in this cookie,
+	// so it finishes only in the browser that began.
+	s.setCookie(w, loginCookie, state, int(loginLife/time.Second))
+	http.Redirect(w, r, conf.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier)), http.StatusFound)
+}
+
+// loginFailed sends the browser to a page that explains.
+func (s *Server) loginFailed(w http.ResponseWriter, r *http.Request, reason, next string) {
+	q := url.Values{"reason": {reason}}
+	if safeNext(next) {
+		q.Set("return_to", next)
+	}
+	http.Redirect(w, r, "/signin?"+q.Encode(), http.StatusSeeOther)
+}
+
+// finishLogin takes the browser back from the identity provider.
+func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, req *request) {
+	if !s.loginLimit.allow(s.clientIP(r)) {
+		s.loginFailed(w, r, "busy", "")
+		return
+	}
+	q := r.URL.Query()
+	state, code := q.Get("state"), q.Get("code")
+	bound := s.cookie(r, loginCookie)
+	s.setCookie(w, loginCookie, "", -1)
+	var in *login
+	if state != "" && secret.Equal(state, bound) {
+		in = s.logins.take(state)
+	}
+	if in == nil {
+		s.loginFailed(w, r, "expired", "")
+		return
+	}
+	if e := q.Get("error"); e != "" || code == "" {
+		s.log.Warn("the identity provider refused a sign-in", "error", cleanText(e, maxField),
+			"description", cleanText(q.Get("error_description"), maxField))
+		reason := "refused"
+		if e == "access_denied" {
+			reason = "cancelled"
+		}
+		s.loginFailed(w, r, reason, in.next)
+		return
+	}
+	ep, err := s.oidc.endpoints(r.Context())
+	if err != nil {
+		s.loginFailed(w, r, "unavailable", in.next)
+		return
+	}
+	who, err := s.oidc.finish(r.Context(), ep, s.redirectURL(), code, in.verifier)
+	if err != nil {
+		s.log.Warn("a sign-in failed", "err", err)
+		s.loginFailed(w, r, "refused", in.next)
+		return
+	}
+	if req.sessionID != "" {
+		_ = s.store.EndSession(r.Context(), req.sessionID)
+	}
+	id, err := s.store.CreateSession(r.Context(), who.Principal, who.Name, s.relevant(who.Groups))
+	if err != nil {
+		s.log.Error("creating a session", "err", err)
+		s.loginFailed(w, r, "unavailable", in.next)
+		return
+	}
+	s.setCookie(w, sessionCookie, id, 0)
+	s.log.Info("signed in", "who", who.Principal, "client", s.clientIP(r))
+	http.Redirect(w, r, in.next, http.StatusSeeOther)
+}
+
+// Cookies. With an https URL they are Secure and have the __Host- prefix,
+// which pins them to this host.
+const (
+	sessionCookie = "fleet_session"
+	loginCookie   = "fleet_login"
+)
+
+func (s *Server) cookieName(name string) string {
+	if s.https {
+		return "__Host-" + name
+	}
+	return name
+}
+
+func (s *Server) setCookie(w http.ResponseWriter, name, value string, maxAge int) {
+	//nolint:gosec // Secure whenever the public URL is https
+	http.SetCookie(w, &http.Cookie{Name: s.cookieName(name), Value: value, Path: "/", MaxAge: maxAge,
+		HttpOnly: true, Secure: s.https, SameSite: http.SameSiteLaxMode})
+}
+
+func (s *Server) cookie(r *http.Request, name string) string {
+	c, err := r.Cookie(s.cookieName(name))
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
