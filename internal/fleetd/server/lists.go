@@ -25,6 +25,9 @@ type webListIn struct {
 	Expires time.Time `json:"expires"`
 	CSV     string    `json:"csv"`
 	Token   string    `json:"token,omitempty"` // of the check that a person saw
+	// Accept are keys that the check has looked at, which the person chose
+	// to approve one by one.
+	Accept []string `json:"accept,omitempty"`
 }
 
 // webContact is what the service knows of a key from its requests.
@@ -35,13 +38,15 @@ type webContact struct {
 	LastSeen  time.Time   `json:"last_seen"`
 	LastFrom  string      `json:"last_from"`
 	Requests  int         `json:"requests"`
+	Open      bool        `json:"open"`       // it waits for an answer now
+	RefusedAt *time.Time  `json:"refused_at"` // when a person last turned it down
 }
 
 func contactOf(c *approvals.Contact) *webContact {
 	if c == nil {
 		return nil
 	}
-	return &webContact{c.Machine, c.First, c.FirstFrom, c.Last, c.LastFrom, c.Requests}
+	return &webContact{c.Machine, c.First, c.FirstFrom, c.Last, c.LastFrom, c.Requests, c.Open, timeOrNil(c.Refused)}
 }
 
 type webListRow struct {
@@ -129,7 +134,11 @@ func (s *Server) webApproveList(w http.ResponseWriter, r *http.Request, q *reque
 		webError(w, http.StatusBadRequest, "bad_request", "Check the list before approving it.")
 		return
 	}
-	id, res, err := s.store.ApproveList(r.Context(), q.actor(), l, in.Token)
+	id, res, err := s.store.ApproveList(r.Context(), q.actor(), l, in.Token, in.Accept)
+	if _, ok := errors.AsType[store.NotLookError](err); ok {
+		webError(w, http.StatusUnprocessableEntity, "not_look", "Only machines that need a look can be approved one by one.")
+		return
+	}
 	if changed, ok := errors.AsType[store.ChangedError](err); ok {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "changed",
 			"message": "Machines changed while you looked. Look at the list again before you approve it.", "check": checkOut(changed.Now, unused)})
@@ -143,8 +152,9 @@ func (s *Server) webApproveList(w http.ResponseWriter, r *http.Request, q *reque
 		webError(w, http.StatusUnprocessableEntity, "nothing", "Nothing on the list can be approved.")
 		return
 	}
-	s.log.Info("a list of machines was approved", "list", id, "by", q.session.Principal, "machines", res.Approves())
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "approved": res.Approves()})
+	n := res.Approves() + len(in.Accept)
+	s.log.Info("a list of machines was approved", "list", id, "by", q.session.Principal, "machines", n)
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "approved": n})
 }
 
 type webList struct {
@@ -183,8 +193,10 @@ func (s *Server) webLists(w http.ResponseWriter, r *http.Request, _ *request) {
 // webListKey is an entry of a list, and what became of it.
 type webListKey struct {
 	api.ApprovedKey
-	// State is "used", "waiting", "expired" or "withdrawn".
+	// State is "used", "waiting", "refused", "expired", "withdrawn" or
+	// "moved".
 	State        string      `json:"state"`
+	MovedTo      string      `json:"moved_to,omitempty"` // the list that took it
 	UsedAt       *time.Time  `json:"used_at"`
 	MachineID    string      `json:"machine_id,omitempty"`
 	MachineLabel string      `json:"machine_label,omitempty"`
@@ -220,14 +232,18 @@ func (s *Server) webListDetail(w http.ResponseWriter, r *http.Request, _ *reques
 	keys := []webListKey{}
 	for _, k := range l.Keys {
 		out := webListKey{ApprovedKey: k.ApprovedKey, State: "waiting", UsedAt: timeOrNil(k.UsedAt), MachineID: k.HostID,
-			MachineLabel: labels[k.HostID], WithdrawnAt: timeOrNil(k.WithdrawnAt), Contact: contactOf(k.Contact), Disagrees: []string{}}
+			MachineLabel: labels[k.HostID], WithdrawnAt: timeOrNil(k.WithdrawnAt), MovedTo: k.MovedTo, Contact: contactOf(k.Contact), Disagrees: []string{}}
 		switch {
 		case !k.UsedAt.IsZero():
 			out.State = "used"
+		case k.MovedTo != "":
+			out.State = "moved"
 		case !k.WithdrawnAt.IsZero():
 			out.State = "withdrawn"
 		case expired:
 			out.State = "expired"
+		case k.Refused:
+			out.State = "refused"
 		}
 		if k.Contact != nil && out.State != "used" {
 			out.Disagrees = append(out.Disagrees, approvals.Disagreements(&k.Key, k.Contact.Machine)...)
@@ -255,4 +271,31 @@ func (s *Server) webWithdrawList(w http.ResponseWriter, r *http.Request, q *requ
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"withdrawn": n})
+}
+
+// webWithdrawKey takes one machine off a list.
+func (s *Server) webWithdrawKey(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Thumbprint string `json:"thumbprint"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	if in.Thumbprint == "" {
+		webError(w, http.StatusBadRequest, "bad_request", "The request could not be read.")
+		return
+	}
+	err := s.store.WithdrawKey(r.Context(), q.actor(), r.PathValue("list"), in.Thumbprint)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		webError(w, http.StatusNotFound, "not_found", "There is no such list.")
+		return
+	case errors.Is(err, store.ErrState):
+		webError(w, http.StatusConflict, "changed", "The machine has joined or is no longer on the list. Reload the page.")
+		return
+	case err != nil:
+		s.webFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
 }

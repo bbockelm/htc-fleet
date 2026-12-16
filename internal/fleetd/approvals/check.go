@@ -27,6 +27,7 @@ type Contact struct {
 	Changed    time.Time    // when it last described itself in another way
 	Before     *api.Machine // how it did until then
 	Refused    time.Time    // when a person last turned it down
+	Open       bool         // it has a request that nobody answered, and that has not expired
 }
 
 // Member is a machine that a person has claimed, let in or revoked.
@@ -41,11 +42,14 @@ type Member struct {
 	Revoked    bool
 }
 
-// Approval is a key of an earlier list that has not been used or expired.
+// Approval is a key of an earlier list that has not been used, withdrawn or
+// expired.
 type Approval struct {
-	List  string // its id
-	Group string
-	Key   Key
+	List    string // its id
+	Group   string
+	Profile string
+	By      string // who approved the list
+	Key     Key
 }
 
 // Known is everything that the service knows at one moment.
@@ -143,6 +147,7 @@ const (
 	WarnRefused  = "refused"
 	WarnRevoked  = "revoked"
 	WarnList     = "list"
+	WarnOnList   = "on_list"
 	WarnOwner    = "owner"
 )
 
@@ -168,11 +173,6 @@ func (k *Known) Warnings(thumbprint string) []Warning {
 	}
 	if c != nil && (m == nil || m.Awaiting) {
 		hostname, serial = c.Machine.Hostname, c.Machine.Serial
-		if a := k.approvals[thumbprint]; a != nil {
-			for _, text := range Disagreements(&a.Key, c.Machine) {
-				out = append(out, Warning{Kind: WarnList, Text: "It is on the list “" + a.Group + "”, but was not let in. " + text})
-			}
-		}
 	}
 	out = append(out, k.sameClaims(thumbprint, hostname, serial)...)
 	if c == nil {
@@ -268,7 +268,8 @@ type Outcome string
 
 // The outcomes.
 const (
-	Ready    Outcome = "ready"    // it asked, and agrees with the list
+	Ready    Outcome = "ready"    // it waits for an answer, and agrees with the list
+	Asked    Outcome = "asked"    // it asked before and agrees, and will be let in at its next request
 	Expected Outcome = "expected" // it has not asked, and will be let in when it does
 	Look     Outcome = "look"     // a person has to look at it
 	InFleet  Outcome = "member"
@@ -276,7 +277,7 @@ const (
 )
 
 // Outcomes are all of them, in the order in which people see them.
-var Outcomes = []Outcome{Ready, Expected, Look, InFleet, Revoked}
+var Outcomes = []Outcome{Ready, Asked, Expected, Look, InFleet, Revoked}
 
 // Row is a key of a list, and what the service knows about it.
 type Row struct {
@@ -300,7 +301,10 @@ type Result struct {
 }
 
 // Approves is how many machines the list lets in, now or later.
-func (r *Result) Approves() int { return r.Counts[Ready] + r.Counts[Expected] }
+func (r *Result) Approves() int { return r.Counts[Ready] + r.Counts[Asked] + r.Counts[Expected] }
+
+// Approvable reports whether approving a list approves a row by itself.
+func (o Outcome) Approvable() bool { return o == Ready || o == Asked || o == Expected }
 
 // Check compares a list with what is known.
 func Check(l *List, known *Known) *Result {
@@ -331,27 +335,32 @@ func (k *Known) row(key Key) Row {
 	case m != nil && !m.Awaiting:
 		row.Outcome = InFleet
 		return row
-	case c == nil && m == nil:
-		row.Outcome = Expected
-		row.Warnings = append(row.Warnings, k.sameClaims(key.Thumbprint, key.Hostname, key.Serial)...)
-		return row
 	}
-	row.Outcome = Ready
 	if m != nil {
 		row.Warnings = append(row.Warnings, Warning{Kind: WarnOwner, Text: m.Owner + ", who may not add machines, confirmed its code and would own it."})
+	}
+	if a := k.approvals[key.Thumbprint]; a != nil {
+		row.Warnings = append(row.Warnings, Warning{Kind: WarnOnList,
+			Text: "It is on the list “" + a.Group + "” for the profile " + a.Profile + ", approved by " + a.By + ". Approving it here takes it off that list."})
+	}
+	if c == nil && m == nil {
+		row.Warnings = append(row.Warnings, k.sameClaims(key.Thumbprint, key.Hostname, key.Serial)...)
 	}
 	if c != nil {
 		for _, text := range Disagreements(&key, c.Machine) {
 			row.Warnings = append(row.Warnings, Warning{Kind: WarnList, Text: text})
 		}
 	}
-	for _, w := range k.Warnings(key.Thumbprint) {
-		if w.Kind != WarnList { // of an earlier list
-			row.Warnings = append(row.Warnings, w)
-		}
-	}
-	if len(row.Warnings) > 0 {
+	row.Warnings = append(row.Warnings, k.Warnings(key.Thumbprint)...)
+	switch {
+	case len(row.Warnings) > 0:
 		row.Outcome = Look
+	case c == nil:
+		row.Outcome = Expected
+	case c.Open:
+		row.Outcome = Ready
+	default:
+		row.Outcome = Asked
 	}
 	return row
 }

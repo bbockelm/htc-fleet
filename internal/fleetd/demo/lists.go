@@ -54,7 +54,7 @@ func (f *fleet) knownMachines(ctx context.Context, db *store.Store, clock *time.
 		l.Keys = append(l.Keys, approvals.Key{ApprovedKey: api.ApprovedKey{Thumbprint: id, Serial: m.serial, Hostname: m.hostname}})
 	}
 	*clock = start.Add(-time.Hour)
-	if _, _, err := db.ApproveList(ctx, staff, l, ""); err != nil {
+	if _, _, err := db.ApproveList(ctx, staff, l, "", nil); err != nil {
 		return err
 	}
 	*clock = start.Add(-30 * time.Minute)

@@ -101,15 +101,21 @@ func (s *Store) makeRoom(ctx context.Context, t *sql.Tx) error {
 	return err
 }
 
-// turnedDown notes that a person turned a key down.
+// turnedDown notes that a person turned a key down, also if nothing was known
+// of it.
 func (s *Store) turnedDown(ctx context.Context, t *sql.Tx, clientID string) error {
-	_, err := t.ExecContext(ctx, `UPDATE contacts SET refused_at = ? WHERE client_id = ?`, millis(s.now()), clientID)
+	now := millis(s.now())
+	_, err := t.ExecContext(ctx, `INSERT INTO contacts (id, client_id, machine, first_at, first_ip, last_at, last_ip, requests, networks, source_net, refused_at)
+		VALUES (?, ?, '{}', ?, '', ?, '', 0, '[]', '', ?) ON CONFLICT (client_id) DO UPDATE SET refused_at = excluded.refused_at`,
+		secret.ID("w-"), clientID, now, now, now)
 	return err
 }
 
-func contactsWhere(ctx context.Context, q querier, where string, args ...any) ([]*approvals.Contact, error) {
+func (s *Store) contactsWhere(ctx context.Context, q querier, where string, args ...any) ([]*approvals.Contact, error) {
+	open := `EXISTS (SELECT 1 FROM device_codes d WHERE d.client_id = contacts.client_id AND d.expires_at > ? AND ` + undecided + `)`
 	rows, err := q.QueryContext(ctx, `SELECT id, client_id, machine, first_at, first_ip, last_at, last_ip, requests, json_array_length(networks),
-		changed_at, before, refused_at FROM contacts WHERE `+where+` ORDER BY id`, args...) //nolint:gosec // conditions of this package
+		changed_at, before, refused_at, `+open+` FROM contacts WHERE `+where+` ORDER BY id`, //nolint:gosec // conditions of this package
+		append([]any{millis(s.now())}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +126,7 @@ func contactsWhere(ctx context.Context, q querier, where string, args ...any) ([
 		var machine, before string
 		var first, last, changed, refused int64
 		if err := rows.Scan(&c.ID, &c.Thumbprint, &machine, &first, &c.FirstFrom, &last, &c.LastFrom, &c.Requests, &c.Networks,
-			&changed, &before, &refused); err != nil {
+			&changed, &before, &refused, &c.Open); err != nil {
 			return nil, err
 		}
 		c.First, c.Last, c.Changed, c.Refused = fromMillis(first), fromMillis(last), fromMillis(changed), fromMillis(refused)
@@ -140,11 +146,7 @@ func contactsWhere(ctx context.Context, q querier, where string, args ...any) ([
 
 // ContactOf returns what is known of a key from its requests.
 func (s *Store) ContactOf(ctx context.Context, thumbprint string) (*approvals.Contact, error) {
-	return oneContact(ctx, s.conn(ctx), `client_id = ?`, thumbprint)
-}
-
-func oneContact(ctx context.Context, q querier, where string, args ...any) (*approvals.Contact, error) {
-	found, err := contactsWhere(ctx, q, where, args...)
+	found, err := s.contactsWhere(ctx, s.conn(ctx), `client_id = ?`, thumbprint)
 	if err != nil {
 		return nil, err
 	}

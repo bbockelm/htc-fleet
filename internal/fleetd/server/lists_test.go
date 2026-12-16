@@ -40,7 +40,9 @@ func TestApproveList(t *testing.T) {
 	stan.expect(400, "POST", "/lists", in, nil)
 	in["token"] = "another"
 	stan.expect(409, "POST", "/lists", in, nil)
-	in["token"] = check.Token
+	in["token"], in["accept"] = check.Token, []string{early.ClientID()}
+	stan.expect(422, "POST", "/lists", in, nil) // it needs no look
+	delete(in, "accept")
 	var made struct {
 		ID       string
 		Approved int
@@ -66,12 +68,13 @@ func TestApproveList(t *testing.T) {
 	}
 	wantCode(t, wrong.Poll(t.Context()), 400, "authorization_pending")
 
-	followList(t, stan, made.ID)
+	followList(t, stan, made.ID, wrong.ClientID())
 }
 
 // followList reads a list that staff approved, in which the first machine
-// joined and the second waits, and withdraws it.
-func followList(t *testing.T, stan *browser, id string) {
+// joined and the second waits, moves the second to another list, and
+// withdraws that.
+func followList(t *testing.T, stan *browser, id, waiting string) {
 	t.Helper()
 	f := stan.f
 	var lists struct{ Lists []webList }
@@ -94,14 +97,27 @@ func followList(t *testing.T, stan *browser, id string) {
 	}
 	stan.expect(404, "GET", "/lists/nope", nil, nil)
 
-	var withdrawn struct{ Withdrawn int }
-	stan.expect(200, "POST", "/lists/"+id+"/withdraw", struct{}{}, &withdrawn)
-	if withdrawn.Withdrawn != 1 {
-		t.Errorf("%+v", withdrawn)
+	stan.expect(409, "POST", "/lists/"+id+"/withdraw-key", map[string]string{"thumbprint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}, nil)
+
+	in := map[string]any{"group": "Lab 121", "source": "Jamf inventory", "profile": "default", "expires": time.Now().Add(time.Hour),
+		"csv": "serial,thumbprint\nC02XX," + waiting + "\n"}
+	var check webListCheck
+	stan.expect(200, "POST", "/lists/check", in, &check)
+	if r := check.Rows[0]; r.Outcome != approvals.Look || r.Warnings[0].Kind != approvals.WarnOnList {
+		t.Fatalf("%+v", r)
+	}
+	in["token"], in["accept"] = check.Token, []string{waiting}
+	var made struct{ ID string }
+	stan.expect(200, "POST", "/lists", in, &made)
+	stan.get("/lists/"+id, &detail)
+	if k := detail.Keys[1]; k.State != "moved" || k.MovedTo != made.ID {
+		t.Errorf("%+v", k)
 	}
 	stan.expect(409, "POST", "/lists/"+id+"/withdraw", struct{}{}, nil)
-	for _, e := range []string{store.ApprovalCreated.Name, store.ApprovalWithdrawn.Name} {
-		if log := f.audit(store.AuditFilter{Events: []string{e}}); len(log) != 1 || log[0].Actor.Principal != stan.who.Principal {
+	stan.post("/lists/"+made.ID+"/withdraw-key", map[string]string{"thumbprint": waiting})
+	stan.expect(409, "POST", "/lists/"+made.ID+"/withdraw", struct{}{}, nil)
+	for e, n := range map[string]int{store.ApprovalCreated.Name: 2, store.ApprovalKeyWithdrawn.Name: 2} {
+		if log := f.audit(store.AuditFilter{Events: []string{e}}); len(log) != n || log[0].Actor.Principal != stan.who.Principal {
 			t.Errorf("%s: %+v", e, log)
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -23,6 +24,14 @@ type ChangedError struct{ Now *approvals.Result }
 
 func (ChangedError) Error() string { return "the list means something else now" }
 
+// NotLookError means that a person chose to approve a key that is not one to
+// look at, or is not on the list.
+type NotLookError struct{ Thumbprint string }
+
+func (e NotLookError) Error() string {
+	return "key " + e.Thumbprint + " is not one to look at on the list"
+}
+
 // ApprovalList is a list of machines that was approved.
 type ApprovalList struct {
 	ID        string
@@ -33,8 +42,8 @@ type ApprovalList struct {
 	By        Actor
 	CreatedAt time.Time
 	ExpiresAt time.Time
-	// Of its machines, by what became of them. One that a later list has is
-	// counted there.
+	// Of its machines, by what became of them. One that was withdrawn or
+	// moved to a later list counts as withdrawn.
 	Used, Unused, Expired, Withdrawn int
 	Keys                             []ListedKey // only from ApprovalList
 }
@@ -45,24 +54,35 @@ type ListedKey struct {
 	UsedAt      time.Time
 	HostID      string
 	WithdrawnAt time.Time
-	Contact     *approvals.Contact // nil if it never asked
+	MovedTo     string // the later list that took the key, if one did
+	// Refused means that a person turned the key down after the list was
+	// approved, so the list no longer lets it in.
+	Refused bool
+	Contact *approvals.Contact // nil if it never asked
 }
 
 const unusedKey = `used_at = 0 AND withdrawn_at = 0`
 
-// Known reads what lists are compared with.
-func (s *Store) Known(ctx context.Context) (*approvals.Known, error) {
+// Known reads what a list is compared with: what is known of its keys, of
+// the machines that wait, and of the fleet.
+func (s *Store) Known(ctx context.Context, l *approvals.List) (*approvals.Known, error) {
 	var k *approvals.Known
 	err := s.tx(ctx, func(t *sql.Tx) error {
 		var err error
-		k, err = s.known(ctx, t)
+		k, err = s.known(ctx, t, l)
 		return err
 	})
 	return k, err
 }
 
-func (s *Store) known(ctx context.Context, t *sql.Tx) (*approvals.Known, error) {
-	contacts, err := contactsWhere(ctx, t, `1 = 1`)
+func (s *Store) known(ctx context.Context, t *sql.Tx, l *approvals.List) (*approvals.Known, error) {
+	keys := make([]string, len(l.Keys))
+	for i, k := range l.Keys {
+		keys[i] = k.Thumbprint
+	}
+	now := s.now()
+	contacts, err := s.contactsWhere(ctx, t, `last_at > ? OR client_id IN (SELECT value FROM json_each(?))
+		OR client_id IN (SELECT client_id FROM hosts WHERE state = 'awaiting')`, millis(now.Add(-approvals.WaitingFor)), toJSON(keys))
 	if err != nil {
 		return nil, err
 	}
@@ -84,14 +104,16 @@ func (s *Store) known(ctx context.Context, t *sql.Tx) (*approvals.Known, error) 
 	var open []*approvals.Approval
 	err = each(ctx, t, func(scan func(...any) error) error {
 		a := &approvals.Approval{}
-		if err := scan(&a.List, &a.Group, &a.Key.Thumbprint, &a.Key.Serial, &a.Key.Hostname, &a.Key.Label); err != nil {
+		var by, byName string
+		if err := scan(&a.List, &a.Group, &a.Profile, &by, &byName, &a.Key.Thumbprint, &a.Key.Serial, &a.Key.Hostname, &a.Key.Label); err != nil {
 			return err
 		}
+		a.By = name(byName, by)
 		open = append(open, a)
 		return nil
-	}, `SELECT l.id, l.name, k.client_id, k.serial, k.hostname, k.label FROM approved_keys k JOIN approval_lists l ON l.id = k.list_id
-		WHERE `+unusedKey+` AND l.expires_at > ?`, millis(s.now()))
-	return approvals.NewKnown(s.now(), contacts, members, open), err
+	}, `SELECT l.id, l.name, l.profile, l.by, l.by_name, k.client_id, k.serial, k.hostname, k.label
+		FROM approved_keys k JOIN approval_lists l ON l.id = k.list_id WHERE `+unusedKey+` AND l.expires_at > ?`, millis(now))
+	return approvals.NewKnown(now, contacts, members, open), err
 }
 
 // each calls fn for every row of a query.
@@ -111,22 +133,24 @@ func each(ctx context.Context, q querier, fn func(scan func(...any) error) error
 
 // CheckList says what approving a list would do, and changes nothing.
 func (s *Store) CheckList(ctx context.Context, l *approvals.List) (*approvals.Result, error) {
-	k, err := s.Known(ctx)
+	k, err := s.Known(ctx, l)
 	if err != nil {
 		return nil, err
 	}
 	return approvals.Check(l, k), nil
 }
 
-// ApproveList approves the machines of a list that CheckList finds ready or
-// expected. Those with an open request are let in now and the others when
-// they ask. If shown is not empty, it is the token of the result that a person
-// saw, and nothing happens if the result is another one by now. The id is
-// empty if there was nothing to approve.
-func (s *Store) ApproveList(ctx context.Context, a Actor, l *approvals.List, shown string) (id string, res *approvals.Result, err error) {
+// ApproveList approves the machines of a list that CheckList finds ready,
+// asked or expected, and those of accept, which a person chose to approve
+// although CheckList has them looked at. Those with an open request are let
+// in now and the others when they ask. A key that another list has moves to
+// this one. If shown is not empty, it is the token of the result that a
+// person saw, and nothing happens if the result is another one by now. The id
+// is empty if there was nothing to approve.
+func (s *Store) ApproveList(ctx context.Context, a Actor, l *approvals.List, shown string, accept []string) (id string, res *approvals.Result, err error) {
 	err = s.InTx(ctx, func(ctx context.Context) error {
 		t := s.current(ctx).root.t
-		k, err := s.known(ctx, t)
+		k, err := s.known(ctx, t, l)
 		if err != nil {
 			return err
 		}
@@ -134,7 +158,19 @@ func (s *Store) ApproveList(ctx context.Context, a Actor, l *approvals.List, sho
 		if shown != "" && shown != res.Token {
 			return ChangedError{res}
 		}
-		if res.Approves() == 0 {
+		for _, thumbprint := range accept {
+			i := slices.IndexFunc(res.Rows, func(r approvals.Row) bool { return r.Thumbprint == thumbprint })
+			if i < 0 || res.Rows[i].Outcome != approvals.Look {
+				return NotLookError{thumbprint}
+			}
+		}
+		var approved []*approvals.Row
+		for i := range res.Rows {
+			if r := &res.Rows[i]; r.Outcome.Approvable() || r.Outcome == approvals.Look && slices.Contains(accept, r.Thumbprint) {
+				approved = append(approved, r)
+			}
+		}
+		if len(approved) == 0 {
 			return nil
 		}
 		id = secret.ID("l-")
@@ -142,22 +178,22 @@ func (s *Store) ApproveList(ctx context.Context, a Actor, l *approvals.List, sho
 			VALUES (?,?,?,?,?,?,?,?,?)`, id, l.Group, l.Source, l.Profile, l.Digest(), a.Principal, a.Name, millis(s.now()), millis(l.Expires)); err != nil {
 			return err
 		}
+		keys := make([]auditKey, len(approved))
+		for i, r := range approved {
+			keys[i] = auditKey{r.Thumbprint, r.Serial, r.Hostname, r.Outcome == approvals.Look}
+		}
 		if err := s.audit(ctx, t, a, ApprovalCreated, "", fmt.Sprintf("List %s, %s, from %s: %d of its %d machines.",
-			id, quote(l.Group), quote(l.Source), res.Approves(), len(l.Keys)),
-			Fields{"List": id, "Group": l.Group, "Source": l.Source, "Profile": l.Profile, "Digest": l.Digest(), "Count": res.Approves(),
-				"Listed": len(l.Keys), "Expires": l.Expires.Unix()}); err != nil {
+			id, quote(l.Group), quote(l.Source), len(approved), len(l.Keys)),
+			Fields{"List": id, "Group": l.Group, "Source": l.Source, "Profile": l.Profile, "Digest": l.Digest(), "Count": len(approved),
+				"Listed": len(l.Keys), "Expires": l.Expires.Unix(), "Keys": keys}); err != nil {
 			return err
 		}
-		for i := range res.Rows {
-			if r := &res.Rows[i]; r.Outcome == approvals.Ready || r.Outcome == approvals.Expected {
-				if err := s.approveKey(ctx, t, id, r); err != nil {
-					return err
-				}
+		for _, r := range approved {
+			if err := s.approveKey(ctx, t, a, id, r); err != nil {
+				return err
 			}
 		}
-		// Those that this list replaced have nothing left to say.
-		_, err = t.ExecContext(ctx, `DELETE FROM approval_lists WHERE id NOT IN (SELECT list_id FROM approved_keys)`)
-		return err
+		return nil
 	})
 	if err != nil {
 		id = ""
@@ -165,19 +201,22 @@ func (s *Store) ApproveList(ctx context.Context, a Actor, l *approvals.List, sho
 	return id, res, err
 }
 
+// auditKey is a key as the audit log has it.
+type auditKey struct {
+	Key      string `json:"key"`
+	Serial   string `json:"serial,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
+	Accepted bool   `json:"accepted,omitempty"` // a person approved it although it was one to look at
+}
+
 // approveKey stores one key of a list, and lets its machine in if it has an
 // open request.
-func (s *Store) approveKey(ctx context.Context, t *sql.Tx, list string, r *approvals.Row) error {
-	if _, err := t.ExecContext(ctx, `DELETE FROM approved_keys WHERE client_id = ? AND `+unusedKey, r.Thumbprint); err != nil {
+func (s *Store) approveKey(ctx context.Context, t *sql.Tx, a Actor, list string, r *approvals.Row) error {
+	if err := s.moveKey(ctx, t, a, list, r); err != nil {
 		return err
 	}
 	if _, err := t.ExecContext(ctx, `INSERT INTO approved_keys (list_id, client_id, serial, hostname, label) VALUES (?,?,?,?,?)`,
-		list, r.Thumbprint, r.Serial, r.Hostname, r.Label); err != nil || r.Contact == nil {
-		return err
-	}
-	var open int
-	if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM device_codes WHERE client_id = ? AND expires_at > ? AND `+undecided,
-		r.Thumbprint, millis(s.now())).Scan(&open); err != nil || open == 0 {
+		list, r.Thumbprint, r.Serial, r.Hostname, r.Label); err != nil || r.Contact == nil || !r.Contact.Open {
 		return err
 	}
 	h, err := s.admitListed(ctx, t, r.Thumbprint, r.Contact.Machine, r.Contact.LastFrom)
@@ -187,14 +226,46 @@ func (s *Store) approveKey(ctx context.Context, t *sql.Tx, list string, r *appro
 	return s.answerOpen(ctx, h, 0)
 }
 
-// admitListed makes a client that asks a host, if a list has approved its key
-// and agrees with what the machine says. It returns nil if not.
+// moveKey takes a key off the open lists that have it.
+func (s *Store) moveKey(ctx context.Context, t *sql.Tx, a Actor, list string, r *approvals.Row) error {
+	var from []*ApprovalList
+	err := each(ctx, t, func(scan func(...any) error) error {
+		l := &ApprovalList{}
+		if err := scan(&l.ID, &l.Group); err != nil {
+			return err
+		}
+		from = append(from, l)
+		return nil
+	}, `SELECT l.id, l.name FROM approved_keys k JOIN approval_lists l ON l.id = k.list_id
+		WHERE k.client_id = ? AND `+unusedKey+` AND l.expires_at > ? ORDER BY l.id`, r.Thumbprint, millis(s.now()))
+	if err != nil {
+		return err
+	}
+	for _, l := range from {
+		if _, err := t.ExecContext(ctx, `UPDATE approved_keys SET withdrawn_at = ?, moved_to = ? WHERE list_id = ? AND client_id = ?`,
+			millis(s.now()), list, l.ID, r.Thumbprint); err != nil {
+			return err
+		}
+		if err := s.audit(ctx, t, a, ApprovalKeyWithdrawn, "", fmt.Sprintf("Key %s of the list %s, %s, moved to the list %s.", r.Thumbprint, l.ID, quote(l.Group), list),
+			Fields{"List": l.ID, "Group": l.Group, "Keys": []auditKey{{Key: r.Thumbprint, Serial: r.Serial, Hostname: r.Hostname}}, "MovedTo": list}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// admitListed makes a client that asks a host, if an open list has approved
+// its key and agrees with what the machine says. A list does not admit a key
+// that a person turned down after the list was approved. It returns nil if
+// no list admits the key.
 func (s *Store) admitListed(ctx context.Context, t *sql.Tx, clientID string, m api.Machine, ip string) (*Host, error) {
 	k := approvals.Key{ApprovedKey: api.ApprovedKey{Thumbprint: clientID}}
 	var list, group, source, profile, digest string
 	var by Actor
 	err := t.QueryRowContext(ctx, `SELECT l.id, l.name, l.source, l.profile, l.digest, l.by, l.by_name, k.serial, k.hostname, k.label
-		FROM approved_keys k JOIN approval_lists l ON l.id = k.list_id WHERE k.client_id = ? AND `+unusedKey+` AND l.expires_at > ?`,
+		FROM approved_keys k JOIN approval_lists l ON l.id = k.list_id WHERE k.client_id = ? AND `+unusedKey+` AND l.expires_at > ?
+		AND NOT EXISTS (SELECT 1 FROM contacts c WHERE c.client_id = k.client_id AND c.refused_at >= l.created_at)
+		ORDER BY l.created_at DESC, l.id LIMIT 1`,
 		clientID, millis(s.now())).Scan(&list, &group, &source, &profile, &digest, &by.Principal, &by.Name, &k.Serial, &k.Hostname, &k.Label)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -266,16 +337,16 @@ func (s *Store) ApprovalList(ctx context.Context, id string) (*ApprovalList, err
 		if err := each(ctx, t, func(scan func(...any) error) error {
 			var k ListedKey
 			var used, withdrawn int64
-			if err := scan(&k.Thumbprint, &k.Serial, &k.Hostname, &k.Label, &used, &k.HostID, &withdrawn); err != nil {
+			if err := scan(&k.Thumbprint, &k.Serial, &k.Hostname, &k.Label, &used, &k.HostID, &withdrawn, &k.MovedTo); err != nil {
 				return err
 			}
 			k.UsedAt, k.WithdrawnAt = fromMillis(used), fromMillis(withdrawn)
 			l.Keys = append(l.Keys, k)
 			return nil
-		}, `SELECT client_id, serial, hostname, label, used_at, host_id, withdrawn_at FROM approved_keys WHERE list_id = ? ORDER BY rowid`, id); err != nil {
+		}, `SELECT client_id, serial, hostname, label, used_at, host_id, withdrawn_at, moved_to FROM approved_keys WHERE list_id = ? ORDER BY rowid`, id); err != nil {
 			return err
 		}
-		contacts, err := contactsWhere(ctx, t, `client_id IN (SELECT client_id FROM approved_keys WHERE list_id = ?)`, id)
+		contacts, err := s.contactsWhere(ctx, t, `client_id IN (SELECT client_id FROM approved_keys WHERE list_id = ?)`, id)
 		if err != nil {
 			return err
 		}
@@ -284,7 +355,10 @@ func (s *Store) ApprovalList(ctx context.Context, id string) (*ApprovalList, err
 			of[c.Thumbprint] = c
 		}
 		for i := range l.Keys {
-			l.Keys[i].Contact = of[l.Keys[i].Thumbprint]
+			k := &l.Keys[i]
+			if k.Contact = of[k.Thumbprint]; k.Contact != nil {
+				k.Refused = !k.Contact.Refused.IsZero() && !k.Contact.Refused.Before(l.CreatedAt)
+			}
 		}
 		return nil
 	})
@@ -294,6 +368,19 @@ func (s *Store) ApprovalList(ctx context.Context, id string) (*ApprovalList, err
 // WithdrawList ends the approvals of a list that have not been used, and
 // returns how many there were. It returns ErrState if there were none.
 func (s *Store) WithdrawList(ctx context.Context, a Actor, id string) (n int, err error) {
+	return s.withdraw(ctx, a, id, "")
+}
+
+// WithdrawKey ends the approval of one key of a list. It returns ErrState if
+// the key was used or withdrawn, or the list ended.
+func (s *Store) WithdrawKey(ctx context.Context, a Actor, id, thumbprint string) error {
+	_, err := s.withdraw(ctx, a, id, thumbprint)
+	return err
+}
+
+// withdraw ends the unused approvals of a list, or of one key of it if
+// thumbprint is not empty.
+func (s *Store) withdraw(ctx context.Context, a Actor, id, thumbprint string) (n int, err error) {
 	err = s.tx(ctx, func(t *sql.Tx) error {
 		found, err := s.listsWhere(ctx, t, `l.id = ?`, id)
 		if err != nil {
@@ -303,14 +390,33 @@ func (s *Store) WithdrawList(ctx context.Context, a Actor, id string) (n int, er
 			return ErrNotFound
 		}
 		l := found[0]
-		if n = l.Unused; n == 0 {
+		if l.Unused == 0 {
 			return ErrState
 		}
-		if _, err := t.ExecContext(ctx, `UPDATE approved_keys SET withdrawn_at = ? WHERE list_id = ? AND `+unusedKey, millis(s.now()), id); err != nil {
+		var keys []auditKey
+		if err := each(ctx, t, func(scan func(...any) error) error {
+			var k auditKey
+			if err := scan(&k.Key, &k.Serial, &k.Hostname); err != nil {
+				return err
+			}
+			keys = append(keys, k)
+			return nil
+		}, `SELECT client_id, serial, hostname FROM approved_keys WHERE list_id = ? AND `+unusedKey+` AND (? = '' OR client_id = ?) ORDER BY rowid`,
+			id, thumbprint, thumbprint); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, ApprovalWithdrawn, "", fmt.Sprintf("List %s, %s: %d machines that had not joined.", id, quote(l.Group), n),
-			Fields{"List": id, "Group": l.Group, "Source": l.Source, "Digest": l.Digest, "Count": n})
+		if n = len(keys); n == 0 {
+			return ErrState
+		}
+		if _, err := t.ExecContext(ctx, `UPDATE approved_keys SET withdrawn_at = ? WHERE list_id = ? AND `+unusedKey+` AND (? = '' OR client_id = ?)`,
+			millis(s.now()), id, thumbprint, thumbprint); err != nil {
+			return err
+		}
+		f := Fields{"List": id, "Group": l.Group, "Source": l.Source, "Digest": l.Digest, "Count": n, "Keys": keys}
+		if thumbprint != "" {
+			return s.audit(ctx, t, a, ApprovalKeyWithdrawn, "", fmt.Sprintf("Key %s of the list %s, %s.", thumbprint, id, quote(l.Group)), f)
+		}
+		return s.audit(ctx, t, a, ApprovalWithdrawn, "", fmt.Sprintf("List %s, %s: %d machines that had not joined.", id, quote(l.Group), n), f)
 	})
 	return n, err
 }

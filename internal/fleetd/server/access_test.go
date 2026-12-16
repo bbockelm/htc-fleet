@@ -65,6 +65,7 @@ var rules = map[string]access{
 	"POST /web/v1/lists/check":                staffOnly,
 	"GET /web/v1/lists/{list}":                staffOnly,
 	"POST /web/v1/lists/{list}/withdraw":      staffOnly,
+	"POST /web/v1/lists/{list}/withdraw-key":  staffOnly,
 	"POST /web/v1/keys":                       staffOnly,
 	"GET /web/v1/configuration":               staffOnly,
 	"POST /web/v1/configuration/check":        staffOnly,

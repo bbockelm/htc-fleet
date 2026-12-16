@@ -121,9 +121,11 @@ CREATE TABLE IF NOT EXISTS approved_keys (
 	used_at      INTEGER NOT NULL DEFAULT 0,
 	host_id      TEXT NOT NULL DEFAULT '',
 	withdrawn_at INTEGER NOT NULL DEFAULT 0,
+	moved_to     TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (list_id, client_id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS approved_keys_unused ON approved_keys(client_id) WHERE used_at = 0 AND withdrawn_at = 0;
+DROP INDEX IF EXISTS approved_keys_unused;
+CREATE INDEX IF NOT EXISTS approved_keys_client ON approved_keys(client_id);
 CREATE TABLE IF NOT EXISTS host_values (
 	host_id  TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
 	name     TEXT NOT NULL,

@@ -94,6 +94,7 @@ func (s *Server) routes() []route {
 		{"POST", webPrefix + "/lists/check", staffOnly, s.webCheckList},
 		{"GET", webPrefix + "/lists/{list}", staffOnly, s.webListDetail},
 		{"POST", webPrefix + "/lists/{list}/withdraw", staffOnly, s.webWithdrawList},
+		{"POST", webPrefix + "/lists/{list}/withdraw-key", staffOnly, s.webWithdrawKey},
 		{"POST", webPrefix + "/keys", staffOnly, s.webRegisterKey},
 		{"POST", webPrefix + "/keys/check", staffOnly, s.webCheckKey},
 		{"GET", webPrefix + "/configuration", staffOnly, s.webConfiguration},
