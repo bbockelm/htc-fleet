@@ -57,7 +57,7 @@ func (s *Store) Enroll(ctx context.Context, pub ed25519.PublicKey, m api.Machine
 		}
 		var total, source int
 		if err := t.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(source_net = ?), 0) FROM enrollments
-			WHERE denied = 0 AND expires_at > ? AND thumbprint NOT IN (SELECT thumbprint FROM hosts WHERE state = 'active')`,
+			WHERE denied = 0 AND expires_at > ? AND thumbprint NOT IN (SELECT thumbprint FROM hosts WHERE state != 'awaiting')`,
 			sourceNet, millis(now)).Scan(&total, &source); err != nil {
 			return err
 		}

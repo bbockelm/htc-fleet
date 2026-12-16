@@ -22,6 +22,7 @@ import (
 const (
 	releaseDir = "releases/"
 	profileDir = "profiles/"
+	fleetFile  = "fleet.json"
 )
 
 // Limits on what is taken from a repository.
@@ -83,9 +84,9 @@ func (r *Repo) Files(ctx context.Context, branch string) (commit string, files m
 	return commit, files, err
 }
 
-// read returns the JSON files under releases/ and profiles/.
+// read returns the JSON files under releases/ and profiles/, and fleet.json.
 func (g *git) read(ctx context.Context, commit string) (map[string][]byte, error) {
-	out, err := g.run(ctx, "ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--", releaseDir, profileDir)
+	out, err := g.run(ctx, "ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--", releaseDir, profileDir, fleetFile)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +109,7 @@ func (g *git) read(ctx context.Context, commit string) (map[string][]byte, error
 		if path.Ext(name) != ".json" {
 			continue
 		}
-		if dir, _ := path.Split(name); dir != releaseDir && dir != profileDir {
+		if dir, _ := path.Split(name); dir != releaseDir && dir != profileDir && name != fleetFile {
 			errs = append(errs, fmt.Errorf("%s: files in subdirectories are not read; move it up", name))
 			continue
 		}

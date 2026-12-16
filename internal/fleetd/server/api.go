@@ -390,6 +390,9 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 		s.apiFail(w, r, err)
 		return
 	}
+	if st.UpdateError != "" {
+		s.updateSoon()
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -419,6 +422,12 @@ func events(old, now *api.Status) (out []string) {
 		} else {
 			out = append(out, "Was resumed by its owner, on the machine.")
 		}
+	}
+	if now.Machine.Zygote != old.Machine.Zygote && old.Machine.Zygote != "" {
+		out = append(out, "Now runs htc-zygote "+now.Machine.Zygote+", and before that "+old.Machine.Zygote+".")
+	}
+	if now.UpdateError != old.UpdateError && now.UpdateError != "" {
+		out = append(out, "Could not update htc-zygote: "+now.UpdateError)
 	}
 	before := map[string]string{}
 	for _, c := range old.Components {

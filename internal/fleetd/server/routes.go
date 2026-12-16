@@ -54,7 +54,7 @@ func (s *Server) routes() []route {
 		{"GET", "/login", anyone, s.startLogin},
 		{"GET", "/login/callback", anyone, s.finishLogin},
 		{"GET", "/install.sh", anyone, s.installScript},
-		{"GET", "/download/{file}", anyone, s.download},
+		{"GET", api.DownloadPath + "{file}", anyone, s.download},
 		{"POST", "/webhook/git", anyone, s.webhook},
 
 		{"POST", api.EnrollPath, anyone, s.apiEnroll},
@@ -83,10 +83,12 @@ func (s *Server) routes() []route {
 		{"GET", webPrefix + "/configuration", staffOnly, s.webConfiguration},
 		{"POST", webPrefix + "/configuration/check", staffOnly, s.webCheckNow},
 		{"POST", webPrefix + "/configuration/preview", staffOnly, s.webPreviewBranch},
+		{"GET", webPrefix + "/updates", staffOnly, s.webUpdates},
+		{"POST", webPrefix + "/updates/resume", staffOnly, s.webResumeUpdate},
 		{"GET", webPrefix + "/audit", staffOnly, s.webAudit},
 		{"", "/web/", anyone, s.webNotFound},
 
-		{"GET", "/", anyone, s.webPages},
+		{"", "/", anyone, s.webPages},
 	}
 }
 

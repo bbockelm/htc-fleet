@@ -39,6 +39,8 @@ type Host struct {
 	StatusAt   time.Time
 	SeenAt     time.Time
 	SourceIP   string
+	Offered    string    // digest of the update it was last offered
+	OfferedAt  time.Time // when it was
 	CreatedAt  time.Time
 	RevokedAt  time.Time
 	Values     map[string]Value
@@ -53,19 +55,20 @@ type Value struct {
 }
 
 const hostColumns = `id, label, public_key, thumbprint, state, owner, owner_name, profile, suspended, machine, status,
-	status_at, seen_at, source_ip, created_at, revoked_at`
+	status_at, seen_at, source_ip, offered, offered_at, created_at, revoked_at`
 
 func scanHost(scan func(...any) error) (*Host, error) {
 	h := &Host{Values: map[string]Value{}}
 	var pub []byte
 	var machine, status string
-	var statusAt, seen, created, revoked int64
+	var statusAt, seen, offered, created, revoked int64
 	if err := scan(&h.ID, &h.Label, &pub, &h.Thumbprint, &h.State, &h.Owner, &h.OwnerName, &h.Profile, &h.Suspended,
-		&machine, &status, &statusAt, &seen, &h.SourceIP, &created, &revoked); err != nil {
+		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked); err != nil {
 		return nil, err
 	}
 	h.PublicKey = pub
 	h.StatusAt, h.SeenAt, h.CreatedAt, h.RevokedAt = fromMillis(statusAt), fromMillis(seen), fromMillis(created), fromMillis(revoked)
+	h.OfferedAt = fromMillis(offered)
 	if status != "" {
 		h.Status = &api.Status{}
 		if err := json.Unmarshal([]byte(status), h.Status); err != nil {

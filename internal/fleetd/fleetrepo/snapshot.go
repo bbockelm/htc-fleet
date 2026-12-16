@@ -2,6 +2,7 @@
 //
 //	releases/*.json   signed release.Envelope files
 //	profiles/*.json   Profile files; the file's name is the profile's
+//	fleet.json        Fleet, optional
 //
 // A commit is taken whole or not at all.
 package fleetrepo
@@ -17,7 +18,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
 	"github.com/bbockelm/htc-zygote/release"
 )
 
@@ -28,6 +31,60 @@ type Profile struct {
 	Values      map[string]string `json:"values,omitempty"`
 	// OwnerMaySet are the variables that a host's owner may set for it.
 	OwnerMaySet []string `json:"owner_may_set,omitempty"`
+}
+
+// Fleet holds the settings that are for the whole fleet.
+type Fleet struct {
+	Updates Updates `json:"updates"`
+}
+
+// Updates says how hosts are offered newer builds of htc-zygote.
+type Updates struct {
+	Offer bool `json:"offer"` // true if not given
+	// OnlyProfiles limits the offer to the hosts with these profiles.
+	OnlyProfiles []string `json:"only_profiles,omitempty"`
+	// Spread is how long it takes to offer an update to every host.
+	Spread config.Duration `json:"spread"`
+	// StopAfter is how many hosts may fail to install an update before it is
+	// no longer offered.
+	StopAfter int `json:"stop_after"`
+}
+
+// Limits of Updates.Spread, and the defaults.
+const (
+	minSpread        = time.Hour
+	maxSpread        = 30 * 24 * time.Hour
+	defaultSpread    = 24 * time.Hour
+	defaultStopAfter = 3
+)
+
+func defaultFleet() Fleet {
+	return Fleet{Updates{Offer: true, Spread: config.Duration(defaultSpread), StopAfter: defaultStopAfter}}
+}
+
+// For reports whether hosts with a profile are offered updates.
+func (u *Updates) For(profile string) bool {
+	return u.Offer && (len(u.OnlyProfiles) == 0 || slices.Contains(u.OnlyProfiles, profile))
+}
+
+func (f *Fleet) check(profiles map[string]*Profile) error {
+	var errs []error
+	u := f.Updates
+	if u.OnlyProfiles != nil && len(u.OnlyProfiles) == 0 {
+		errs = append(errs, errors.New("updates.only_profiles is empty; leave it out to offer updates to every machine, or set updates.offer to false"))
+	}
+	for _, p := range u.OnlyProfiles {
+		if profiles[p] == nil {
+			errs = append(errs, fmt.Errorf("updates.only_profiles names %q, which is not a good profile of this commit", p))
+		}
+	}
+	if d := u.Spread.D(); d < minSpread || d > maxSpread {
+		errs = append(errs, fmt.Errorf("updates.spread must be between %v and %v", minSpread, maxSpread))
+	}
+	if u.StopAfter < 1 {
+		errs = append(errs, errors.New("updates.stop_after must be at least 1"))
+	}
+	return errors.Join(errs...)
 }
 
 // Release is a verified release and the envelope it came in.
@@ -44,6 +101,7 @@ type Snapshot struct {
 	Files    map[string][]byte
 	Releases map[string]*Release // by "name/version"
 	Profiles map[string]*Profile
+	Fleet    Fleet
 }
 
 // ReleaseNames returns the releases' names in order.
@@ -57,7 +115,7 @@ var profileRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 // Parse checks a commit's files and returns what they hold. The error lists
 // every problem.
 func Parse(commit string, files map[string][]byte, trusted []ed25519.PublicKey) (*Snapshot, error) {
-	s := &Snapshot{Commit: commit, Files: files, Releases: map[string]*Release{}, Profiles: map[string]*Profile{}}
+	s := &Snapshot{Commit: commit, Files: files, Releases: map[string]*Release{}, Profiles: map[string]*Profile{}, Fleet: defaultFleet()}
 	var errs []error
 	bad := func(file string, err error) { errs = append(errs, fmt.Errorf("%s: %w", file, err)) }
 	names := slices.Sorted(maps.Keys(files))
@@ -107,6 +165,15 @@ func Parse(commit string, files map[string][]byte, trusted []ed25519.PublicKey) 
 			continue
 		}
 		s.Profiles[name] = &p
+	}
+	if data, ok := files[fleetFile]; ok {
+		err := strict(data, &s.Fleet)
+		if err == nil {
+			err = s.Fleet.check(s.Profiles)
+		}
+		if err != nil {
+			bad(fleetFile, err)
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err

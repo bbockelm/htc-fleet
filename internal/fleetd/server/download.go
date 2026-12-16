@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/builds"
 )
 
@@ -53,7 +54,7 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request, _ *reques
 	// The address is the configured one, never what the request says.
 	p := InstallerParams{ServiceURL: s.cfg.PublicURL, ReleaseKeys: s.cfg.ReleaseKeys, Builds: map[string]InstallerBuild{}}
 	for arch, b := range all {
-		p.Builds[arch] = InstallerBuild{URL: s.cfg.PublicURL + "/download/" + b.Name(), SHA256: b.SHA256}
+		p.Builds[arch] = InstallerBuild{URL: s.cfg.PublicURL + api.DownloadPath + b.Name(), SHA256: b.SHA256}
 	}
 	script, err := s.installer(p)
 	if err != nil {

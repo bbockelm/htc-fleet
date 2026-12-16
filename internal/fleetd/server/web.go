@@ -74,6 +74,11 @@ func (s *Server) webNotFound(w http.ResponseWriter, _ *http.Request, _ *request)
 }
 
 func (s *Server) webPages(w http.ResponseWriter, r *http.Request, _ *request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	s.pages.ServeHTTP(w, r)
 }
 
@@ -172,7 +177,7 @@ func (s *Server) describe(h *store.Host, a *assignment) webState {
 		return webState{"paused", "idle", "Paused by its owner, on the machine."}
 	case a.Release == nil:
 		return webState{"unassigned", "idle", "It has no profile, so it runs nothing."}
-	case st.Generation != a.desired(h.Suspended).Generation:
+	case st.Generation != a.desired(h.Suspended, s.offer(h)).Generation && st.Generation != a.desired(h.Suspended, nil).Generation:
 		return webState{"updating", "busy", "It has yet to apply its current configuration."}
 	}
 	return webState{"running", "good", "It runs what it should."}
@@ -191,6 +196,7 @@ type webHost struct {
 	Release   string     `json:"release"` // what it should run
 	Running   string     `json:"running"` // what it says it runs
 	Paused    bool       `json:"paused"`
+	Agent     webAgent   `json:"agent"`
 	SeenAt    *time.Time `json:"seen_at"`
 	CreatedAt time.Time  `json:"created_at"`
 }
@@ -219,7 +225,7 @@ func (s *Server) assignment(h *store.Host) *assignment {
 func (s *Server) summary(h *store.Host, names map[string]store.ReleaseName) webHost {
 	a := s.assignment(h)
 	out := webHost{ID: h.ID, Label: h.Label, Owner: display(h.OwnerName, h.Owner), State: s.describe(h, a),
-		Hostname: h.Machine.Hostname, Product: h.Machine.Product, Arch: h.Machine.Arch, Profile: h.Profile,
+		Hostname: h.Machine.Hostname, Product: h.Machine.Product, Arch: h.Machine.Arch, Profile: h.Profile, Agent: s.agent(h),
 		SeenAt: timeOrNil(h.SeenAt), CreatedAt: h.CreatedAt}
 	if a != nil && a.Release != nil {
 		out.Release = a.releaseName()

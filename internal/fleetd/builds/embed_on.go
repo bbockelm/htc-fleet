@@ -13,11 +13,12 @@ import (
 	"sync"
 )
 
-// staged holds htc-zygote-linux-<arch>.gz files.
+// staged holds htc-zygote-linux-<arch>.gz files and update.json.
 //
 //go:embed staged
 var staged embed.FS
 
+// embedded returns the staged files by name, with the builds unpacked.
 var embedded = sync.OnceValues(func() (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for _, arch := range Arches {
@@ -33,9 +34,15 @@ var embedded = sync.OnceValues(func() (map[string][]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		if out[arch], err = io.ReadAll(z); err != nil {
+		if out[Prefix+arch], err = io.ReadAll(z); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
+	}
+	update, err := staged.ReadFile("staged/" + UpdateFile)
+	if err == nil {
+		out[UpdateFile] = update
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 	return out, nil
 })

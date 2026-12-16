@@ -56,6 +56,12 @@ func cleanStatus(s *api.Status) {
 	s.Generation = cleanText(s.Generation, maxField)
 	s.ReleaseDigest = cleanText(s.ReleaseDigest, maxField)
 	s.Refused = cleanText(s.Refused, maxMessage)
+	s.UpdateError = cleanText(s.UpdateError, maxMessage)
+	switch s.SelfUpdate {
+	case api.SelfUpdateOn, api.SelfUpdatePackage, api.SelfUpdateOff:
+	default:
+		s.SelfUpdate = ""
+	}
 	for i := range s.Components {
 		c := &s.Components[i]
 		c.Name, c.Image, c.State = cleanText(c.Name, maxField), cleanText(c.Image, maxField), cleanText(c.State, 40)

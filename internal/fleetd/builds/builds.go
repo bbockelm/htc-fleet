@@ -1,27 +1,36 @@
-// Package builds finds the htc-zygote builds that the service hands out.
+// Package builds finds the htc-zygote builds that the service hands out, and
+// the signed update that names them.
 //
-// A build is a file named htc-zygote-linux-<arch>. For each architecture the
-// first of these that has one is used: the configured directory, the
-// directory a package installs (build tag package_files), and the builds
-// compiled in (build tag embed_zygote).
+// A build is a file named htc-zygote-linux-<arch>; the update is update.json
+// beside them. They all come from the first of these places that has a build:
+// the configured directory, the directory a package installs (build tag
+// package_files), and what is compiled in (build tag embed_zygote).
 package builds
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/bbockelm/htc-zygote/release"
 )
 
 // Prefix starts the name of every build.
 const Prefix = "htc-zygote-linux-"
+
+// UpdateFile is the name of the signed update.
+const UpdateFile = "update.json"
 
 // Arches are the architectures there may be builds for, as Go names them.
 var Arches = []string{"amd64", "arm64"}
@@ -40,7 +49,7 @@ func (b *Build) Name() string { return Prefix + b.Arch }
 // Set finds builds. A file is hashed again only when it changes.
 type Set struct {
 	dirs     []string
-	embedded map[string][]byte
+	embedded map[string][]byte // by file name
 
 	mu      sync.Mutex
 	digests map[string]digest
@@ -55,37 +64,111 @@ type digest struct {
 // New returns the builds in dir, if it is not empty, and those that this
 // program carries or was packaged with.
 func New(dir string) (*Set, error) {
-	s := &Set{digests: map[string]digest{}}
-	for _, d := range []string{dir, packageDir} {
+	files, err := embedded()
+	return newSet(files, dir, packageDir), err
+}
+
+func newSet(files map[string][]byte, dirs ...string) *Set {
+	s := &Set{embedded: files, digests: map[string]digest{}}
+	for _, d := range dirs {
 		if d != "" {
 			s.dirs = append(s.dirs, d)
 		}
 	}
-	var err error
-	s.embedded, err = embedded()
-	return s, err
+	return s
 }
 
 // All returns the builds there are, by architecture.
 func (s *Set) All() (map[string]*Build, error) {
+	out, _, err := s.find()
+	return out, err
+}
+
+// find returns the builds and the directory they are in, which is "" for the
+// embedded ones.
+func (s *Set) find() (map[string]*Build, string, error) {
 	out := map[string]*Build{}
 	var errs []error
-	for _, arch := range Arches {
-		for _, dir := range s.dirs {
+	for _, dir := range s.dirs {
+		for _, arch := range Arches {
 			b, err := s.file(filepath.Join(dir, Prefix+arch), arch)
 			if err != nil {
 				errs = append(errs, err)
 			}
 			if b != nil {
 				out[arch] = b
-				break
 			}
 		}
-		if body := s.embedded[arch]; out[arch] == nil && body != nil {
+		if len(out) > 0 {
+			return out, dir, errors.Join(errs...)
+		}
+	}
+	for _, arch := range Arches {
+		if body := s.embedded[Prefix+arch]; body != nil {
 			out[arch] = &Build{Arch: arch, SHA256: s.sumBody(arch, body), body: body}
 		}
 	}
-	return out, errors.Join(errs...)
+	return out, "", errors.Join(errs...)
+}
+
+// Update is a signed update that names exactly the builds there are.
+type Update struct {
+	*release.Update
+	Envelope *release.Envelope
+	Digest   string
+}
+
+// Update reads the update and checks it against the trusted keys and the
+// builds. It returns nil if there are no builds.
+func (s *Set) Update(trusted []ed25519.PublicKey) (*Update, error) {
+	e, all, err := s.readUpdate()
+	if e == nil || err != nil {
+		return nil, err
+	}
+	u, err := release.OpenUpdate(e, trusted)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", UpdateFile, err)
+	}
+	if err := matches(u, all); err != nil {
+		return nil, err
+	}
+	return &Update{Update: u, Envelope: e, Digest: e.Digest()}, nil
+}
+
+func (s *Set) readUpdate() (*release.Envelope, map[string]*Build, error) {
+	all, dir, err := s.find()
+	if err != nil || len(all) == 0 {
+		return nil, all, err
+	}
+	data := s.embedded[UpdateFile]
+	where := "this program"
+	if dir != "" {
+		where = dir
+		data, err = os.ReadFile(filepath.Join(dir, UpdateFile)) //nolint:gosec // in the operator's directory
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, all, err
+		}
+	}
+	if data == nil {
+		return nil, all, fmt.Errorf("there is no %s with the builds in %s", UpdateFile, where)
+	}
+	var e release.Envelope
+	if err := json.Unmarshal(data, &e); err != nil {
+		return nil, all, fmt.Errorf("%s: %w", UpdateFile, err)
+	}
+	return &e, all, nil
+}
+
+// matches requires that u names these builds and no others.
+func matches(u *release.Update, all map[string]*Build) error {
+	want := map[string]string{}
+	for arch, b := range all {
+		want["linux/"+arch] = b.SHA256
+	}
+	if !maps.Equal(u.Builds, want) {
+		return fmt.Errorf("%s is for version %s, but not for exactly the builds beside it", UpdateFile, u.Version)
+	}
+	return nil
 }
 
 func (s *Set) sumBody(arch string, body []byte) string {

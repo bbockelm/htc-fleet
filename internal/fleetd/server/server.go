@@ -82,11 +82,17 @@ type Server struct {
 	prompt      chan struct{}
 	previewing  sync.Mutex
 
+	update       atomic.Pointer[updateState]
+	updating     sync.Mutex // held while the update is read or offered
+	promptUpdate chan struct{}
+
 	stopping chan struct{} // closed when shutdown starts, to end the long polls
 
 	enrollLimit, failLimit, loginLimit, codeLimit *limiter // by network
 	statusLimit, poolLimit                        *limiter // by host
 	downloadLimit                                 *limiter
+
+	readTimeout, writeTimeout time.Duration
 
 	// beforeWait is called by a long poll that found nothing new, before it
 	// waits. Tests use it.
@@ -113,6 +119,11 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		https:    strings.HasPrefix(cfg.PublicURL, "https://"),
 		prompt:   make(chan struct{}, 1),
 		stopping: make(chan struct{}),
+
+		readTimeout:  30 * time.Second,
+		writeTimeout: 2 * time.Minute, // a download of the agent
+
+		promptUpdate: make(chan struct{}, 1),
 
 		enrollLimit:   newLimiter(cfg.Enrollment.PerMinute, cfg.Enrollment.PerMinute, opts.Now),
 		failLimit:     newLimiter(60, 60, opts.Now),
@@ -149,7 +160,11 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	if s.store, err = store.Open(filepath.Join(cfg.DataDir, "fleet.db"), opts.Now); err != nil {
 		return nil, err
 	}
-	if err := s.loadConfiguration(ctx); err != nil {
+	err = s.loadConfiguration(ctx)
+	if err == nil {
+		_, err = s.readUpdate(ctx)
+	}
+	if err != nil {
 		return nil, errors.Join(err, s.store.Close())
 	}
 	return s, nil
@@ -178,8 +193,8 @@ func (s *Server) Run(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
 		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      2 * time.Minute, // a download of the agent
+		ReadTimeout:       s.readTimeout,
+		WriteTimeout:      s.writeTimeout,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    32 << 10,
 		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
@@ -187,6 +202,7 @@ func (s *Server) Run(ctx context.Context, ln net.Listener) error {
 	background, stop := context.WithCancel(context.WithoutCancel(ctx))
 	var wg sync.WaitGroup
 	wg.Go(func() { s.follow(background) })
+	wg.Go(func() { s.followUpdates(background) })
 	wg.Go(func() { s.prune(background) })
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()

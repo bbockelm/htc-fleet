@@ -28,6 +28,7 @@ type Host struct {
 	Key     ed25519.PrivateKey
 	Machine api.Machine
 	Client  *http.Client
+	Now     func() time.Time
 
 	Enrolled api.EnrollResponse
 	Token    api.TokenResponse
@@ -39,7 +40,7 @@ func New(serviceURL, name string) *Host {
 	if err != nil {
 		panic(err) // the system has no randomness
 	}
-	return &Host{URL: serviceURL, Key: key, Client: &http.Client{Timeout: 90 * time.Second},
+	return &Host{URL: serviceURL, Key: key, Client: &http.Client{Timeout: 90 * time.Second}, Now: time.Now,
 		Machine: api.Machine{Hostname: name, Product: "Test Machine", Arch: "arm64", OS: "Test Linux 1", CPUs: 20, MemoryMB: 122880,
 			GPU: "Test GPU", Zygote: "test"}}
 }
@@ -113,7 +114,7 @@ func (h *Host) Enroll(ctx context.Context) error {
 func (h *Host) Claims() map[string]any {
 	id := api.KeyThumbprint(h.Public())
 	return map[string]any{"iss": id, "sub": id, "aud": h.URL + api.TokenPath, "jti": secret.New(),
-		"exp": time.Now().Add(4 * time.Minute).Unix()}
+		"exp": h.Now().Add(4 * time.Minute).Unix()}
 }
 
 // Sign makes a JWT with the host's key.
@@ -188,7 +189,7 @@ func (h *Host) PoolToken(ctx context.Context) (*api.PoolToken, error) {
 
 // StatusFor is the report of a host that runs what d says.
 func (h *Host) StatusFor(d *api.Desired) (*api.Status, error) {
-	s := &api.Status{Generation: d.Generation, Machine: h.Machine, Time: time.Now(), Components: []api.ComponentStatus{}}
+	s := &api.Status{Generation: d.Generation, Machine: h.Machine, Time: h.Now(), Components: []api.ComponentStatus{}}
 	if d.Release == nil {
 		return s, nil
 	}

@@ -170,6 +170,7 @@ func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
 	s.setSync(func(i *syncState) { i.BadCommit, i.BadReason, i.Since = "", "", s.now() })
 	s.log.Info("accepted a commit", "commit", snap.Commit, "changed", changed, "held", held)
 	s.hub.allChanged()
+	s.updateSoon()
 	return nil
 }
 
