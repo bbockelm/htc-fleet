@@ -205,6 +205,35 @@ func TestNoBurstAfterSilence(t *testing.T) {
 	}
 }
 
+// A last offer after now, as when the clock went back, neither stops the
+// service nor the update.
+func TestUpdateAfterTheClockWentBack(t *testing.T) { synctest.Test(t, testUpdateAfterTheClockWentBack) }
+
+func testUpdateAfterTheClockWentBack(t *testing.T) {
+	f := newFleet(t, withUpdate)
+	g := f.group(8) // one every three hours
+	if n := len(g.offered()); n != 1 {
+		t.Fatalf("%d were offered it at once", n)
+	}
+	st := f.srv.update.Load()
+	must(t, f.srv.store.Offer(t.Context(), st.update.Digest, st.update.Version, nil, time.Now().Add(24*time.Hour)))
+	f.stop()
+	f.start()
+	if n := len(g.offered()); n > 2 {
+		t.Errorf("after the clock went back: %d", n)
+	}
+	g.pass(6*time.Hour + 10*time.Minute)
+	if n := len(g.offered()); n < 3 || n > 4 {
+		t.Errorf("six hours later: %d", n)
+	}
+	for _, last := range []time.Duration{time.Minute, time.Hour, 1000 * time.Hour} {
+		now := time.Now()
+		if n, next := due(now, now.Add(last), 24*time.Hour, 24); n < 0 || n > 1 || next.After(now) {
+			t.Errorf("last offer %v from now: %d, next %v", last, n, next.Sub(now))
+		}
+	}
+}
+
 func TestUpdateStopsAfterFailures(t *testing.T) { synctest.Test(t, testUpdateStopsAfterFailures) }
 
 func testUpdateStopsAfterFailures(t *testing.T) {

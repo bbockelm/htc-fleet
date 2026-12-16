@@ -11,6 +11,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
 	"github.com/bbockelm/htc-fleet/release"
 )
@@ -32,6 +33,10 @@ func testHostLifecycle(t *testing.T) {
 	olive.get("/enrollments/"+strings.ToLower(h.Enrolled.UserCode), &e)
 	if e.State != "open" || e.Machine != h.Machine || !e.SameIP {
 		t.Errorf("enrollment = %+v", e)
+	}
+	// The page shows the code as the machine does.
+	if e.Code != h.Enrolled.UserCode || secret.NormalizeUserCode(e.Code) != e.Code {
+		t.Errorf("the page shows %q, and the machine %q", e.Code, h.Enrolled.UserCode)
 	}
 	olive.post("/enrollments/"+h.Enrolled.UserCode, map[string]any{"accept": true, "label": "My Spark"})
 	pass(5 * time.Second)

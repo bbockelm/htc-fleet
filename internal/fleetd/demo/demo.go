@@ -132,6 +132,8 @@ func Run(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
+	// The configuration is in force before the demo says that it is up.
+	srv.Sync(ctx)
 	provider := idp.New(idp.Config{Issuer: issuer, ClientID: cfg.OIDC.ClientID, ClientSecret: clientSecret,
 		RedirectURI: cfg.PublicURL + "/login/callback", Users: people, EmailDomain: "example.org", Logger: o.Logger})
 	idpSrv := &http.Server{Handler: provider.Handler(), ReadHeaderTimeout: 10 * time.Second}

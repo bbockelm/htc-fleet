@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"time"
 
@@ -106,13 +107,22 @@ type grant struct {
 	Session   *oauth2.DefaultSession `json:"session"`
 }
 
+// unstored are the parameters of a request that are codes or credentials.
+// The library keeps the user code in the form of a request once a person has
+// answered it.
+var unstored = []string{"user_code", "device_code", "client_assertion", "client_secret"}
+
 func grantOf(r oauth2.Requester) (string, error) {
 	session, ok := r.GetSession().(*oauth2.DefaultSession)
 	if !ok {
 		return "", fmt.Errorf("cannot store a session of type %T", r.GetSession())
 	}
+	form := maps.Clone(r.GetRequestForm())
+	for _, k := range unstored {
+		delete(form, k)
+	}
 	return toJSON(grant{ID: r.GetID(), At: r.GetRequestedAt(), Requested: r.GetRequestedScopes(), Granted: r.GetGrantedScopes(),
-		Form: r.GetRequestForm(), Session: session}), nil
+		Form: form, Session: session}), nil
 }
 
 func (o *OAuth) request(ctx context.Context, clientID, stored string, session oauth2.Session) (*oauth2.Request, error) {

@@ -42,7 +42,8 @@ for (const look of looks) {
         ['machines', '/', host],
         ['add', '/add', 'Install htc-zygote'],
         ['authorize', `/authorize?user_code=${user_code}`, 'Make it yours'],
-        ['fleet', '/fleet', 'Find'],
+        // A table of one row has no filters unless the address sets one.
+        ['fleet', `/fleet?q=${look.name}`, 'Find'],
         ['approvals', '/approvals', 'No machine is waiting.'],
         ['register', '/register', 'public key'],
         ['configuration', '/configuration', 'Trusted keys'],

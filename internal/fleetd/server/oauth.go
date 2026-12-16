@@ -24,6 +24,7 @@ import (
 	libjwt "authelia.com/provider/oauth2/token/jwt"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
@@ -53,6 +54,17 @@ const (
 type authServer struct {
 	oauth2.Provider
 	codes *hoauth2.HMACCoreStrategy
+}
+
+// userCodes gives hosts codes in the form the web pages show and people
+// type, BCDF-GHJK, rather than the library's BCDFGHJK. A signature ignores
+// the dash.
+type userCodes struct{ *hoauth2.HMACCoreStrategy }
+
+func (s userCodes) GenerateRFC8628UserCode(ctx context.Context) (code, signature string, err error) {
+	code = secret.UserCode()
+	signature, err = s.RFC8628UserCodeSignature(ctx, code)
+	return code, signature, err
 }
 
 // onlyMLDSA accepts JWTs with the one algorithm that hosts sign with, which
@@ -95,10 +107,10 @@ func (o oauthStore) SetClientAssertionJWT(ctx context.Context, clientID, jti str
 	return o.OAuth.SetClientAssertionJWT(ctx, clientID, jti, exp)
 }
 
-func newAuthServer(s *Server, secret []byte) *authServer {
+func newAuthServer(s *Server, key []byte) *authServer {
 	issuer := s.cfg.PublicURL
 	cfg := &oauth2.Config{
-		Issuer: issuer, GlobalSecret: secret,
+		Issuer: issuer, GlobalSecret: key,
 		EndpointURLs:                         oauth2.EndpointURLs{Token: issuer + tokenPath, DeviceAuthorization: issuer + devicePath},
 		ClientAssertionSigningAlgValues:      []string{api.AssertionAlg},
 		JWKSFetcherStrategy:                  noFetch{},
@@ -112,7 +124,7 @@ func newAuthServer(s *Server, secret []byte) *authServer {
 	cfg.JWTStrategy = onlyMLDSA{&libjwt.DefaultStrategy{Config: cfg}}
 	codes := compose.NewOAuth2HMACStrategy(cfg)
 	return &authServer{
-		Provider: compose.Compose(cfg, oauthStore{s.store.OAuth(), s}, &compose.CommonStrategy{CoreStrategy: codes},
+		Provider: compose.Compose(cfg, oauthStore{s.store.OAuth(), s}, &compose.CommonStrategy{CoreStrategy: userCodes{codes}},
 			compose.OAuth2ClientCredentialsGrantFactory, compose.RFC8628DeviceAuthorizeFactory, compose.RFC8628UserAuthorizeFactory,
 			compose.RFC8628DeviceAuthorizeTokenFactory, compose.OAuth2TokenIntrospectionFactory),
 		codes: codes,
