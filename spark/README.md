@@ -136,4 +136,5 @@ release.
 | `ZYGOTE=DIR` | The htc-zygote module. Default: the parent directory if it holds one, otherwise `~/projects/htc-fleet`. |
 | `CCB=DIR` | Where `htc-ccb` and `htc-ccb-vpn` for Linux are. Without them the VPN is tested only with a driver that fails. |
 | `STRICT=1` | Fail instead of skipping a check, such as those that need FUSE or AppArmor |
+| `MAY_SKIP=TEXT` | With `STRICT`, still skip a check whose reason contains TEXT |
 | `KEEP=1` | Leave everything running at the end |

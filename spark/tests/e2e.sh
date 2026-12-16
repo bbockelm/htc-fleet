@@ -1,13 +1,13 @@
 #!/bin/bash
 # Run a rendered release against a throwaway pool, with real jobs and real traffic.
 #
-#   [ZYGOTE=DIR] [CCB=DIR] [KEEP=1] [STRICT=1] tests/e2e.sh
+#   [ZYGOTE=DIR] [CCB=DIR] [KEEP=1] [STRICT=1 [MAY_SKIP=TEXT]] tests/e2e.sh
 #
 # ZYGOTE is the htc-zygote module. CCB holds htc-ccb and htc-ccb-vpn for Linux; without
 # them the VPN is only tested with a driver that fails.
 # Needs Docker, Go and Python 3. The GPU is simulated, and so are the owner, a local
 # network and the internet, with routes on the Docker host. STRICT=1 fails when a check
-# cannot be made on this kernel instead of skipping it.
+# cannot be made on this kernel instead of skipping it, unless the reason contains MAY_SKIP.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(dirname "$here")
@@ -65,7 +65,9 @@ die() {
     exit 1
 }
 skip() {
-    [[ -z ${STRICT:-} ]] || die "cannot check here, and STRICT is set: $*"
+    if [[ -n ${STRICT:-} && ! ( -n ${MAY_SKIP:-} && $* == *"$MAY_SKIP"* ) ]]; then
+        die "cannot check here, and STRICT is set: $*"
+    fi
     echo "   SKIPPED: $*"
 }
 wait_for() { # what, seconds, command...
