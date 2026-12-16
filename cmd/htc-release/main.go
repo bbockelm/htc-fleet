@@ -94,7 +94,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return print(e)
+		return printJSON(e)
 	case "render":
 		r, err := load(arg)
 		if err != nil {
@@ -104,7 +104,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return print(out)
+		return printJSON(out)
 	case "verify":
 		e, keys, err := readEnvelope(arg, *pub)
 		if err != nil {
@@ -114,7 +114,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return print(r)
+		return printJSON(r)
 	case "sign-update":
 		u, err := newUpdate(arg, *version, *epoch)
 		if err != nil {
@@ -128,7 +128,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return print(e)
+		return printJSON(e)
 	case "verify-update":
 		e, keys, err := readEnvelope(arg, *pub)
 		if err != nil {
@@ -138,13 +138,13 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return print(u)
+		return printJSON(u)
 	}
 	fs.Usage()
 	return fmt.Errorf("unknown command %q", args[0])
 }
 
-func print(v any) error {
+func printJSON(v any) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
