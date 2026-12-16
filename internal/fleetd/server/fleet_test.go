@@ -387,15 +387,27 @@ func TestDownloads(t *testing.T) {
 	if s.Install != "curl -fsSL "+f.url+"/install.sh | sh" || len(s.Arches) != 1 {
 		t.Errorf("session = %+v", s)
 	}
-	f.srv.installer = func(InstallerParams) ([]byte, error) { return nil, errors.New("no") }
-	if resp, body := get(f, "GET", "/install.sh", ""); resp.StatusCode != 404 || !strings.Contains(body, "settings: no") {
-		t.Errorf("without a script: %d %s", resp.StatusCode, body)
+}
+
+// An installer that does not take the settings is not offered, but the builds
+// are.
+func TestNoInstallScript(t *testing.T) {
+	f := newFleet(t, func(f *fleet) {
+		f.cfg.ZygoteDir = t.TempDir()
+		if err := os.WriteFile(filepath.Join(f.cfg.ZygoteDir, "htc-zygote-linux-arm64"), []byte("arm build"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.opts.Installer = func(InstallerParams) ([]byte, error) { return nil, errors.New("no") }
+	})
+	stan := f.staff()
+	if status, body := stan.request("GET", "/install.sh", nil); status != 404 || !strings.Contains(body, "settings: no") {
+		t.Errorf("/install.sh: %d %s", status, body)
 	}
-	s = webSessionInfo{}
-	if f.owner().get("/session", &s); s.Install != "" {
-		t.Errorf("a script that cannot be made is offered: %+v", s)
+	if status, _ := stan.request("GET", "/download/htc-zygote-linux-arm64", nil); status != 200 {
+		t.Errorf("the build: %d", status)
 	}
-	if resp, _ := get(f, "GET", "/download/htc-zygote-linux-arm64", ""); resp.StatusCode != 200 {
-		t.Errorf("without a script, the build: %d", resp.StatusCode)
+	var s webSessionInfo
+	if stan.get("/session", &s); s.Install != "" {
+		t.Errorf("it is offered: %+v", s)
 	}
 }

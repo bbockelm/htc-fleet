@@ -173,6 +173,8 @@ htc-fleetd demo
   Settings for a test host
     service URL          %[1]s
     release public key   %[2]s
+    it must allow        {"images": ["docker.io/library/busybox"]}
+                         ("allow" in /etc/htc-zygote/config.json)
 
   Configuration repository   %[3]s  (branch main; commit there to change it)
   Release signing key        %[4]s
@@ -291,8 +293,8 @@ func sampleRelease(version string) *release.Release {
 			},
 			{
 				Name: "monitor", Image: image, Network: "none", After: []string{"worker"},
-				Command: []string{"sh", "-c", "trap 'exit 0' TERM; while :; do uptime; sleep 60; done & wait"},
-				Mounts:  []release.Mount{{Type: "bind", Source: "/etc/os-release", Target: "/host/os-release", ReadOnly: true, Optional: true}}, StopTimeoutSeconds: 5,
+				Command:            []string{"sh", "-c", "trap 'exit 0' TERM; while :; do uptime; sleep 60; done & wait"},
+				StopTimeoutSeconds: 5,
 			},
 		},
 	}

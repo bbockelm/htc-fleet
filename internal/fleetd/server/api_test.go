@@ -595,7 +595,7 @@ func TestStatusIsCleanedAndBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := olive.machine(h.Token.HostID)
-	if !strings.HasPrefix(m.Hostname, "evilgnp.exe[31m é") || len(m.Hostname) > maxField+len("…") {
+	if !strings.HasPrefix(m.Hostname, "evilgnp.exe[31m; é") || len(m.Hostname) > maxField+len("…") {
 		t.Errorf("hostname = %q", m.Hostname)
 	}
 	if m.State.Key != "refused" || !strings.HasSuffix(m.State.Text, "no room") || !m.Paused || m.ClockOff < 3500 {

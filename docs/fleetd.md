@@ -16,8 +16,8 @@ htc-fleetd demo
 This runs the service on <http://localhost:8380> with an identity provider that
 asks for no password, and a sample repository signed with a key made on the
 spot. Sign in as `olive` (may add machines), `stan` (staff) or `otto` (in no
-group). It prints the service URL and the public key file that a test host
-needs. Everything is kept in `./fleetd-demo`; `htc-fleetd demo -h` lists the
+group). It prints the settings that a test host needs: the service URL, the
+public key file, and what the host's settings must allow. Everything is kept in `./fleetd-demo`; `htc-fleetd demo -h` lists the
 options.
 
 A host on another machine needs an address that it can reach:
