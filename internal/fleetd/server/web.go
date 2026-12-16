@@ -60,9 +60,14 @@ func (s *Server) webFail(w http.ResponseWriter, r *http.Request, err error) {
 // webRead reads a JSON body. The content type is required because a page of
 // another site cannot send it.
 func webRead(w http.ResponseWriter, r *http.Request, v any) bool {
+	return webReadLimit(w, r, v, maxWebBody)
+}
+
+// webReadLimit is webRead for a body of up to limit bytes.
+func webReadLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err == nil && t == "application/json" {
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxWebBody))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 		dec.DisallowUnknownFields()
 		if dec.Decode(v) == nil {
 			return true
@@ -290,10 +295,21 @@ func (s *Server) webApprovals(w http.ResponseWriter, r *http.Request, _ *request
 		Machine   api.Machine `json:"machine"`
 		SourceIP  string      `json:"source_ip"`
 		CreatedAt time.Time   `json:"created_at"`
+		// Thumbprint is the machine's key, which first asked at FirstSeen.
+		Thumbprint string     `json:"thumbprint"`
+		FirstSeen  *time.Time `json:"first_seen"`
 	}
 	out := make([]waiting, len(hosts))
 	for i, h := range hosts {
-		out[i] = waiting{h.ID, h.Label, display(h.OwnerName, h.Owner), h.Owner, h.Machine, h.SourceIP, h.CreatedAt}
+		out[i] = waiting{h.ID, h.Label, display(h.OwnerName, h.Owner), h.Owner, h.Machine, h.SourceIP, h.CreatedAt, h.Thumbprint, nil}
+		c, err := s.store.ContactOf(r.Context(), h.Thumbprint)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.webFail(w, r, err)
+			return
+		}
+		if c != nil {
+			out[i].FirstSeen = &c.First
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"machines": out})
 }

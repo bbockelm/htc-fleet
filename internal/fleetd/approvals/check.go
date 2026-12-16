@@ -175,7 +175,7 @@ func (k *Known) Warnings(thumbprint string) []Warning {
 	if c != nil && (m == nil || m.Awaiting) {
 		hostname, serial = c.Machine.Hostname, c.Machine.Serial
 		if a := k.approvals[thumbprint]; a != nil {
-			for _, text := range disagreements(&a.Key, c.Machine) {
+			for _, text := range Disagreements(&a.Key, c.Machine) {
 				out = append(out, Warning{Kind: WarnList, Text: "It is on the list “" + a.Group + "”, but was not let in. " + text})
 			}
 		}
@@ -250,9 +250,9 @@ func difference(before, now *api.Machine) string {
 	return strings.Join(out, ", and ")
 }
 
-// disagreements says where a machine is not what a list has, as
+// Disagreements says where a machine is not what a list has, as
 // api.ApprovedKey.Admits compares them.
-func disagreements(k *Key, m api.Machine) []string {
+func Disagreements(k *Key, m api.Machine) []string {
 	var out []string
 	add := func(what, listed, said string) {
 		if said == "" {
@@ -347,7 +347,7 @@ func (k *Known) row(key Key) Row {
 		row.Warnings = append(row.Warnings, Warning{Kind: WarnOwner, Text: m.Owner + ", who may not add machines, confirmed its code and would own it."})
 	}
 	if c != nil {
-		for _, text := range disagreements(&key, c.Machine) {
+		for _, text := range Disagreements(&key, c.Machine) {
 			row.Warnings = append(row.Warnings, Warning{Kind: WarnList, Text: text})
 		}
 	}
