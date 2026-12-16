@@ -51,6 +51,7 @@ Toolkit, systemd, cgroup v2 and nftables.
 | `allow_nets` | | Private or local networks that jobs may reach anyway |
 | `block_nets` | | More networks that jobs may not reach |
 | `default_image` | the release's own | The image for jobs that name none |
+| `only_jobs_with` | | If set, only jobs that set this attribute to true start here, such as `+WantTestMachines = true` |
 
 Changes to `idle_minutes`, `block_nets` and the `_free_mb` thresholds take effect
 at once. The others replace the execution point's container once the running job

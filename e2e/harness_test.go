@@ -56,7 +56,12 @@ func randomHex(n int) string {
 // docker runs the docker command and fails the test if that fails.
 func docker(t *testing.T, args ...string) string {
 	t.Helper()
-	out, err := tryDocker(t, args...)
+	return dockerWithin(t, commandLimit, args...)
+}
+
+func dockerWithin(t *testing.T, limit time.Duration, args ...string) string {
+	t.Helper()
+	out, err := runDocker(t, limit, "", args...)
 	if err != nil {
 		t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
@@ -64,31 +69,90 @@ func docker(t *testing.T, args ...string) string {
 }
 
 func tryDocker(t *testing.T, args ...string) (string, error) {
-	return command(t, "", "docker", args...)
+	return runDocker(t, commandLimit, "", args...)
 }
 
-func command(t *testing.T, stdin, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // the tests choose the command
+// How long one command may take. Nothing that the tests run is without a limit.
+const (
+	commandLimit = 5 * time.Minute
+	buildLimit   = 20 * time.Minute // go build, and docker build of a machine
+	lookLimit    = 30 * time.Second // what is shown after a failure
+)
+
+// runDocker runs docker with this input.
+func runDocker(t *testing.T, limit time.Duration, stdin string, args ...string) (string, error) {
+	cmd := newLimited(t, limit, "docker", args...)
 	cmd.Stdin = strings.NewReader(stdin)
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	return cmd.output()
 }
 
-// eventually waits for something. How long a busy machine takes says nothing,
-// so it fails only when the time for all tests is about to run out.
+// limited is a command that is killed when its time is up, also during the
+// cleanup of a test. output or wait ends it.
+type limited struct {
+	*exec.Cmd
+	ctx    context.Context
+	cancel context.CancelFunc
+	limit  time.Duration
+}
+
+func newLimited(t *testing.T, limit time.Duration, name string, args ...string) *limited {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), limit)
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // the tests choose the command
+	cmd.WaitDelay = 10 * time.Second               // for whatever it started that holds its output
+	return &limited{cmd, ctx, cancel, limit}
+}
+
+// explain says so if the command ran out of time.
+func (c *limited) explain(err error) error {
+	if err != nil && errors.Is(c.ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("killed after %s, its limit: %w", c.limit, err)
+	}
+	return err
+}
+
+func (c *limited) output() (string, error) {
+	defer c.cancel()
+	out, err := c.CombinedOutput()
+	return strings.TrimSpace(string(out)), c.explain(err)
+}
+
+func (c *limited) wait() error {
+	defer c.cancel()
+	return c.explain(c.Wait())
+}
+
+// lastLines returns the end of a text.
+func lastLines(text string, n int) string {
+	lines := strings.Split(text, "\n")
+	if len(lines) <= n {
+		return text
+	}
+	return fmt.Sprintf("[%d lines before]\n%s", len(lines)-n, strings.Join(lines[len(lines)-n:], "\n"))
+}
+
+// waitLimit is how long eventually waits. A busy machine may be slow, so it
+// is generous, and the wait says every minute what it is for.
+const waitLimit = 10 * time.Minute
+
+// eventually waits for something, but not past the time for all tests.
 func eventually(t *testing.T, what string, f func() bool) {
 	t.Helper()
 	began := time.Now()
-	end, limited := t.Deadline()
+	limit := waitLimit
+	if end, ok := t.Deadline(); ok {
+		limit = min(limit, time.Until(end)-2*time.Minute)
+	}
+	report := time.NewTicker(time.Minute)
+	defer report.Stop()
 	for !f() {
-		if limited && time.Until(end) < 2*time.Minute {
-			t.Fatalf("no %s after %s", what, time.Since(began))
+		if time.Since(began) > limit {
+			t.Fatalf("no %s after %s", what, time.Since(began).Round(time.Second))
 		}
 		select {
 		case <-t.Context().Done():
-			t.Fatal("test ended")
+			t.Fatalf("the test ended while waiting for %s", what)
+		case <-report.C:
+			t.Logf("still waiting for %s after %s", what, time.Since(began).Round(time.Second))
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
@@ -257,11 +321,11 @@ func (s *service) offerInstaller(t *testing.T, build []byte, sum string) {
 func build(t *testing.T, version, arch string) []byte {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "htc-zygote")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-o", path, //nolint:gosec // our own source
+	cmd := newLimited(t, buildLimit, "go", "build", "-trimpath", "-o", path,
 		"-ldflags", "-s -w -X github.com/bbockelm/htc-fleet/version.Version="+version, "../cmd/htc-zygote")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
+	if out, err := cmd.output(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // below t.TempDir
 	if err != nil {
@@ -305,7 +369,7 @@ func newRegistry(t *testing.T) *registry {
 	serve := "trap 'echo last words; exit 0' TERM; echo serving $(cat /token/pool 2>/dev/null); while :; do sleep 1 & wait; done"
 	for name, cmd := range map[string]string{"1": serve, "2": serve, "bad": "echo bad setting; exit 7"} {
 		tag := address + "/" + run + "/app:" + name
-		if out, err := command(t, fmt.Sprintf(appImage, name, cmd), "docker", "build", "-q", "-t", tag, "-"); err != nil {
+		if out, err := runDocker(t, commandLimit, fmt.Sprintf(appImage, name, cmd), "build", "-q", "-t", tag, "-"); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		eventually(t, "push of "+name, func() bool { _, err := tryDocker(t, "push", "-q", tag); return err == nil })
@@ -331,9 +395,9 @@ func (r *registry) at(address, name string) string {
 func putFile(t *testing.T, container, path string, data []byte, mode string) {
 	t.Helper()
 	script := fmt.Sprintf("mkdir -p $(dirname %[1]s) && cat > %[1]s.tmp && chmod %[2]s %[1]s.tmp && mv %[1]s.tmp %[1]s", path, mode)
-	cmd := exec.CommandContext(t.Context(), "docker", "exec", "-i", container, "sh", "-c", script) //nolint:gosec // the tests choose the script
+	cmd := newLimited(t, commandLimit, "docker", "exec", "-i", container, "sh", "-c", script)
 	cmd.Stdin = bytes.NewReader(data)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := cmd.output(); err != nil {
 		t.Fatalf("%s: %v\n%s", path, err, out)
 	}
 }
@@ -348,10 +412,22 @@ func writeTar(w io.WriteCloser, path string, data []byte) error {
 	return errors.Join(err, archive.Close(), w.Close())
 }
 
-// addHost lets a container find the service by name.
-func addHost() []string {
-	if runtime.GOOS == "linux" {
-		return []string{"--add-host", serviceHost + ":host-gateway"}
+// addHost lets a container on a network find the service by name. Docker
+// Desktop has the name already. On Linux it is this host's address on the
+// container's network. host-gateway would be the default bridge's address,
+// which a machine's own Docker gives its own bridge, so that the machine would
+// connect to itself.
+func addHost(t *testing.T, network string) []string {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return nil
 	}
+	gateways := docker(t, "network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", network)
+	for g := range strings.FieldsSeq(gateways) {
+		if ip := net.ParseIP(g); ip != nil && ip.To4() != nil {
+			return []string{"--add-host", serviceHost + ":" + g}
+		}
+	}
+	t.Fatalf("the network %s has no IPv4 gateway: %q", network, gateways)
 	return nil
 }
