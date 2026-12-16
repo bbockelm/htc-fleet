@@ -11,11 +11,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -41,6 +41,7 @@ const usage = `Usage: sudo htc-zygote COMMAND
 Used by the installer, packages and systemd:
   install -service URL -release-key KEY...   Set up and start the agent
   package-files DIR                          Write the files a package needs
+  enrolled                                   Exit with status 0 if this machine is enrolled
   run                                        Be the agent
   version
 `
@@ -91,7 +92,7 @@ func run(args []string) error {
 		return setup.PackageFiles(fs.Arg(0))
 	}
 	command, ok := map[string]func(context.Context, *agent.Config, flags, []string) error{
-		"run": runAgent, "status": status, "pause": pause, "resume": resume, "enroll": enroll,
+		"run": runAgent, "status": status, "enrolled": enrolled, "pause": pause, "resume": resume, "enroll": enroll,
 		"key": key, "logs": logs, "policy": policy, "remove": remove,
 	}[args[0]]
 	if !ok && args[0] != "install" {
@@ -135,11 +136,28 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	a, unlock, err := agent.New(cfg, agent.Options{})
+	running := self
+	if _, err := os.Stat("/proc/self/exe"); err == nil {
+		running = "/proc/self/exe" // even if the file has been replaced
+	}
+	sum, err := agent.SumOf(running)
+	if err != nil {
+		return err
+	}
+	a, unlock, err := agent.New(cfg, agent.Options{Program: &agent.Program{
+		Path: self, Sum: sum, Notice: setup.Stale(),
+		Mode: func(ctx context.Context) string { return setup.SelfUpdate(ctx, cfg) },
+	}})
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if a.OnTrial() {
+		// Until this is done a signal ends the program and nothing else.
+		if err := a.Prove(ctx); err != nil {
+			return fmt.Errorf("this version does not work here: %w", err)
+		}
+	}
 	listener, err := agent.ListenControl(cfg)
 	if err != nil {
 		return err
@@ -155,8 +173,15 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		<-hup
 		close(leave)
 	}()
+	if err := started(); err != nil {
+		return err
+	}
 	slog.Info("htc-zygote started", "version", version.Version, "service", cfg.Service)
 	a.Run(ctx, leave)
+	if a.Replaced() {
+		slog.Info("a new version is in place; containers keep running")
+		return nil // systemd starts it
+	}
 	select {
 	case <-leave:
 		slog.Info("starting again; containers keep running")
@@ -166,6 +191,20 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	default:
 		return nil
 	}
+}
+
+// started tells systemd that the agent is at work.
+func started() error {
+	address := os.Getenv("NOTIFY_SOCKET")
+	if address == "" {
+		return nil
+	}
+	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: address, Net: "unixgram"})
+	if err != nil {
+		return err
+	}
+	_, err = conn.Write([]byte("READY=1"))
+	return errors.Join(err, conn.Close())
 }
 
 func install(ctx context.Context, f flags) error {
@@ -275,6 +314,9 @@ func describe(w io.Writer, o *agent.Overview) {
 	if o.Status.Refused != "" {
 		say("Not applied: %s", o.Status.Refused)
 	}
+	if o.Status.UpdateError != "" {
+		say("Update of htc-zygote: %s", o.Status.UpdateError)
+	}
 	if o.ServiceProblem != "" && o.Enrolled {
 		say("Service: %s", o.ServiceProblem)
 		if o.OfflineLimitHours > 0 && o.OfflineHours > 0.05 {
@@ -324,6 +366,32 @@ func enroll(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
 			return nil
 		}
 	}
+}
+
+// enrolled fails if the machine is not enrolled. A key that was registered
+// beforehand takes the agent a moment to find out.
+func enrolled(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	for range 20 {
+		var o agent.Overview
+		resp, err := ask(ctx, cfg, http.MethodGet, "/status")
+		if err == nil {
+			err = json.NewDecoder(resp.Body).Decode(&o)
+			_ = resp.Body.Close()
+		}
+		// Right after an upgrade it may be just starting.
+		if err != nil && !agent.NotRunning(err) || o.Enrolled {
+			return err
+		}
+		if o.ServiceProblem != "" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return errors.New("this machine is not enrolled")
 }
 
 func key(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
@@ -393,12 +461,8 @@ func remove(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
 	if err := setup.RemoveFiles(ctx, cfg); err != nil {
 		return err
 	}
-	if setup.Packaged() {
+	if setup.Packaged(ctx) {
 		fmt.Println("Removed all but the package itself; your package manager can remove that.")
-		return nil
-	}
-	if self, err := os.Executable(); err == nil && self != setup.LocalBinary {
-		fmt.Printf("Removed all but this program, %s.\n", filepath.Clean(self))
 		return nil
 	}
 	fmt.Println("Removed.")

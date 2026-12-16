@@ -9,7 +9,9 @@ import (
 	"github.com/bbockelm/htc-zygote/api"
 )
 
-// State is what must survive a restart.
+// State is what must survive a restart. An older version of this program may
+// read it after an update was taken back, so fields are only ever added, and
+// keep their meaning.
 type State struct {
 	HostID  string `json:"host_id,omitempty"`
 	Revoked bool   `json:"revoked,omitempty"`
@@ -31,6 +33,10 @@ type State struct {
 	JobLabels []string `json:"job_labels,omitempty"`
 	// Pulled are the images that were not here before this program fetched them.
 	Pulled []string `json:"pulled,omitempty"`
+	// UpdateEpoch is the highest epoch of any update installed, and BadUpdate
+	// the SHA-256 of a build that did not work here.
+	UpdateEpoch int     `json:"update_epoch,omitempty"`
+	BadUpdate   *Failed `json:"bad_update,omitempty"`
 	// Profiles are the AppArmor profiles loaded.
 	Profiles []string `json:"profiles,omitempty"`
 }

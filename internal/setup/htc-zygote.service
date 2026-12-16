@@ -7,8 +7,13 @@ After=docker.service network-online.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=exec
-ExecStart=@BINARY@ run
+# A new version that updated itself counts as started once it has proven itself;
+# any other does so at once. One that hangs is killed, without the signal that
+# would stop the containers.
+Type=notify
+TimeoutStartSec=120
+TimeoutStartFailureMode=kill
+@GUARD@ExecStart=@BINARY@ run
 # A reload starts the program on disk and leaves containers running.
 # A stop or restart stops them.
 ExecReload=/bin/kill -HUP $MAINPID
@@ -33,7 +38,7 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_MAC_ADMIN
 ProtectHome=read-only
 ProtectSystem=full
-PrivateTmp=yes
+@WRITABLE@PrivateTmp=yes
 PrivateDevices=yes
 ProtectClock=yes
 ProtectControlGroups=yes

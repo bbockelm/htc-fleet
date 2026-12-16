@@ -47,6 +47,8 @@ type Options struct {
 	Transport http.RoundTripper
 	Clock     func() time.Duration // for the offline limit; never goes back
 	Log       *slog.Logger
+	// Program allows updates of the running program; nil forbids them.
+	Program *Program
 }
 
 // ErrRunning means that another agent has the state directory.
@@ -99,6 +101,12 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	a.engine = newEngine(cfg, opts.Docker, a.fleet, a.store, a.offline, a.files, a.log)
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.StateDir, "apparmor"))
 	a.engine.publish = a.publish
+	if opts.Program != nil {
+		a.engine.program = opts.Program
+		if err := opts.Program.open(context.Background()); err != nil {
+			return nil, err
+		}
+	}
 	return a, a.files.setOwner(a.store.get().Paused)
 }
 
@@ -114,13 +122,15 @@ func lock(dir string) (func(), error) {
 	return func() { _ = f.Close() }, nil
 }
 
-// Run works until ctx ends and then stops all components. If leave is closed
-// it returns at once, and the components go on until an agent runs again.
+// Run works until ctx ends and then stops all components. If leave is closed, or
+// this program has been replaced, it returns at once, and the components go on
+// until an agent runs again.
 func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	side, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { a.sync(side) })
 	wg.Go(func() { a.reportLoop(side) })
+	wg.Go(func() { a.judgeUpdate(side) })
 	a.engine.run(ctx, leave)
 	cancel()
 	wg.Wait()

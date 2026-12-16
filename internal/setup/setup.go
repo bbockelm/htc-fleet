@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/internal/agent"
+	"github.com/bbockelm/htc-zygote/version"
 )
 
 //go:embed htc-zygote.service
@@ -22,17 +24,25 @@ var service string
 //go:embed htc.slice
 var slice string
 
+//go:embed guard
+var guard string
+
 const (
 	serviceUnit = "htc-zygote.service"
 	sliceUnit   = "htc.slice"
 
-	// LocalBinary is where the installer script puts the program, and
-	// PackagedBinary where a package does.
-	LocalBinary    = "/usr/local/sbin/htc-zygote"
-	PackagedBinary = "/usr/sbin/htc-zygote"
+	// localDir belongs to the installer script's kind of installation. The
+	// agent may write there, to update itself.
+	localDir     = "/usr/local/lib/htc-zygote"
+	localBinary  = localDir + "/htc-zygote"
+	localGuard   = localDir + "/guard"
+	localReceipt = localDir + "/installed"
+	localCommand = "/usr/local/sbin/htc-zygote" // a link to localBinary
+	localUnits   = "/etc/systemd/system"
 
-	localUnits    = "/etc/systemd/system"
-	packagedUnits = "/usr/lib/systemd/system"
+	// PackagedBinary is where a package puts the program.
+	PackagedBinary = "/usr/sbin/htc-zygote"
+	packagedUnits  = "/usr/lib/systemd/system"
 )
 
 func exists(path string) bool {
@@ -40,39 +50,133 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// Packaged reports whether a package owns the installation.
-func Packaged() bool { return exists(filepath.Join(packagedUnits, serviceUnit)) }
+// ownedByPackage asks the package managers on this machine whether a file is
+// theirs. If one cannot answer, the file counts as owned.
+func ownedByPackage(ctx context.Context, path string) bool {
+	for _, query := range [][]string{{"dpkg-query", "--search", path}, {"rpm", "--query", "--file", path}} {
+		if _, err := exec.LookPath(query[0]); err != nil {
+			continue
+		}
+		err := exec.CommandContext(ctx, query[0], query[1:]...).Run() //nolint:gosec // fixed commands
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			continue // not found
+		}
+		return true
+	}
+	return false
+}
 
-func writeUnits(dir, binary string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // a system directory
+// Packaged reports whether a package looks after this installation.
+func Packaged(ctx context.Context) bool {
+	unit := filepath.Join(packagedUnits, serviceUnit)
+	self, err := os.Executable()
+	return err != nil || ownedByPackage(ctx, self) || exists(unit) && ownedByPackage(ctx, unit)
+}
+
+// SelfUpdate says whether this program may replace itself.
+func SelfUpdate(ctx context.Context, cfg *agent.Config) string {
+	if Packaged(ctx) {
+		return api.SelfUpdatePackage
+	}
+	self, err := os.Executable()
+	// Only an installation by Install has the guard, and only systemd runs it.
+	if err != nil || self != localBinary || !exists(localReceipt) || os.Getenv("NOTIFY_SOCKET") == "" {
+		return api.SelfUpdateOff
+	}
+	if cfg.SelfUpdate != nil && !*cfg.SelfUpdate {
+		return api.SelfUpdateOff
+	}
+	return api.SelfUpdateOn
+}
+
+// Stale says what to do if an update of the program needs files around it that
+// it did not bring along. It is empty if nothing needs to be done.
+func Stale() string {
+	if !exists(localReceipt) {
+		return ""
+	}
+	for path, text := range localFiles() {
+		if data, err := os.ReadFile(path); err != nil || string(data) != text { //nolint:gosec // fixed paths
+			return fmt.Sprintf("version %s is in use, but %s is from another version; run the installer again", version.Version, path)
+		}
+	}
+	return ""
+}
+
+// units returns the content of the unit files.
+func units(binary, guardLine, writable string) map[string]string {
+	return map[string]string{
+		serviceUnit: strings.NewReplacer("@BINARY@", binary, "@GUARD@", guardLine, "@WRITABLE@", writable).Replace(service),
+		sliceUnit:   slice,
+	}
+}
+
+func localFiles() map[string]string {
+	files := map[string]string{localGuard: guard}
+	for name, text := range units(localBinary, "ExecStartPre=/bin/sh "+localGuard+"\n", "ReadWritePaths="+localDir+"\n") {
+		files[filepath.Join(localUnits, name)] = text
+	}
+	return files
+}
+
+// replace writes a file in one step.
+func replace(path string, data []byte, mode fs.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // system directories
 		return err
 	}
-	for name, text := range map[string]string{
-		serviceUnit: strings.ReplaceAll(service, "@BINARY@", binary),
-		sliceUnit:   slice,
-	} {
-		if err := replace(filepath.Join(dir, name), []byte(text)); err != nil {
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return errors.Join(os.Chmod(tmp, mode), os.Rename(tmp, path))
+}
+
+// PackageFiles writes below root the files that a package owns, apart from
+// PackagedBinary.
+func PackageFiles(root string) error {
+	for name, text := range units(PackagedBinary, "", "") {
+		if err := replace(filepath.Join(root, packagedUnits, name), []byte(text), 0o644); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func replace(path string, data []byte) error {
-	tmp := path + ".new"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+// installLocally puts this program and what belongs to it in place.
+func installLocally() error {
+	self, err := os.Executable()
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, 0o644); err != nil { //nolint:gosec // no secrets
+	// A person has decided, so whatever an update was doing is over.
+	if err := os.RemoveAll(filepath.Join(localDir, "update")); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
-}
-
-// PackageFiles writes below root the files that a package owns, apart from
-// PackagedBinary.
-func PackageFiles(root string) error {
-	return writeUnits(filepath.Join(root, packagedUnits), PackagedBinary)
+	if self != localBinary {
+		data, err := os.ReadFile(self) //nolint:gosec // ourselves
+		if err != nil {
+			return err
+		}
+		if err := replace(localBinary, data, 0o755); err != nil {
+			return err
+		}
+	}
+	for path, text := range localFiles() {
+		if err := replace(path, []byte(text), 0o644); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(localCommand), 0o755); err != nil { //nolint:gosec // a system directory
+		return err
+	}
+	if err := os.Symlink(localBinary, localCommand+".new"); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if err := os.Rename(localCommand+".new", localCommand); err != nil {
+		return err
+	}
+	return replace(localReceipt, []byte(version.Version+"\n"), 0o644)
 }
 
 // Install sets this machine up and starts the agent. Settings that are there
@@ -81,16 +185,17 @@ func Install(ctx context.Context, cfg agent.Config) error {
 	if !exists("/run/systemd/system") {
 		return errors.New("this machine does not run systemd")
 	}
+	packaged := Packaged(ctx)
+	if self, err := os.Executable(); packaged && (err != nil || !ownedByPackage(ctx, self)) {
+		return errors.New("htc-zygote was installed as a package; upgrade it with the package manager")
+	}
 	path := agent.DefaultConfigPath
 	if !exists(path) {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // no secrets
-			return err
-		}
 		data, err := json.MarshalIndent(cfg, "", "  ")
 		if err != nil {
 			return err
 		}
-		if err := replace(path, append(data, '\n')); err != nil {
+		if err := replace(path, append(data, '\n'), 0o644); err != nil {
 			return err
 		}
 	}
@@ -101,12 +206,8 @@ func Install(ctx context.Context, cfg agent.Config) error {
 	if cfg.Service != "" && now.Service != cfg.Service {
 		fmt.Printf("Keeping the settings in %s, which name another service: %s\n", path, now.Service)
 	}
-	if !Packaged() {
-		binary, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		if err := writeUnits(localUnits, binary); err != nil {
+	if !packaged {
+		if err := installLocally(); err != nil {
 			return err
 		}
 	}
@@ -134,12 +235,11 @@ func Stop(ctx context.Context) error {
 // a package stays.
 func RemoveFiles(ctx context.Context, cfg *agent.Config) error {
 	var errs []error
-	if !Packaged() {
-		for _, f := range []string{filepath.Join(localUnits, serviceUnit), filepath.Join(localUnits, sliceUnit), LocalBinary} {
-			if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				errs = append(errs, err)
-			}
+	if !Packaged(ctx) {
+		for path := range localFiles() {
+			errs = append(errs, os.RemoveAll(path))
 		}
+		errs = append(errs, os.RemoveAll(localCommand), os.RemoveAll(localDir))
 		if exists("/run/systemd/system") {
 			errs = append(errs, systemctl(ctx, "daemon-reload"))
 		}

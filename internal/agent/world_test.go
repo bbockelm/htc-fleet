@@ -40,6 +40,7 @@ type world struct {
 	signer  ed25519.PrivateKey
 	offline bool // the service cannot be reached
 	boot    time.Time
+	program *Program // nil if it may not update itself
 
 	mu      sync.Mutex
 	agent   *Agent
@@ -116,7 +117,7 @@ func (w *world) start(crashAt int) {
 	leave := make(chan struct{})
 	s := &session{fakeDocker: w.docker, dead: make(chan struct{}), crashAt: crashAt, crash: func() { close(leave) }}
 	a, unlock, err := New(w.cfg, Options{
-		Docker: s, Transport: w, Clock: func() time.Duration { return time.Since(w.boot) },
+		Docker: s, Transport: w, Program: w.program, Clock: func() time.Duration { return time.Since(w.boot) },
 		Log: slog.New(slog.NewTextHandler(w.t.Output(), &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 			if a.Key == slog.TimeKey {
 				return slog.String("t", time.Since(w.boot).Round(time.Second/10).String())

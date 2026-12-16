@@ -30,10 +30,12 @@ type Server struct {
 	used     map[string]bool // assertion ids
 	codes    map[string]*code
 	count    int
+	slowed   int
 	desired  api.Desired
 	statuses []api.Status
 	pool     func() *api.PoolToken
 	problems []string
+	builds   map[string][]byte
 
 	// CodeLife is how long a device code is good for.
 	CodeLife time.Duration
@@ -102,6 +104,41 @@ func (s *Server) Decide(userCode string, approve bool) error {
 	return fmt.Errorf("no code %s", userCode)
 }
 
+// Slow raises the least time between polls with a code, without telling the host.
+func (s *Server) Slow(userCode string, interval time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.codes {
+		if c.user == userCode {
+			c.interval = interval
+		}
+	}
+}
+
+// SlowDowns returns how often a host polled too soon.
+func (s *Server) SlowDowns() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.slowed
+}
+
+// Forgive drops the problems noted so far.
+func (s *Server) Forgive() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.problems = nil
+}
+
+// Offer puts a build where hosts download it.
+func (s *Server) Offer(name string, data []byte) {
+	s.change(func() {
+		if s.builds == nil {
+			s.builds = map[string][]byte{}
+		}
+		s.builds[name] = data
+	})
+}
+
 // Status returns the last report, or nil.
 func (s *Server) Status() *api.Status {
 	s.mu.Lock()
@@ -129,6 +166,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "POST " + api.TokenPath:
 		s.token(w, r)
+		return
+	}
+	if name, ok := strings.CutPrefix(r.URL.Path, api.DownloadPath); ok {
+		data, ok := s.builds[name]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
 		return
 	}
 	bearer, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -273,8 +319,8 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "expired_token")
 			return
 		case time.Since(c.polled) < c.interval-100*time.Millisecond:
-			c.interval += 5 * time.Second
 			c.polled = time.Now()
+			s.slowed++
 			fail(w, http.StatusBadRequest, "slow_down")
 			return
 		case c.denied:

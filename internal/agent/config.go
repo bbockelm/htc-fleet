@@ -25,6 +25,10 @@ type Config struct {
 	// Allow replaces the whole of DefaultPolicy.
 	Allow *Policy `json:"allow,omitempty"`
 
+	// SelfUpdate set to false keeps this program as it is until the owner or a
+	// package manager replaces it.
+	SelfUpdate *bool `json:"self_update,omitempty"`
+
 	// These have defaults and are seldom set.
 	DockerSocket    string `json:"docker_socket_path,omitempty"`
 	StateDir        string `json:"state_dir,omitempty"`

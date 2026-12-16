@@ -118,6 +118,7 @@ type engine struct {
 	offline *offline
 	files   *runDir
 	log     *slog.Logger
+	program *Program
 	// loadProfile loads an AppArmor profile and returns its name.
 	loadProfile func(ctx context.Context, component, text string) (string, error)
 	publish     func(report)
@@ -140,6 +141,7 @@ type engine struct {
 	preparing string // key of the plan that prepare is about
 	info      *docker.Info
 	tokens    tokenKeeper
+	replaced  bool // a new version of this program is in place
 }
 
 type planned struct {
@@ -159,11 +161,20 @@ type report struct {
 func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, files *runDir, log *slog.Logger) *engine {
 	return &engine{
 		cfg: cfg, docker: d, fleet: f, store: st, offline: off, files: files, log: log,
-		loadProfile: noProfiles, publish: func(report) {},
+		program: &Program{mode: api.SelfUpdateOff}, loadProfile: noProfiles, publish: func(report) {},
 		wakeup: make(chan struct{}, 1), results: make(chan func()), ended: make(chan struct{}),
 		plans: map[*api.Desired]planned{}, busy: map[string]*work{}, records: map[string]*record{},
 		troubles: map[string]*trouble{}, since: map[string]api.ComponentStatus{},
 		tokens: openTokens(cfg.StateDir),
+	}
+}
+
+// do runs f on the engine's goroutine.
+func (e *engine) do(ctx context.Context, f func()) {
+	select {
+	case e.results <- f:
+	case <-ctx.Done():
+	case <-e.ended:
 	}
 }
 
@@ -188,7 +199,7 @@ func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
 	for {
 		next, r := e.step(work)
 		e.publish(r)
-		if e.stopping && r.empty {
+		if e.stopping && r.empty || e.replaced {
 			return
 		}
 		timer := time.NewTimer(next)
@@ -355,8 +366,8 @@ func (e *engine) setGoal(g goal) {
 func (e *engine) start(ctx context.Context, about, what string, limit time.Duration, f func(context.Context) error, done func(error)) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	w := &work{what: what, cancel: cancel}
-	if what == "stop" {
-		w.cancel = func() {} // always wanted, whatever the goal
+	if what == "stop" || what == "update" {
+		w.cancel = func() {} // wanted whatever the goal
 	}
 	e.busy[about] = w
 	go func() {
@@ -384,6 +395,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	r := report{goal: d.goal, limit: d.limit}
 	r.status = api.Status{
 		Generation: s.Applied, Refused: d.refused, RolledBack: d.rolledBack, OwnerPaused: s.Paused,
+		SelfUpdate: e.program.mode, UpdateError: e.program.err,
 	}
 	look := &view{next: stepLimit}
 	if s.Revoked && e.tokens.current != nil {
@@ -414,6 +426,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 			e.save(func(s *State) { s.Good = nil })
 		}
 	}
+	r.status.UpdateError = e.keepCurrent(ctx, &d, &s, look)
 	for _, b := range boxes {
 		if b.Running() && e.goal.plan != nil {
 			r.status.ReleaseDigest = e.goal.plan.digest
@@ -801,7 +814,7 @@ func (e *engine) getReady(ctx context.Context, d *decision, s *State, v *view) s
 	if e.preparing != p.key {
 		e.preparing, e.prepared, e.prepare = p.key, "", trouble{}
 	}
-	if e.prepared == p.key && (!p.token || e.tokens.ready()) {
+	if e.prepared == p.key && (!p.token || e.tokens.ready()) && e.busy["update"] == nil {
 		e.log.Info("switching", "release", p.rel.Name, "version", p.rel.Version)
 		e.save(func(s *State) { s.Trial = &Trial{Key: p.key} })
 		v.again(0)
@@ -820,7 +833,7 @@ func (e *engine) getReady(ctx context.Context, d *decision, s *State, v *view) s
 		w.cancel() // for something no longer wanted
 		return ""
 	}
-	if w != nil || e.prepared == p.key {
+	if w != nil || e.prepared == p.key || e.busy["update"] != nil {
 		return problem()
 	}
 	if wait := time.Until(e.prepare.next); wait > 0 {

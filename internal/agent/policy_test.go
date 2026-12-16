@@ -1,0 +1,211 @@
+package agent
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bbockelm/htc-zygote/release"
+)
+
+func TestRepository(t *testing.T) {
+	for ref, want := range map[string]string{
+		"busybox@sha256:00":                  "docker.io/library/busybox",
+		"busybox:1@sha256:00":                "docker.io/library/busybox",
+		"htcondor/execute":                   "docker.io/htcondor/execute",
+		"docker.io/busybox":                  "docker.io/library/busybox",
+		"index.docker.io/htcondor/execute:1": "docker.io/htcondor/execute",
+		"localhost/a":                        "localhost/a",
+		"localhost:5000/a:2@sha256:00":       "localhost:5000/a",
+		"ghcr.io/a/b":                        "ghcr.io/a/b",
+	} {
+		if got := repository(ref); got != want {
+			t.Errorf("%s: got %s, want %s", ref, got, want)
+		}
+	}
+	if got := pinned("localhost:5000/a:2@sha256:00"); got != "localhost:5000/a@sha256:00" {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestAllowedImages(t *testing.T) {
+	p := Policy{Images: []string{"ghcr.io/org/one", "ghcr.io/team/", "htcondor/"}}
+	for repo, want := range map[string]bool{
+		"ghcr.io/org/one": true, "ghcr.io/org/one2": false, "ghcr.io/org/one/two": false,
+		"ghcr.io/team/x": true, "ghcr.io/team/x/y": true, "ghcr.io/teammate/x": false,
+		"htcondor/execute": true, "evil.io/htcondor/execute": false,
+	} {
+		if got := p.allowsImage(repository(repo + "@sha256:00")); got != want {
+			t.Errorf("%s: %t", repo, got)
+		}
+	}
+}
+
+func TestPolicyOnComponents(t *testing.T) {
+	p := Policy{
+		Images: []string{"reg.test/"}, CustomProfiles: true, Capabilities: []string{"CAP_NET_ADMIN"},
+		Devices: []string{"/dev/fuse"}, Binds: []Bind{{Path: "/usr"}, {Path: "/opt", Writable: true}},
+	}
+	for name, c := range map[string]struct {
+		change func(*release.Component)
+		reason string // empty if it is allowed
+	}{
+		"nothing":            {func(*release.Component) {}, ""},
+		"capability":         {func(c *release.Component) { c.CapAdd = []string{"net_admin"} }, ""},
+		"another capability": {func(c *release.Component) { c.CapAdd = []string{"SYS_ADMIN"} }, "capability SYS_ADMIN"},
+		"every capability":   {func(c *release.Component) { c.CapAdd = []string{"ALL"} }, "capability ALL"},
+		"device":             {func(c *release.Component) { c.Devices = []string{"/dev/fuse"} }, ""},
+		"device elsewhere":   {func(c *release.Component) { c.Devices = []string{"/dev/sda:/dev/fuse"} }, "device"},
+		"docker socket":      {func(c *release.Component) { c.DockerSocket = true }, "control of Docker"},
+		"host network":       {func(c *release.Component) { c.Network = "host" }, "own network"},
+		"gpus":               {func(c *release.Component) { c.GPUs = true }, "the GPU"},
+		"cgroups":            {func(c *release.Component) { c.WritableCgroup = true }, "cgroups"},
+		"seccomp":            {func(c *release.Component) { c.Seccomp = `{"defaultAction":"SCMP_ACT_ERRNO"}` }, ""},
+		"no seccomp":         {func(c *release.Component) { c.Seccomp = "unconfined" }, "not a JSON object"},
+		"null seccomp":       {func(c *release.Component) { c.Seccomp = "null" }, "not a JSON object"},
+		"job label alone":    {func(c *release.Component) { c.JobLabel = "com.docker.compose.project" }, "job_label without"},
+		"read below": {func(c *release.Component) {
+			c.Mounts = []release.Mount{{Type: "bind", Source: "/usr/bin", Target: "/x", ReadOnly: true}}
+		}, ""},
+		"write below": {func(c *release.Component) {
+			c.Mounts = []release.Mount{{Type: "bind", Source: "/usr/bin", Target: "/x"}}
+		}, "writing to"},
+		"write allowed": {func(c *release.Component) {
+			c.Mounts = []release.Mount{{Type: "bind", Source: "/opt/new", Target: "/x"}}
+		}, ""},
+		"beside": {func(c *release.Component) {
+			c.Mounts = []release.Mount{{Type: "bind", Source: "/usrlocal", Target: "/x", ReadOnly: true}}
+		}, "reading /usrlocal"},
+	} {
+		comp := release.Component{Name: "c", Image: image("x"), Network: "bridge"}
+		c.change(&comp)
+		err := p.check(&release.Release{Components: []release.Component{comp}})
+		if (err == nil) != (c.reason == "") || err != nil && !strings.Contains(err.Error(), c.reason) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for driver, ok := range map[string]bool{"bridge": true, "macvlan": false, "host": false, "htc": true} {
+		n := release.Network{Name: "n", Driver: driver, After: "c"}
+		if err := p.check(&release.Release{Networks: []release.Network{n}}); (err == nil) != ok {
+			t.Errorf("driver %s: %v", driver, err)
+		}
+	}
+	if err := p.check(&release.Release{Networks: []release.Network{{Name: "n", Driver: "htc"}}}); err == nil {
+		t.Error("took a driver that nobody provides")
+	}
+}
+
+// Nobody but root can decide what a bind source means.
+func TestBindSources(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"real/sub", "shared/sub"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(root, "shared"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	p := Policy{Binds: []Bind{{Path: root}}}
+	for source, ok := range map[string]bool{
+		"real": true, "real/sub": true, "real/new": true, "real/new/deeper": true,
+		"shared": true, "shared/sub": false, "shared/new": false,
+		"link": false, "link/sub": false,
+	} {
+		m := release.Mount{Type: "bind", Source: filepath.Join(root, source), ReadOnly: true}
+		if err := p.checkBind(m); (err == nil) != ok {
+			t.Errorf("%s: %v", source, err)
+		}
+	}
+	if err := makeBindSource(filepath.Join(root, "real/new/deeper")); err != nil {
+		t.Error(err)
+	}
+	for _, source := range []string{"shared/new", "link/other"} {
+		if err := makeBindSource(filepath.Join(root, source)); err == nil {
+			t.Errorf("made %s", source)
+		}
+	}
+	// Another user's directory on the way.
+	mine := trustedUID
+	trustedUID = mine + 1
+	defer func() { trustedUID = mine }()
+	if mine != 0 {
+		if err := checkBindSource(release.Mount{Source: filepath.Join(root, "real/sub")}); err == nil {
+			t.Error("took a source below a user's directory")
+		}
+	}
+}
+
+func TestLoadConfig(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	key := strings.Repeat("A", 43) + "="
+	write := func(text string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	good := fmt.Sprintf(`{"service": "https://fleet.test/", "release_keys": [%q]}`, key)
+	write(good, 0o644)
+	c, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Service != "https://fleet.test" || c.StateDir != "/var/lib/htc-zygote" || !c.Allow.DockerSocket {
+		t.Errorf("%+v", c)
+	}
+	write(fmt.Sprintf(`{"service": "https://fleet.test", "release_keys": [%q], "allow": {"images": []}}`, key), 0o644)
+	if c, err = LoadConfig(path); err != nil || c.Allow.DockerSocket {
+		t.Errorf("settings of their own do not replace the default: %v", err)
+	}
+	for name, c := range map[string]struct {
+		text string
+		mode os.FileMode
+	}{
+		"group can write": {good, 0o664},
+		"all can write":   {good, 0o646},
+		"unknown setting": {strings.Replace(good, "{", `{"alow": {}, `, 1), 0o644},
+		"plain http":      {strings.Replace(good, "https", "http", 1), 0o644},
+		"no keys":         {`{"service": "https://fleet.test", "release_keys": []}`, 0o644},
+		"short key":       {`{"service": "https://fleet.test", "release_keys": ["AAAA"]}`, 0o644},
+	} {
+		write(c.text, c.mode)
+		if _, err := LoadConfig(path); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	write(good, 0o644)
+	if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // that is the test
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(path); err == nil {
+		t.Error("took settings from a directory that anybody can change")
+	}
+}
+
+func TestProfileName(t *testing.T) {
+	for names, want := range map[string]string{
+		"htc-ep\n": "htc-ep", "htc-ep\nhtc-ep//job\n": "htc-ep",
+		"": "", "docker-default\n": "", "htc-ep\nfirefox\n": "", "htc-ep\nhtc-other\n": "", ":other:htc-ep": "",
+	} {
+		got, err := profileName(names)
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("%q: got %q, %v", names, got, err)
+		}
+	}
+}
