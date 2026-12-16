@@ -8,7 +8,7 @@
 //
 // Interactive enrollment, in the shape of OAuth's device flow (RFC 8628):
 //
-//	POST EnrollPath  EnrollRequest -> EnrollResponse
+//	POST EnrollPath  EnrollRequest, with an assertion -> EnrollResponse
 //	  The host shows VerificationURIComplete. A person signs in there, compares
 //	  the code and the machine's details, and authorizes the host.
 //	POST TokenPath  grant_type=GrantDevice, device_code, plus the assertion
@@ -23,8 +23,10 @@
 // The assertion is a JWT in client_assertion, with client_assertion_type set
 // to AssertionType. Its alg is AssertionAlg, made by the host's key; iss and sub are
 // KeyThumbprint of that key, aud is the full URL of TokenPath, exp is at most
-// five minutes away, and jti is never reused. So an enrollment can only be
-// completed by the machine that began it.
+// five minutes away, and jti is never reused. The one in an EnrollRequest is the
+// same but for its aud, the full URL of EnrollPath. So only the holder of a key
+// can enroll it, and an enrollment can only be completed by the machine that
+// began it.
 //
 // TokenPath takes application/x-www-form-urlencoded. Everything else is JSON,
 // with "Authorization: Bearer". Errors are ErrorResponse with a 4xx status.
@@ -96,11 +98,12 @@ func KeyThumbprint(pub *mldsa.PublicKey) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// EnrollRequest starts an interactive enrollment. Nothing in it is proven
-// except, later, possession of the key; the service shows Machine to the person
-// as what the host says about itself.
+// EnrollRequest starts an interactive enrollment. It proves possession of the
+// key and nothing else; the service shows Machine to the person as what the
+// host says about itself.
 type EnrollRequest struct {
 	PublicKey []byte  `json:"public_key"` // mldsa.MLDSA87PublicKeySize bytes
+	Assertion string  `json:"assertion"`  // by PublicKey, for EnrollPath
 	Machine   Machine `json:"machine"`
 }
 
