@@ -274,7 +274,7 @@ func TestUpdateWaitsForAnUpgrade(t *testing.T) {
 func TestUpdateWhileNothingRuns(t *testing.T) {
 	for name, prepare := range map[string]func(*world, *api.Desired){
 		"paused": func(w *world, _ *api.Desired) {
-			if err := w.agent.setPaused(true); err != nil {
+			if err := w.agent.setPaused(true, "uid:1000"); err != nil {
 				w.t.Fatal(err)
 			}
 		},

@@ -27,11 +27,15 @@ type fakeDocker struct {
 	stuck      map[string]bool          // image: never idle
 	containers map[string]*fakeContainer
 	networks   map[string]docker.Network
+	readTime   time.Duration // how long the log takes to come
+	noStart    time.Duration // containers fail to start after this time, unless it is zero
+	createTime time.Duration // how long making a container takes, cancelled or not
 	noReload   bool
 	noRemove   bool   // containers of jobs cannot be removed
 	noNetwork  string // why networks cannot be created
 	volumes    map[string]docker.Volume
-	watchers   map[int]func()
+	watchers   map[int]func(docker.Event)
+	spoke      chan struct{} // closed when a container writes or ends
 	down       bool
 	execs      []string // "component: command"
 	log        []string // every change, in order
@@ -42,6 +46,7 @@ type fakeContainer struct {
 	docker.Container
 	cfg     *docker.ContainerConfig
 	drained bool
+	lines   []docker.LogLine
 	foreign bool
 	job     bool
 }
@@ -50,7 +55,7 @@ func newFakeDocker() *fakeDocker {
 	return &fakeDocker{
 		images: map[string]bool{}, noPull: map[string]string{}, dies: map[string]time.Duration{}, stuck: map[string]bool{},
 		containers: map[string]*fakeContainer{}, networks: map[string]docker.Network{}, volumes: map[string]docker.Volume{},
-		watchers: map[int]func(){},
+		watchers: map[int]func(docker.Event){}, spoke: make(chan struct{}),
 	}
 }
 
@@ -67,8 +72,10 @@ func (f *fakeDocker) did(format string, args ...any) {
 }
 
 func (f *fakeDocker) event() {
+	close(f.spoke)
+	f.spoke = make(chan struct{})
 	for _, w := range f.watchers {
-		w()
+		w(docker.Event{})
 	}
 }
 
@@ -231,6 +238,10 @@ func (s *session) Containers(_ context.Context, label string) (out []docker.Cont
 }
 
 func (s *session) Create(_ context.Context, name string, cfg *docker.ContainerConfig) (id string, err error) {
+	s.mu.Lock()
+	wait := s.createTime
+	s.mu.Unlock()
+	time.Sleep(wait)
 	return id, s.change(func() error {
 		for _, c := range s.containers {
 			if c.Name == name {
@@ -251,6 +262,13 @@ func (s *session) Create(_ context.Context, name string, cfg *docker.ContainerCo
 }
 
 func (s *session) Start(_ context.Context, id string) error {
+	s.mu.Lock()
+	fail := s.noStart
+	s.mu.Unlock()
+	if fail > 0 {
+		time.Sleep(fail)
+		return errors.New("it cannot be started")
+	}
 	return s.change(func() error {
 		c := s.containers[id]
 		if c == nil {
@@ -361,6 +379,65 @@ func (s *session) Logs(_ context.Context, _ string, _ int, _ bool, w io.Writer) 
 	return err
 }
 
+// say makes a component write a line.
+func (f *fakeDocker) say(name, text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.running(name)
+	at := time.Now()
+	if n := len(c.lines); n > 0 && !at.After(c.lines[n-1].Time) {
+		at = c.lines[n-1].Time.Add(1)
+	}
+	c.lines = append(c.lines, docker.LogLine{Time: at, Text: text})
+	close(f.spoke)
+	f.spoke = make(chan struct{})
+}
+
+func (s *session) Follow(ctx context.Context, id string, since time.Time, f func(docker.LogLine)) error {
+	for {
+		s.mu.Lock()
+		c, spoke := s.containers[id], s.spoke
+		var lines []docker.LogLine
+		over, running := s.down || s.isDead(), false
+		if c != nil {
+			running = c.Running()
+			for _, l := range c.lines {
+				if !l.Time.Before(since) {
+					lines = append(lines, l)
+					since = l.Time.Add(1)
+				}
+			}
+		}
+		s.mu.Unlock()
+		switch {
+		case over:
+			return errors.New("connection lost")
+		case c == nil:
+			return notFound("container")
+		}
+		if len(lines) > 0 {
+			time.Sleep(s.readTime)
+			s.mu.Lock()
+			c = s.containers[id]
+			s.mu.Unlock()
+			if c == nil {
+				return notFound("container")
+			}
+		}
+		for _, l := range lines {
+			f(l)
+		}
+		if !running {
+			return nil
+		}
+		select {
+		case <-spoke:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 func (s *session) Networks(_ context.Context, label string) (out []docker.Network, err error) {
 	return out, s.look(func() error {
 		for _, name := range slices.Sorted(maps.Keys(s.networks)) {
@@ -436,13 +513,13 @@ func (s *session) RemoveVolume(_ context.Context, name string) error {
 	})
 }
 
-func (s *session) Watch(ctx context.Context, _ string, f func()) error {
+func (s *session) Watch(ctx context.Context, _ string, f func(docker.Event)) error {
 	s.mu.Lock()
 	s.n++
 	id := s.n
 	s.watchers[id] = f
 	s.mu.Unlock()
-	f()
+	f(docker.Event{})
 	<-ctx.Done()
 	s.mu.Lock()
 	delete(s.watchers, id)

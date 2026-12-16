@@ -25,6 +25,7 @@ import (
 func TestMain(m *testing.M) {
 	trustedUID = uint32(os.Getuid()) //nolint:gosec // never negative here
 	syncFile = func(*os.File) error { return nil }
+	auditFlush = 5 * time.Minute
 	os.Exit(m.Run())
 }
 
@@ -39,6 +40,7 @@ type world struct {
 	fleet   *fleettest.Server
 	signer  *mldsa.PrivateKey
 	offline bool // the service cannot be reached
+	hangs   bool // the service never answers to the audit trail and logs
 	boot    time.Time
 	program *Program // nil if it may not update itself
 
@@ -53,7 +55,12 @@ type world struct {
 func (w *world) RoundTrip(r *http.Request) (*http.Response, error) {
 	w.mu.Lock()
 	offline := w.offline
+	hangs := w.hangs && (r.URL.Path == api.AuditPath || r.URL.Path == api.LogPath)
 	w.mu.Unlock()
+	if hangs {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
 	if offline {
 		return nil, errors.New("no route to host")
 	}

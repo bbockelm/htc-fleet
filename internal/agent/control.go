@@ -24,17 +24,22 @@ type Overview struct {
 	LastContact    *time.Time `json:"last_contact,omitempty"`
 	// OfflineHours and OfflineLimitHours say how long the service has been out
 	// of reach, and after how long everything stops.
-	OfflineHours      float64    `json:"offline_hours"`
-	OfflineLimitHours float64    `json:"offline_limit_hours,omitempty"`
-	Enrolled          bool       `json:"enrolled"`
-	Revoked           bool       `json:"revoked"`
-	HostID            string     `json:"host_id,omitempty"`
-	Thumbprint        string     `json:"thumbprint"`
-	DockerProblem     string     `json:"docker_problem,omitempty"`
-	Release           string     `json:"release,omitempty"`
-	Trial             bool       `json:"trial,omitempty"`
-	Idle              string     `json:"idle,omitempty"` // why nothing runs
-	Status            api.Status `json:"status"`
+	OfflineHours      float64 `json:"offline_hours"`
+	OfflineLimitHours float64 `json:"offline_limit_hours,omitempty"`
+	Enrolled          bool    `json:"enrolled"`
+	Revoked           bool    `json:"revoked"`
+	HostID            string  `json:"host_id,omitempty"`
+	Thumbprint        string  `json:"thumbprint"`
+	DockerProblem     string  `json:"docker_problem,omitempty"`
+	Release           string  `json:"release,omitempty"`
+	Trial             bool    `json:"trial,omitempty"`
+	Idle              string  `json:"idle,omitempty"` // why nothing runs
+	// AuditWaiting and LogsWaiting count what is kept here until the service
+	// has it, and SendProblem says why it does not go there.
+	AuditWaiting int64      `json:"audit_waiting"`
+	LogsWaiting  int64      `json:"logs_waiting"`
+	SendProblem  string     `json:"send_problem,omitempty"`
+	Status       api.Status `json:"status"`
 }
 
 func (a *Agent) overview() Overview {
@@ -47,6 +52,7 @@ func (a *Agent) overview() Overview {
 		Enrolled: s.HostID != "", Revoked: s.Revoked, HostID: s.HostID, Thumbprint: a.fleet.thumbprint(),
 		DockerProblem: a.last.docker, Trial: a.last.goal.trial, Idle: a.last.goal.why, Status: a.last.status,
 	}
+	o.AuditWaiting, o.LogsWaiting, o.SendProblem = a.sender.state()
 	if !a.contact.IsZero() {
 		o.LastContact = &a.contact
 	}
@@ -81,8 +87,8 @@ func (a *Agent) Control(stop func()) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(a.overview())
 	})
-	mux.HandleFunc("POST /pause", func(w http.ResponseWriter, _ *http.Request) { answer(w, a.setPaused(true)) })
-	mux.HandleFunc("POST /resume", func(w http.ResponseWriter, _ *http.Request) { answer(w, a.setPaused(false)) })
+	mux.HandleFunc("POST /pause", func(w http.ResponseWriter, r *http.Request) { answer(w, a.setPaused(true, r.FormValue("by"))) })
+	mux.HandleFunc("POST /resume", func(w http.ResponseWriter, r *http.Request) { answer(w, a.setPaused(false, r.FormValue("by"))) })
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, _ *http.Request) {
 		answer(w, nil)
 		stop()
@@ -108,7 +114,7 @@ func (a *Agent) enroll(ctx context.Context, show func(EnrollEvent)) {
 	err := a.fleet.enroll(ctx, describeMachine(), show)
 	switch {
 	case ctx.Err() != nil:
-	case errorCode(err) == "access_denied":
+	case errorCode(err) == errDenied:
 		show(EnrollEvent{Fail: "the request was turned down"})
 	case isRevoked(err):
 		a.refusedBy(err)

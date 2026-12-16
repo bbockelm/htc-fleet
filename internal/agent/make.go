@@ -59,6 +59,18 @@ func (r *shared) record(name string) *record {
 	return &rec
 }
 
+// records returns every record by component.
+func (r *shared) records() map[string]*record {
+	out := map[string]*record{}
+	entries, _ := os.ReadDir(filepath.Join(r.state, "components"))
+	for _, entry := range entries {
+		if rec := r.record(entry.Name()); rec.Container != "" {
+			out[entry.Name()] = rec
+		}
+	}
+	return out
+}
+
 func (r *shared) saveRecord(name string, rec *record) error {
 	if err := makeDir(r.component(name), 0o700); err != nil {
 		return err
@@ -93,6 +105,7 @@ type maker struct {
 	docker      dockerAPI
 	cfg         *Config
 	files       *shared
+	collector   *collector
 	info        docker.Info
 	store       *store
 	pull        func(context.Context, string) error
@@ -103,7 +116,7 @@ type maker struct {
 
 func (e *engine) newMaker(p *part) *maker {
 	m := &maker{
-		docker: e.docker, cfg: e.cfg, files: e.files, info: *e.info, store: e.store,
+		docker: e.docker, cfg: e.cfg, files: e.files, collector: e.collector, info: *e.info, store: e.store,
 		pull: e.pull, loadProfile: e.loadProfile, part: p,
 	}
 	if p.c.TokenFile != "" && e.tokens.valid() {
@@ -113,50 +126,52 @@ func (e *engine) newMaker(p *part) *maker {
 }
 
 // start makes the container and starts it, in place of old if that is not nil.
-func (m *maker) start(ctx context.Context, old *box) error {
+// It returns the container's ID.
+func (m *maker) start(ctx context.Context, old *box) (id string, err error) {
 	c := m.part.c
 	if old != nil {
+		m.collector.finish(ctx, old)
 		if err := m.docker.Remove(ctx, old.ID); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if err := m.pull(ctx, pinned(c.Image)); err != nil {
-		return err
+		return "", err
 	}
 	mounts, err := m.mounts(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	profile := ""
 	if c.AppArmor != "" && m.info.AppArmor() {
 		if profile, err = m.loadProfile(ctx, c.Name, c.AppArmor); err != nil {
-			return err
+			return "", err
 		}
 		if err := m.store.update(func(s *State) { s.Profiles = addOnce(s.Profiles, profile) }); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if err := m.writeFiles(false); err != nil {
-		return err
+		return "", err
 	}
-	id, err := m.docker.Create(ctx, m.cfg.ContainerPrefix+c.Name, m.config(mounts, profile))
+	id, err = m.docker.Create(ctx, m.cfg.ContainerPrefix+c.Name, m.config(mounts, profile))
 	if docker.IsConflict(err) {
-		return fmt.Errorf("another container in Docker is named %s, and was not made by htc-zygote", m.cfg.ContainerPrefix+c.Name)
+		return "", fmt.Errorf("another container in Docker is named %s, and was not made by htc-zygote", m.cfg.ContainerPrefix+c.Name)
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	rec := &record{Container: id, Files: reloadHash(c)}
 	if m.token != "" {
 		rec.Token = hash(m.token)
 	}
 	if err := m.files.saveRecord(c.Name, rec); err != nil {
-		return err
+		return "", err
 	}
 	if err := m.docker.Start(ctx, id); err != nil {
-		return errors.Join(err, m.docker.Remove(context.WithoutCancel(ctx), id))
+		return "", errors.Join(err, m.docker.Remove(context.WithoutCancel(ctx), id))
 	}
-	return nil
+	return id, nil
 }
 
 // mounts checks and prepares what the component mounts.

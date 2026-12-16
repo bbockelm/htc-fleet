@@ -415,7 +415,7 @@ func TestPause(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)
 		w.job()
-		if err := w.agent.setPaused(true); err != nil {
+		if err := w.agent.setPaused(true, "uid:1000"); err != nil {
 			t.Fatal(err)
 		}
 		if data, err := os.ReadFile(filepath.Join(w.cfg.RunDir, "host/owner")); err != nil || string(data) != "OwnerPaused = True\n" {
@@ -429,7 +429,7 @@ func TestPause(t *testing.T) {
 		w.start(0)
 		time.Sleep(time.Hour)
 		w.until("nothing to run still", 0, nothing)
-		if err := w.agent.setPaused(false); err != nil {
+		if err := w.agent.setPaused(false, "uid:1000"); err != nil {
 			t.Fatal(err)
 		}
 		w.until("version 1 again", 5*time.Minute, func() bool { return w.runs("ep", "1") })
@@ -443,7 +443,7 @@ func TestPauseDuringUpgrade(t *testing.T) {
 		w.job()
 		w.want(sample("2"))
 		w.until("draining", 5*time.Minute, func() bool { return w.docker.running("ep").drained })
-		if err := w.agent.setPaused(true); err != nil {
+		if err := w.agent.setPaused(true, "uid:1000"); err != nil {
 			t.Fatal(err)
 		}
 		w.until("nothing to run", 62*time.Second, func() bool { return len(w.docker.containers) == 0 })
@@ -455,11 +455,11 @@ func TestResumeWhileDraining(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)
 		w.job()
-		if err := w.agent.setPaused(true); err != nil {
+		if err := w.agent.setPaused(true, "uid:1000"); err != nil {
 			t.Fatal(err)
 		}
 		w.until("draining", 5*time.Second, func() bool { return w.docker.running("ep").drained })
-		if err := w.agent.setPaused(false); err != nil {
+		if err := w.agent.setPaused(false, "uid:1000"); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(10 * time.Minute)
@@ -522,6 +522,18 @@ func TestRevoked(t *testing.T) {
 		if found := grep(t, filepath.Dir(w.cfg.StateDir), "secret"); found != "" {
 			t.Errorf("the pool token is still in %s", found)
 		}
+	})
+}
+
+func TestRevokedWhileStarting(t *testing.T) {
+	inWorld(t, func(_ *testing.T, w *world) {
+		w.docker.createTime = 10 * time.Second
+		w.want(sample("1"))
+		w.start(0)
+		w.until("a network", time.Minute, func() bool { return len(w.docker.networks) == 1 })
+		time.Sleep(5 * time.Second) // the container of ep is being made
+		w.fleet.Revoke(true)
+		w.until("a stop", time.Minute, func() bool { return len(w.docker.containers) == 0 && len(w.docker.networks) == 0 })
 	})
 }
 

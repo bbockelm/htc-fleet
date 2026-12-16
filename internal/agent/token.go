@@ -99,6 +99,7 @@ func (e *engine) keepToken(ctx context.Context, d *decision, v *view) {
 			t.current = &heldToken{PoolToken: *got, Obtained: time.Now()}
 			t.next = time.Now().Add(time.Minute)
 			e.log.Info("new pool token", "expires", got.Expires)
+			e.trail.token(got)
 			if err := writeJSON(t.path, t.current); err != nil {
 				e.log.Error("could not save the pool token", "error", err)
 			}

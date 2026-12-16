@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/htcondor/golang-htcondor/audit"
+
 	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/internal/docker"
 )
@@ -29,7 +31,11 @@ type Agent struct {
 	store   *store
 	offline *offline
 	files   *shared
+	trail   *trail
+	secrets *secrets
+	sender  *sender
 	engine  *engine
+	logs    *collector // nil if the owner forbids it
 
 	kick     chan struct{} // makes the sync loop try now
 	changed  chan struct{} // the status is worth reporting
@@ -54,7 +60,8 @@ type Options struct {
 // ErrRunning means that another agent has the state directory.
 var ErrRunning = errors.New("htc-zygote is already running")
 
-// New opens the state. The caller calls Run next, or Close.
+// New opens the state. The caller calls Run next, and the returned function at
+// the end.
 func New(cfg *Config, opts Options) (*Agent, func(), error) {
 	if err := makeDir(cfg.StateDir, 0o700); err != nil {
 		return nil, nil, err
@@ -68,7 +75,11 @@ func New(cfg *Config, opts Options) (*Agent, func(), error) {
 		unlock()
 		return nil, nil, err
 	}
-	return a, unlock, nil
+	return a, func() {
+		a.logs.close()
+		a.trail.close()
+		unlock()
+	}, nil
 }
 
 func open(cfg *Config, opts Options) (*Agent, error) {
@@ -85,10 +96,12 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
+	hidden := &secrets{}
 	a := &Agent{
-		cfg: cfg, log: opts.Log, fleet: newFleet(cfg.Service, opts.Transport, key),
+		cfg: cfg, log: opts.Log, secrets: hidden,
 		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
+	a.fleet = newFleet(cfg.Service, opts.Transport, key, hidden, func() bool { return a.store.get().HostID != "" })
 	if a.store, err = openStore(cfg.StateDir); err != nil {
 		return nil, err
 	}
@@ -98,16 +111,56 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	if a.files, err = openShared(cfg); err != nil {
 		return nil, err
 	}
-	a.engine = newEngine(cfg, opts.Docker, a.fleet, a.store, a.offline, a.files, a.log)
+	if a.trail, err = openTrail(cfg, hidden, a.log); err != nil {
+		return nil, fmt.Errorf("the audit trail cannot be written: %w", err)
+	}
+	if err := a.build(opts); err != nil {
+		a.logs.close()
+		a.trail.close()
+		return nil, err
+	}
+	return a, nil
+}
+
+// build makes the engine. The audit trail is open.
+func (a *Agent) build(opts Options) error {
+	cfg, quiet := a.cfg, a.log // which is not sent anywhere
+	var err error
+	if a.sender, err = newSender(cfg, a.fleet, a.trail, a.secrets, quiet); err != nil {
+		return err
+	}
+	a.sender.refused = a.refusedBy
+	a.sender.admitted = func() bool {
+		s := a.store.get()
+		return s.HostID != "" && !s.Revoked
+	}
+	var logs *collector
+	if cfg.sendsLogs() {
+		if logs, err = newCollector(cfg, opts.Docker, a.secrets, a.trail, quiet, a.sender.wake); err != nil {
+			return fmt.Errorf("the logs cannot be kept: %w", err)
+		}
+		a.sender.spool = logs.spool
+		a.log = tee(quiet, logs)
+	} else if err := os.RemoveAll(logsDir(cfg)); err != nil {
+		return err
+	}
+	a.logs = logs
+	a.trail.hostKey(a.fleet.thumbprint())
+	a.trail.settings(cfg)
+	a.engine = newEngine(cfg, opts.Docker, a.fleet, a.store, a.offline, a.files, a.log, a.trail)
+	a.engine.collector = logs
+	if t := a.engine.tokens.current; t != nil {
+		a.secrets.add(t.Token)
+	}
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.StateDir, "apparmor"))
 	a.engine.publish = a.publish
 	if opts.Program != nil {
 		a.engine.program = opts.Program
 		if err := opts.Program.open(context.Background()); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return a, a.files.setOwner(a.store.get().Paused)
+	return a.files.setOwner(a.store.get().Paused)
 }
 
 // lock keeps two agents from using one state directory.
@@ -126,14 +179,49 @@ func lock(dir string) (func(), error) {
 // this program has been replaced, it returns at once, and the components go on
 // until an agent runs again.
 func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
+	a.trail.started(a.engine.program.Sum)
 	side, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { a.sync(side) })
 	wg.Go(func() { a.reportLoop(side) })
 	wg.Go(func() { a.judgeUpdate(side) })
+	// Sending goes on while everything is being stopped.
+	sending, cancelSending := context.WithCancel(context.WithoutCancel(ctx))
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		a.sender.run(sending)
+	}()
 	a.engine.run(ctx, leave)
+	a.trail.record(auditAgentStopped, audit.AppEvent{Subject: "agent", Reason: a.whyStopped(ctx)})
+	a.logs.close()
+	if ctx.Err() != nil && !a.engine.replaced {
+		// Whoever comes next may be long in coming.
+		flush, done := context.WithTimeout(sending, lastSend)
+		if err := a.trail.journal.Flush(flush); err != nil {
+			a.log.Error("could not finish the audit trail", "error", err)
+		}
+		done()
+		a.sender.finish(sent)
+	}
+	cancelSending()
+	<-sent
 	cancel()
 	wg.Wait()
+}
+
+// Log is the program's log, which goes to the service too if the owner allows
+// that.
+func (a *Agent) Log() *slog.Logger { return a.log }
+
+func (a *Agent) whyStopped(ctx context.Context) string {
+	switch {
+	case a.engine.replaced:
+		return "to start a new version; containers keep running"
+	case ctx.Err() == nil:
+		return "to start again; containers keep running"
+	}
+	return "it was asked to stop, and stopped all containers first"
 }
 
 func (a *Agent) publish(r report) {
@@ -177,6 +265,10 @@ func (a *Agent) sync(ctx context.Context) {
 		if err != nil {
 			a.refusedBy(err)
 			a.log.Warn("could not ask the service", "error", err)
+			if s := a.store.get(); s.HostID != "" {
+				away, _ := a.offline.time()
+				a.trail.service(away, err)
+			}
 			generation = ""
 			wait := time.NewTimer(b.next())
 			select {
@@ -189,6 +281,8 @@ func (a *Agent) sync(ctx context.Context) {
 			continue
 		}
 		b = backoff{}
+		away, _ := a.offline.time()
+		a.trail.service(away, nil)
 		if err := a.offline.contact(); err != nil {
 			a.log.Error("could not save the time of contact", "error", err)
 		}
@@ -219,10 +313,14 @@ func (a *Agent) accept(d *api.Desired) {
 		return
 	}
 	a.update(func(s *State) {
+		if s.Revoked || s.HostID != id {
+			a.trail.record(auditEnrolled, audit.AppEvent{Subject: id})
+		}
 		s.HostID, s.Revoked = id, false
 		if d == nil {
 			return
 		}
+		a.trail.instructions(s.Desired, d)
 		s.Desired = d
 		key := ""
 		if d.Release != nil {
@@ -235,6 +333,7 @@ func (a *Agent) accept(d *api.Desired) {
 			s.Trial = nil
 		}
 	})
+	a.sender.wake()
 	notify(a.changed)
 	if d != nil {
 		a.log.Info("new instructions", "generation", d.Generation, "suspended", d.Suspended)
@@ -246,9 +345,12 @@ func (a *Agent) refusedBy(err error) {
 	if !isRevoked(err) || a.store.get().Revoked {
 		return
 	}
-	a.log.Error("the service has removed this machine")
 	a.fleet.signOut()
 	a.update(func(s *State) {
+		if !s.Revoked {
+			a.log.Error("the service has removed this machine")
+			a.trail.record(auditRevoked, audit.AppEvent{Subject: s.HostID})
+		}
 		s.Revoked, s.HostID, s.Applied = true, "", ""
 		s.Desired, s.Good, s.Trial, s.Failed = nil, nil, nil, nil
 	})
@@ -261,8 +363,9 @@ func (a *Agent) update(f func(*State)) {
 	a.engine.wake()
 }
 
-// setPaused is the owner's switch.
-func (a *Agent) setPaused(paused bool) error {
+// setPaused is the owner's switch. Who says who used it.
+func (a *Agent) setPaused(paused bool, who string) error {
+	a.trail.owner(paused, who)
 	err := a.store.update(func(s *State) {
 		s.Paused = paused
 		if !paused {
@@ -340,7 +443,11 @@ func StopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool) error {
 		if c.Running() {
 			errs = append(errs, d.Stop(ctx, c.ID, promptStop))
 		}
-		errs = append(errs, d.Remove(ctx, c.ID))
+		err := d.Remove(ctx, c.ID)
+		if err == nil { // or the next agent would think that somebody else did it
+			err = os.RemoveAll((&shared{state: cfg.StateDir}).component(c.Labels[labelComponent]))
+		}
+		errs = append(errs, err)
 	}
 	for _, label := range s.JobLabels {
 		_, err := removeLabelled(ctx, d, label)
@@ -390,7 +497,7 @@ func unloadProfiles(ctx context.Context, dir string) error {
 }
 
 // PauseStopped does what pause does when no agent is running.
-func PauseStopped(ctx context.Context, cfg *Config) error {
+func PauseStopped(ctx context.Context, cfg *Config, who string) error {
 	unlock, err := lock(cfg.StateDir)
 	if err != nil {
 		return err
@@ -402,6 +509,13 @@ func PauseStopped(ctx context.Context, cfg *Config) error {
 	}
 	if err := st.update(func(s *State) { s.Paused = true }); err != nil {
 		return fmt.Errorf("could not save the pause: %w", err)
+	}
+	// Without a trail the owner can still pause.
+	if t, err := openTrail(cfg, &secrets{}, slog.Default()); err != nil {
+		slog.Error("could not record the pause", "error", err)
+	} else {
+		t.owner(true, who)
+		t.close()
 	}
 	return StopAll(ctx, cfg, docker.New(cfg.DockerSocket), false)
 }

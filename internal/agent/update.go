@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/htcondor/golang-htcondor/audit"
+
 	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/release"
 )
@@ -55,6 +57,7 @@ type Program struct {
 	attempts backoff
 	next     time.Time
 	err      string
+	about    string // digest of the update that the last three are about
 }
 
 // updateTrial is in update/trial and update/failed.
@@ -239,22 +242,30 @@ func (e *engine) keepCurrent(ctx context.Context, d *decision, s *State, v *view
 	if p.mode != api.SelfUpdateOn || s.Desired == nil || s.Desired.Update == nil || s.Revoked || e.stopping {
 		return ""
 	}
+	digest := s.Desired.Update.Digest()
+	if p.about != digest && e.busy["update"] == nil {
+		p.about, p.err, p.next, p.attempts = digest, "", time.Time{}, backoff{}
+	}
+	refuse := func(reason string) string {
+		e.trail.updateRefused(digest, reason)
+		return reason
+	}
 	u, err := release.OpenUpdate(s.Desired.Update, e.cfg.keys)
 	if err != nil {
-		return err.Error()
+		return refuse(err.Error())
 	}
 	platform := runtime.GOOS + "/" + runtime.GOARCH
 	sum, ok := u.Builds[platform]
 	switch {
 	case !ok:
-		return fmt.Sprintf("update %s has no build for %s", u.Version, platform)
+		return refuse(fmt.Sprintf("update %s has no build for %s", u.Version, platform))
 	case sum == p.Sum:
 		if u.Epoch > s.UpdateEpoch {
 			e.save(func(s *State) { s.UpdateEpoch = max(s.UpdateEpoch, u.Epoch) })
 		}
 		return p.Notice
 	case u.Epoch < s.UpdateEpoch:
-		return fmt.Sprintf("update %s was withdrawn: its epoch is %d, and this machine has had epoch %d", u.Version, u.Epoch, s.UpdateEpoch)
+		return refuse(fmt.Sprintf("update %s was withdrawn: its epoch is %d, and this machine has had epoch %d", u.Version, u.Epoch, s.UpdateEpoch))
 	case s.BadUpdate != nil && s.BadUpdate.Key == sum:
 		return s.BadUpdate.Reason
 	case p.failed != nil: // it is not yet clear what to think of the last one
@@ -276,11 +287,12 @@ func (e *engine) keepCurrent(ctx context.Context, d *decision, s *State, v *view
 		case errors.As(err, &mode):
 			p.mode = string(mode)
 		case err == nil:
+			e.trail.record(auditUpdateInstalled, audit.AppEvent{Subject: digest, Details: map[string]any{"Version": u.Version, "Epoch": u.Epoch, "SHA256": sum}})
 			e.replaced = true
 		case errors.As(err, &bad):
-			e.condemn(sum, u.Version, err.Error())
+			e.condemn(auditUpdateRefused, sum, u.Version, err.Error())
 		default:
-			p.err = fmt.Sprintf("update %s: %v", u.Version, err)
+			p.err = refuse(fmt.Sprintf("update %s: %v", u.Version, err))
 			p.attempts.max = time.Hour
 			p.next = time.Now().Add(30*time.Second + p.attempts.next())
 			e.log.Warn("could not update this program", "error", err)
@@ -290,9 +302,10 @@ func (e *engine) keepCurrent(ctx context.Context, d *decision, s *State, v *view
 }
 
 // condemn remembers that a build does not work here.
-func (e *engine) condemn(sum, version, why string) {
+func (e *engine) condemn(event, sum, version, why string) {
 	reason := fmt.Sprintf("update %s did not work: %s", version, why)
 	e.log.Error("not updated", "why", reason)
+	e.trail.record(event, audit.AppEvent{Subject: sum, Error: reason})
 	e.save(func(s *State) { s.BadUpdate = &Failed{Key: sum, Reason: reason} })
 }
 
@@ -348,6 +361,7 @@ func (a *Agent) Prove(ctx context.Context) error {
 		return err
 	}
 	a.log.Info("this version works")
+	a.trail.record(auditUpdateProven, audit.AppEvent{Subject: p.Sum, Details: map[string]any{"Version": p.trial.Version, "Epoch": p.trial.Epoch}})
 	p.trial = nil
 	return nil
 }
@@ -411,7 +425,7 @@ func (a *Agent) judgeUpdate(ctx context.Context) {
 	}
 	a.engine.do(ctx, func() {
 		if why != "" {
-			a.engine.condemn(p.failed.To, p.failed.Version, why)
+			a.engine.condemn(auditUpdateBack, p.failed.To, p.failed.Version, why)
 		}
 		p.failed = nil
 		if err := p.endTrial(); err != nil {

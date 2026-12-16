@@ -170,7 +170,8 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Service != "https://fleet.test" || c.StateDir != "/var/lib/htc-zygote" || !c.Allow.DockerSocket {
+	if c.Service != "https://fleet.test" || c.StateDir != "/var/lib/htc-zygote" || !c.Allow.DockerSocket ||
+		!c.sendsLogs() || c.LogBufferMB != 64 {
 		t.Errorf("%+v", c)
 	}
 	write(fmt.Sprintf(`{"service": "https://fleet.test", "release_keys": [%q], "allow": {"images": []}}`, key), 0o644)
@@ -184,6 +185,7 @@ func TestLoadConfig(t *testing.T) {
 		"group can write": {good, 0o664},
 		"all can write":   {good, 0o646},
 		"unknown setting": {strings.Replace(good, "{", `{"alow": {}, `, 1), 0o644},
+		"tiny buffer":     {strings.Replace(good, "{", `{"log_buffer_mb": 2, `, 1), 0o644},
 		"plain http":      {strings.Replace(good, "https", "http", 1), 0o644},
 		"no keys":         {`{"service": "https://fleet.test", "release_keys": []}`, 0o644},
 		"short key":       {`{"service": "https://fleet.test", "release_keys": ["ml-dsa-87:AAAA"]}`, 0o644},

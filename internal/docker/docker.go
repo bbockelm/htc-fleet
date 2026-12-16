@@ -3,6 +3,7 @@
 package docker
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -404,6 +405,75 @@ func (c *Client) Logs(ctx context.Context, id string, lines int, follow bool, w 
 	return Demultiplex(w, resp.Body)
 }
 
+// LogLine is a line that a container wrote.
+type LogLine struct {
+	Time time.Time
+	Text string // without the newline; the rest of one above maxLine is lost
+}
+
+const maxLine = 64 << 10
+
+// Follow calls f for each line that a container wrote at or after since, and
+// goes on until the container ends.
+func (c *Client) Follow(ctx context.Context, id string, since time.Time, f func(LogLine)) error {
+	q := url.Values{"stdout": {"true"}, "stderr": {"true"}, "timestamps": {"true"}, "follow": {"true"}}
+	if !since.IsZero() {
+		q.Set("since", fmt.Sprintf("%d.%09d", since.Unix(), since.Nanosecond()))
+	}
+	resp, err := c.request(ctx, http.MethodGet, "/containers/"+id+"/logs", q, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return readLines(resp.Body, f)
+}
+
+// readLines takes a log apart. Docker sends each line in a frame of its own,
+// and a long line in several, each with the time before it. Only the last of
+// them ends with a newline. Lines of the two streams may be mixed.
+func readLines(r io.Reader, f func(LogLine)) error {
+	in := bufio.NewReader(r)
+	var parts [3]*LogLine
+	var header [8]byte
+	for {
+		if _, err := io.ReadFull(in, header[:]); errors.Is(err, io.EOF) {
+			for _, p := range parts { // the container ended in the middle of a line
+				if p != nil {
+					f(*p)
+				}
+			}
+			return nil
+		} else if err != nil {
+			return err
+		}
+		size := binary.BigEndian.Uint32(header[4:])
+		if header[0] > 2 || size > 1<<20 {
+			return errors.New("the log that Docker sent makes no sense")
+		}
+		frame := make([]byte, size)
+		if _, err := io.ReadFull(in, frame); err != nil {
+			return err
+		}
+		stamp, text, _ := strings.Cut(string(frame), " ")
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			return fmt.Errorf("the log that Docker sent has no times: %w", err)
+		}
+		p := parts[header[0]]
+		if p == nil {
+			p = &LogLine{Time: at}
+			parts[header[0]] = p
+		}
+		text, whole := strings.CutSuffix(text, "\n")
+		p.Text += text[:min(len(text), maxLine-len(p.Text))]
+		if whole {
+			p.Text = strings.TrimSuffix(p.Text, "\r")
+			f(*p)
+			parts[header[0]] = nil
+		}
+	}
+}
+
 // Network is a network that exists.
 type Network struct {
 	ID     string `json:"Id"`
@@ -481,22 +551,33 @@ func (c *Client) RemoveVolume(ctx context.Context, name string) error {
 	return err
 }
 
+// Event is something that happened to a container.
+type Event struct {
+	Action string // as Docker calls it; for exec_create the command follows
+	ID     string
+}
+
 // Watch calls f whenever a container with the label starts or ends, until the
 // connection breaks.
-func (c *Client) Watch(ctx context.Context, label string, f func()) error {
-	q := filter("type", "container", "label", label, "event", "die", "event", "start", "event", "destroy")
+func (c *Client) Watch(ctx context.Context, label string, f func(Event)) error {
+	q := filter("type", "container", "label", label, "event", "die", "event", "start", "event", "destroy",
+		"event", "kill", "event", "pause", "event", "unpause", "event", "rename", "event", "update",
+		"event", "exec_create", "event", "extract-to-dir")
 	resp, err := c.request(ctx, http.MethodGet, "/events", q, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	f() // anything missed until now
+	f(Event{}) // anything missed until now
 	dec := json.NewDecoder(resp.Body)
 	for {
-		var ev json.RawMessage
+		var ev struct {
+			Action string
+			Actor  struct{ ID string }
+		}
 		if err := dec.Decode(&ev); err != nil {
 			return err
 		}
-		f()
+		f(Event{Action: ev.Action, ID: ev.Actor.ID})
 	}
 }

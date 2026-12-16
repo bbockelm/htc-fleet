@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -109,7 +110,7 @@ func run(args []string) error {
 		case "run":
 			// Containers of an earlier run must not go on under settings that
 			// cannot be read.
-			return errors.Join(err, agent.StopAll(ctx, agent.DefaultPaths(), docker.New(agent.DefaultPaths().DockerSocket), false))
+			return errors.Join(err, agent.RefuseConfig(ctx, agent.DefaultPaths(), docker.New(agent.DefaultPaths().DockerSocket), err))
 		case "pause", "status", "logs", "remove":
 			fmt.Fprintln(os.Stderr, "htc-zygote:", err)
 			cfg = agent.DefaultPaths()
@@ -173,7 +174,7 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	if err := started(); err != nil {
 		return err
 	}
-	slog.Info("htc-zygote started", "version", version.Version, "service", cfg.Service)
+	a.Log().Info("htc-zygote started", "version", version.Version, "service", cfg.Service)
 	a.Run(ctx, leave)
 	if a.Replaced() {
 		slog.Info("a new version is in place; containers keep running")
@@ -272,10 +273,22 @@ func ask(ctx context.Context, cfg *agent.Config, method, path string) (*http.Res
 	return resp, nil
 }
 
+// person returns who runs this command, as "uid:N": the one who signed in, or
+// who called sudo, if that is known.
+func person() string {
+	login, _ := os.ReadFile("/proc/self/loginuid")
+	for _, s := range []string{strings.TrimSpace(string(login)), os.Getenv("SUDO_UID")} {
+		if uid, err := strconv.ParseUint(s, 10, 32); err == nil && uid != 1<<32-1 { // that means nobody signed in
+			return "uid:" + strconv.FormatUint(uid, 10)
+		}
+	}
+	return "uid:" + strconv.Itoa(os.Getuid())
+}
+
 func pause(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
-	resp, err := ask(ctx, cfg, http.MethodPost, "/pause")
+	resp, err := ask(ctx, cfg, http.MethodPost, "/pause?by="+person())
 	if agent.NotRunning(err) {
-		if err := agent.PauseStopped(ctx, cfg); err != nil {
+		if err := agent.PauseStopped(ctx, cfg, person()); err != nil {
 			return err
 		}
 		fmt.Println("Paused. Nothing runs for others on this machine until you resume.")
@@ -291,7 +304,7 @@ func pause(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
 }
 
 func resume(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
-	resp, err := ask(ctx, cfg, http.MethodPost, "/resume")
+	resp, err := ask(ctx, cfg, http.MethodPost, "/resume?by="+person())
 	if err != nil {
 		return err
 	}
@@ -354,6 +367,15 @@ func describe(w io.Writer, o *agent.Overview) {
 			say("It has been out of reach for %.1f hours. After %.0f, everything stops.", o.OfflineHours, o.OfflineLimitHours)
 		}
 	}
+	say("Audit trail: what this program does is always recorded, and sent to the service.%s", waiting(o, o.AuditWaiting, "record"))
+	if o.Status.SendsLogs {
+		say("Logs: sent to the service, without the output of jobs. To keep them here, set send_logs to false.%s", waiting(o, o.LogsWaiting, "line"))
+	} else {
+		say("Logs: kept on this machine, as its settings say.")
+	}
+	if o.SendProblem != "" && o.Enrolled {
+		say("Sending them does not work at the moment: %s", o.SendProblem)
+	}
 	if len(o.Status.Components) > 0 {
 		say("")
 		t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
@@ -363,6 +385,17 @@ func describe(w io.Writer, o *agent.Overview) {
 		}
 		_ = t.Flush()
 	}
+}
+
+// waiting says how much the service does not have yet, if that is worth it.
+func waiting(o *agent.Overview, n int64, what string) string {
+	if n < 100 && o.Enrolled {
+		return "" // on its way
+	}
+	if n != 1 {
+		what += "s"
+	}
+	return fmt.Sprintf(" %d %s wait here.", n, what)
 }
 
 func enroll(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {

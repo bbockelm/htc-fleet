@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -18,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -90,12 +90,17 @@ func randomID() string {
 
 // apiError is a 4xx or 5xx answer from the service.
 type apiError struct {
-	status int
+	status     int
+	retryAfter time.Duration // what the service asked for, or zero
 	api.ErrorResponse
 }
 
 func (e *apiError) Error() string {
 	switch {
+	case e.ErrorResponse.Error == errUnauthorized:
+		return "nobody has authorized this machine. To ask for that: sudo htc-zygote enroll"
+	case e.ErrorResponse.Error == errInvalidClient:
+		return "the service does not know this machine"
 	case e.Description != "":
 		return "the service answered: " + e.Description
 	case e.ErrorResponse.Error != "":
@@ -119,16 +124,25 @@ type fleet struct {
 	base string
 	http *http.Client
 	key  *mldsa.PrivateKey
+	// secrets learns every credential that the service hands out.
+	secrets *secrets
+	// accepted reports whether the service has had this host before.
+	accepted func() bool
+	turn     chan struct{} // held while signing in
 
 	mu      sync.Mutex
 	token   string // in memory only
 	expires time.Time
 	hostID  string
 	skew    time.Duration // the service's clock less ours
+	meta    *metadata     // nil if not known
+
+	registering  backoff
+	registerNext time.Time // not again before this
 }
 
-func newFleet(base string, transport http.RoundTripper, key *mldsa.PrivateKey) *fleet {
-	return &fleet{base: base, key: key, http: &http.Client{
+func newFleet(base string, transport http.RoundTripper, key *mldsa.PrivateKey, hidden *secrets, accepted func() bool) *fleet {
+	return &fleet{base: base, key: key, secrets: hidden, accepted: accepted, turn: make(chan struct{}, 1), registering: backoff{max: time.Hour}, http: &http.Client{
 		Transport: transport,
 		// A redirect would carry credentials somewhere else.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -137,22 +151,6 @@ func newFleet(base string, transport http.RoundTripper, key *mldsa.PrivateKey) *
 
 func (f *fleet) thumbprint() string {
 	return api.KeyThumbprint(f.key.PublicKey())
-}
-
-// assertion proves possession of the key to the token endpoint.
-func (f *fleet) assertion() (string, error) {
-	f.mu.Lock()
-	now := time.Now().Add(f.skew)
-	f.mu.Unlock()
-	id := f.thumbprint()
-	claims, _ := json.Marshal(map[string]any{
-		"iss": id, "sub": id, "aud": f.base + api.TokenPath,
-		"exp": now.Add(2 * time.Minute).Unix(), "jti": randomID(),
-	})
-	enc := base64.RawURLEncoding.EncodeToString
-	signed := enc([]byte(`{"alg":"`+api.AssertionAlg+`","typ":"JWT"}`)) + "." + enc(claims)
-	signature, err := f.key.Sign(nil, []byte(signed), &mldsa.Options{})
-	return signed + "." + enc(signature), err
 }
 
 // send makes one request and decodes the answer. It returns the status; a
@@ -181,12 +179,13 @@ func (f *fleet) send(req *http.Request, out any) (int, error) {
 	}
 	switch {
 	case resp.StatusCode >= 400:
-		e := &apiError{status: resp.StatusCode}
+		e := &apiError{status: resp.StatusCode, retryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 		_ = json.Unmarshal(data, &e.ErrorResponse)
+		e.Description = printable(e.Description)
 		return resp.StatusCode, e
 	case resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotModified:
 		return 0, fmt.Errorf("%s answered with a redirect", f.base)
-	case resp.StatusCode == http.StatusOK && out != nil:
+	case (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated) && out != nil:
 		if err := json.Unmarshal(data, out); err != nil {
 			return 0, fmt.Errorf("%s gave an answer that makes no sense: %w", f.base, err)
 		}
@@ -194,51 +193,15 @@ func (f *fleet) send(req *http.Request, out any) (int, error) {
 	return resp.StatusCode, nil
 }
 
-// getToken asks for an access token. Beyond the assertion, form says why one
-// should be given.
-func (f *fleet) getToken(ctx context.Context, form url.Values) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	form.Set("client_assertion_type", api.AssertionType)
-	assertion, err := f.assertion()
-	if err != nil {
-		return err
+// retryAfter reads the header of that name, which has seconds or a date.
+func retryAfter(value string) time.Duration {
+	if n, err := strconv.Atoi(value); err == nil {
+		return max(0, time.Duration(min(n, 1<<30))*time.Second)
 	}
-	form.Set("client_assertion", assertion)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.base+api.TokenPath, strings.NewReader(form.Encode()))
-	if err != nil {
-		return err
+	if at, err := http.ParseTime(value); err == nil {
+		return max(0, time.Until(at))
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	var t api.TokenResponse
-	if status, err := f.send(req, &t); err != nil {
-		return err
-	} else if status != http.StatusOK || t.AccessToken == "" || t.HostID == "" {
-		return fmt.Errorf("%s answered without a token", f.base)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.token, f.hostID = t.AccessToken, t.HostID
-	// Renewing early means no request starts with a token about to expire.
-	f.expires = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second * 4 / 5)
-	return nil
-}
-
-// signIn makes sure that there is a valid access token.
-func (f *fleet) signIn(ctx context.Context) error {
-	f.mu.Lock()
-	ok := f.token != "" && time.Now().Before(f.expires)
-	f.mu.Unlock()
-	if ok {
-		return nil
-	}
-	return f.getToken(ctx, url.Values{"grant_type": {api.GrantClientCredentials}})
-}
-
-func (f *fleet) signOut() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.token = ""
+	return 0
 }
 
 // call makes an authorized request, signing in again once if the service no
@@ -251,6 +214,21 @@ func (f *fleet) call(ctx context.Context, method, path string, in, out any) (int
 			return 0, err
 		}
 	}
+	return f.exchange(ctx, method, path, body, false, out)
+}
+
+// exchange is call with a body that is JSON already, which it may compress.
+func (f *fleet) exchange(ctx context.Context, method, path string, body []byte, compress bool, out any) (int, error) {
+	isJSON := body != nil
+	if compress {
+		var b bytes.Buffer
+		w := gzip.NewWriter(&b)
+		_, err := w.Write(body)
+		if err := errors.Join(err, w.Close()); err != nil {
+			return 0, err
+		}
+		body = b.Bytes()
+	}
 	for again := true; ; again = false {
 		if err := f.signIn(ctx); err != nil {
 			return 0, err
@@ -262,8 +240,11 @@ func (f *fleet) call(ctx context.Context, method, path string, in, out any) (int
 		f.mu.Lock()
 		req.Header.Set("Authorization", "Bearer "+f.token)
 		f.mu.Unlock()
-		if in != nil {
+		if isJSON {
 			req.Header.Set("Content-Type", "application/json")
+		}
+		if compress {
+			req.Header.Set("Content-Encoding", "gzip")
 		}
 		status, err := f.send(req, out)
 		if status == http.StatusUnauthorized && !isRevoked(err) {
@@ -312,116 +293,11 @@ func (f *fleet) poolToken(ctx context.Context) (*api.PoolToken, error) {
 	if err != nil {
 		return nil, err
 	}
+	f.secrets.add(t.Token)
 	if t.Token == "" || !t.Expires.After(time.Now()) {
 		return nil, errors.New("the service sent a pool token that is empty or has expired")
 	}
 	return &t, nil
-}
-
-func (f *fleet) beginEnrollment(ctx context.Context, m api.Machine) (*api.EnrollResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	body, err := json.Marshal(api.EnrollRequest{PublicKey: f.key.PublicKey().Bytes(), Machine: m})
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.base+api.EnrollPath, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	var r api.EnrollResponse
-	if status, err := f.send(req, &r); err != nil {
-		return nil, err
-	} else if status != http.StatusOK || r.DeviceCode == "" || r.UserCode == "" || r.ExpiresIn <= 0 {
-		return nil, fmt.Errorf("%s answered without a code", f.base)
-	}
-	return &r, nil
-}
-
-// EnrollEvent is one step of an enrollment, for the person at the terminal.
-type EnrollEvent struct {
-	Code *api.EnrollResponse `json:"code,omitempty"` // show this
-	Note string              `json:"note,omitempty"`
-	Done bool                `json:"done,omitempty"`
-	Fail string              `json:"fail,omitempty"` // it is over, without success
-}
-
-// enroll gets this host accepted: at once if its key is registered already,
-// and otherwise once a person has approved the code it shows.
-func (f *fleet) enroll(ctx context.Context, m api.Machine, show func(EnrollEvent)) error {
-	var b backoff
-	// retry reports whether to go on after a failure that may pass.
-	retry := func(err error) bool {
-		show(EnrollEvent{Note: err.Error() + ". Trying again."})
-		return b.wait(ctx)
-	}
-	for {
-		f.signOut()
-		err := f.signIn(ctx)
-		if err == nil {
-			return nil
-		}
-		if passing(err) {
-			if !retry(err) {
-				return ctx.Err()
-			}
-			continue
-		}
-		code, err := f.beginEnrollment(ctx, m)
-		if err != nil {
-			if !passing(err) {
-				return err
-			}
-			if !retry(err) {
-				return ctx.Err()
-			}
-			continue
-		}
-		b = backoff{}
-		show(EnrollEvent{Code: code})
-		switch err := f.awaitApproval(ctx, code); {
-		case errorCode(err) == "expired_token":
-			show(EnrollEvent{Note: "That code has expired. Here is a new one."})
-		default:
-			return err
-		}
-	}
-}
-
-// passing reports whether an error may go away by itself.
-func passing(err error) bool {
-	var e *apiError
-	return !errors.As(err, &e) || e.status >= 500 || e.status == http.StatusTooManyRequests
-}
-
-// awaitApproval polls as RFC 8628 says.
-func (f *fleet) awaitApproval(ctx context.Context, code *api.EnrollResponse) error {
-	interval := time.Duration(code.Interval) * time.Second
-	if interval <= 0 {
-		interval = 5 * time.Second
-	}
-	deadline := time.Now().Add(time.Duration(code.ExpiresIn) * time.Second)
-	for {
-		if !sleep(ctx, interval) {
-			return ctx.Err()
-		}
-		if time.Now().After(deadline) {
-			return &apiError{ErrorResponse: api.ErrorResponse{Error: "expired_token"}}
-		}
-		err := f.getToken(ctx, url.Values{"grant_type": {api.GrantDevice}, "device_code": {code.DeviceCode}})
-		switch {
-		case err == nil:
-			return nil
-		case errorCode(err) == "authorization_pending":
-		case errorCode(err) == "slow_down":
-			interval += 5 * time.Second
-		case passing(err):
-			interval = min(2*interval, time.Minute)
-		default:
-			return err
-		}
-	}
 }
 
 // sleep waits, and reports whether it did so to the end.

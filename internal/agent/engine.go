@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/internal/docker"
@@ -56,7 +59,8 @@ type dockerAPI interface {
 	Volumes(ctx context.Context, label string) ([]docker.Volume, error)
 	CreateVolume(ctx context.Context, name string, labels map[string]string) (docker.Volume, error)
 	RemoveVolume(ctx context.Context, name string) error
-	Watch(ctx context.Context, label string, f func()) error
+	Follow(ctx context.Context, id string, since time.Time, f func(docker.LogLine)) error
+	Watch(ctx context.Context, label string, f func(docker.Event)) error
 }
 
 // goal is what the engine works toward at the moment.
@@ -89,9 +93,11 @@ type record struct {
 	Token     string     `json:"token,omitempty"` // hash of the pool token it has
 	Drain     *time.Time `json:"drain,omitempty"` // when draining began
 	Drained   bool       `json:"drained,omitempty"`
+	Leaving   bool       `json:"leaving,omitempty"` // this program is removing it
 
 	seen    time.Time // running since, as far as this program saw
 	counted bool      // its exit is
+	box     *box      // as last seen, once this program is done making it
 }
 
 // trouble counts failures of one component or network.
@@ -103,8 +109,9 @@ type trouble struct {
 
 // work is something slow that goes on while the engine looks after the rest.
 type work struct {
-	what   string
-	cancel context.CancelFunc
+	what      string
+	cancel    context.CancelFunc
+	abandoned bool // the goal has changed since
 }
 
 // engine makes Docker match what is wanted. Each step compares the two and
@@ -118,7 +125,10 @@ type engine struct {
 	offline *offline
 	files   *shared
 	log     *slog.Logger
-	program *Program
+	trail   *trail
+	// collector reads the logs of the components, unless the owner forbids it.
+	collector *collector
+	program   *Program
 	// loadProfile loads an AppArmor profile and returns its name.
 	loadProfile func(ctx context.Context, component, text string) (string, error)
 	publish     func(report)
@@ -134,6 +144,8 @@ type engine struct {
 	stopping  bool
 	busy      map[string]*work // by what it is about
 	records   map[string]*record
+	leaving   map[string]time.Time // containers that this program stopped or removed
+	looked    bool                 // at Docker, at least once
 	troubles  map[string]*trouble
 	since     map[string]api.ComponentStatus // last reported, for Since
 	prepared  string                         // key of the plan whose images and token are here
@@ -158,12 +170,13 @@ type report struct {
 	empty  bool // nothing of ours runs
 }
 
-func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, files *shared, log *slog.Logger) *engine {
+func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, files *shared, log *slog.Logger, trail *trail) *engine {
 	return &engine{
-		cfg: cfg, docker: d, fleet: f, store: st, offline: off, files: files, log: log,
+		cfg: cfg, docker: d, fleet: f, store: st, offline: off, files: files, log: log, trail: trail,
 		program: &Program{mode: api.SelfUpdateOff}, loadProfile: noProfiles, publish: func(report) {},
 		wakeup: make(chan struct{}, 1), results: make(chan func()), ended: make(chan struct{}),
 		plans: map[*api.Desired]planned{}, busy: map[string]*work{}, records: map[string]*record{},
+		leaving:  map[string]time.Time{},
 		troubles: map[string]*trouble{}, since: map[string]api.ComponentStatus{},
 		tokens: openTokens(cfg.StateDir),
 	}
@@ -244,7 +257,14 @@ func (e *engine) countStart() {
 
 func (e *engine) watch(ctx context.Context) {
 	for {
-		err := e.docker.Watch(ctx, labelComponent, e.wake)
+		err := e.docker.Watch(ctx, labelComponent, func(ev docker.Event) {
+			switch ev.Action {
+			case "", "start", "die", "destroy":
+				e.wake()
+			default:
+				e.do(ctx, func() { e.noticed(ev) })
+			}
+		})
 		if ctx.Err() != nil {
 			return
 		}
@@ -253,6 +273,18 @@ func (e *engine) watch(ctx context.Context) {
 		if !sleep(ctx, 5*time.Second) {
 			return
 		}
+	}
+}
+
+// noticed records what somebody else did to a container of ours.
+func (e *engine) noticed(ev docker.Event) {
+	rec := e.records[ev.ID]
+	if rec == nil || rec.box == nil {
+		return
+	}
+	if what := e.altered(ev, rec.box); what != "" {
+		e.log.Warn("somebody else changed a container", "component", rec.box.name, "what", what)
+		e.trail.component(auditComponentAltered, rec.box, what)
 	}
 }
 
@@ -276,6 +308,9 @@ func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
 	e.plans[d] = planned{p, err}
 	if err != nil {
 		e.log.Error("release refused", "generation", d.Generation, "error", err)
+	}
+	if d == s.Desired {
+		e.trail.verdict(d, p, err)
 	}
 	return p, err
 }
@@ -356,6 +391,7 @@ func (e *engine) setGoal(g goal) {
 	if g.key != e.goal.key {
 		e.log.Info("new goal", "run", g.plan != nil, "why", g.why, "trial", g.trial)
 		for _, w := range e.busy {
+			w.abandoned = true
 			w.cancel()
 		}
 		e.troubles = map[string]*trouble{}
@@ -398,7 +434,10 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	r := report{goal: d.goal, limit: d.limit}
 	r.status = api.Status{
 		Generation: s.Applied, Refused: d.refused, RolledBack: d.rolledBack, OwnerPaused: s.Paused,
-		SelfUpdate: e.program.mode, UpdateError: e.program.err,
+		SelfUpdate: e.program.mode, UpdateError: e.program.err, SendsLogs: e.cfg.sendsLogs(),
+	}
+	if e.program.err != "" {
+		r.status.UpdateDigest = e.program.about
 	}
 	look := &view{next: stepLimit}
 	if s.Revoked && e.tokens.current != nil {
@@ -414,6 +453,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		return 5 * time.Second, r
 	}
 	look.boxes, look.nets = boxes, nets
+	e.collector.watch(boxes)
 	e.removeOrphans(ctx, &s, look)
 	e.retire(ctx, look)
 	if msg := e.getReady(ctx, &d, look); msg != "" {
@@ -430,6 +470,10 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		}
 	}
 	r.status.UpdateError = e.keepCurrent(ctx, &d, &s, look)
+	r.status.UpdateDigest = ""
+	if r.status.UpdateError != "" {
+		r.status.UpdateDigest = s.Desired.Update.Digest()
+	}
 	for _, b := range boxes {
 		if b.Running() && e.goal.plan != nil {
 			r.status.ReleaseDigest = e.goal.plan.digest
@@ -512,13 +556,47 @@ func (e *engine) observe(ctx context.Context) ([]*box, []docker.Network, error) 
 		if b.Running() && rec.seen.IsZero() {
 			rec.seen = time.Now()
 		}
+		if w := e.busy[b.name]; w == nil || w.what != "start" {
+			rec.box = b
+		}
 	}
-	for id := range e.records {
+	for id, rec := range e.records {
 		if !exists[id] {
+			if _, ours := e.leaving[id]; !ours && rec.box != nil {
+				e.lost(rec.box, "while the agent ran")
+			}
 			delete(e.records, id)
 		}
 	}
+	if !e.looked {
+		e.looked = true
+		for name, rec := range e.files.records() {
+			if !exists[rec.Container] && !rec.Leaving {
+				e.lost(&box{Container: docker.Container{ID: rec.Container}, name: name}, "while the agent did not run")
+			}
+		}
+	}
+	for id, at := range e.leaving {
+		if time.Since(at) > time.Hour { // Docker has long since told everything about it
+			delete(e.leaving, id)
+		}
+	}
 	return boxes, nets, nil
+}
+
+func (e *engine) lost(b *box, when string) {
+	e.log.Warn("somebody else removed a container", "component", b.name)
+	e.trail.component(auditComponentRemoved, b, "somebody else removed it "+when)
+}
+
+// leave notes that this program is about to stop or remove a container.
+func (e *engine) leave(b *box) {
+	e.leaving[b.ID] = time.Now()
+	rec := e.record(b)
+	rec.Leaving = true
+	if err := e.files.saveRecord(b.name, rec); err != nil {
+		e.log.Error("could not save that a container goes", "component", b.name, "error", err)
+	}
 }
 
 // record returns what is known about a container.
@@ -549,6 +627,7 @@ func (e *engine) removeOrphans(ctx context.Context, s *State, v *view) {
 		n, err := removeLabelled(ctx, e.docker, label)
 		if n > 0 {
 			e.log.Info("removed containers left by jobs", "label", label, "count", n)
+			e.trail.record(auditJobsRemoved, audit.AppEvent{Subject: label, Details: map[string]any{"Count": n}})
 		}
 		if err != nil {
 			e.log.Error("could not remove containers left by jobs", "label", label, "error", err)
@@ -614,7 +693,7 @@ func (e *engine) retire(ctx context.Context, v *view) {
 			continue
 		}
 		about := "network " + n.Name
-		used := slices.ContainsFunc(v.boxes, func(b *box) bool { return slices.Contains(b.meta.Networks, n.Name) })
+		used := e.abandoning() || slices.ContainsFunc(v.boxes, func(b *box) bool { return slices.Contains(b.meta.Networks, n.Name) })
 		t := e.troubles["removing "+about]
 		if used || e.busy[about] != nil || t != nil && time.Now().Before(t.next) {
 			continue
@@ -654,8 +733,22 @@ func (e *engine) retire(ctx context.Context, v *view) {
 	}
 }
 
+// abandoning reports whether a start that the goal no longer wants has yet to
+// end. Its container may not be there to be seen, and needs what it needs.
+func (e *engine) abandoning() bool {
+	for _, w := range e.busy {
+		if w.what == "start" && w.abandoned {
+			return true
+		}
+	}
+	return false
+}
+
 // needed reports whether something that depends on b still has to go first.
 func (e *engine) needed(b *box, v *view) bool {
+	if e.abandoning() {
+		return true
+	}
 	for _, other := range v.boxes {
 		if other != b && slices.Contains(other.meta.After, b.name) {
 			return true
@@ -675,8 +768,10 @@ func (e *engine) needed(b *box, v *view) bool {
 
 func (e *engine) remove(ctx context.Context, b *box) {
 	e.log.Info("removing container", "component", b.name, "state", b.State)
+	e.leave(b)
+	why := fmt.Sprintf("it had exited with status %d", b.ExitCode)
 	e.start(ctx, b.name, "stop", time.Minute, func(ctx context.Context) error {
-		return e.discard(ctx, b)
+		return e.discard(ctx, b, why)
 	}, func(err error) { e.failed("removing "+b.name, err) })
 }
 
@@ -762,18 +857,24 @@ func (e *engine) stop(ctx context.Context, b *box) {
 		timeout = min(timeout, promptStop)
 	}
 	e.log.Info("stopping", "component", b.name)
+	e.leave(b)
+	why := cmp.Or(e.goal.why, "to be replaced, or no longer needed")
 	e.start(ctx, b.name, "stop", timeout+time.Minute, func(ctx context.Context) error {
 		if err := e.docker.Stop(ctx, b.ID, timeout); err != nil && !docker.IsNotFound(err) {
 			e.log.Warn("could not stop a container; removing it", "component", b.name, "error", err)
 		}
-		return e.discard(ctx, b)
+		return e.discard(ctx, b, why)
 	}, func(err error) { e.failed("removing "+b.name, err) })
 }
 
 // discard removes a container and the files it was given.
-func (e *engine) discard(ctx context.Context, b *box) error {
+func (e *engine) discard(ctx context.Context, b *box, why string) error {
+	e.collector.finish(ctx, b)
 	if err := e.docker.Remove(ctx, b.ID); err != nil {
 		return err
+	}
+	if b.State != "created" {
+		e.trail.component(auditComponentStopped, b, why)
 	}
 	return os.RemoveAll(e.files.component(b.name))
 }
@@ -805,6 +906,7 @@ func (e *engine) failed(about string, err error) {
 	t.err = err.Error()
 	t.next = time.Now().Add(min(5*time.Second<<min(t.n-1, 10), 5*time.Minute))
 	e.log.Warn("failed", "what", about, "times", t.n, "error", err)
+	e.trail.record(auditComponentFailed, audit.AppEvent{Subject: about, Error: t.err, Details: map[string]any{"Times": t.n}})
 }
 
 // getReady downloads what a new release needs while the present one runs on.
@@ -824,6 +926,7 @@ func (e *engine) getReady(ctx context.Context, d *decision, v *view) string {
 	}
 	if e.prepared == p.key && (!p.token || e.tokens.ready()) && e.busy["update"] == nil {
 		e.log.Info("switching", "release", p.rel.Name, "version", p.rel.Version)
+		e.trail.record(auditReleaseSwitched, audit.AppEvent{Subject: p.digest, Details: p.details()})
 		e.save(func(s *State) { s.Trial = &Trial{Key: p.key} })
 		v.again(0)
 		return ""
@@ -978,8 +1081,15 @@ func (e *engine) ensureComponent(ctx context.Context, p *part, v *view) {
 		}
 	}
 	m := e.newMaker(p)
+	if b != nil {
+		e.leave(b)
+	}
 	e.start(ctx, name, "start", 6*time.Hour, func(ctx context.Context) error {
-		return m.start(ctx, b)
+		id, err := m.start(ctx, b)
+		if err == nil {
+			e.trail.component(auditComponentStarted, &box{Container: docker.Container{ID: id, Image: p.c.Image}, name: name}, "")
+		}
+		return err
 	}, func(err error) {
 		if err != nil {
 			e.failed(name, err)
@@ -1119,6 +1229,7 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 			return
 		}
 		e.log.Info("release works", "release", p.rel.Name, "version", p.rel.Version)
+		e.trail.record(auditReleaseProven, audit.AppEvent{Subject: p.digest, Details: p.details()})
 		good := s.Desired
 		e.save(func(s *State) {
 			s.Good, s.Trial, s.Failed = good, nil, nil
@@ -1142,6 +1253,8 @@ func (e *engine) applied(s *State) {
 
 func (e *engine) giveUpOn(key, reason string) {
 	e.log.Error("going back to the previous release", "why", reason)
+	digest, _, _ := strings.Cut(key, "+")
+	e.trail.record(auditReleaseBack, audit.AppEvent{Subject: digest, Error: reason})
 	e.save(func(s *State) { s.Failed, s.Trial = &Failed{Key: key, Reason: reason}, nil })
 }
 
