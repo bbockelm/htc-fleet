@@ -95,6 +95,7 @@ func hostRelease(ref string) *release.Release {
 			Seccomp: `{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["mknod","mknodat"],"action":"SCMP_ACT_ERRNO"}]}`,
 			Mounts: []release.Mount{
 				{Type: "bind", Source: "/run/htc-zygote/host", Target: "/host", ReadOnly: true},
+				{Type: "bind", Source: "/sys/fs/cgroup/htc.slice", Target: "/slice", ReadOnly: true},
 				{Type: "bind", Source: "/srv/new/dir", Target: "/new", Create: true},
 				{Type: "bind", Source: "/srv/missing", Target: "/missing", Optional: true},
 				{Type: "volume", Source: "scratch", Target: "/data"},
@@ -118,7 +119,7 @@ func TestHost(t *testing.T) {
 		return api.Status{}
 	}
 	settings := fmt.Sprintf(`{"service": %q, "release_keys": [%q], "allow": {"images": ["%s-registry:5000/"], "docker_socket": true,
-		"writable_cgroups": true, "custom_profiles": true, "binds": [{"path": "/run/htc-zygote/host"}, {"path": "/srv", "writable": true}]}}`,
+		"writable_cgroups": true, "custom_profiles": true, "binds": [{"path": "/run/htc-zygote/host"}, {"path": "/sys/fs/cgroup/htc.slice"}, {"path": "/srv", "writable": true}]}}`,
 		s.URL, s.pub, run)
 
 	// A damaged download changes nothing.
@@ -148,7 +149,7 @@ func TestHost(t *testing.T) {
 	if out := m.sh("cat /sys/fs/cgroup/htc.slice/cpu.weight; ls -d /sys/fs/cgroup/htc.slice/docker-" + first + ".scope"); !strings.HasPrefix(out, "10\n") {
 		t.Errorf("slice: %s", out)
 	}
-	if out, err := m.try(`docker exec htc-app sh -c 'mkdir /sys/fs/cgroup/job && ! mknod /tmp/x p && touch /new/x && ! test -e /missing'`); err != nil {
+	if out, err := m.try(`docker exec htc-app sh -c 'mkdir /sys/fs/cgroup/job && ! mknod /tmp/x p && touch /new/x && ! test -e /missing && test -e /slice/cpu.weight'`); err != nil {
 		t.Errorf("in the component: %v\n%s", err, out)
 	}
 	eventually(t, "release in effect", 2*time.Minute, func() bool { return status().Generation != "" })
@@ -251,9 +252,9 @@ func badUpdates(t *testing.T, s *service, app *api.Desired, offer func(version s
 	stranger := newService(t)
 	return []badUpdate{
 		{"exits at once", func() { offer("v3", 2, []byte("#!/bin/sh\nexit 1\n")) }, "does not run on this machine", time.Minute},
-		{"exits as a service", func() { offer("v3", 2, []byte("#!/bin/sh\n[ \"$1\" = version ]\n")) }, "it did not start", time.Minute},
-		{"hangs", func() { offer("v3", 2, []byte("#!/bin/sh\n[ \"$1\" = version ] || sleep 100000\n")) }, "it did not start", 2 * time.Minute},
-		{"another architecture", func() { offer("v3", 2, build(t, "v3", "loong64")) }, "does not run on this machine", time.Minute},
+		{"exits as a service", func() { offer("v3-exit", 2, []byte("#!/bin/sh\n[ \"$1\" = version ]\n")) }, "v3-exit did not work: it did not start", time.Minute},
+		{"hangs", func() { offer("v3-hang", 2, []byte("#!/bin/sh\n[ \"$1\" = version ] || sleep 100000\n")) }, "v3-hang did not work: it did not start", 2 * time.Minute},
+		{"another architecture", func() { offer("v3-arch", 2, build(t, "v3", "loong64")) }, "v3-arch did not work: it does not run on this machine", time.Minute},
 		{"wrong sum", func() { offer("v3", 2, v3); s.Offer("htc-zygote-linux-"+goarch, v1) }, "not what was signed", time.Minute},
 		{"unknown key", func() { offer("v3", 2, v3); app.Update = stranger.update(t, "v3", 2, v3); s.Want(*app) }, "not signed by a trusted key", time.Minute},
 		{"old epoch", func() { offer("v1", 1, v1) }, "withdrawn", time.Minute},

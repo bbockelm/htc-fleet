@@ -345,7 +345,7 @@ func (h *agentHost) checkRevocation(t *testing.T) {
 	j := h.job()
 	h.s.Revoke(true)
 	eventually(t, "end after revocation", 30*time.Second, h.empty(j))
-	if out, _ := tryDocker(t, "exec", h.ctl, "grep", "-r", "pool-secret", h.dir, h.runDir); out != "" {
+	if out, _ := tryDocker(t, "exec", h.ctl, "sh", "-c", "grep -r pool-secret "+h.dir+" "+h.runDir+" 2>/dev/null"); out != "" {
 		t.Errorf("the pool token is still there: %s", out)
 	}
 	h.s.Revoke(false)
