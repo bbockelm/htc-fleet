@@ -46,6 +46,8 @@ for (const look of looks) {
         ['fleet', `/fleet?q=${look.name}`, 'Find'],
         ['approvals', '/approvals', 'No machine is waiting.'],
         ['register', '/register', 'public key'],
+        ['lists', '/lists', 'Upload a list'],
+        ['upload', '/lists/new', 'CSV file'],
         ['configuration', '/configuration', 'Trusted keys'],
         ['audit', '/audit', 'Stan Staff'],
       ] as const) {

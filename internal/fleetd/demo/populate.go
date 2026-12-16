@@ -79,7 +79,12 @@ func (f *fleet) populate(ctx context.Context, dbPath, repo string, n int) error 
 		return err
 	}
 	start := clock
-	for i := maxLive; i < n; i++ {
+	// Of the n, the last ones joined from the example list.
+	listed := 0
+	if n-maxLive >= knownJoined {
+		listed = knownJoined
+	}
+	for i := maxLive; i < n-listed; i++ {
 		p := pretend(i)
 		clock = start.Add(-p.age)
 		id, err := f.add(ctx, p, db, f.actors[i%len(f.actors)], releases, start, &clock)
@@ -88,6 +93,9 @@ func (f *fleet) populate(ctx context.Context, dbPath, repo string, n int) error 
 		}
 	}
 	clock = start
+	if listed == 0 {
+		return nil
+	}
 	return f.knownMachines(ctx, db, &clock)
 }
 

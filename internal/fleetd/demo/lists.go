@@ -21,6 +21,9 @@ import (
 // staff to upload.
 const ListFile = "known-machines.csv"
 
+// knownJoined is how many machines of the example list joined.
+const knownJoined = 2
+
 // knownMachine is a pretend machine that a list has.
 type knownMachine struct {
 	hostname, serial string

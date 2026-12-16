@@ -26,8 +26,10 @@ func main() {
 	registered := flag.Bool("registered", false, "print the key and wait until staff register it")
 	feed := flag.String("feed", "", "send an audit trail and logs, and keep the trail in this `directory`")
 	logs := flag.Bool("logs", true, "false if the owner turned the logs off")
+	serial := flag.String("serial", "", "the serial number to claim")
 	flag.Parse()
 	h := testhost.New(*url, *name)
+	h.Machine.Serial = *serial
 	h.Machine.Zygote, h.SelfUpdate, h.UpdateError, h.Registered = *version, *updates, *problem, *registered
 	h.SendsLogs = *logs
 	if err := run(h, *feed); err != nil {
@@ -49,6 +51,7 @@ func run(h *testhost.Host, feed string) error {
 	defer stop()
 	out := json.NewEncoder(os.Stdout)
 	say := func(event string, v any) { _ = out.Encode(map[string]any{"event": event, "data": v}) }
+	say("thumbprint", h.ClientID())
 	err := h.Run(ctx, say)
 	if errors.Is(err, context.Canceled) {
 		return nil
