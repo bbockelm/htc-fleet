@@ -1,39 +1,48 @@
 // Package api is the HTTPS interface between a host and the fleet service.
 //
-// A host's only lasting credential is an ML-DSA-87 key that it makes itself and
-// never sends. It enrolls the public half once, either interactively or
-// because an administrator registered it beforehand, and from then on trades a
-// short-lived signed assertion for a short-lived access token. There is no
-// refresh token.
+// The service is an OAuth 2.0 authorization server, and each host is a client
+// of it. A host's only lasting credential is an ML-DSA-87 key that it makes
+// itself and never sends. There are no client secrets and no refresh tokens.
 //
-// Interactive enrollment, in the shape of OAuth's device flow (RFC 8628):
+//   - Metadata is at MetadataPath (RFC 8414). A host takes the endpoints from
+//     there and refuses metadata whose issuer is not the service's base URL.
+//   - A host registers at registration_endpoint (RFC 7591) with its public key
+//     in jwks, token_endpoint_auth_method "private_key_jwt", and the grants
+//     GrantDevice and GrantClientCredentials. Its client_id is KeyThumbprint of
+//     the key, so registering again changes nothing, and a host whose key an
+//     administrator registered beforehand knows its client_id. Registering
+//     proves nothing and gives no access.
+//   - At every endpoint a host authenticates with private_key_jwt (RFC 7523 and
+//     OpenID Connect Core, section 9): alg is AssertionAlg, kid, iss and sub are
+//     the client_id, aud is the issuer, exp is at most five minutes away, and
+//     each request has a jti of its own.
+//   - To be authorized, a host asks device_authorization_endpoint (RFC 8628)
+//     with scope ScopeHost, and MachineParam with its Machine as JSON. It shows
+//     verification_uri_complete. A person signs in there, compares the code and
+//     the machine's details, and authorizes the host, which polls
+//     token_endpoint with GrantDevice.
+//   - If an administrator approved the key beforehand (see ApprovedKeys), the
+//     service authorizes the host in answer to device_authorization_endpoint,
+//     and its first poll succeeds. The host does the same in both cases.
+//   - From then on, or at once if an administrator registered the key, it gets
+//     access tokens with GrantClientCredentials and scope ScopeHost. Every token
+//     response has the extra member host_id.
 //
-//	POST EnrollPath  EnrollRequest -> EnrollResponse
-//	  The host shows VerificationURIComplete. A person signs in there, compares
-//	  the code and the machine's details, and authorizes the host.
-//	POST TokenPath  grant_type=GrantDevice, device_code, plus the assertion
-//	  -> TokenResponse, whose HostID the host keeps; or ErrorResponse with
-//	  "authorization_pending", "slow_down", "access_denied" or "expired_token".
-//
-// With a key registered beforehand, or after enrolling (RFC 7523):
-//
-//	POST TokenPath  grant_type=GrantClientCredentials, plus the assertion
-//	  -> TokenResponse, or ErrorResponse with "invalid_client".
-//
-// The assertion is a JWT in client_assertion, with client_assertion_type set
-// to AssertionType. Its alg is AssertionAlg, made by the host's key; iss and sub are
-// KeyThumbprint of that key, aud is the full URL of TokenPath, exp is at most
-// five minutes away, and jti is never reused. So an enrollment can only be
-// completed by the machine that began it.
-//
-// TokenPath takes application/x-www-form-urlencoded. Everything else is JSON,
-// with "Authorization: Bearer". Errors are ErrorResponse with a 4xx status.
+// The rest is JSON, with the access token in "Authorization: Bearer" (RFC 6750).
+// Errors are ErrorResponse with a 4xx status.
 //
 //	GET  DesiredPath?generation=G&wait=SECONDS -> Desired
 //	  Answers at once if the generation is not G. Otherwise waits up to
 //	  MaxWaitSeconds for a change, then answers 304.
 //	POST StatusPath  Status -> 204
 //	POST PoolTokenPath -> PoolToken, or 404 if the service issues none
+//	POST AuditPath  AuditBatch -> Ack
+//	POST LogPath  LogBatch -> Ack
+//
+// A host keeps its audit trail and its logs itself and pushes them, because
+// nobody may be able to connect to it. Both are sent until acknowledged, so the
+// service may see a batch twice. When the answer is 429 or 503 the host waits as
+// long as Retry-After says. Neither may delay anything else a host does.
 //
 // A host that gets "host_revoked" from any of these stops its components. A
 // host that cannot reach the service at all carries on with what it has, up to
@@ -51,24 +60,32 @@ import (
 
 // Paths, relative to the service's base URL.
 const (
-	EnrollPath    = "/api/v1/enroll"
-	TokenPath     = "/api/v1/token" //nolint:gosec // a path, not a credential
+	MetadataPath  = "/.well-known/oauth-authorization-server"
 	DesiredPath   = "/api/v1/host/desired"
 	StatusPath    = "/api/v1/host/status"
 	PoolTokenPath = "/api/v1/host/pool-token" //nolint:gosec // a path, not a credential
+	AuditPath     = "/api/v1/host/audit"
+	LogPath       = "/api/v1/host/logs"
 
 	// DownloadPath is followed by a build's name: "htc-zygote-linux-arm64".
 	DownloadPath = "/download/"
 )
 
-// Values for TokenPath.
+// Values for the OAuth endpoints.
 const (
 	GrantDevice            = "urn:ietf:params:oauth:grant-type:device_code"
 	GrantClientCredentials = "client_credentials"
 	AssertionType          = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+
+	// ScopeHost is the scope of everything below /api/v1/host.
+	ScopeHost = "host"
+
+	// MachineParam is the extra parameter of a device authorization request.
+	MachineParam = "machine"
 )
 
-// Error codes beyond those of OAuth.
+// Error codes beyond those of OAuth. The token endpoint and everything below
+// /api/v1/host may answer with them.
 const (
 	ErrHostRevoked = "host_revoked"
 )
@@ -87,34 +104,20 @@ func KeyThumbprint(pub *mldsa.PublicKey) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// EnrollRequest starts an interactive enrollment. Nothing in it is proven
-// except, later, possession of the key; the service shows Machine to the person
-// as what the host says about itself.
-type EnrollRequest struct {
-	PublicKey []byte  `json:"public_key"` // mldsa.MLDSA87PublicKeySize bytes
-	Machine   Machine `json:"machine"`
-}
-
-// Machine is a host's description of itself.
+// Machine is a host's description of itself. The service shows it to people as
+// that. Platform chooses what the host is offered, and Serial can keep a host
+// out but never let one in; nothing else depends on it.
 type Machine struct {
 	Hostname string `json:"hostname"`
 	Product  string `json:"product,omitempty"` // such as "NVIDIA DGX Spark"
+	Serial   string `json:"serial,omitempty"`  // the maker's serial number; sent by Macs
+	Platform string `json:"platform"`          // GOOS/GOARCH; empty from an older host, which runs Linux
 	Arch     string `json:"arch"`              // as Go spells it
 	OS       string `json:"os"`                // PRETTY_NAME from os-release
 	CPUs     int    `json:"cpus"`
 	MemoryMB int    `json:"memory_mb"`
 	GPU      string `json:"gpu,omitempty"`
 	Zygote   string `json:"zygote_version"`
-}
-
-// EnrollResponse is what the host shows and polls with.
-type EnrollResponse struct {
-	DeviceCode              string `json:"device_code"`
-	UserCode                string `json:"user_code"`
-	VerificationURI         string `json:"verification_uri"`
-	VerificationURIComplete string `json:"verification_uri_complete"`
-	ExpiresIn               int    `json:"expires_in"`
-	Interval                int    `json:"interval"`
 }
 
 // TokenResponse is a short-lived access token.
@@ -153,8 +156,10 @@ type Status struct {
 	Refused       string            `json:"refused,omitempty"`        // why the desired state was not applied
 	RolledBack    bool              `json:"rolled_back,omitempty"`    // running the previous release because the desired one failed
 	OwnerPaused   bool              `json:"owner_paused"`
-	SelfUpdate    string            `json:"self_update"`            // SelfUpdateOn, SelfUpdatePackage or SelfUpdateOff
-	UpdateError   string            `json:"update_error,omitempty"` // why the offered update is not installed
+	SelfUpdate    string            `json:"self_update"`             // SelfUpdateOn, SelfUpdatePackage or SelfUpdateOff
+	UpdateError   string            `json:"update_error,omitempty"`  // why the offered update is not installed
+	UpdateDigest  string            `json:"update_digest,omitempty"` // of the update that UpdateError is about
+	SendsLogs     bool              `json:"sends_logs"`              // false if the owner turned it off
 	Components    []ComponentStatus `json:"components"`
 	Machine       Machine           `json:"machine"`
 	Time          time.Time         `json:"time"`
@@ -169,15 +174,51 @@ const (
 
 // ComponentStatus describes one component.
 type ComponentStatus struct {
-	Name  string    `json:"name"`
-	Image string    `json:"image"`
-	State string    `json:"state"` // "waiting", "starting", "running", "draining", "failed" or "stopped"
-	Since time.Time `json:"since"`
-	Error string    `json:"error,omitempty"`
+	Name    string    `json:"name"`
+	Image   string    `json:"image,omitempty"`   // of a container
+	Program string    `json:"program,omitempty"` // of a process
+	State   string    `json:"state"`             // "waiting", "starting", "running", "draining", "failed" or "stopped"
+	Since   time.Time `json:"since"`
+	Error   string    `json:"error,omitempty"`
 }
 
 // PoolToken is an HTCondor IDTOKEN for this host alone.
 type PoolToken struct {
 	Token   string    `json:"token"`
 	Expires time.Time `json:"expires"`
+}
+
+// MaxBatchBytes is the largest body that AuditPath and LogPath accept.
+const MaxBatchBytes = 1 << 20
+
+// AuditBatch is a run of records from a host's audit journal, which is in the
+// format of github.com/htcondor/golang-htcondor/audit. The lines are the
+// journal's own bytes, so that the service can check the hash chain. What they
+// say is the host's word.
+type AuditBatch struct {
+	StreamID string   `json:"stream_id"`
+	First    int64    `json:"first"` // Seq of the first line
+	Lines    []string `json:"lines"` // without the newline
+}
+
+// LogBatch is a run of lines from one source: "agent" or a component's name.
+// Lines are numbered from 1 within a stream, which the host names anew when it
+// loses count. The lines between two batches that are missing were dropped.
+type LogBatch struct {
+	StreamID string    `json:"stream_id"`
+	Source   string    `json:"source"`
+	First    int64     `json:"first"`
+	Lines    []LogLine `json:"lines"`
+}
+
+// LogLine is one line of a log.
+type LogLine struct {
+	Time time.Time `json:"time"`
+	Text string    `json:"text"` // at most 8 KiB; a longer line is cut
+}
+
+// Ack says where to go on. A host that is asked for lines it no longer has
+// sends the next that it has.
+type Ack struct {
+	Next int64 `json:"next"`
 }
