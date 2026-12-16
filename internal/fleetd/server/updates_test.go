@@ -1,7 +1,7 @@
 package server
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,7 +19,7 @@ import (
 )
 
 // putUpdate puts a build and its signed update in the service's directory.
-func (f *fleet) putUpdate(version string, key ed25519.PrivateKey) {
+func (f *fleet) putUpdate(version string, key *mldsa.PrivateKey) {
 	f.t.Helper()
 	body := []byte("build " + version)
 	sum := sha256.Sum256(body)

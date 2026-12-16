@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-zygote/release"
 )
 
 // rules is who may use each route, written down a second time on purpose: a
@@ -41,6 +42,7 @@ var rules = map[string]access{
 	"GET /web/v1/fleet":                    staffOnly,
 	"GET /web/v1/approvals":                staffOnly,
 	"POST /web/v1/approvals/{id}":          staffOnly,
+	"POST /web/v1/keys/check":              staffOnly,
 	"POST /web/v1/keys":                    staffOnly,
 	"GET /web/v1/configuration":            staffOnly,
 	"POST /web/v1/configuration/check":     staffOnly,
@@ -372,10 +374,19 @@ func TestRegisterKey(t *testing.T) {
 	stan.expect(422, "POST", "/keys", map[string]any{"public_key": "x", "label": "lab", "profile": "default"}, nil)
 	stan.expect(422, "POST", "/keys", map[string]any{"public_key": key, "label": " ", "profile": "default"}, nil)
 	stan.expect(422, "POST", "/keys", map[string]any{"public_key": key, "label": "lab", "profile": "nope"}, nil)
+	stan.expect(422, "POST", "/keys/check", map[string]any{"public_key": key[:len(key)-1]}, nil)
+	var check struct{ Fingerprint string }
+	stan.expect(200, "POST", "/keys/check", map[string]any{"public_key": key + "\n"}, &check)
+	if check.Fingerprint != release.Fingerprint(h.Public()) {
+		t.Errorf("fingerprint = %q", check.Fingerprint)
+	}
 	stan.post("/keys", map[string]any{"public_key": key, "label": "lab", "profile": "other"})
 	stan.expect(409, "POST", "/keys", map[string]any{"public_key": key, "label": "lab", "profile": "other"}, nil)
 	if err := h.Login(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	if m := stan.machine(h.Token.HostID); m.Fingerprint != check.Fingerprint {
+		t.Errorf("the machine's page shows %q", m.Fingerprint)
 	}
 	if d := f.desired(h); d.Values["a"] != "a2" {
 		t.Errorf("desired = %+v", d)

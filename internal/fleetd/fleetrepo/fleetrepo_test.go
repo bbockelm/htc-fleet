@@ -2,7 +2,7 @@ package fleetrepo
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -32,7 +32,7 @@ func testRelease(version string) *release.Release {
 	}
 }
 
-func signed(t *testing.T, key ed25519.PrivateKey, version string) []byte {
+func signed(t *testing.T, key *mldsa.PrivateKey, version string) []byte {
 	t.Helper()
 	e, err := release.Sign(testRelease(version), key)
 	if err != nil {
@@ -93,7 +93,7 @@ func (w *work) repo() *Repo {
 const goodProfile = `{"description":"d","release":"sample/1","values":{"site":"here"},"owner_may_set":["slots"]}`
 
 func TestReadsGoodCommit(t *testing.T) {
-	pub, key, _ := ed25519.GenerateKey(nil)
+	pub, key := newKey(t)
 	w := newWork(t)
 	w.write("releases/a.json", signed(t, key, "1"))
 	w.write("releases/README.md", []byte("ignored"))
@@ -112,7 +112,7 @@ func TestReadsGoodCommit(t *testing.T) {
 	if commit != head || len(files) != 2 {
 		t.Fatalf("commit %s (head %s), files %v", commit, head, len(files))
 	}
-	s, err := Parse(commit, files, []ed25519.PublicKey{pub})
+	s, err := Parse(commit, files, []*mldsa.PublicKey{pub})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,8 +129,8 @@ func TestReadsGoodCommit(t *testing.T) {
 }
 
 func TestRefusesBadCommits(t *testing.T) {
-	pub, key, _ := ed25519.GenerateKey(nil)
-	_, stranger, _ := ed25519.GenerateKey(nil)
+	pub, key := newKey(t)
+	_, stranger := newKey(t)
 	tampered := func() []byte {
 		var e release.Envelope
 		if err := json.Unmarshal(signed(t, key, "1"), &e); err != nil {
@@ -196,7 +196,7 @@ func TestRefusesBadCommits(t *testing.T) {
 			w.commit()
 			commit, files, err := w.repo().Files(t.Context(), "main")
 			if err == nil {
-				_, err = Parse(commit, files, []ed25519.PublicKey{pub})
+				_, err = Parse(commit, files, []*mldsa.PublicKey{pub})
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want one with %q", err, tc.want)
@@ -210,10 +210,10 @@ func TestRefusesBadCommits(t *testing.T) {
 
 // A required variable may be left to the owner.
 func TestRequiredVariableLeftToOwner(t *testing.T) {
-	pub, key, _ := ed25519.GenerateKey(nil)
+	pub, key := newKey(t)
 	files := map[string][]byte{"releases/a.json": signed(t, key, "1"),
 		"profiles/p.json": []byte(`{"release":"sample/1","owner_may_set":["site"]}`)}
-	if _, err := Parse("c", files, []ed25519.PublicKey{pub}); err != nil {
+	if _, err := Parse("c", files, []*mldsa.PublicKey{pub}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -276,7 +276,7 @@ func TestTokenIsNotInArguments(t *testing.T) {
 }
 
 func TestFleetSettings(t *testing.T) {
-	pub, key, _ := ed25519.GenerateKey(nil)
+	pub, key := newKey(t)
 	for text, want := range map[string]Updates{
 		"":                                    {Offer: true, Spread: config.Duration(24 * time.Hour), StopAfter: 3},
 		`{}`:                                  {Offer: true, Spread: config.Duration(24 * time.Hour), StopAfter: 3},
@@ -295,7 +295,7 @@ func TestFleetSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := Parse(commit, files, []ed25519.PublicKey{pub})
+		s, err := Parse(commit, files, []*mldsa.PublicKey{pub})
 		if err != nil || !reflect.DeepEqual(s.Fleet.Updates, want) {
 			t.Errorf("%s: %+v %v", text, s, err)
 		}
@@ -304,4 +304,13 @@ func TestFleetSettings(t *testing.T) {
 	if !u.For("p") || u.For("q") || u.For("") {
 		t.Error("only_profiles is not applied")
 	}
+}
+
+func newKey(t *testing.T) (*mldsa.PublicKey, *mldsa.PrivateKey) {
+	t.Helper()
+	key, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key.PublicKey(), key
 }

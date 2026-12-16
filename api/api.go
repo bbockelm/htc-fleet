@@ -1,6 +1,6 @@
 // Package api is the HTTPS interface between a host and the fleet service.
 //
-// A host's only lasting credential is an Ed25519 key that it makes itself and
+// A host's only lasting credential is an ML-DSA-87 key that it makes itself and
 // never sends. It enrolls the public half once, either interactively or
 // because an administrator registered it beforehand, and from then on trades a
 // short-lived signed assertion for a short-lived access token. There is no
@@ -21,7 +21,7 @@
 //	  -> TokenResponse, or ErrorResponse with "invalid_client".
 //
 // The assertion is a JWT in client_assertion, with client_assertion_type set
-// to AssertionType. It is signed with EdDSA by the host's key; iss and sub are
+// to AssertionType. Its alg is AssertionAlg, made by the host's key; iss and sub are
 // KeyThumbprint of that key, aud is the full URL of TokenPath, exp is at most
 // five minutes away, and jti is never reused. So an enrollment can only be
 // completed by the machine that began it.
@@ -41,7 +41,7 @@
 package api
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"time"
@@ -76,9 +76,13 @@ const (
 // MaxWaitSeconds is the longest a DesiredPath request may wait.
 const MaxWaitSeconds = 60
 
-// KeyThumbprint is the RFC 7638 thumbprint of the key's JWK.
-func KeyThumbprint(pub ed25519.PublicKey) string {
-	jwk := `{"crv":"Ed25519","kty":"OKP","x":"` + base64.RawURLEncoding.EncodeToString(pub) + `"}`
+// AssertionAlg is the only "alg" an assertion may have. The signature has an
+// empty context.
+const AssertionAlg = "ML-DSA-87"
+
+// KeyThumbprint is the RFC 7638 thumbprint of the key's JWK, of type "AKP".
+func KeyThumbprint(pub *mldsa.PublicKey) string {
+	jwk := `{"alg":"` + pub.Parameters().String() + `","kty":"AKP","pub":"` + base64.RawURLEncoding.EncodeToString(pub.Bytes()) + `"}`
 	sum := sha256.Sum256([]byte(jwk))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
@@ -87,7 +91,7 @@ func KeyThumbprint(pub ed25519.PublicKey) string {
 // except, later, possession of the key; the service shows Machine to the person
 // as what the host says about itself.
 type EnrollRequest struct {
-	PublicKey []byte  `json:"public_key"` // 32 bytes
+	PublicKey []byte  `json:"public_key"` // mldsa.MLDSA87PublicKeySize bytes
 	Machine   Machine `json:"machine"`
 }
 

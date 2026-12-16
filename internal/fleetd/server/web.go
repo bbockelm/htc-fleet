@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -476,6 +477,30 @@ func (s *Server) webSuspend(w http.ResponseWriter, r *http.Request, q *request) 
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 
+// webKey reads a public key that a person pasted, or answers.
+func webKey(w http.ResponseWriter, text string) *mldsa.PublicKey {
+	pub, err := release.ParsePublicKey(text)
+	if err != nil {
+		webError(w, http.StatusUnprocessableEntity, "bad_key", "That is not a machine's public key. It is one long line that starts with ml-dsa-87: and must be copied whole.")
+		return nil
+	}
+	return pub
+}
+
+// webCheckKey returns the fingerprint of a key, for a person to compare before
+// it is registered.
+func (s *Server) webCheckKey(w http.ResponseWriter, r *http.Request, _ *request) {
+	var in struct {
+		PublicKey string `json:"public_key"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	if pub := webKey(w, in.PublicKey); pub != nil {
+		writeJSON(w, http.StatusOK, map[string]string{"fingerprint": release.Fingerprint(pub)})
+	}
+}
+
 func (s *Server) webRegisterKey(w http.ResponseWriter, r *http.Request, q *request) {
 	var in struct {
 		PublicKey string `json:"public_key"`
@@ -486,9 +511,8 @@ func (s *Server) webRegisterKey(w http.ResponseWriter, r *http.Request, q *reque
 		return
 	}
 	label := cleanText(in.Label, maxLabel)
-	pub, err := config.ParseKey(in.PublicKey)
-	if err != nil {
-		webError(w, http.StatusUnprocessableEntity, "bad_key", "That is not a machine's public key: it is 44 characters of base64.")
+	pub := webKey(w, in.PublicKey)
+	if pub == nil {
 		return
 	}
 	if label == "" {

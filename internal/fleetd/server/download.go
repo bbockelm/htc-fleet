@@ -10,6 +10,7 @@ import (
 
 	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/builds"
+	"github.com/bbockelm/htc-zygote/release"
 )
 
 // distribution returns the agent builds if this service can install machines,
@@ -52,7 +53,10 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request, _ *reques
 		return
 	}
 	// The address is the configured one, never what the request says.
-	p := InstallerParams{ServiceURL: s.cfg.PublicURL, ReleaseKeys: s.cfg.ReleaseKeys, Builds: map[string]InstallerBuild{}}
+	p := InstallerParams{ServiceURL: s.cfg.PublicURL, Builds: map[string]InstallerBuild{}}
+	for _, k := range s.cfg.Keys() {
+		p.ReleaseKeys = append(p.ReleaseKeys, release.FormatPublicKey(k))
+	}
 	for arch, b := range all {
 		p.Builds[arch] = InstallerBuild{URL: s.cfg.PublicURL + api.DownloadPath + b.Name(), SHA256: b.SHA256}
 	}

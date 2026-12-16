@@ -5,9 +5,8 @@ package demo
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -105,7 +104,7 @@ func Run(ctx context.Context, o Options) error {
 	if err := os.WriteFile(secretFile, []byte(clientSecret+"\n"), 0o600); err != nil {
 		return err
 	}
-	pub := base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey))
+	pub := release.FormatPublicKey(key.PublicKey())
 	issuer := "http://localhost:" + port(idpLn)
 	cfg := &config.Config{
 		PublicURL: o.PublicURL, Listen: o.Listen, DataDir: filepath.Join(dir, "data"), AllowPlainHTTP: true,
@@ -183,20 +182,20 @@ htc-fleetd demo
 
 // signingKey reads the demo's release key, making it the first time, in the
 // format of htc-release keygen.
-func signingKey(path string) (ed25519.PrivateKey, error) {
+func signingKey(path string) (*mldsa.PrivateKey, error) {
 	if data, err := os.ReadFile(path); err == nil { //nolint:gosec // in the demo's directory
 		block, _ := pem.Decode(data)
 		if block == nil {
 			return nil, fmt.Errorf("%s is not a PEM file", path)
 		}
 		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-		key, ok := parsed.(ed25519.PrivateKey)
+		key, ok := parsed.(*mldsa.PrivateKey)
 		if err != nil || !ok {
-			return nil, fmt.Errorf("%s is not an ed25519 key", path)
+			return nil, fmt.Errorf("%s is not an ML-DSA key", path)
 		}
 		return key, nil
 	}
-	_, key, err := ed25519.GenerateKey(nil)
+	key, err := release.GenerateKey()
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +207,7 @@ func signingKey(path string) (ed25519.PrivateKey, error) {
 }
 
 // sampleRepository makes the configuration repository if it is not there.
-func sampleRepository(ctx context.Context, dir string, key ed25519.PrivateKey) error {
+func sampleRepository(ctx context.Context, dir string, key *mldsa.PrivateKey) error {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 		return nil
 	}

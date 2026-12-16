@@ -80,6 +80,7 @@ func (s *Server) routes() []route {
 		{"GET", webPrefix + "/approvals", staffOnly, s.webApprovals},
 		{"POST", webPrefix + "/approvals/{id}", staffOnly, s.webDecideApproval},
 		{"POST", webPrefix + "/keys", staffOnly, s.webRegisterKey},
+		{"POST", webPrefix + "/keys/check", staffOnly, s.webCheckKey},
 		{"GET", webPrefix + "/configuration", staffOnly, s.webConfiguration},
 		{"POST", webPrefix + "/configuration/check", staffOnly, s.webCheckNow},
 		{"POST", webPrefix + "/configuration/preview", staffOnly, s.webPreviewBranch},

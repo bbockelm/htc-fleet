@@ -44,7 +44,7 @@ type Options struct {
 // InstallerParams is what the install script is made from.
 type InstallerParams struct {
 	ServiceURL  string                    // without a trailing slash
-	ReleaseKeys []string                  // base64
+	ReleaseKeys []string                  // as release.FormatPublicKey writes them
 	Builds      map[string]InstallerBuild // by Go architecture name
 }
 

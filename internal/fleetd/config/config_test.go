@@ -7,9 +7,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bbockelm/htc-zygote/release"
 )
 
-const key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+var key = func() string {
+	k, err := release.GenerateKey()
+	if err != nil {
+		panic(err)
+	}
+	return release.FormatPublicKey(k.PublicKey())
+}()
 
 func good() map[string]any {
 	return map[string]any{
@@ -79,7 +87,8 @@ func TestRefuses(t *testing.T) {
 		"a helper":           {set("git.repository", "ext::sh -c x"), "absolute path"},
 		"ssh without a key":  {set("git.repository", "git@git.example.org:x"), "ssh_key_file"},
 		"bad branch":         {set("git.branch", "-x"), "git.branch"},
-		"bad key":            {set("release_keys", []string{"x"}), "htc-release keygen"},
+		"bad key":            {set("release_keys", []string{"rsa:x"}), "starts with ml-dsa-87:"},
+		"no key file":        {set("release_keys", []string{"x.pub"}), "x.pub"},
 		"no key":             {set("release_keys", []string{}), "release_keys is required"},
 		"number as time":     {set("git.poll_interval", 5), "a duration is a string"},
 		"pool key missing":   {set("pool_tokens", map[string]any{"enabled": true, "signing_key_file": "nope", "trust_domain": "x"}), "pool_tokens"},
@@ -89,5 +98,25 @@ func TestRefuses(t *testing.T) {
 		if _, err := load(t, m); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}
+	}
+}
+
+func TestKeyFromFile(t *testing.T) {
+	m := good()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.pub"), []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m["release_keys"] = []string{"a.pub", key}
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "c.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(filepath.Join(dir, "c.json"))
+	if err != nil || len(c.Keys()) != 2 || !c.Keys()[0].Equal(c.Keys()[1]) {
+		t.Fatalf("%v", err)
 	}
 }

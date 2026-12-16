@@ -29,7 +29,7 @@ import (
 const usage = `Usage:
   htc-fleetd serve [-config FILE] [-log-level LEVEL]   run the service
   htc-fleetd check [-config FILE]                      check the configuration file and the repository
-  htc-fleetd check-repo -key PUBLICKEY [-branch NAME] REPOSITORY
+  htc-fleetd check-repo -key PUBFILE [-branch NAME] REPOSITORY
                                                        check a repository of releases and profiles
   htc-fleetd keygen FILE                               make a signing key for pool tokens
   htc-fleetd healthcheck [URL]                         exit 0 if the service at URL is well
@@ -161,7 +161,13 @@ func runDemo(ctx context.Context, fs *flag.FlagSet, args []string) error {
 
 func checkRepoArgs(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	cfg := &config.Config{}
-	fs.Func("key", "a `public key` that may sign releases; may be repeated", func(s string) error {
+	fs.Func("key", "the `file` of a public key that may sign releases; may be repeated", func(s string) error {
+		if !strings.Contains(s, ":") {
+			var err error
+			if s, err = filepath.Abs(s); err != nil {
+				return err
+			}
+		}
 		cfg.ReleaseKeys = append(cfg.ReleaseKeys, s)
 		return nil
 	})

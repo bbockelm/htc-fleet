@@ -22,19 +22,20 @@ func main() {
 	version := flag.String("zygote-version", "v0", "the version of htc-zygote to claim")
 	updates := flag.String("self-update", api.SelfUpdateOn, "on, package or off")
 	problem := flag.String("update-error", "", "why it cannot install an update; none if empty")
+	registered := flag.Bool("registered", false, "print the key and wait until staff register it")
 	flag.Parse()
-	if err := run(*url, *name, *version, *updates, *problem); err != nil {
+	h := testhost.New(*url, *name)
+	h.Machine.Zygote, h.SelfUpdate, h.UpdateError, h.Registered = *version, *updates, *problem, *registered
+	if err := run(h); err != nil {
 		os.Exit(1)
 	}
 }
 
-func run(url, name, version, updates, problem string) error {
+func run(h *testhost.Host) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	out := json.NewEncoder(os.Stdout)
 	say := func(event string, v any) { _ = out.Encode(map[string]any{"event": event, "data": v}) }
-	h := testhost.New(url, name)
-	h.Machine.Zygote, h.SelfUpdate, h.UpdateError = version, updates, problem
 	err := h.Run(ctx, say)
 	if errors.Is(err, context.Canceled) {
 		return nil

@@ -3,8 +3,7 @@ package config
 
 import (
 	"bytes"
-	"crypto/ed25519"
-	"encoding/base64"
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-zygote/internal/fleetd/mint"
+	"github.com/bbockelm/htc-zygote/release"
 )
 
 // Config is the configuration file, in JSON.
@@ -40,7 +40,8 @@ type Config struct {
 
 	OIDC OIDC `json:"oidc"`
 	Git  Git  `json:"git"`
-	// ReleaseKeys are the public keys, in base64, that may sign a release.
+	// ReleaseKeys are the public keys that may sign a release or an update:
+	// each is the written form, "ml-dsa-87:...", or the name of its file.
 	ReleaseKeys []string `json:"release_keys"`
 	// DefaultProfile is given to each new host.
 	DefaultProfile string     `json:"default_profile"`
@@ -53,7 +54,7 @@ type Config struct {
 	// the demo sets it.
 	AllowPlainHTTP bool `json:"-"`
 
-	releaseKeys []ed25519.PublicKey
+	releaseKeys []*mldsa.PublicKey
 	proxies     []netip.Prefix
 }
 
@@ -153,6 +154,12 @@ func Load(path string) (*Config, error) {
 		&c.Git.SSHKeyFile, &c.Git.SSHKnownHostsFile, &c.Git.WebhookSecretFile, &c.PoolTokens.SigningKeyFile, &c.ZygoteDir} {
 		if *f != "" && !filepath.IsAbs(*f) {
 			*f = filepath.Join(dir, *f)
+		}
+	}
+	for i, k := range c.ReleaseKeys {
+		// Base64 may look like a path, but a key's written form has a colon.
+		if k != "" && !filepath.IsAbs(k) && !strings.Contains(k, ":") {
+			c.ReleaseKeys[i] = filepath.Join(dir, k)
 		}
 	}
 	if err := c.Finish(); err != nil {
@@ -356,9 +363,9 @@ func (c *Config) checkKeys() error {
 		errs = append(errs, errors.New("release_keys is required"))
 	}
 	for _, k := range c.ReleaseKeys {
-		pub, err := ParseKey(k)
+		pub, err := releaseKey(k)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("release_keys: %q is not the public key that htc-release keygen prints", k))
+			errs = append(errs, fmt.Errorf("release_keys: want the file that htc-release keygen names KEYFILE.pub, or its content: %w", err))
 			continue
 		}
 		c.releaseKeys = append(c.releaseKeys, pub)
@@ -383,20 +390,33 @@ func (c *Config) checkRest() error {
 	return errors.Join(errs...)
 }
 
-// ParseKey reads an ed25519 public key in base64.
-func ParseKey(s string) (ed25519.PublicKey, error) {
-	pub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
+// maxKeyFile bounds what is read as a public key.
+const maxKeyFile = 16 << 10
+
+// releaseKey reads a public key as htc-release writes it, or the file of that
+// name.
+func releaseKey(s string) (*mldsa.PublicKey, error) {
+	if !filepath.IsAbs(s) {
+		return release.ParsePublicKey(s)
+	}
+	f, err := os.Open(s) //nolint:gosec // the operator names the file
 	if err != nil {
 		return nil, err
 	}
-	if len(pub) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("a key is %d bytes, not %d", ed25519.PublicKeySize, len(pub))
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxKeyFile))
+	if err != nil {
+		return nil, err
+	}
+	pub, err := release.ParsePublicKey(string(data))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", s, err)
 	}
 	return pub, nil
 }
 
 // Keys are the parsed release keys.
-func (c *Config) Keys() []ed25519.PublicKey { return c.releaseKeys }
+func (c *Config) Keys() []*mldsa.PublicKey { return c.releaseKeys }
 
 // Proxies are the parsed trusted proxies.
 func (c *Config) Proxies() []netip.Prefix { return c.proxies }

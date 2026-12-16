@@ -1,7 +1,7 @@
 package builds
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -25,7 +25,7 @@ func write(t *testing.T, dir, name, data string) {
 	}
 }
 
-func update(t *testing.T, key ed25519.PrivateKey, builds map[string]string) string {
+func update(t *testing.T, key *mldsa.PrivateKey, builds map[string]string) string {
 	t.Helper()
 	e, err := release.SignUpdate(&release.Update{Format: release.Format, Version: "v1", Builds: builds}, key)
 	if err != nil {
@@ -40,11 +40,8 @@ func update(t *testing.T, key ed25519.PrivateKey, builds map[string]string) stri
 
 // The first place that has a build supplies everything.
 func TestSources(t *testing.T) {
-	pub, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	trusted := []ed25519.PublicKey{pub}
+	pub, key := newKey(t)
+	trusted := []*mldsa.PublicKey{pub}
 	configured, packaged := t.TempDir(), t.TempDir()
 	embedded := map[string][]byte{Prefix + "amd64": []byte("e-amd"), Prefix + "arm64": []byte("e-arm"),
 		UpdateFile: []byte(update(t, key, map[string]string{"linux/amd64": sum("e-amd"), "linux/arm64": sum("e-arm")}))}
@@ -102,4 +99,13 @@ func TestNotAFile(t *testing.T) {
 	if all, err := newSet(nil, dir).All(); err == nil || len(all) != 0 {
 		t.Errorf("%v %v", all, err)
 	}
+}
+
+func newKey(t *testing.T) (*mldsa.PublicKey, *mldsa.PrivateKey) {
+	t.Helper()
+	key, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key.PublicKey(), key
 }

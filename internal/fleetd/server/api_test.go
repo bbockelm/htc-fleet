@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -93,7 +94,9 @@ func TestEnrollErrors(t *testing.T) {
 		return e
 	}
 	wantCode(t, post("{"), 400, "invalid_request")
-	wantCode(t, post(`{"public_key":"AAAA"}`), 400, "invalid_request")
+	for _, size := range []int{0, 32, mldsa.MLDSA65PublicKeySize, mldsa.MLDSA87PublicKeySize - 1, mldsa.MLDSA87PublicKeySize + 1} {
+		wantCode(t, post(`{"public_key":"`+base64.StdEncoding.EncodeToString(make([]byte, size))+`"}`), 400, "invalid_request")
+	}
 	wantCode(t, post(`{"machine":{"hostname":"`+strings.Repeat("x", maxEnrollBody)+`"}}`), 413, "invalid_request")
 
 	h := f.joined(f.owner(), "revoked")
@@ -124,9 +127,9 @@ func TestTokenErrors(t *testing.T) {
 	f := newFleet(t)
 	h := f.joined(f.owner(), "one")
 	other := f.host("two")
-	edDSA := map[string]any{"alg": "EdDSA"}
+	good := map[string]any{"alg": api.AssertionAlg}
 	with := func(change func(header, claims map[string]any)) url.Values {
-		header, claims := map[string]any{"alg": "EdDSA"}, h.Claims()
+		header, claims := map[string]any{"alg": api.AssertionAlg}, h.Claims()
 		change(header, claims)
 		v := h.ClientForm()
 		v.Set("client_assertion", h.Sign(header, claims))
@@ -150,13 +153,21 @@ func TestTokenErrors(t *testing.T) {
 			return base64.RawURLEncoding.EncodeToString(b)
 		}
 		signed := part(map[string]any{"alg": "HS256"}) + "." + part(h.Claims())
-		mac := hmac.New(sha256.New, h.Public())
+		mac := hmac.New(sha256.New, h.Public().Bytes())
 		mac.Write([]byte(signed))
 		return set(h.ClientForm(), "client_assertion", signed+"."+base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
 	}
 	unsigned := func() url.Values {
 		p := strings.Split(h.Sign(map[string]any{"alg": "none"}, h.Claims()), ".")
 		return set(h.ClientForm(), "client_assertion", p[0]+"."+p[1]+".")
+	}
+	inContext := func() string {
+		parts := strings.Split(h.Assertion(), ".")
+		signature, err := h.Key.Sign(nil, []byte(parts[0]+"."+parts[1]), &mldsa.Options{Context: "htc-release-v1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(signature)
 	}
 	replayed := h.ClientForm()
 	if err := h.PostToken(t.Context(), replayed); err != nil {
@@ -183,9 +194,11 @@ func TestTokenErrors(t *testing.T) {
 		"long id":                {claim("jti", strings.Repeat("x", maxJTI+1)), 401, "invalid_client"},
 		"HS256":                  {hs256(), 401, "invalid_client"},
 		"alg none":               {unsigned(), 401, "invalid_client"},
-		"alg in lower case":      {with(func(hd, _ map[string]any) { hd["alg"] = "eddsa" }), 401, "invalid_client"},
+		"alg in lower case":      {with(func(hd, _ map[string]any) { hd["alg"] = "ml-dsa-87" }), 401, "invalid_client"},
+		"a weaker alg":           {with(func(hd, _ map[string]any) { hd["alg"] = "ML-DSA-65" }), 401, "invalid_client"},
+		"signed with a context":  {set(h.ClientForm(), "client_assertion", inContext()), 401, "invalid_client"},
 		"critical header":        {with(func(hd, _ map[string]any) { hd["crit"] = []string{"b64"} }), 401, "invalid_client"},
-		"signed by another":      {set(h.ClientForm(), "client_assertion", other.Sign(edDSA, h.Claims())), 401, "invalid_client"},
+		"signed by another":      {set(h.ClientForm(), "client_assertion", other.Sign(good, h.Claims())), 401, "invalid_client"},
 		"not a JWT":              {set(h.ClientForm(), "client_assertion", "x.y"), 401, "invalid_client"},
 		"no assertion type":      {set(h.ClientForm(), "client_assertion_type", ""), 401, "invalid_client"},
 		"another client id":      {set(h.ClientForm(), "client_id", "me"), 401, "invalid_client"},
@@ -342,7 +355,7 @@ func TestRevocation(t *testing.T) {
 	wantCode(t, h.Poll(t.Context()), 403, api.ErrHostRevoked)
 	// Only the holder of the key learns that.
 	forged := h.ClientForm()
-	forged.Set("client_assertion", f.newHost("x").Sign(map[string]any{"alg": "EdDSA"}, h.Claims()))
+	forged.Set("client_assertion", f.newHost("x").Sign(map[string]any{"alg": api.AssertionAlg}, h.Claims()))
 	wantCode(t, h.PostToken(t.Context(), forged), 401, "invalid_client")
 	m := olive.machine(h.Token.HostID)
 	if m.State.Key != "revoked" || len(m.PoolTokens) != 1 {

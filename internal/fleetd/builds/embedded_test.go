@@ -4,9 +4,8 @@ package builds
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"debug/elf"
-	"encoding/base64"
 	"encoding/json"
 	"os"
 	"testing"
@@ -45,7 +44,7 @@ func TestEmbedded_ZygoteBuilds(t *testing.T) {
 	}
 }
 
-// With FLEETD_TEST_RELEASE_KEY, a base64 public key, the signature is checked
+// With FLEETD_TEST_RELEASE_KEY, a public key as htc-release keygen writes it, the signature is checked
 // too.
 func TestEmbedded_Update(t *testing.T) {
 	s := embeddedSet(t)
@@ -68,11 +67,11 @@ func TestEmbedded_Update(t *testing.T) {
 		t.Log("FLEETD_TEST_RELEASE_KEY is not set, so the signature was not checked")
 		return
 	}
-	pub, err := base64.StdEncoding.DecodeString(text)
+	pub, err := release.ParsePublicKey(text)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Update([]ed25519.PublicKey{pub}); err != nil {
+	if _, err := s.Update([]*mldsa.PublicKey{pub}); err != nil {
 		t.Error(err)
 	}
 }

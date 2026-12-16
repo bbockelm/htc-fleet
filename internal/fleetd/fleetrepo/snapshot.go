@@ -9,7 +9,7 @@ package fleetrepo
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -114,7 +114,7 @@ var profileRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
 // Parse checks a commit's files and returns what they hold. The error lists
 // every problem.
-func Parse(commit string, files map[string][]byte, trusted []ed25519.PublicKey) (*Snapshot, error) {
+func Parse(commit string, files map[string][]byte, trusted []*mldsa.PublicKey) (*Snapshot, error) {
 	s := &Snapshot{Commit: commit, Files: files, Releases: map[string]*Release{}, Profiles: map[string]*Profile{}, Fleet: defaultFleet()}
 	var errs []error
 	bad := func(file string, err error) { errs = append(errs, fmt.Errorf("%s: %w", file, err)) }

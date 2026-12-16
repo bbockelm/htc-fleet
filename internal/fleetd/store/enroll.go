@@ -2,7 +2,7 @@ package store
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -16,7 +16,7 @@ import (
 type Enrollment struct {
 	ID          int64
 	UserCode    string
-	PublicKey   ed25519.PublicKey
+	PublicKey   []byte // raw
 	Thumbprint  string
 	Machine     api.Machine
 	SourceIP    string
@@ -38,10 +38,10 @@ type EnrollLimits struct {
 
 // Enroll records a request and returns it with its device code. sourceNet
 // groups the addresses that count as one source.
-func (s *Store) Enroll(ctx context.Context, pub ed25519.PublicKey, m api.Machine, sourceIP, sourceNet string, lim EnrollLimits) (*Enrollment, string, error) {
+func (s *Store) Enroll(ctx context.Context, pub *mldsa.PublicKey, m api.Machine, sourceIP, sourceNet string, lim EnrollLimits) (*Enrollment, string, error) {
 	now := s.now()
 	device := secret.New()
-	e := &Enrollment{PublicKey: pub, Thumbprint: api.KeyThumbprint(pub), Machine: m, SourceIP: sourceIP,
+	e := &Enrollment{PublicKey: pub.Bytes(), Thumbprint: api.KeyThumbprint(pub), Machine: m, SourceIP: sourceIP,
 		CreatedAt: now, ExpiresAt: now.Add(lim.CodeLifetime), PollSeconds: lim.PollSeconds}
 	err := s.tx(ctx, func(t *sql.Tx) error {
 		h, err := hostBy(ctx, t, `thumbprint = ?`, e.Thumbprint)
@@ -68,7 +68,7 @@ func (s *Store) Enroll(ctx context.Context, pub ed25519.PublicKey, m api.Machine
 			e.UserCode = secret.UserCode()
 			res, err := t.ExecContext(ctx, `INSERT INTO enrollments (device_hash, user_code, public_key, thumbprint, machine,
 				source_ip, source_net, created_at, expires_at, poll_seconds) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-				secret.Hash(device), e.UserCode, []byte(pub), e.Thumbprint, toJSON(m), sourceIP, sourceNet,
+				secret.Hash(device), e.UserCode, pub.Bytes(), e.Thumbprint, toJSON(m), sourceIP, sourceNet,
 				millis(now), millis(e.ExpiresAt), e.PollSeconds)
 			if isUnique(err) {
 				continue
@@ -179,7 +179,7 @@ func (s *Store) Claim(ctx context.Context, a Actor, userCode, label, profile str
 				return err
 			}
 		}
-		id, err = s.addHost(ctx, t, a, e.PublicKey, label, profile, state, e.Machine, e.SourceIP)
+		id, err = s.addHost(ctx, t, a, e.PublicKey, e.Thumbprint, label, profile, state, e.Machine, e.SourceIP)
 		if err != nil {
 			return err
 		}
@@ -208,15 +208,14 @@ func (s *Store) RefuseEnrollment(ctx context.Context, a Actor, userCode string) 
 	})
 }
 
-func (s *Store) addHost(ctx context.Context, t *sql.Tx, a Actor, pub ed25519.PublicKey, label, profile, state string, m api.Machine, ip string) (string, error) {
-	thumb := api.KeyThumbprint(pub)
+func (s *Store) addHost(ctx context.Context, t *sql.Tx, a Actor, pub []byte, thumb, label, profile, state string, m api.Machine, ip string) (string, error) {
 	if _, err := hostBy(ctx, t, `thumbprint = ?`, thumb); !errors.Is(err, ErrNotFound) {
 		return "", errors.Join(err, ErrTaken)
 	}
 	for range 5 {
 		id := secret.HostID()
 		_, err := t.ExecContext(ctx, `INSERT INTO hosts (id, label, public_key, thumbprint, state, owner, owner_name, profile,
-			machine, source_ip, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, id, label, []byte(pub), thumb, state,
+			machine, source_ip, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, id, label, pub, thumb, state,
 			a.Principal, a.Name, profile, toJSON(m), ip, millis(s.now()))
 		if !isUnique(err) {
 			return id, err
@@ -226,10 +225,10 @@ func (s *Store) addHost(ctx context.Context, t *sql.Tx, a Actor, pub ed25519.Pub
 }
 
 // Register adds a host by its public key, without a request from it.
-func (s *Store) Register(ctx context.Context, a Actor, pub ed25519.PublicKey, label, profile string) (*Host, error) {
+func (s *Store) Register(ctx context.Context, a Actor, pub *mldsa.PublicKey, label, profile string) (*Host, error) {
 	var id string
 	err := s.tx(ctx, func(t *sql.Tx) (err error) {
-		if id, err = s.addHost(ctx, t, a, pub, label, profile, StateActive, api.Machine{}, ""); err != nil {
+		if id, err = s.addHost(ctx, t, a, pub.Bytes(), api.KeyThumbprint(pub), label, profile, StateActive, api.Machine{}, ""); err != nil {
 			return err
 		}
 		return s.audit(ctx, t, a, "registered the machine's key", id, "Key "+api.KeyThumbprint(pub)+".")

@@ -3,8 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
+	"crypto/mldsa"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -44,7 +43,7 @@ type fleet struct {
 	url     string
 	clock   *clock
 	repo    string
-	key     ed25519.PrivateKey
+	key     *mldsa.PrivateKey
 	hook    func()        // the server's beforeWait, from the next start
 	timeout time.Duration // the server's limits on a request, if not 0
 	stop    func()
@@ -136,10 +135,7 @@ type profile = map[string]any
 // "default" and "other".
 func newFleet(t *testing.T, change ...func(*fleet)) *fleet {
 	t.Helper()
-	pub, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pub, key := newKey(t)
 	f := &fleet{t: t, key: key, clock: &clock{}, repo: t.TempDir()}
 	f.git("init", "-q", "-b", "main")
 	f.commit(map[string]any{
@@ -152,7 +148,7 @@ func newFleet(t *testing.T, change ...func(*fleet)) *fleet {
 		OIDC: config.OIDC{ClientID: "fleet", StaffGroups: []string{"staff"}, EnrollGroups: []string{"members"},
 			ClientSecretFile: filepath.Join(t.TempDir(), "secret")},
 		Git:            config.Git{Repository: f.repo, PollInterval: config.Duration(time.Hour)},
-		ReleaseKeys:    []string{base64.StdEncoding.EncodeToString(pub)},
+		ReleaseKeys:    []string{release.FormatPublicKey(pub)},
 		DefaultProfile: "default",
 	}
 	if err := os.WriteFile(f.cfg.OIDC.ClientSecretFile, []byte("client-secret\n"), 0o600); err != nil {
@@ -387,4 +383,13 @@ func (f *fleet) httpDo(method, path, body string) (*http.Response, error) {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	return http.DefaultClient.Do(req)
+}
+
+func newKey(t *testing.T) (*mldsa.PublicKey, *mldsa.PrivateKey) {
+	t.Helper()
+	key, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key.PublicKey(), key
 }

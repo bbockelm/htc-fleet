@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/mldsa"
 	"fmt"
 	"maps"
 	"net/http"
@@ -161,7 +162,8 @@ type webEvent struct {
 type webMachineInfo struct {
 	webHost
 	Principal   string                `json:"principal"` // the owner's
-	Key         string                `json:"key"`
+	Key         string                `json:"key"`       // thumbprint
+	Fingerprint string                `json:"fingerprint"`
 	SourceIP    string                `json:"source_ip"`
 	Suspended   bool                  `json:"suspended"`
 	RevokedAt   *time.Time            `json:"revoked_at"`
@@ -196,7 +198,11 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 	if err != nil {
 		return nil, err
 	}
-	out := &webMachineInfo{webHost: s.summary(h, names), Principal: h.Owner, Key: h.Thumbprint, SourceIP: h.SourceIP,
+	pub, err := mldsa.NewPublicKey(mldsa.MLDSA87(), h.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	out := &webMachineInfo{webHost: s.summary(h, names), Principal: h.Owner, Key: h.Thumbprint, Fingerprint: release.Fingerprint(pub), SourceIP: h.SourceIP,
 		Suspended: h.Suspended, RevokedAt: timeOrNil(h.RevokedAt), Machine: h.Machine, Components: []api.ComponentStatus{},
 		Settings: []webSetting{}, Rendered: []webRendered{}, PoolTokens: []webPoolToken{}, Events: []webEvent{}, Staff: q.staff}
 	if h.Status != nil {

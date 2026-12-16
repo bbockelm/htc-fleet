@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/ed25519"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -27,7 +26,7 @@ const (
 type Host struct {
 	ID         string
 	Label      string // what people call it; not unique
-	PublicKey  ed25519.PublicKey
+	PublicKey  []byte // raw
 	Thumbprint string
 	State      string
 	Owner      string

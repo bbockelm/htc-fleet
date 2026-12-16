@@ -9,7 +9,7 @@ package builds
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -120,7 +120,7 @@ type Update struct {
 
 // Update reads the update and checks it against the trusted keys and the
 // builds. It returns nil if there are no builds.
-func (s *Set) Update(trusted []ed25519.PublicKey) (*Update, error) {
+func (s *Set) Update(trusted []*mldsa.PublicKey) (*Update, error) {
 	e, all, err := s.readUpdate()
 	if e == nil || err != nil {
 		return nil, err

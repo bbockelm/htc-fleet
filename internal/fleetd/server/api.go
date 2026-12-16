@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"mime"
@@ -18,8 +19,8 @@ import (
 const (
 	accessLife    = 10 * time.Minute
 	pollSeconds   = 5
-	maxEnrollBody = 16 << 10
-	maxTokenBody  = 16 << 10
+	maxEnrollBody = 8 << 10  // a public key is 3.5 kB in base64
+	maxTokenBody  = 10 << 10 // an assertion is about 6.5 kB
 	maxStatusBody = 256 << 10
 )
 
@@ -86,12 +87,13 @@ func (s *Server) apiEnroll(w http.ResponseWriter, r *http.Request, _ *request) {
 	if !readJSON(w, r, maxEnrollBody, &req) {
 		return
 	}
-	if len(req.PublicKey) != 32 {
-		apiError(w, http.StatusBadRequest, errInvalidRequest, "public_key must be 32 bytes")
+	pub, err := mldsa.NewPublicKey(mldsa.MLDSA87(), req.PublicKey)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, errInvalidRequest, "public_key must be the raw bytes of an ML-DSA-87 key")
 		return
 	}
 	lim := s.cfg.Enrollment
-	e, device, err := s.store.Enroll(r.Context(), req.PublicKey, cleanMachine(req.Machine), ip, limiterKey(ip), store.EnrollLimits{
+	e, device, err := s.store.Enroll(r.Context(), pub, cleanMachine(req.Machine), ip, limiterKey(ip), store.EnrollLimits{
 		CodeLifetime: lim.CodeLifetime.D(), ApprovalLifetime: lim.ApprovalLifetime.D(),
 		MaxPerSource: lim.MaxPerSource, MaxTotal: lim.MaxTotal, PollSeconds: pollSeconds})
 	switch {

@@ -2,7 +2,6 @@ package server
 
 import (
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,7 +18,7 @@ import (
 	"github.com/bbockelm/htc-zygote/release"
 )
 
-func encodeKey(h *testhost.Host) string { return base64.StdEncoding.EncodeToString(h.Public()) }
+func encodeKey(h *testhost.Host) string { return release.FormatPublicKey(h.Public()) }
 
 func (b *browser) set(status int, id string, changes map[string]any) {
 	b.f.t.Helper()

@@ -5,7 +5,7 @@ package testhost
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -25,12 +25,15 @@ import (
 // Host is one pretend machine.
 type Host struct {
 	URL     string // the service
-	Key     ed25519.PrivateKey
+	Key     *mldsa.PrivateKey
 	Machine api.Machine
 	Client  *http.Client
 	Now     func() time.Time
 	// SelfUpdate and UpdateError are what it reports about updates of itself.
 	SelfUpdate, UpdateError string
+	// Registered makes Run wait until staff register the key, rather than
+	// enroll.
+	Registered bool
 
 	Enrolled api.EnrollResponse
 	Token    api.TokenResponse
@@ -38,7 +41,7 @@ type Host struct {
 
 // New makes a host with a fresh key.
 func New(serviceURL, name string) *Host {
-	_, key, err := ed25519.GenerateKey(nil)
+	key, err := release.GenerateKey()
 	if err != nil {
 		panic(err) // the system has no randomness
 	}
@@ -48,7 +51,7 @@ func New(serviceURL, name string) *Host {
 }
 
 // Public is the host's public key.
-func (h *Host) Public() ed25519.PublicKey { return h.Key.Public().(ed25519.PublicKey) }
+func (h *Host) Public() *mldsa.PublicKey { return h.Key.PublicKey() }
 
 // Error is an answer that is not a success.
 type Error struct {
@@ -104,7 +107,7 @@ func (h *Host) do(ctx context.Context, method, path, contentType string, body []
 
 // Enroll asks to join.
 func (h *Host) Enroll(ctx context.Context) error {
-	body, err := json.Marshal(api.EnrollRequest{PublicKey: h.Public(), Machine: h.Machine})
+	body, err := json.Marshal(api.EnrollRequest{PublicKey: h.Public().Bytes(), Machine: h.Machine})
 	if err != nil {
 		return err
 	}
@@ -129,12 +132,16 @@ func (h *Host) Sign(header, claims map[string]any) string {
 		return base64.RawURLEncoding.EncodeToString(b)
 	}
 	signed := part(header) + "." + part(claims)
-	return signed + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(h.Key, []byte(signed)))
+	signature, err := h.Key.Sign(nil, []byte(signed), nil)
+	if err != nil {
+		panic(err) // the system has no randomness
+	}
+	return signed + "." + base64.RawURLEncoding.EncodeToString(signature)
 }
 
 // Assertion is a correct, fresh assertion.
 func (h *Host) Assertion() string {
-	return h.Sign(map[string]any{"alg": "EdDSA", "typ": "JWT"}, h.Claims())
+	return h.Sign(map[string]any{"alg": api.AssertionAlg, "typ": "JWT"}, h.Claims())
 }
 
 // PostToken sends a form to the token endpoint.
@@ -231,17 +238,36 @@ func (h *Host) update(e *release.Envelope) error {
 // Run enrolls the host and then follows the service until ctx ends or the
 // host is revoked. It calls say after each step.
 func (h *Host) Run(ctx context.Context, say func(event string, v any)) error {
-	if h.Enrolled.DeviceCode == "" {
-		if err := h.Enroll(ctx); err != nil {
+	if err := h.join(ctx, say); err != nil {
+		return err
+	}
+	say("joined", map[string]string{"host_id": h.Token.HostID})
+	return h.follow(ctx, say)
+}
+
+func (h *Host) join(ctx context.Context, say func(event string, v any)) error {
+	if h.Registered {
+		say("key", release.FormatPublicKey(h.Public()))
+		for {
+			err := h.Login(ctx)
+			if Code(err) == "invalid_client" {
+				err = sleep(ctx, time.Second)
+				if err == nil {
+					continue
+				}
+			}
 			return err
 		}
+	}
+	if err := h.Enroll(ctx); err != nil {
+		return err
 	}
 	say("enrolled", h.Enrolled)
 	interval := time.Duration(h.Enrolled.Interval) * time.Second
 	for {
 		err := h.Poll(ctx)
 		if err == nil {
-			break
+			return nil
 		}
 		switch Code(err) {
 		case "slow_down":
@@ -254,7 +280,9 @@ func (h *Host) Run(ctx context.Context, say func(event string, v any)) error {
 			return err
 		}
 	}
-	say("joined", map[string]string{"host_id": h.Token.HostID})
+}
+
+func (h *Host) follow(ctx context.Context, say func(event string, v any)) error {
 	generation := ""
 	for {
 		d, err := h.Desired(ctx, generation, 30)

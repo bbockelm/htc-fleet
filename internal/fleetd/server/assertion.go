@@ -1,7 +1,7 @@
 package server
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -63,14 +63,19 @@ func parseAssertion(raw string) (*assertion, error) {
 	return a, nil
 }
 
-// verify checks an assertion made with pub for audience. The caller must
+// verify checks an assertion made for audience with the key whose raw public
+// half is given. The caller must
 // still refuse an ID that it has seen before expiry.
-func (a *assertion) verify(pub ed25519.PublicKey, audience string, now time.Time) error {
+func (a *assertion) verify(raw []byte, audience string, now time.Time) error {
+	pub, err := mldsa.NewPublicKey(mldsa.MLDSA87(), raw)
+	if err != nil {
+		return err
+	}
 	thumb := api.KeyThumbprint(pub)
 	switch {
-	case a.alg != "EdDSA":
-		return errors.New("the assertion must be signed with EdDSA")
-	case len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, []byte(a.signed), a.signature):
+	case a.alg != api.AssertionAlg:
+		return errors.New("the assertion's alg must be " + api.AssertionAlg)
+	case mldsa.Verify(pub, []byte(a.signed), a.signature, nil) != nil:
 		return errors.New("the assertion's signature is wrong")
 	case a.Issuer != thumb || a.Subject != thumb:
 		return errors.New("iss and sub must be the key's thumbprint")

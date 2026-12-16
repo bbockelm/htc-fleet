@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-zygote/release"
 )
 
 func open(t *testing.T) *Store {
@@ -47,9 +48,13 @@ func TestSecretsAreHashed(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
+	key, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	a := Actor{Principal: "p", Name: "P"}
 	lim := EnrollLimits{CodeLifetime: time.Minute, ApprovalLifetime: time.Hour, MaxPerSource: 5, MaxTotal: 5, PollSeconds: 5}
-	e, device, err := s.Enroll(ctx, make([]byte, 32), api.Machine{}, "192.0.2.1", "192.0.2.1", lim)
+	e, device, err := s.Enroll(ctx, key.PublicKey(), api.Machine{}, "192.0.2.1", "192.0.2.1", lim)
 	if err != nil {
 		t.Fatal(err)
 	}
