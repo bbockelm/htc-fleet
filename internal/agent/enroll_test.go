@@ -31,6 +31,13 @@ func newcomer(t *testing.T, f func(*testing.T, *world)) {
 	})
 }
 
+// enroll gives up after a few hours, so that a fault ends the test.
+func (w *world) enroll(show func(EnrollEvent)) {
+	ctx, cancel := context.WithTimeout(w.t.Context(), 3*time.Hour)
+	defer cancel()
+	w.agent.enroll(ctx, show)
+}
+
 func TestEnroll(t *testing.T) {
 	newcomer(t, func(t *testing.T, w *world) {
 		w.want(sample("1"))
@@ -40,7 +47,7 @@ func TestEnroll(t *testing.T) {
 			t.Fatal("enrolled without anybody's consent")
 		}
 		var events []EnrollEvent
-		w.agent.enroll(t.Context(), func(ev EnrollEvent) {
+		w.enroll(func(ev EnrollEvent) {
 			events = append(events, ev)
 			if ev.Code != nil {
 				if !strings.HasSuffix(ev.Code.VerificationURIComplete, ev.Code.UserCode) {
@@ -153,10 +160,8 @@ func TestMetadata(t *testing.T) {
 			newcomer(t, func(t *testing.T, w *world) {
 				w.fleet.AlterMetadata(func(m map[string]any) { m[c.member] = c.value })
 				var last EnrollEvent
-				ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
-				defer cancel()
 				w.start(0)
-				w.agent.enroll(ctx, func(ev EnrollEvent) {
+				w.enroll(func(ev EnrollEvent) {
 					last = ev
 					if ev.Code != nil {
 						_ = w.fleet.Decide(ev.Code.UserCode, true)
@@ -187,7 +192,7 @@ func TestRegistersOnce(t *testing.T) {
 			w.agent.enroll(ctx, func(EnrollEvent) {})
 			cancel()
 		}
-		w.agent.enroll(t.Context(), func(ev EnrollEvent) {
+		w.enroll(func(ev EnrollEvent) {
 			if ev.Code != nil {
 				_ = w.fleet.Decide(ev.Code.UserCode, true)
 			}
@@ -234,7 +239,7 @@ func TestServiceForgets(t *testing.T) {
 		}
 		w.docker.mu.Unlock()
 
-		w.agent.enroll(t.Context(), func(ev EnrollEvent) {
+		w.enroll(func(ev EnrollEvent) {
 			if ev.Code != nil {
 				_ = w.fleet.Decide(ev.Code.UserCode, true)
 			}
@@ -267,7 +272,7 @@ func TestEnrollExpires(t *testing.T) {
 		w.start(0)
 		codes := 0
 		var last EnrollEvent
-		w.agent.enroll(t.Context(), func(ev EnrollEvent) {
+		w.enroll(func(ev EnrollEvent) {
 			last = ev
 			if ev.Code == nil {
 				return
@@ -286,7 +291,7 @@ func TestEnrollDenied(t *testing.T) {
 	newcomer(t, func(t *testing.T, w *world) {
 		w.start(0)
 		var last EnrollEvent
-		w.agent.enroll(t.Context(), func(ev EnrollEvent) {
+		w.enroll(func(ev EnrollEvent) {
 			last = ev
 			if ev.Code != nil {
 				_ = w.fleet.Decide(ev.Code.UserCode, false)
@@ -302,10 +307,8 @@ func TestEnrollDenied(t *testing.T) {
 func TestEnrollSlowDown(t *testing.T) {
 	newcomer(t, func(t *testing.T, w *world) {
 		w.start(0)
-		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
-		defer cancel()
 		var last EnrollEvent
-		w.agent.enroll(ctx, func(ev EnrollEvent) {
+		w.enroll(func(ev EnrollEvent) {
 			last = ev
 			if ev.Code == nil {
 				return
@@ -332,7 +335,7 @@ func TestEnrollThroughAnOutage(t *testing.T) {
 		w.setOffline(true)
 		time.AfterFunc(10*time.Minute, func() { w.setOffline(false) })
 		var events []EnrollEvent
-		w.agent.enroll(t.Context(), func(ev EnrollEvent) {
+		w.enroll(func(ev EnrollEvent) {
 			events = append(events, ev)
 			if ev.Code != nil {
 				_ = w.fleet.Decide(ev.Code.UserCode, true)
@@ -350,11 +353,9 @@ func TestEnrollThroughAnOutage(t *testing.T) {
 func TestEnrollForgotten(t *testing.T) {
 	newcomer(t, func(t *testing.T, w *world) {
 		w.start(0)
-		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
-		defer cancel()
 		codes := 0
 		var last EnrollEvent
-		w.agent.enroll(ctx, func(ev EnrollEvent) {
+		w.enroll(func(ev EnrollEvent) {
 			last = ev
 			if ev.Code == nil {
 				return
@@ -379,7 +380,7 @@ func TestEnrollRevoked(t *testing.T) {
 		w.fleet.Revoke(true)
 		w.start(0)
 		var events []EnrollEvent
-		w.agent.enroll(t.Context(), func(ev EnrollEvent) { events = append(events, ev) })
+		w.enroll(func(ev EnrollEvent) { events = append(events, ev) })
 		if len(events) != 1 || !strings.Contains(events[0].Fail, "removed this machine") || w.fleet.Requests("device") != 0 {
 			t.Errorf("%+v", events)
 		}
