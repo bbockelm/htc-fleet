@@ -1,0 +1,182 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/bbockelm/htc-zygote/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+)
+
+// syncState is what the configuration page shows about the last check.
+type syncState struct {
+	Checked   time.Time // last time the repository answered
+	Failed    string    // why the last check did not work, if it did not
+	BadCommit string    // the newest commit, if it was refused
+	BadReason string
+	Since     time.Time // when the commit in force was accepted
+}
+
+func (s *Server) syncState() syncState {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	return s.syncInfo
+}
+
+func (s *Server) setSync(fn func(*syncState)) {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	fn(&s.syncInfo)
+}
+
+func (s *Server) snapshot() *fleetrepo.Snapshot { return s.snap.Load() }
+
+// loadConfiguration puts the stored commit back in force. It is checked again
+// because the trusted keys may have changed.
+func (s *Server) loadConfiguration(ctx context.Context) error {
+	c, err := s.store.Configuration(ctx)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	snap, err := fleetrepo.Parse(c.Commit, c.Files, s.cfg.Keys())
+	if err != nil {
+		s.log.Error("the stored configuration is no longer valid", "commit", c.Commit, "err", err)
+		s.setSync(func(i *syncState) { i.BadCommit, i.BadReason = c.Commit, err.Error() })
+		return nil
+	}
+	s.snap.Store(snap)
+	s.setSync(func(i *syncState) { i.Since = c.At })
+	return nil
+}
+
+// follow checks the repository at once, then at each interval or prompt.
+func (s *Server) follow(ctx context.Context) {
+	t := time.NewTicker(s.cfg.Git.PollInterval.D())
+	defer t.Stop()
+	for {
+		s.Sync(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-s.prompt:
+		}
+	}
+}
+
+// promptSync asks follow for a check soon.
+func (s *Server) promptSync() {
+	select {
+	case s.prompt <- struct{}{}:
+	default:
+	}
+}
+
+// Sync checks the repository once and applies a new commit if it is good.
+func (s *Server) Sync(ctx context.Context) {
+	s.syncing.Lock()
+	defer s.syncing.Unlock()
+	err := s.sync(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	s.setSync(func(i *syncState) {
+		i.Failed = ""
+		if err != nil {
+			i.Failed = err.Error()
+		} else {
+			i.Checked = s.now()
+		}
+	})
+	if err != nil {
+		s.log.Warn("checking the repository failed", "err", err)
+	}
+}
+
+func (s *Server) sync(ctx context.Context) error {
+	branch := s.cfg.Git.Branch
+	head, err := s.repo.Head(ctx, branch)
+	if err != nil {
+		return err
+	}
+	if snap := s.snapshot(); snap != nil && snap.Commit == head {
+		s.setSync(func(i *syncState) { i.BadCommit, i.BadReason = "", "" })
+		return nil
+	}
+	if s.syncState().BadCommit == head && s.refusedHere {
+		return nil // refused already
+	}
+	commit, files, err := s.repo.Files(ctx, branch)
+	if err != nil && commit == "" {
+		return err
+	}
+	var snap *fleetrepo.Snapshot
+	if err == nil {
+		snap, err = fleetrepo.Parse(commit, files, s.cfg.Keys())
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return s.refuse(ctx, commit, err)
+	}
+	return s.apply(ctx, snap)
+}
+
+func (s *Server) refuse(ctx context.Context, commit string, reason error) error {
+	s.refusedHere = true
+	s.setSync(func(i *syncState) { i.BadCommit, i.BadReason = commit, reason.Error() })
+	s.log.Warn("refused a commit", "commit", commit, "reason", reason.Error())
+	const action = "refused a commit"
+	if last, err := s.store.LastAudit(ctx, action); err != nil || strings.HasPrefix(last, commit) {
+		return err // noted before a restart
+	}
+	return s.store.Audit(ctx, store.Service, action, "", commit+": "+truncate(reason.Error(), 2000))
+}
+
+func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
+	s.changing.Lock()
+	defer s.changing.Unlock()
+	hosts, err := s.store.Hosts(ctx)
+	if err != nil {
+		return err
+	}
+	changed, held := 0, 0
+	for _, i := range impacts(s.snapshot(), snap, hosts) {
+		if i.Problem != "" {
+			held++
+		} else {
+			changed++
+		}
+	}
+	names := make([]store.ReleaseName, 0, len(snap.Releases))
+	for _, r := range snap.Releases {
+		names = append(names, store.ReleaseName{Digest: r.Digest, Name: r.Name, Version: r.Version})
+	}
+	detail := fmt.Sprintf("%s: %s changed", snap.Commit, count(changed, "machine"))
+	if held > 0 {
+		detail += fmt.Sprintf(", %s kept on the previous configuration", count(held, "machine"))
+	}
+	if err := s.store.SaveConfiguration(ctx, snap.Commit, snap.Files, names, detail+"."); err != nil {
+		return err
+	}
+	s.snap.Store(snap)
+	s.setSync(func(i *syncState) { i.BadCommit, i.BadReason, i.Since = "", "", s.now() })
+	s.log.Info("accepted a commit", "commit", snap.Commit, "changed", changed, "held", held)
+	s.hub.allChanged()
+	s.updateSoon()
+	return nil
+}
+
+func count(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
+}

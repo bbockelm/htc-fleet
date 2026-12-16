@@ -1,0 +1,460 @@
+package server
+
+import (
+	"context"
+	"crypto/mldsa"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/bbockelm/htc-zygote/api"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-zygote/internal/fleetd/store"
+	"github.com/bbockelm/htc-zygote/release"
+)
+
+// webSetting is one variable of a host's release.
+type webSetting struct {
+	Name        string   `json:"name"`
+	Type        string   `json:"type,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+	Min         *int64   `json:"min,omitempty"`
+	Max         *int64   `json:"max,omitempty"`
+	Pattern     string   `json:"pattern,omitempty"`
+	// Inherited is the value without the host's own: the profile's, or the
+	// release's default. It is nil if neither has one.
+	Inherited *string `json:"inherited"`
+	From      string  `json:"from"` // "profile", "release" or ""
+	// Own is the host's own value, if it has one.
+	Own      *string    `json:"own"`
+	SetBy    string     `json:"set_by,omitempty"`
+	SetAt    *time.Time `json:"set_at,omitempty"`
+	Editable bool       `json:"editable"`
+	// OwnerMaySet says that the profile leaves this to the owner.
+	OwnerMaySet bool `json:"owner_may_set"`
+	// Problem is why the present value cannot be used.
+	Problem string `json:"problem,omitempty"`
+	// Unused is set for an own value that has no effect.
+	Unused string `json:"unused,omitempty"`
+}
+
+func settings(a *assignment, own map[string]store.Value, staff bool) []webSetting {
+	out := []webSetting{}
+	problems := map[string]string{}
+	for _, p := range a.Problems {
+		problems[p.Variable] = p.Reason
+	}
+	withOwn := func(v webSetting) webSetting {
+		if o, ok := own[v.Name]; ok {
+			v.Own, v.SetBy, v.SetAt = &o.Value, o.SetBy, timeOrNil(o.SetAt)
+		}
+		return v
+	}
+	declared := map[string]release.Variable{}
+	if a.Release != nil {
+		declared = a.Release.Variables
+	}
+	for _, name := range sortedKeys(declared) {
+		d := declared[name]
+		v := webSetting{Name: name, Type: d.Type, Description: d.Description, Enum: d.Enum, Min: d.Min, Max: d.Max,
+			Pattern: d.Pattern, Problem: problems[name], OwnerMaySet: slices.Contains(a.Profile.OwnerMaySet, name)}
+		if p, ok := a.Profile.Values[name]; ok {
+			v.Inherited, v.From = &p, "profile"
+		} else if d.Default != nil {
+			v.Inherited, v.From = d.Default, "release"
+		}
+		v.Editable = staff || v.OwnerMaySet
+		if slices.Contains(a.Unused, name) {
+			v.Unused = "The profile no longer leaves this to the owner."
+		}
+		out = append(out, withOwn(v))
+	}
+	for _, name := range sortedKeys(own) {
+		if _, ok := declared[name]; !ok {
+			out = append(out, withOwn(webSetting{Name: name, Problem: problems[name], Editable: staff || !own[name].ByStaff,
+				Unused: "The release has no such setting."}))
+		}
+	}
+	return out
+}
+
+type webRendered struct {
+	Name     string            `json:"name"`
+	Image    string            `json:"image"`
+	Command  []string          `json:"command"`
+	Network  string            `json:"network"`
+	Env      map[string]string `json:"env"`
+	Mounts   []string          `json:"mounts"`
+	Powers   []string          `json:"powers"` // what it may do beyond an ordinary container
+	Files    []webFile         `json:"files"`
+	TokenDir string            `json:"token_file,omitempty"`
+}
+
+type webFile struct {
+	Path string `json:"path"`
+	Text string `json:"text"`
+}
+
+// rendered is the release as the host will run it.
+func rendered(a *assignment) ([]webRendered, error) {
+	if a == nil || a.Release == nil || !a.ok() {
+		return nil, nil
+	}
+	r, err := a.Release.Render(a.Values)
+	if err != nil {
+		return nil, err
+	}
+	out := []webRendered{}
+	for _, c := range r.Components {
+		v := webRendered{Name: c.Name, Image: c.Image, Command: c.Command, Network: c.Network, Env: c.Env,
+			Mounts: []string{}, Powers: powers(&c), Files: []webFile{}, TokenDir: c.TokenFile}
+		for _, m := range c.Mounts {
+			text := m.Source + " at " + m.Target
+			if m.ReadOnly {
+				text += ", read-only"
+			}
+			v.Mounts = append(v.Mounts, text)
+		}
+		for _, f := range c.Files {
+			v.Files = append(v.Files, webFile{c.ConfigDir + "/" + f.Path, f.Template})
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func powers(c *release.Component) []string {
+	out := []string{}
+	add := func(on bool, text string) {
+		if on {
+			out = append(out, text)
+		}
+	}
+	add(c.DockerSocket, "controls Docker, which makes it root on the machine")
+	add(c.HostPID, "sees every process on the machine")
+	add(c.Network == "host", "shares the machine's network")
+	add(c.GPUs, "uses the GPUs")
+	add(c.WritableCgroup, "manages control groups")
+	for _, v := range c.CapAdd {
+		out = append(out, "has the capability "+v)
+	}
+	for _, v := range c.Devices {
+		out = append(out, "uses the device "+v)
+	}
+	return out
+}
+
+type webPoolToken struct {
+	ID       string    `json:"id"`
+	Subject  string    `json:"subject"`
+	IssuedAt time.Time `json:"issued_at"`
+	Expires  time.Time `json:"expires"`
+}
+
+type webEvent struct {
+	At   time.Time `json:"at"`
+	Text string    `json:"text"`
+}
+
+type webMachineInfo struct {
+	webHost
+	Principal   string                `json:"principal"` // the owner's
+	Key         string                `json:"key"`       // thumbprint
+	Fingerprint string                `json:"fingerprint"`
+	SourceIP    string                `json:"source_ip"`
+	Suspended   bool                  `json:"suspended"`
+	RevokedAt   *time.Time            `json:"revoked_at"`
+	Machine     api.Machine           `json:"machine"`
+	Components  []api.ComponentStatus `json:"components"`
+	ReportedAt  *time.Time            `json:"reported_at"`
+	ClockOff    int                   `json:"clock_off"` // seconds, if the host's clock is far off
+	ProfileText string                `json:"profile_description"`
+	Settings    []webSetting          `json:"settings"`
+	Rendered    []webRendered         `json:"rendered"`
+	PoolTokens  []webPoolToken        `json:"pool_tokens"`
+	Audit       []webAuditEntry       `json:"audit"`
+	Events      []webEvent            `json:"events"`
+	Profiles    []string              `json:"profiles,omitempty"` // for staff
+	Staff       bool                  `json:"staff"`
+}
+
+const historyLength = 50
+
+func (s *Server) webMachine(w http.ResponseWriter, r *http.Request, q *request) {
+	out, err := s.machineInfo(r.Context(), q)
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, error) {
+	h := q.host
+	names, err := s.store.ReleaseNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := mldsa.NewPublicKey(mldsa.MLDSA87(), h.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	out := &webMachineInfo{webHost: s.summary(h, names), Principal: h.Owner, Key: h.Thumbprint, Fingerprint: release.Fingerprint(pub), SourceIP: h.SourceIP,
+		Suspended: h.Suspended, RevokedAt: timeOrNil(h.RevokedAt), Machine: h.Machine, Components: []api.ComponentStatus{},
+		Settings: []webSetting{}, Rendered: []webRendered{}, PoolTokens: []webPoolToken{}, Events: []webEvent{}, Staff: q.staff}
+	if h.Status != nil {
+		out.Components = append(out.Components, h.Status.Components...)
+		out.ReportedAt = timeOrNil(h.StatusAt)
+		if off := h.Status.Time.Sub(h.StatusAt); !h.Status.Time.IsZero() && off.Abs() > 2*time.Minute {
+			out.ClockOff = int(off / time.Second)
+		}
+	}
+	if a := s.assignment(h); a != nil && h.State != store.StateRevoked {
+		out.Settings = settings(a, h.Values, q.staff)
+		if a.Profile != nil {
+			out.ProfileText = a.Profile.Description
+		}
+		list, err := rendered(a)
+		if err != nil {
+			return nil, err
+		}
+		out.Rendered = append(out.Rendered, list...)
+	}
+	if q.staff {
+		if snap := s.snapshot(); snap != nil {
+			out.Profiles = snap.ProfileNames()
+		}
+	}
+	tokens, err := s.store.LivePoolTokens(ctx, h.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range tokens {
+		out.PoolTokens = append(out.PoolTokens, webPoolToken{t.JTI, t.Subject, t.IssuedAt, t.Expires})
+	}
+	log, err := s.store.AuditLog(ctx, h.ID, 0, historyLength)
+	if err != nil {
+		return nil, err
+	}
+	out.Audit = auditEntries(log)
+	events, err := s.store.Events(ctx, h.ID, historyLength)
+	for _, e := range events {
+		out.Events = append(out.Events, webEvent{e.At, e.Text})
+	}
+	return out, err
+}
+
+func webProblems(problems []fleetrepo.Problem) []webProblem {
+	out := []webProblem{}
+	for _, p := range problems {
+		out = append(out, webProblem{p.Variable, p.Reason})
+	}
+	return out
+}
+
+// fresh reads the request's host again, under s.changing.
+func (s *Server) fresh(ctx context.Context, q *request) (*store.Host, *fleetrepo.Snapshot, error) {
+	snap := s.snapshot()
+	if snap == nil {
+		return nil, nil, errUnavailable
+	}
+	h, err := s.store.Host(ctx, q.host.ID)
+	if err == nil && h.State == store.StateRevoked {
+		err = store.ErrState
+	}
+	return h, snap, err
+}
+
+// webValues sets or removes a host's own values.
+func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Changes map[string]*string `json:"changes"` // null removes
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	s.changing.Lock()
+	defer s.changing.Unlock()
+	h, snap, err := s.fresh(r.Context(), q)
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	before := assign(snap, h.Profile, h.Values)
+	if before.Profile == nil {
+		webError(w, http.StatusConflict, "no_profile", "The machine needs a profile first.")
+		return
+	}
+	own := maps.Clone(h.Values)
+	var bad []fleetrepo.Problem
+	for name, value := range in.Changes {
+		old, had := own[name]
+		mine := had && !old.ByStaff && value == nil // an owner may always take back a value
+		if !q.staff && !mine && !slices.Contains(before.Profile.OwnerMaySet, name) {
+			webError(w, http.StatusForbidden, "staff_only", "Only staff can change "+cleanText(name, maxField)+".")
+			return
+		}
+		if value == nil {
+			delete(own, name)
+			continue
+		}
+		own[name] = store.Value{Value: *value, ByStaff: q.staff}
+	}
+	if len(in.Changes) == 0 {
+		webError(w, http.StatusUnprocessableEntity, "empty", "Nothing was changed.")
+		return
+	}
+	// The change must not bring a problem of its own. One that was there
+	// before may stay, so that several can be put right one at a time.
+	after := assign(snap, h.Profile, own)
+	for _, p := range after.Problems {
+		_, touched := in.Changes[p.Variable]
+		same := slices.ContainsFunc(before.Problems, func(b fleetrepo.Problem) bool { return b == p })
+		if !same || (touched && !p.Missing) {
+			bad = append(bad, p)
+		}
+	}
+	if len(bad) == 0 && after.ok() {
+		if _, err := after.Release.Render(after.Values); err != nil {
+			bad = append(bad, fleetrepo.Problem{Reason: err.Error()})
+		}
+	}
+	if len(bad) > 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, webFailure{Error: "invalid", Message: "The values were not saved, because they do not fit the release.",
+			Problems: webProblems(bad)})
+		return
+	}
+	if err := s.store.SetValues(r.Context(), q.actor(), h.ID, in.Changes, q.staff); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	s.hub.changed(h.ID)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// webProfileChange says what another profile would mean for a host.
+type webProfileChange struct {
+	Profile     string       `json:"profile"`
+	Description string       `json:"description"`
+	From        string       `json:"from"` // releases
+	To          string       `json:"to"`
+	Values      []webDiff    `json:"values"`
+	Problems    []webProblem `json:"problems"` // that stop the change unless removed
+	Waiting     []webProblem `json:"waiting"`  // values that the host will wait for
+	Unused      []string     `json:"unused"`
+}
+
+type webDiff struct {
+	Name string  `json:"name"`
+	From *string `json:"from"`
+	To   *string `json:"to"`
+}
+
+func (s *Server) profileChange(h *store.Host, snap *fleetrepo.Snapshot, profile string, remove []string) *webProfileChange {
+	own := maps.Clone(h.Values)
+	for _, n := range remove {
+		delete(own, n)
+	}
+	old, next := assign(snap, h.Profile, h.Values), assign(snap, profile, own)
+	out := &webProfileChange{Profile: profile, From: old.releaseName(), To: next.releaseName(), Values: []webDiff{},
+		Problems: []webProblem{}, Waiting: []webProblem{}, Unused: append([]string{}, next.Unused...)}
+	if next.Profile != nil {
+		out.Description = next.Profile.Description
+	}
+	for _, p := range next.Problems {
+		if p.Missing {
+			out.Waiting = append(out.Waiting, webProblem{p.Variable, p.Reason})
+		} else {
+			out.Problems = append(out.Problems, webProblem{p.Variable, p.Reason})
+		}
+	}
+	before, after := old.effective(), next.effective()
+	all := maps.Clone(before)
+	maps.Copy(all, after)
+	for _, n := range sortedKeys(all) {
+		f, hadF := before[n]
+		t, hadT := after[n]
+		if hadF == hadT && f == t {
+			continue
+		}
+		d := webDiff{Name: n}
+		if hadF {
+			d.From = &f
+		}
+		if hadT {
+			d.To = &t
+		}
+		out.Values = append(out.Values, d)
+	}
+	return out
+}
+
+// effective are the values with the release's defaults.
+func (a *assignment) effective() map[string]string {
+	out := map[string]string{}
+	if a.Release != nil {
+		for n, v := range a.Release.Variables {
+			if v.Default != nil {
+				out[n] = *v.Default
+			}
+		}
+	}
+	maps.Copy(out, a.Values)
+	return out
+}
+
+func (s *Server) webProfilePreview(w http.ResponseWriter, r *http.Request, q *request) {
+	snap := s.snapshot()
+	if snap == nil {
+		s.webFail(w, r, errUnavailable)
+		return
+	}
+	profile := r.URL.Query().Get("profile")
+	if profile != "" && snap.Profiles[profile] == nil {
+		webError(w, http.StatusNotFound, "no_profile", "There is no such profile.")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.profileChange(q.host, snap, profile, nil))
+}
+
+func (s *Server) webProfile(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Profile string   `json:"profile"`
+		Remove  []string `json:"remove"` // the host's own values to drop
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	s.changing.Lock()
+	defer s.changing.Unlock()
+	h, snap, err := s.fresh(r.Context(), q)
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	if in.Profile != "" && snap.Profiles[in.Profile] == nil {
+		webError(w, http.StatusUnprocessableEntity, "no_profile", "There is no such profile.")
+		return
+	}
+	for _, n := range in.Remove {
+		if _, ok := h.Values[n]; !ok {
+			webError(w, http.StatusConflict, "changed", "The machine changed meanwhile. Reload the page.")
+			return
+		}
+	}
+	change := s.profileChange(h, snap, in.Profile, in.Remove)
+	if len(change.Problems) > 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, webFailure{Error: "invalid", Problems: change.Problems,
+			Message: fmt.Sprintf("The profile was not changed, because %s of this machine would not fit it.", count(len(change.Problems), "value"))})
+		return
+	}
+	if err := s.store.SetProfile(r.Context(), q.actor(), h.ID, in.Profile, in.Remove); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	s.hub.changed(h.ID)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
