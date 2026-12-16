@@ -29,6 +29,8 @@ type Host struct {
 	Machine api.Machine
 	Client  *http.Client
 	Now     func() time.Time
+	// SelfUpdate and UpdateError are what it reports about updates of itself.
+	SelfUpdate, UpdateError string
 
 	Enrolled api.EnrollResponse
 	Token    api.TokenResponse
@@ -40,7 +42,7 @@ func New(serviceURL, name string) *Host {
 	if err != nil {
 		panic(err) // the system has no randomness
 	}
-	return &Host{URL: serviceURL, Key: key, Client: &http.Client{Timeout: 90 * time.Second}, Now: time.Now,
+	return &Host{URL: serviceURL, Key: key, Client: &http.Client{Timeout: 90 * time.Second}, Now: time.Now, SelfUpdate: api.SelfUpdateOn,
 		Machine: api.Machine{Hostname: name, Product: "Test Machine", Arch: "arm64", OS: "Test Linux 1", CPUs: 20, MemoryMB: 122880,
 			GPU: "Test GPU", Zygote: "test"}}
 }
@@ -189,7 +191,8 @@ func (h *Host) PoolToken(ctx context.Context) (*api.PoolToken, error) {
 
 // StatusFor is the report of a host that runs what d says.
 func (h *Host) StatusFor(d *api.Desired) (*api.Status, error) {
-	s := &api.Status{Generation: d.Generation, Machine: h.Machine, Time: h.Now(), Components: []api.ComponentStatus{}}
+	s := &api.Status{Generation: d.Generation, Machine: h.Machine, Time: h.Now(), Components: []api.ComponentStatus{},
+		SelfUpdate: h.SelfUpdate, UpdateError: h.UpdateError}
 	if d.Release == nil {
 		return s, nil
 	}
@@ -210,6 +213,19 @@ func (h *Host) StatusFor(d *api.Desired) (*api.Status, error) {
 		s.Components = append(s.Components, api.ComponentStatus{Name: c.Name, Image: c.Image, State: state, Since: time.Now()})
 	}
 	return s, nil
+}
+
+// update pretends to install an update, unless it is told to fail.
+func (h *Host) update(e *release.Envelope) error {
+	if e == nil || h.SelfUpdate != api.SelfUpdateOn || h.UpdateError != "" {
+		return nil
+	}
+	var u release.Update
+	if err := json.Unmarshal(e.Payload, &u); err != nil {
+		return err
+	}
+	h.Machine.Zygote = u.Version
+	return nil
 }
 
 // Run enrolls the host and then follows the service until ctx ends or the
@@ -254,6 +270,9 @@ func (h *Host) Run(ctx context.Context, say func(event string, v any)) error {
 		if d == nil {
 			continue
 		}
+		if err := h.update(d.Update); err != nil {
+			return err
+		}
 		s, err := h.StatusFor(d)
 		if err != nil {
 			return err
@@ -262,7 +281,8 @@ func (h *Host) Run(ctx context.Context, say func(event string, v any)) error {
 			return err
 		}
 		generation = d.Generation
-		say("applied", map[string]any{"generation": d.Generation, "values": d.Values, "suspended": d.Suspended, "release": s.ReleaseDigest})
+		say("applied", map[string]any{"generation": d.Generation, "values": d.Values, "suspended": d.Suspended, "release": s.ReleaseDigest,
+			"zygote": h.Machine.Zygote})
 	}
 }
 

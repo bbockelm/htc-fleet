@@ -119,7 +119,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, name string, sta
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
 		if r.Method != http.MethodHead {
-			_, _ = w.Write(p.body)
+			_, _ = w.Write(p.body) //nolint:gosec // a page of this program
 		}
 		return
 	}

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -82,7 +81,7 @@ func TestHostLifecycle(t *testing.T) {
 func TestEnrollErrors(t *testing.T) {
 	f := newFleet(t, func(f *fleet) { f.cfg.Enrollment.MaxPerSource, f.cfg.Enrollment.PerMinute = 3, 12 })
 	post := func(body string) error {
-		resp, err := http.Post(f.url+api.EnrollPath, "application/json", strings.NewReader(body))
+		resp, err := f.httpDo("POST", api.EnrollPath, body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -205,7 +204,7 @@ func TestTokenErrors(t *testing.T) {
 			}
 		})
 	}
-	resp, err := http.Post(f.url+api.TokenPath, "application/json", strings.NewReader("{}"))
+	resp, err := f.httpDo("POST", api.TokenPath, "{}")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,7 +573,7 @@ func TestStatusIsCleanedAndBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Machine.Hostname = "evil‮gnp.exe\x1b[31m\n" + strings.Repeat("é", 500)
+	s.Machine.Hostname = "evil\u202egnp.exe\x1b[31m\n" + strings.Repeat("é", 500)
 	s.Refused = "no\x00 room"
 	s.OwnerPaused, s.RolledBack = true, true
 	s.Components = append(s.Components, api.ComponentStatus{Name: "bad", State: "failed", Error: "it broke"})

@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/bbockelm/htc-zygote/internal/fleetd/builds"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/demo"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/fleetrepo"
@@ -67,7 +69,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return checkRepo(ctx, cfg)
+		return errors.Join(checkRepo(ctx, cfg), checkBuilds(cfg))
 	case "check-repo":
 		return checkRepoArgs(ctx, fs, args[1:])
 	case "keygen":
@@ -126,7 +128,7 @@ func serve(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp", cfg.Listen)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Listen)
 	if err != nil {
 		return err
 	}
@@ -207,8 +209,45 @@ func checkRepo(ctx context.Context, cfg *config.Config) error {
 	for _, n := range snap.ProfileNames() {
 		fmt.Printf("  profile %s  runs %s\n", n, snap.Profiles[n].Release)
 	}
+	switch u := snap.Fleet.Updates; {
+	case !u.Offer:
+		fmt.Println("  updates of htc-zygote are not offered")
+	case len(u.OnlyProfiles) > 0:
+		fmt.Printf("  updates of htc-zygote are offered over %v to the profiles %s\n", u.Spread.D(), strings.Join(u.OnlyProfiles, ", "))
+	default:
+		fmt.Printf("  updates of htc-zygote are offered over %v\n", u.Spread.D())
+	}
 	if cfg.DefaultProfile != "" && snap.Profiles[cfg.DefaultProfile] == nil {
 		return fmt.Errorf("default_profile is %q, which is not in the repository", cfg.DefaultProfile)
+	}
+	return nil
+}
+
+// checkBuilds says what the service has to install and update hosts with. A
+// service without either is complete, so nothing here is an error but a file
+// that cannot be read.
+func checkBuilds(cfg *config.Config) error {
+	set, err := builds.New(cfg.ZygoteDir)
+	if err != nil {
+		return err
+	}
+	all, err := set.All()
+	if err != nil {
+		return err
+	}
+	if len(all) == 0 {
+		fmt.Println("there are no builds of htc-zygote to install machines with")
+		return nil
+	}
+	for _, arch := range builds.Arches {
+		if b := all[arch]; b != nil {
+			fmt.Printf("build %s  %s\n", b.Name(), b.SHA256)
+		}
+	}
+	if u, err := set.Update(cfg.Keys()); err != nil {
+		fmt.Printf("no update is offered: %v\n", err)
+	} else {
+		fmt.Printf("update to htc-zygote %s, epoch %d\n", u.Version, u.Epoch)
 	}
 	return nil
 }
@@ -216,11 +255,11 @@ func checkRepo(ctx context.Context, cfg *config.Config) error {
 func healthcheck(ctx context.Context, url string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/healthz", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/healthz", nil) //nolint:gosec // the operator names the URL
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // as above
 	if err != nil {
 		return err
 	}

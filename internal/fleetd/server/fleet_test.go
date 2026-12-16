@@ -21,9 +21,9 @@ import (
 
 func encodeKey(h *testhost.Host) string { return base64.StdEncoding.EncodeToString(h.Public()) }
 
-func (b *browser) set(status int, id string, changes map[string]any) string {
+func (b *browser) set(status int, id string, changes map[string]any) {
 	b.f.t.Helper()
-	return b.expect(status, "POST", "/machines/"+id+"/values", map[string]any{"changes": changes}, nil)
+	b.expect(status, "POST", "/machines/"+id+"/values", map[string]any{"changes": changes}, nil)
 }
 
 func TestValuePrecedence(t *testing.T) {
@@ -308,8 +308,14 @@ func TestGenerationCoversEverything(t *testing.T) {
 	}
 }
 
+type answered struct {
+	StatusCode int
+	Header     http.Header
+	Length     int64
+}
+
 func TestDownloads(t *testing.T) {
-	get := func(f *fleet, method, path, etag string) (*http.Response, string) {
+	get := func(f *fleet, method, path, etag string) (answered, string) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), method, f.url+path, nil)
 		if err != nil {
@@ -328,7 +334,7 @@ func TestDownloads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return resp, string(b)
+		return answered{resp.StatusCode, resp.Header, resp.ContentLength}, string(b)
 	}
 	none := newFleet(t)
 	for _, p := range []string{"/install.sh", "/download/SHA256SUMS", "/download/htc-zygote-linux-arm64"} {
@@ -348,7 +354,7 @@ func TestDownloads(t *testing.T) {
 	if resp.StatusCode != 200 || body != "arm build" || len(etag) != 66 || !strings.HasPrefix(resp.Header.Get("Cache-Control"), "public") {
 		t.Errorf("%d %q %v", resp.StatusCode, body, resp.Header)
 	}
-	if resp, body := get(f, "HEAD", "/download/htc-zygote-linux-arm64", ""); resp.StatusCode != 200 || body != "" || resp.ContentLength != 9 {
+	if resp, body := get(f, "HEAD", "/download/htc-zygote-linux-arm64", ""); resp.StatusCode != 200 || body != "" || resp.Length != 9 {
 		t.Errorf("HEAD: %d %q", resp.StatusCode, body)
 	}
 	if resp, _ := get(f, "GET", "/download/htc-zygote-linux-arm64", etag); resp.StatusCode != 304 {

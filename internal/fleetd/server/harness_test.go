@@ -82,7 +82,8 @@ func needy() *release.Release {
 
 func (f *fleet) git(args ...string) string {
 	f.t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", f.repo, "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd := exec.CommandContext(f.t.Context(), "git", append([]string{"-C", f.repo, "-c", "user.name=t", "-c", "user.email=t@example.org", //nolint:gosec // a test's own arguments
+		"-c", "commit.gpgsign=false"}, args...)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		f.t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -178,18 +179,18 @@ func withPoolTokens(f *fleet) {
 // the repository.
 func (f *fleet) start() {
 	f.t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listen(f.t, "127.0.0.1:0")
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	if f.url != "" { // a restart keeps the address
 		_ = ln.Close()
-		if ln, err = net.Listen("tcp", strings.TrimPrefix(f.url, "http://")); err != nil {
+		if ln, err = listen(f.t, strings.TrimPrefix(f.url, "http://")); err != nil {
 			f.t.Fatal(err)
 		}
 	}
 	f.url = "http://" + ln.Addr().String()
-	idpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	idpLn, err := listen(f.t, "127.0.0.1:0")
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -270,7 +271,7 @@ func (p *browser) request(method, path string, body any) (int, string) {
 		p.f.t.Fatal(err)
 	}
 	if p.cookie != "" {
-		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: p.cookie})
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: p.cookie}) //nolint:gosec // a request's cookie
 	}
 	if method != http.MethodGet {
 		req.Header.Set("Content-Type", "application/json")
@@ -370,4 +371,20 @@ func mustHost(f *fleet, h *testhost.Host) *store.Host {
 		f.t.Fatal(err)
 	}
 	return out
+}
+
+func listen(t *testing.T, address string) (net.Listener, error) {
+	return (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
+}
+
+// httpDo sends a request without a session, following redirects.
+func (f *fleet) httpDo(method, path, body string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(f.t.Context(), method, f.url+path, strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return http.DefaultClient.Do(req)
 }

@@ -19,7 +19,7 @@ import (
 )
 
 // putUpdate puts a build and its signed update in the service's directory.
-func (f *fleet) putUpdate(version string, key ed25519.PrivateKey) *release.Envelope {
+func (f *fleet) putUpdate(version string, key ed25519.PrivateKey) {
 	f.t.Helper()
 	body := []byte("build " + version)
 	sum := sha256.Sum256(body)
@@ -37,14 +37,11 @@ func (f *fleet) putUpdate(version string, key ed25519.PrivateKey) *release.Envel
 			f.t.Fatal(err)
 		}
 	}
-	return e
 }
 
-func withUpdate(version string) func(*fleet) {
-	return func(f *fleet) {
-		f.cfg.ZygoteDir = f.t.TempDir()
-		f.putUpdate(version, f.key)
-	}
+func withUpdate(f *fleet) {
+	f.cfg.ZygoteDir = f.t.TempDir()
+	f.putUpdate("v2", f.key)
 }
 
 // group is hosts that update themselves, all on v1.
@@ -129,7 +126,7 @@ func (f *fleet) updates() (u webUpdateInfo) {
 }
 
 func TestUpdateIsSpreadOut(t *testing.T) {
-	f := newFleet(t, withUpdate("v2"))
+	f := newFleet(t, withUpdate)
 	g := f.group(8) // one every three hours
 	before := f.desired(g.hosts[0]).Generation
 	first := g.offered()
@@ -195,7 +192,7 @@ func TestNoBurstAfterSilence(t *testing.T) {
 }
 
 func TestUpdateStopsAfterFailures(t *testing.T) {
-	f := newFleet(t, withUpdate("v2"))
+	f := newFleet(t, withUpdate)
 	g := f.group(6)
 	g.pass(13 * time.Hour)
 	offered := g.offered()
@@ -269,7 +266,7 @@ func TestUpdateStopsAfterFailures(t *testing.T) {
 }
 
 func TestUpdateRules(t *testing.T) {
-	f := newFleet(t, withUpdate("v2"), func(f *fleet) {
+	f := newFleet(t, withUpdate, func(f *fleet) {
 		f.commit(map[string]any{"fleet.json": profile{"updates": profile{"only_profiles": []string{"other"}, "spread": "1h"}}})
 	})
 	stan := f.staff()
@@ -311,7 +308,7 @@ func TestUpdateRules(t *testing.T) {
 // Hosts that will not act on an update are told of it without a turn, and
 // silent ones are left out until they are back.
 func TestUpdateTurns(t *testing.T) {
-	f := newFleet(t, withUpdate("v2"))
+	f := newFleet(t, withUpdate)
 	g := f.group(5)
 	f.report(g.hosts[0], api.SelfUpdatePackage, "v1", "")
 	f.report(g.hosts[1], api.SelfUpdateOff, "v1", "")
@@ -354,7 +351,7 @@ func TestBadUpdate(t *testing.T) {
 		}, "not signed"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newFleet(t, withUpdate("v2"), func(f *fleet) {
+			f := newFleet(t, withUpdate, func(f *fleet) {
 				f.opts.Installer = func(InstallerParams) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
 				tc.change(f)
 			})

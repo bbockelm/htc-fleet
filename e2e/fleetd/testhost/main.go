@@ -12,21 +12,33 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/bbockelm/htc-zygote/api"
 	"github.com/bbockelm/htc-zygote/internal/fleetd/testhost"
 )
 
 func main() {
 	url := flag.String("url", "", "the service's URL")
 	name := flag.String("name", "test-host", "the host name to claim")
+	version := flag.String("zygote-version", "v0", "the version of htc-zygote to claim")
+	updates := flag.String("self-update", api.SelfUpdateOn, "on, package or off")
+	problem := flag.String("update-error", "", "why it cannot install an update; none if empty")
 	flag.Parse()
+	if err := run(*url, *name, *version, *updates, *problem); err != nil {
+		os.Exit(1)
+	}
+}
+
+func run(url, name, version, updates, problem string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	out := json.NewEncoder(os.Stdout)
 	say := func(event string, v any) { _ = out.Encode(map[string]any{"event": event, "data": v}) }
-	err := testhost.New(*url, *name).Run(ctx, say)
+	h := testhost.New(url, name)
+	h.Machine.Zygote, h.SelfUpdate, h.UpdateError = version, updates, problem
+	err := h.Run(ctx, say)
 	if errors.Is(err, context.Canceled) {
-		return
+		return nil
 	}
 	say("ended", map[string]string{"code": testhost.Code(err), "error": fmt.Sprint(err)})
-	os.Exit(1)
+	return err
 }

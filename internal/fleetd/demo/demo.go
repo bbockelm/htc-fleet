@@ -74,12 +74,12 @@ func Run(ctx context.Context, o Options) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp", o.Listen)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", o.Listen)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = ln.Close() }()
-	idpLn, err := net.Listen("tcp", o.IDPListen)
+	idpLn, err := (&net.ListenConfig{}).Listen(ctx, "tcp", o.IDPListen)
 	if err != nil {
 		return err
 	}

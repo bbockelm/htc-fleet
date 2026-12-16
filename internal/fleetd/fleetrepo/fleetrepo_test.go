@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bbockelm/htc-zygote/internal/fleetd/config"
 	"github.com/bbockelm/htc-zygote/release"
@@ -157,6 +159,16 @@ func TestRefusesBadCommits(t *testing.T) {
 		"undeclared owner var": {func(w *work) {
 			w.write("profiles/b.json", []byte(`{"release":"sample/1","values":{"site":"a"},"owner_may_set":["x"]}`))
 		}, "does not declare"},
+		"fleet.json typo":     {func(w *work) { w.write("fleet.json", []byte(`{"updates":{"ofer":false}}`)) }, `unknown field "ofer"`},
+		"fleet.json profile":  {func(w *work) { w.write("fleet.json", []byte(`{"updates":{"only_profiles":["x"]}}`)) }, "not a good profile"},
+		"fleet.json nobody":   {func(w *work) { w.write("fleet.json", []byte(`{"updates":{"only_profiles":[]}}`)) }, "only_profiles is empty"},
+		"fleet.json too fast": {func(w *work) { w.write("fleet.json", []byte(`{"updates":{"spread":"1m"}}`)) }, "updates.spread"},
+		"fleet.json stop":     {func(w *work) { w.write("fleet.json", []byte(`{"updates":{"stop_after":0}}`)) }, "updates.stop_after"},
+		"fleet.json a symlink": {func(w *work) {
+			if err := os.Symlink("/etc/passwd", filepath.Join(w.dir, "fleet.json")); err != nil {
+				t.Fatal(err)
+			}
+		}, "not links or submodules"},
 		"profile name": {func(w *work) { w.write("profiles/B b.json", []byte(goodProfile)) }, "a profile's name"},
 		"subdirectory": {func(w *work) { w.write("profiles/x/b.json", []byte(goodProfile)) }, "subdirectories are not read"},
 		"too large":    {func(w *work) { w.write("profiles/b.json", bytes.Repeat([]byte(" "), maxFile+1)) }, "too large"},
@@ -260,5 +272,36 @@ func TestTokenIsNotInArguments(t *testing.T) {
 	cmd = exec.Command("git", "config", "--file", filepath.Join(dir, "config"), "--get-urlmatch", "http.extraHeader", "https://other.example.org/a/b.git")
 	if out, err := cmd.Output(); err == nil {
 		t.Fatalf("the token would go to another host: %s", out)
+	}
+}
+
+func TestFleetSettings(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(nil)
+	for text, want := range map[string]Updates{
+		"":                                    {Offer: true, Spread: config.Duration(24 * time.Hour), StopAfter: 3},
+		`{}`:                                  {Offer: true, Spread: config.Duration(24 * time.Hour), StopAfter: 3},
+		`{"updates":{"offer":false}}`:         {Spread: config.Duration(24 * time.Hour), StopAfter: 3},
+		`{"updates":{"only_profiles":["p"]}}`: {Offer: true, OnlyProfiles: []string{"p"}, Spread: config.Duration(24 * time.Hour), StopAfter: 3},
+		`{"updates":{"spread":"2h","stop_after":9}}`: {Offer: true, Spread: config.Duration(2 * time.Hour), StopAfter: 9},
+	} {
+		w := newWork(t)
+		w.write("releases/a.json", signed(t, key, "1"))
+		w.write("profiles/p.json", []byte(goodProfile))
+		if text != "" {
+			w.write("fleet.json", []byte(text))
+		}
+		w.commit()
+		commit, files, err := w.repo().Files(t.Context(), "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := Parse(commit, files, []ed25519.PublicKey{pub})
+		if err != nil || !reflect.DeepEqual(s.Fleet.Updates, want) {
+			t.Errorf("%s: %+v %v", text, s, err)
+		}
+	}
+	u := Updates{Offer: true, OnlyProfiles: []string{"p"}}
+	if !u.For("p") || u.For("q") || u.For("") {
+		t.Error("only_profiles is not applied")
 	}
 }

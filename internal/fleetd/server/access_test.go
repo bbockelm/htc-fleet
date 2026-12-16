@@ -148,7 +148,7 @@ func TestAccess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: stan.cookie})
+			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: stan.cookie}) //nolint:gosec // a request's cookie
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Origin", f.url)
 			req.Header.Set(csrfHeader, stan.csrf)
@@ -203,7 +203,7 @@ func TestGetChangesNothing(t *testing.T) {
 func TestHeaders(t *testing.T) {
 	f := newFleet(t)
 	for _, path := range []string{"/", "/machines/x", "/healthz", "/api/v1/x", "/web/v1/session", "/install.sh"} {
-		resp, err := http.Get(f.url + path)
+		resp, err := f.httpDo("GET", path, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,7 +223,11 @@ func TestHeaders(t *testing.T) {
 // returns the last address.
 func (f *fleet) signInWith(c *http.Client, user, next string) *url.URL {
 	f.t.Helper()
-	resp, err := c.Get(f.url + "/login?return_to=" + url.QueryEscape(next))
+	req, err := http.NewRequestWithContext(f.t.Context(), http.MethodGet, f.url+"/login?return_to="+url.QueryEscape(next), nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	resp, err := c.Do(req)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -239,7 +243,11 @@ func (f *fleet) signInWith(c *http.Client, user, next string) *url.URL {
 	}
 	u := *resp.Request.URL
 	u.RawQuery = ""
-	if resp, err = c.PostForm(u.String(), form); err != nil {
+	if req, err = http.NewRequestWithContext(f.t.Context(), http.MethodPost, u.String(), strings.NewReader(form.Encode())); err != nil {
+		f.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if resp, err = c.Do(req); err != nil {
 		f.t.Fatal(err)
 	}
 	_ = resp.Body.Close()
@@ -285,7 +293,7 @@ func TestSignIn(t *testing.T) {
 		}
 	}
 	// A callback that this browser did not start.
-	resp, err := (&http.Client{}).Get(f.url + "/login/callback?state=x&code=y")
+	resp, err := f.httpDo("GET", "/login/callback?state=x&code=y", "")
 	if err != nil {
 		t.Fatal(err)
 	}
