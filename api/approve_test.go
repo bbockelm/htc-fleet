@@ -41,4 +41,8 @@ func TestApprovedKeys(t *testing.T) {
 	if k[0].Admits(a, Machine{Serial: "X2"}) || k[0].Admits(a, Machine{}) || k[0].Admits(b, Machine{Serial: "X1"}) {
 		t.Error("a host is let in that was not approved")
 	}
+	named := ApprovedKey{Thumbprint: a, Hostname: "lab1.example.org"}
+	if !named.Admits(a, Machine{Hostname: "Lab1.example.org"}) || named.Admits(a, Machine{Hostname: "lab2.example.org"}) || named.Admits(a, Machine{}) {
+		t.Error("the hostname is not compared")
+	}
 }
