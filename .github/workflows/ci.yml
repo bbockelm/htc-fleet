@@ -166,7 +166,9 @@ jobs:
   host:
     name: Host service with Docker and systemd (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # More than go test's -timeout in the Makefile, so that it ends the tests
+    # and shows where each was.
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
