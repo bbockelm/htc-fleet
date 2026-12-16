@@ -27,7 +27,7 @@ type fakeDocker struct {
 	stuck      map[string]bool          // image: never idle
 	containers map[string]*fakeContainer
 	networks   map[string]docker.Network
-	startTime  time.Duration // how long a start takes, cancelled or not
+	createTime time.Duration // how long making a container takes, cancelled or not
 	noReload   bool
 	noRemove   bool   // containers of jobs cannot be removed
 	noNetwork  string // why networks cannot be created
@@ -232,6 +232,10 @@ func (s *session) Containers(_ context.Context, label string) (out []docker.Cont
 }
 
 func (s *session) Create(_ context.Context, name string, cfg *docker.ContainerConfig) (id string, err error) {
+	s.mu.Lock()
+	wait := s.createTime
+	s.mu.Unlock()
+	time.Sleep(wait)
 	return id, s.change(func() error {
 		for _, c := range s.containers {
 			if c.Name == name {
@@ -252,10 +256,6 @@ func (s *session) Create(_ context.Context, name string, cfg *docker.ContainerCo
 }
 
 func (s *session) Start(_ context.Context, id string) error {
-	s.mu.Lock()
-	wait := s.startTime
-	s.mu.Unlock()
-	time.Sleep(wait)
 	return s.change(func() error {
 		c := s.containers[id]
 		if c == nil {
