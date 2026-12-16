@@ -33,7 +33,9 @@ type Agent struct {
 	files   *shared
 	trail   *trail
 	secrets *secrets
+	sender  *sender
 	engine  *engine
+	logs    *collector // nil if the owner forbids it
 
 	kick     chan struct{} // makes the sync loop try now
 	changed  chan struct{} // the status is worth reporting
@@ -74,6 +76,7 @@ func New(cfg *Config, opts Options) (*Agent, func(), error) {
 		return nil, nil, err
 	}
 	return a, func() {
+		a.logs.close()
 		a.trail.close()
 		unlock()
 	}, nil
@@ -111,6 +114,7 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 		return nil, fmt.Errorf("the audit trail cannot be written: %w", err)
 	}
 	if err := a.build(opts); err != nil {
+		a.logs.close()
 		a.trail.close()
 		return nil, err
 	}
@@ -119,10 +123,31 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 
 // build makes the engine. The audit trail is open.
 func (a *Agent) build(opts Options) error {
-	cfg := a.cfg
+	cfg, quiet := a.cfg, a.log // which is not sent anywhere
+	var err error
+	if a.sender, err = newSender(cfg, a.fleet, a.trail, a.secrets, quiet); err != nil {
+		return err
+	}
+	a.sender.refused = a.refusedBy
+	a.sender.admitted = func() bool {
+		s := a.store.get()
+		return s.HostID != "" && !s.Revoked
+	}
+	var logs *collector
+	if cfg.sendsLogs() {
+		if logs, err = newCollector(cfg, opts.Docker, a.secrets, a.trail, quiet, a.sender.wake); err != nil {
+			return fmt.Errorf("the logs cannot be kept: %w", err)
+		}
+		a.sender.spool = logs.spool
+		a.log = tee(quiet, logs)
+	} else if err := os.RemoveAll(logsDir(cfg)); err != nil {
+		return err
+	}
+	a.logs = logs
 	a.trail.hostKey(a.fleet.thumbprint())
 	a.trail.settings(cfg)
 	a.engine = newEngine(cfg, opts.Docker, a.fleet, a.store, a.offline, a.files, a.log, a.trail)
+	a.engine.collector = logs
 	if t := a.engine.tokens.current; t != nil {
 		a.secrets.add(t.Token)
 	}
@@ -159,11 +184,34 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	wg.Go(func() { a.sync(side) })
 	wg.Go(func() { a.reportLoop(side) })
 	wg.Go(func() { a.judgeUpdate(side) })
+	// Sending goes on while everything is being stopped.
+	sending, cancelSending := context.WithCancel(context.WithoutCancel(ctx))
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		a.sender.run(sending)
+	}()
 	a.engine.run(ctx, leave)
 	a.trail.record(auditAgentStopped, audit.AppEvent{Subject: "agent", Reason: a.whyStopped(ctx)})
+	a.logs.close()
+	if ctx.Err() != nil && !a.engine.replaced {
+		// Whoever comes next may be long in coming.
+		flush, done := context.WithTimeout(sending, lastSend)
+		if err := a.trail.journal.Flush(flush); err != nil {
+			a.log.Error("could not finish the audit trail", "error", err)
+		}
+		done()
+		a.sender.finish(sent)
+	}
+	cancelSending()
+	<-sent
 	cancel()
 	wg.Wait()
 }
+
+// Log is the program's log, which goes to the service too if the owner allows
+// that.
+func (a *Agent) Log() *slog.Logger { return a.log }
 
 func (a *Agent) whyStopped(ctx context.Context) string {
 	switch {
@@ -263,17 +311,15 @@ func (a *Agent) accept(d *api.Desired) {
 	if d == nil && !s.Revoked && s.HostID == id {
 		return
 	}
-	if s.Revoked || s.HostID != id {
-		a.trail.record(auditEnrolled, audit.AppEvent{Subject: id})
-	}
-	if d != nil {
-		a.trail.instructions(s.Desired, d)
-	}
 	a.update(func(s *State) {
+		if s.Revoked || s.HostID != id {
+			a.trail.record(auditEnrolled, audit.AppEvent{Subject: id})
+		}
 		s.HostID, s.Revoked = id, false
 		if d == nil {
 			return
 		}
+		a.trail.instructions(s.Desired, d)
 		s.Desired = d
 		key := ""
 		if d.Release != nil {
@@ -286,6 +332,7 @@ func (a *Agent) accept(d *api.Desired) {
 			s.Trial = nil
 		}
 	})
+	a.sender.wake()
 	notify(a.changed)
 	if d != nil {
 		a.log.Info("new instructions", "generation", d.Generation, "suspended", d.Suspended)
@@ -297,10 +344,12 @@ func (a *Agent) refusedBy(err error) {
 	if !isRevoked(err) || a.store.get().Revoked {
 		return
 	}
-	a.log.Error("the service has removed this machine")
-	a.trail.record(auditRevoked, audit.AppEvent{Subject: a.store.get().HostID})
 	a.fleet.signOut()
 	a.update(func(s *State) {
+		if !s.Revoked {
+			a.log.Error("the service has removed this machine")
+			a.trail.record(auditRevoked, audit.AppEvent{Subject: s.HostID})
+		}
 		s.Revoked, s.HostID, s.Applied = true, "", ""
 		s.Desired, s.Good, s.Trial, s.Failed = nil, nil, nil, nil
 	})

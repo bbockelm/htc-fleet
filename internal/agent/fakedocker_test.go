@@ -33,6 +33,7 @@ type fakeDocker struct {
 	noNetwork  string // why networks cannot be created
 	volumes    map[string]docker.Volume
 	watchers   map[int]func(docker.Event)
+	spoke      chan struct{} // closed when a container writes or ends
 	down       bool
 	execs      []string // "component: command"
 	log        []string // every change, in order
@@ -43,6 +44,7 @@ type fakeContainer struct {
 	docker.Container
 	cfg     *docker.ContainerConfig
 	drained bool
+	lines   []docker.LogLine
 	foreign bool
 	job     bool
 }
@@ -51,7 +53,7 @@ func newFakeDocker() *fakeDocker {
 	return &fakeDocker{
 		images: map[string]bool{}, noPull: map[string]string{}, dies: map[string]time.Duration{}, stuck: map[string]bool{},
 		containers: map[string]*fakeContainer{}, networks: map[string]docker.Network{}, volumes: map[string]docker.Volume{},
-		watchers: map[int]func(docker.Event){},
+		watchers: map[int]func(docker.Event){}, spoke: make(chan struct{}),
 	}
 }
 
@@ -68,6 +70,8 @@ func (f *fakeDocker) did(format string, args ...any) {
 }
 
 func (f *fakeDocker) event() {
+	close(f.spoke)
+	f.spoke = make(chan struct{})
 	for _, w := range f.watchers {
 		w(docker.Event{})
 	}
@@ -364,6 +368,56 @@ func (s *session) Exec(_ context.Context, id string, cmd []string) (code int, ou
 func (s *session) Logs(_ context.Context, _ string, _ int, _ bool, w io.Writer) error {
 	_, err := io.WriteString(w, "starting\nbad setting\n")
 	return err
+}
+
+// say makes a component write a line.
+func (f *fakeDocker) say(name, text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.running(name)
+	at := time.Now()
+	if n := len(c.lines); n > 0 && !at.After(c.lines[n-1].Time) {
+		at = c.lines[n-1].Time.Add(1)
+	}
+	c.lines = append(c.lines, docker.LogLine{Time: at, Text: text})
+	close(f.spoke)
+	f.spoke = make(chan struct{})
+}
+
+func (s *session) Follow(ctx context.Context, id string, since time.Time, f func(docker.LogLine)) error {
+	for {
+		s.mu.Lock()
+		c, spoke := s.containers[id], s.spoke
+		var lines []docker.LogLine
+		over, running := s.down || s.isDead(), false
+		if c != nil {
+			running = c.Running()
+			for _, l := range c.lines {
+				if !l.Time.Before(since) {
+					lines = append(lines, l)
+					since = l.Time.Add(1)
+				}
+			}
+		}
+		s.mu.Unlock()
+		switch {
+		case over:
+			return errors.New("connection lost")
+		case c == nil:
+			return notFound("container")
+		}
+		for _, l := range lines {
+			f(l)
+		}
+		if !running {
+			return nil
+		}
+		select {
+		case <-spoke:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func (s *session) Networks(_ context.Context, label string) (out []docker.Network, err error) {

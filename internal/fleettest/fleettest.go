@@ -36,6 +36,9 @@ type Server struct {
 	pool     func() *api.PoolToken
 	problems []string
 	builds   map[string][]byte
+	trouble  func(path string) Trouble
+	got      Received
+	journals map[string]*journal // by stream
 
 	// CodeLife is how long a device code is good for.
 	CodeLife time.Duration
@@ -197,6 +200,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.statuses = append(s.statuses, st)
 		w.WriteHeader(http.StatusNoContent)
+	case "POST " + api.AuditPath, "POST " + api.LogPath:
+		s.received(w, r)
 	case "POST " + api.PoolTokenPath:
 		if s.pool == nil {
 			fail(w, http.StatusNotFound, "no_pool_token")

@@ -24,17 +24,22 @@ type Overview struct {
 	LastContact    *time.Time `json:"last_contact,omitempty"`
 	// OfflineHours and OfflineLimitHours say how long the service has been out
 	// of reach, and after how long everything stops.
-	OfflineHours      float64    `json:"offline_hours"`
-	OfflineLimitHours float64    `json:"offline_limit_hours,omitempty"`
-	Enrolled          bool       `json:"enrolled"`
-	Revoked           bool       `json:"revoked"`
-	HostID            string     `json:"host_id,omitempty"`
-	Thumbprint        string     `json:"thumbprint"`
-	DockerProblem     string     `json:"docker_problem,omitempty"`
-	Release           string     `json:"release,omitempty"`
-	Trial             bool       `json:"trial,omitempty"`
-	Idle              string     `json:"idle,omitempty"` // why nothing runs
-	Status            api.Status `json:"status"`
+	OfflineHours      float64 `json:"offline_hours"`
+	OfflineLimitHours float64 `json:"offline_limit_hours,omitempty"`
+	Enrolled          bool    `json:"enrolled"`
+	Revoked           bool    `json:"revoked"`
+	HostID            string  `json:"host_id,omitempty"`
+	Thumbprint        string  `json:"thumbprint"`
+	DockerProblem     string  `json:"docker_problem,omitempty"`
+	Release           string  `json:"release,omitempty"`
+	Trial             bool    `json:"trial,omitempty"`
+	Idle              string  `json:"idle,omitempty"` // why nothing runs
+	// AuditWaiting and LogsWaiting count what is kept here until the service
+	// has it, and SendProblem says why it does not go there.
+	AuditWaiting int64      `json:"audit_waiting"`
+	LogsWaiting  int64      `json:"logs_waiting"`
+	SendProblem  string     `json:"send_problem,omitempty"`
+	Status       api.Status `json:"status"`
 }
 
 func (a *Agent) overview() Overview {
@@ -47,6 +52,7 @@ func (a *Agent) overview() Overview {
 		Enrolled: s.HostID != "", Revoked: s.Revoked, HostID: s.HostID, Thumbprint: a.fleet.thumbprint(),
 		DockerProblem: a.last.docker, Trial: a.last.goal.trial, Idle: a.last.goal.why, Status: a.last.status,
 	}
+	o.AuditWaiting, o.LogsWaiting, o.SendProblem = a.sender.state()
 	if !a.contact.IsZero() {
 		o.LastContact = &a.contact
 	}

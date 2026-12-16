@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -90,7 +91,8 @@ func randomID() string {
 
 // apiError is a 4xx or 5xx answer from the service.
 type apiError struct {
-	status int
+	status     int
+	retryAfter time.Duration // what the service asked for, or zero
 	api.ErrorResponse
 }
 
@@ -183,7 +185,7 @@ func (f *fleet) send(req *http.Request, out any) (int, error) {
 	}
 	switch {
 	case resp.StatusCode >= 400:
-		e := &apiError{status: resp.StatusCode}
+		e := &apiError{status: resp.StatusCode, retryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 		_ = json.Unmarshal(data, &e.ErrorResponse)
 		return resp.StatusCode, e
 	case resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotModified:
@@ -194,6 +196,17 @@ func (f *fleet) send(req *http.Request, out any) (int, error) {
 		}
 	}
 	return resp.StatusCode, nil
+}
+
+// retryAfter reads the header of that name, which has seconds or a date.
+func retryAfter(value string) time.Duration {
+	if n, err := strconv.Atoi(value); err == nil {
+		return max(0, time.Duration(min(n, 1<<30))*time.Second)
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return max(0, time.Until(at))
+	}
+	return 0
 }
 
 // getToken asks for an access token. Beyond the assertion, form says why one
@@ -254,6 +267,21 @@ func (f *fleet) call(ctx context.Context, method, path string, in, out any) (int
 			return 0, err
 		}
 	}
+	return f.exchange(ctx, method, path, body, false, out)
+}
+
+// exchange is call with a body that is JSON already, which it may compress.
+func (f *fleet) exchange(ctx context.Context, method, path string, body []byte, compress bool, out any) (int, error) {
+	isJSON := body != nil
+	if compress {
+		var b bytes.Buffer
+		w := gzip.NewWriter(&b)
+		_, err := w.Write(body)
+		if err := errors.Join(err, w.Close()); err != nil {
+			return 0, err
+		}
+		body = b.Bytes()
+	}
 	for again := true; ; again = false {
 		if err := f.signIn(ctx); err != nil {
 			return 0, err
@@ -265,8 +293,11 @@ func (f *fleet) call(ctx context.Context, method, path string, in, out any) (int
 		f.mu.Lock()
 		req.Header.Set("Authorization", "Bearer "+f.token)
 		f.mu.Unlock()
-		if in != nil {
+		if isJSON {
 			req.Header.Set("Content-Type", "application/json")
+		}
+		if compress {
+			req.Header.Set("Content-Encoding", "gzip")
 		}
 		status, err := f.send(req, out)
 		if status == http.StatusUnauthorized && !isRevoked(err) {

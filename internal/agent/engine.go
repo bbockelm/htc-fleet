@@ -59,6 +59,7 @@ type dockerAPI interface {
 	Volumes(ctx context.Context, label string) ([]docker.Volume, error)
 	CreateVolume(ctx context.Context, name string, labels map[string]string) (docker.Volume, error)
 	RemoveVolume(ctx context.Context, name string) error
+	Follow(ctx context.Context, id string, since time.Time, f func(docker.LogLine)) error
 	Watch(ctx context.Context, label string, f func(docker.Event)) error
 }
 
@@ -125,7 +126,9 @@ type engine struct {
 	files   *shared
 	log     *slog.Logger
 	trail   *trail
-	program *Program
+	// collector reads the logs of the components, unless the owner forbids it.
+	collector *collector
+	program   *Program
 	// loadProfile loads an AppArmor profile and returns its name.
 	loadProfile func(ctx context.Context, component, text string) (string, error)
 	publish     func(report)
@@ -450,6 +453,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		return 5 * time.Second, r
 	}
 	look.boxes, look.nets = boxes, nets
+	e.collector.watch(boxes)
 	e.removeOrphans(ctx, &s, look)
 	e.retire(ctx, look)
 	if msg := e.getReady(ctx, &d, look); msg != "" {
@@ -865,6 +869,7 @@ func (e *engine) stop(ctx context.Context, b *box) {
 
 // discard removes a container and the files it was given.
 func (e *engine) discard(ctx context.Context, b *box, why string) error {
+	e.collector.finish(ctx, b)
 	if err := e.docker.Remove(ctx, b.ID); err != nil {
 		return err
 	}

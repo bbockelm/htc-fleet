@@ -105,6 +105,7 @@ type maker struct {
 	docker      dockerAPI
 	cfg         *Config
 	files       *shared
+	collector   *collector
 	info        docker.Info
 	store       *store
 	pull        func(context.Context, string) error
@@ -115,7 +116,7 @@ type maker struct {
 
 func (e *engine) newMaker(p *part) *maker {
 	m := &maker{
-		docker: e.docker, cfg: e.cfg, files: e.files, info: *e.info, store: e.store,
+		docker: e.docker, cfg: e.cfg, files: e.files, collector: e.collector, info: *e.info, store: e.store,
 		pull: e.pull, loadProfile: e.loadProfile, part: p,
 	}
 	if p.c.TokenFile != "" && e.tokens.valid() {
@@ -129,6 +130,7 @@ func (e *engine) newMaker(p *part) *maker {
 func (m *maker) start(ctx context.Context, old *box) (id string, err error) {
 	c := m.part.c
 	if old != nil {
+		m.collector.finish(ctx, old)
 		if err := m.docker.Remove(ctx, old.ID); err != nil {
 			return "", err
 		}

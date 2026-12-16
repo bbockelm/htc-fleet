@@ -38,6 +38,8 @@ refuses to run, and stops all components, if anybody but root can change it.
   "service": "https://fleet.example.org",
   "release_keys": ["ml-dsa-87:..."],
   "self_update": true,
+  "send_logs": true,
+  "log_buffer_mb": 64,
   "allow": {
     "images": ["docker.io/htcondor/execute", "ghcr.io/example/"],
     "docker_socket": true,
@@ -54,7 +56,8 @@ refuses to run, and stops all components, if anybody but root can change it.
 }
 ```
 
-Only `service` and `release_keys` are required. Without `allow`, the default in
+Only `service` and `release_keys` are required. The values above of the three
+settings after them are the defaults. Without `allow`, the default in
 [`default-policy.json`](../internal/agent/default-policy.json) applies; with it,
 only what it lists is allowed.
 
@@ -71,6 +74,49 @@ only what it lists is allowed.
 
 `docker_socket_path`, `state_dir`, `run_dir` and `container_prefix` change where
 things are. The systemd unit expects the defaults.
+
+## What the service is told
+
+**Status.** What runs and since when, what went wrong, and the machine's name,
+processors, memory, disk, GPUs and versions. Always.
+
+**Audit trail.** What the agent did to the machine, when, and on whose word.
+Always: this cannot be turned off. The events are:
+
+| `app.zygote.` ... | |
+|---|---|
+| `key.created`, `host.enrolled`, `host.revoked` | The machine's key, and its standing with the service |
+| `agent.started`, `agent.stopped` | With the version |
+| `config.changed`, `config.refused` | The names of the settings that changed, not what they are |
+| `owner.paused`, `owner.resumed` | With the user ID of the person who signed in or called `sudo`, if known |
+| `instructions.received` | Release and update by digest, and the names of changed values |
+| `release.accepted`, `.refused`, `.switched`, `.proven`, `.rolled_back` | |
+| `update.installed`, `.proven`, `.refused`, `.rolled_back` | Updates of `htc-zygote` |
+| `component.started`, `.stopped`, `.failed` | With the container |
+| `component.altered`, `component.removed` | Somebody else did something to a container, such as running a command in it |
+| `jobs.removed` | Containers that jobs left behind |
+| `token.obtained` | The pool token's ID |
+| `service.unreachable`, `service.reachable` | After 15 minutes of silence |
+| `audit.lost`, `logs.lost` | Something was deleted or dropped before the service had it |
+
+**Logs.** What the agent and the components print, as `htc-zygote logs` shows it.
+The output and files of jobs are not part of that. This is on unless `send_logs`
+is `false`; then logs are neither sent nor collected, and those that waited to be
+sent are deleted.
+
+- Tokens and codes that the agent knows are removed from all of this. It cannot
+  know a secret that a component has from elsewhere.
+- What the service does not have yet stays on the machine, also after a restart:
+  up to about 40 MB of the audit trail, and `log_buffer_mb` of logs. Then the
+  oldest go first.
+- A component that prints more than 16 KB a second for long loses lines. A line
+  in the log says how many. Lines are cut at 8 KB.
+- Nothing is sent before the machine is enrolled, or after the service has
+  removed it.
+- `status` shows whether logs are sent, and how much waits.
+
+The audit trail is in `/var/lib/htc-zygote/audit/journal`, one record in each
+line, each with the hash of the one before. Older files are compressed.
 
 ## What a release can rely on
 
@@ -126,7 +172,7 @@ An agent from a package is left to the package manager.
 | | |
 |---|---|
 | `/etc/htc-zygote/` | Settings |
-| `/var/lib/htc-zygote/` | Host key, state, pool token, and the files made for containers |
+| `/var/lib/htc-zygote/` | Host key, state, pool token, audit trail, logs that wait to be sent, and the files made for containers |
 | `/run/htc-zygote/` | Control socket, and what containers may know about the machine |
 | `/usr/local/lib/htc-zygote/` | Program, previous version and guard |
 | `/usr/local/sbin/htc-zygote` | Link to the program |
