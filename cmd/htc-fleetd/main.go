@@ -32,7 +32,8 @@ const usage = `Usage:
   htc-fleetd check-repo -key PUBFILE [-branch NAME] REPOSITORY
                                                        check a repository of releases and profiles
   htc-fleetd keygen FILE                               make a signing key for pool tokens
-  htc-fleetd healthcheck [URL]                         exit 0 if the service at URL is well
+  htc-fleetd healthcheck [-config FILE] [URL]          exit 0 if the service is well; it is looked for
+                                                       where the configuration has it, or at URL
   htc-fleetd demo [-dir DIR] ...                       try it on this machine (demo -h lists the options)
   htc-fleetd version
 `
@@ -81,14 +82,22 @@ func run(args []string) error {
 		}
 		return mint.CreateKey(fs.Arg(0))
 	case "healthcheck":
+		file := fs.String("config", defaultConfig, "the configuration `file`")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		url := "http://127.0.0.1:8080"
 		if fs.NArg() > 0 {
-			url = fs.Arg(0)
+			return healthcheck(ctx, http.DefaultClient, fs.Arg(0))
 		}
-		return healthcheck(ctx, url)
+		cfg, err := config.Load(*file)
+		if err != nil {
+			return err
+		}
+		client, url, err := local(cfg)
+		if err != nil {
+			return err
+		}
+		return healthcheck(ctx, client, url)
 	case "demo":
 		return runDemo(ctx, fs, args[1:])
 	case "version", "-version", "--version":
@@ -258,14 +267,36 @@ func checkBuilds(cfg *config.Config) error {
 	return nil
 }
 
-func healthcheck(ctx context.Context, url string) error {
+// local returns the URL of the service that cfg describes, and a client that
+// reaches it on this machine rather than through a proxy or the DNS.
+func local(cfg *config.Config) (*http.Client, string, error) {
+	host, port, err := net.SplitHostPort(cfg.Listen)
+	if err != nil {
+		return nil, "", err
+	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "localhost"
+	}
+	addr := net.JoinHostPort(host, port)
+	if cfg.TLSCertFile == "" {
+		return &http.Client{Transport: &http.Transport{}}, "http://" + addr, nil
+	}
+	// The certificate is for the public name.
+	return &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		},
+	}}, cfg.PublicURL, nil
+}
+
+func healthcheck(ctx context.Context, client *http.Client, url string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/healthz", nil) //nolint:gosec // the operator names the URL
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req) //nolint:gosec // as above
+	resp, err := client.Do(req) //nolint:gosec // as above
 	if err != nil {
 		return err
 	}

@@ -8,6 +8,7 @@ import (
 	"debug/elf"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/bbockelm/htc-zygote/release"
@@ -44,8 +45,9 @@ func TestEmbedded_ZygoteBuilds(t *testing.T) {
 	}
 }
 
-// With FLEETD_TEST_RELEASE_KEY, a public key as htc-release keygen writes it, the signature is checked
-// too.
+// FLEETD_TEST_RELEASE_KEY is the public key that signed the update, as
+// htc-release keygen writes it, or the name of its file. With it, the
+// signature is checked too.
 func TestEmbedded_Update(t *testing.T) {
 	s := embeddedSet(t)
 	e, all, err := s.readUpdate()
@@ -66,6 +68,13 @@ func TestEmbedded_Update(t *testing.T) {
 	if text == "" {
 		t.Log("FLEETD_TEST_RELEASE_KEY is not set, so the signature was not checked")
 		return
+	}
+	if !strings.Contains(text, ":") {
+		data, err := os.ReadFile(text) //nolint:gosec // whoever runs the test names the file
+		if err != nil {
+			t.Fatal(err)
+		}
+		text = string(data)
 	}
 	pub, err := release.ParsePublicKey(text)
 	if err != nil {

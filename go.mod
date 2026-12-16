@@ -2,6 +2,12 @@ module github.com/bbockelm/htc-zygote
 
 go 1.27.0
 
+// Some npm packages carry Go files.
+ignore (
+	./e2e/fleetd/node_modules
+	./web/node_modules
+)
+
 require (
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0

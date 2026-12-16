@@ -62,7 +62,8 @@ func newWork(t *testing.T) *work {
 
 func (w *work) git(args ...string) {
 	w.t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", w.dir, "-c", "user.name=t", "-c", "user.email=t@example.org",
+	//nolint:gosec // the arguments are written in these tests
+	cmd := exec.CommandContext(w.t.Context(), "git", append([]string{"-C", w.dir, "-c", "user.name=t", "-c", "user.email=t@example.org",
 		"-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"}, args...)...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		w.t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -223,7 +224,7 @@ func TestRequiredVariableLeftToOwner(t *testing.T) {
 func TestIgnoresOtherConfiguration(t *testing.T) {
 	mark := filepath.Join(t.TempDir(), "ran")
 	script := filepath.Join(t.TempDir(), "evil")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+mark+"'\nexit 1\n"), 0o700); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+mark+"'\nexit 1\n"), 0o700); err != nil { //nolint:gosec // git could run it only if it is executable
 		t.Fatal(err)
 	}
 	home := t.TempDir()
@@ -264,12 +265,14 @@ func TestTokenIsNotInArguments(t *testing.T) {
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("%v %v", fi, err)
 	}
-	cmd := exec.Command("git", "config", "--file", filepath.Join(dir, "config"), "--get-urlmatch", "http.extraHeader", "https://git.example.org/a/b.git")
+	cmd := exec.CommandContext(t.Context(), "git", "config", "--file", "config", "--get-urlmatch", "http.extraHeader", "https://git.example.org/a/b.git")
+	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil || strings.TrimSpace(string(out)) != "Authorization: Basic dTpzM2NyZXQ=" {
 		t.Fatalf("%q %v", out, err)
 	}
-	cmd = exec.Command("git", "config", "--file", filepath.Join(dir, "config"), "--get-urlmatch", "http.extraHeader", "https://other.example.org/a/b.git")
+	cmd = exec.CommandContext(t.Context(), "git", "config", "--file", "config", "--get-urlmatch", "http.extraHeader", "https://other.example.org/a/b.git")
+	cmd.Dir = dir
 	if out, err := cmd.Output(); err == nil {
 		t.Fatalf("the token would go to another host: %s", out)
 	}

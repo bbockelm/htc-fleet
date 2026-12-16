@@ -25,18 +25,18 @@ func TestCodes(t *testing.T) {
 }
 
 func TestNormalizeUserCode(t *testing.T) {
-	for in, want := range map[string]string{
-		"bcdf-ghjk":   "BCDF-GHJK",
-		" BCDF GHJK ": "BCDF-GHJK",
-		"bcdfghjk":    "BCDF-GHJK",
-		"BCDF-GHJ":    "",
-		"BCDF-GHJKL":  "",
-		"ABCD-EFGH":   "", // A and E are not in the alphabet
-		"BCDF-GHJ1":   "",
-		"":            "",
+	for _, c := range [][2]string{
+		{"bcdf-ghjk", "BCDF-GHJK"},
+		{" BCDF GHJK ", "BCDF-GHJK"},
+		{"bcdfghjk", "BCDF-GHJK"},
+		{"BCDF-GHJ", ""},
+		{"BCDF-GHJKL", ""},
+		{"ABCD-EFGH", ""}, // A and E are not in the alphabet
+		{"BCDF-GHJ1", ""},
+		{"", ""},
 	} {
-		if got := NormalizeUserCode(in); got != want {
-			t.Errorf("NormalizeUserCode(%q) = %q, want %q", in, got, want)
+		if got := NormalizeUserCode(c[0]); got != c[1] {
+			t.Errorf("NormalizeUserCode(%q) = %q, want %q", c[0], got, c[1])
 		}
 	}
 }

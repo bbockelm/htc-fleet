@@ -119,50 +119,11 @@ func TestAccess(t *testing.T) {
 		if rule == anyone {
 			continue
 		}
-		// A host's token is good for the host API and nothing else, and a
-		// session is not good for that.
-		req, err := http.NewRequestWithContext(t.Context(), method, f.url+path, strings.NewReader("{"))
-		if err != nil {
-			t.Fatal(err)
+		if got := statusAsHost(t, method, f.url+path, someone.Token.AccessToken); (got != 401) != (rule == machine) {
+			t.Errorf("%s as a host: %d", name, got)
 		}
-		req.Header.Set("Authorization", "Bearer "+someone.Token.AccessToken)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		if got := resp.StatusCode != 401; got != (rule == machine) {
-			t.Errorf("%s as a host: %d", name, resp.StatusCode)
-		}
-		// Every change needs the session's token and the right origin.
-		if method != "POST" || rule == machine {
-			continue
-		}
-		for what, header := range map[string][2]string{
-			"no token":       {csrfHeader, ""},
-			"a wrong token":  {csrfHeader, otto.csrf},
-			"another origin": {"Origin", "https://evil.example.org"},
-			"a null origin":  {"Origin", "null"},
-			"another site":   {"Sec-Fetch-Site", "cross-site"},
-			"a sister site":  {"Sec-Fetch-Site", "same-site"},
-		} {
-			req, err := http.NewRequestWithContext(t.Context(), method, f.url+path, strings.NewReader("{}"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: stan.cookie}) //nolint:gosec // a request's cookie
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Origin", f.url)
-			req.Header.Set(csrfHeader, stan.csrf)
-			req.Header.Set(header[0], header[1])
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = resp.Body.Close()
-			if resp.StatusCode != 403 {
-				t.Errorf("%s with %s: %d", name, what, resp.StatusCode)
-			}
+		if method == "POST" && rule != machine {
+			checkForgeries(t, f, path, stan, otto)
 		}
 	}
 	for name := range rules {
@@ -173,6 +134,55 @@ func TestAccess(t *testing.T) {
 	// None of it changed the machine.
 	if m := stan.machine(h.Token.HostID); m.Label != "one" || m.State.Key == "revoked" {
 		t.Errorf("%+v", m)
+	}
+}
+
+// statusAsHost sends a request with a host's token. It is good for the host
+// API and nothing else, and a session is not good for that.
+func statusAsHost(t *testing.T, method, url, token string) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader("{"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+// checkForgeries requires that a change has the session's token and the right
+// origin.
+func checkForgeries(t *testing.T, f *fleet, path string, who, other *browser) {
+	t.Helper()
+	for what, header := range map[string][2]string{
+		"no token":       {csrfHeader, ""},
+		"a wrong token":  {csrfHeader, other.csrf},
+		"another origin": {"Origin", "https://evil.example.org"},
+		"a null origin":  {"Origin", "null"},
+		"another site":   {"Sec-Fetch-Site", "cross-site"},
+		"a sister site":  {"Sec-Fetch-Site", "same-site"},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.url+path, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: who.cookie}) //nolint:gosec // a request's cookie
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", f.url)
+		req.Header.Set(csrfHeader, who.csrf)
+		req.Header.Set(header[0], header[1])
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != 403 {
+			t.Errorf("%s with %s: %d", path, what, resp.StatusCode)
+		}
 	}
 }
 

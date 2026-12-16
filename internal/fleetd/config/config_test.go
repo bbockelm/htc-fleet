@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -118,5 +119,29 @@ func TestKeyFromFile(t *testing.T) {
 	c, err := Load(filepath.Join(dir, "c.json"))
 	if err != nil || len(c.Keys()) != 2 || !c.Keys()[0].Equal(c.Keys()[1]) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// The sample that packages install must be right but for the files that an
+// administrator makes.
+func TestSample(t *testing.T) {
+	data, err := os.ReadFile("../../../packaging/htc-fleetd.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := filepath.Abs("../../../keys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(file, bytes.ReplaceAll(data, []byte("/usr/share/htc-fleet/keys"), []byte(keys)), 0o600); err != nil { //nolint:gosec // in the test's own directory
+		t.Fatal(err)
+	}
+	c, err := Load(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Keys()) != 2 || c.DataDir != "/var/lib/htc-fleetd" {
+		t.Errorf("%+v", c)
 	}
 }
