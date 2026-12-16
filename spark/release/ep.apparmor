@@ -15,6 +15,10 @@ profile chtc-spark flags=(attach_disconnected,mediate_deleted) {
   pivot_root,
 
   signal (receive) peer=unconfined,
+  # runc and crun have profiles of their own on some systems, such as Ubuntu 26.04;
+  # without these, Docker cannot stop the container.
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
   signal (send,receive) peer=chtc-spark,
   ptrace (trace,read,tracedby,readby) peer=chtc-spark,
 

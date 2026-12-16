@@ -1,13 +1,13 @@
 #!/bin/bash
 # Run a rendered release against a throwaway pool, with real jobs and real traffic.
 #
-#   [ZYGOTE=DIR] [CCB=DIR] [KEEP=1] [STRICT=1] tests/e2e.sh
+#   [ZYGOTE=DIR] [CCB=DIR] [KEEP=1] [STRICT=1 [MAY_SKIP=TEXT]] tests/e2e.sh
 #
 # ZYGOTE is the htc-zygote module. CCB holds htc-ccb and htc-ccb-vpn for Linux; without
 # them the VPN is only tested with a driver that fails.
 # Needs Docker, Go and Python 3. The GPU is simulated, and so are the owner, a local
 # network and the internet, with routes on the Docker host. STRICT=1 fails when a check
-# cannot be made on this kernel instead of skipping it.
+# cannot be made on this kernel instead of skipping it, unless the reason contains MAY_SKIP.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(dirname "$here")
@@ -51,10 +51,23 @@ die() {
     docker logs --tail 15 spark-ep 2>&1 | sed 's/^/   ep: /' >&2 || true
     docker logs --tail 5 spark-watch 2>&1 | sed 's/^/   watch: /' >&2 || true
     docker logs --tail 15 spark-cm 2>&1 | sed 's/^/   pool: /' >&2 || true
+    docker logs spark-ep 2>&1 | grep '^starter' | tail -15 | sed 's/^/   ep: /' >&2 || true
+    docker exec spark-cm tail -15 /var/log/condor/ShadowLog 2>&1 | sed 's/^/   shadow: /' >&2 || true
+    docker exec spark-cm condor_q -allusers -af:j JobStatus EnteredCurrentStatus NumShadowStarts LastVacateTime 2>&1 |
+        sed 's/^/   queue (id, status, since, shadow starts, last vacated): /' >&2 || true
+    docker ps -a --filter label=edu.wisc.chtc.spark.job=true --format '{{.Names}} {{.Status}}' 2>&1 |
+        while read -r name rest; do
+            echo "$name $rest: $(docker inspect -f 'AppArmor {{.AppArmorProfile}}, init {{.HostConfig.Init}}, runs {{.Path}}' "$name" 2>&1)"
+        done | sed 's/^/   job container: /' >&2 || true
+    if [[ -n $image ]]; then
+        host 'dmesg 2>&1 | grep -E "apparmor=\"DENIED\"" | tail -10' 2>&1 | sed 's/^/   AppArmor: /' >&2 || true
+    fi
     exit 1
 }
 skip() {
-    [[ -z ${STRICT:-} ]] || die "cannot check here, and STRICT is set: $*"
+    if [[ -n ${STRICT:-} && ! ( -n ${MAY_SKIP:-} && $* == *"$MAY_SKIP"* ) ]]; then
+        die "cannot check here, and STRICT is set: $*"
+    fi
     echo "   SKIPPED: $*"
 }
 wait_for() { # what, seconds, command...
@@ -64,6 +77,23 @@ wait_for() { # what, seconds, command...
         sleep 1
     done
     ok "$what ($((SECONDS - began)) s)"
+}
+listening() { # container, port: something in its network namespace listens on the TCP port
+    docker exec "$1" grep -qE "^ *[0-9]+: [0-9A-F]+:$(printf %04X "$2") [0-9A-F]+:[0-9A-F]+ 0A " /proc/net/tcp /proc/net/tcp6
+}
+serving() { # container, port, the service's log in the container (default: docker logs)
+    local began=$SECONDS
+    until listening "$1" "$2" 2>/dev/null; do
+        if ((SECONDS - began >= 60)); then
+            # Its processes, with what each waits for, its sockets and its log
+            { docker exec "$1" sh -c 'for p in /proc/[0-9]*; do echo "process ${p#/proc/} $(cat $p/wchan): $(tr "\0" " " < $p/cmdline)"; done
+                grep -v "^#" /etc/resolv.conf; cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp 2>/dev/null'
+              if [[ -n ${3:-} ]]; then docker exec "$1" cat "$3"; else docker logs "$1"; fi; } 2>&1 | sed "s/^/   $1: /" >&2
+            die "nothing listens on port $2 in $1"
+        fi
+        sleep 1
+    done
+    ok "$1 listens on port $2 ($((SECONDS - began)) s)"
 }
 on_cm() { docker exec "spark-cm" "$@"; }
 as_user() { docker exec -i -u submituser -w /home/submituser spark-cm "$@"; }
@@ -144,11 +174,12 @@ SCHEDD_INTERVAL = 5
 NUM_CPUS = 1
 CONF
 # Names are looked up at an address where nothing listens: an answer that never
-# comes would hold HTCondor up for minutes.
+# comes would hold HTCondor up for minutes, and python's http.server between
+# binding its port and listening on it.
 docker run -d --name spark-cm --hostname spark-cm --network none --dns 127.0.0.1 --privileged -e CONDOR_HOST=$cm \
     -v "$work/cm.conf:/root/config/99-cm.conf:ro" --entrypoint bash $base -c \
     'until [ -e /sys/class/net/eth0 ]; do sleep 0.2; done; sleep 1; exec /start.sh' >/dev/null
-docker run -d --name spark-lan --network none --privileged --entrypoint sleep spark-test-desktop infinity >/dev/null
+docker run -d --name spark-lan --hostname spark-lan --network none --dns 127.0.0.1 --privileged --entrypoint sleep spark-test-desktop infinity >/dev/null
 docker run -d --name spark-desktop --network none spark-test-desktop bash -c \
     'setpriv --reuid 1000 --regid 1000 --clear-groups dbus-daemon --session --address=unix:path=/run/user/1000/bus --fork
      exec setpriv --reuid 1000 --regid 1000 --clear-groups gnome-shell' >/dev/null
@@ -167,13 +198,19 @@ host "
     wire spark-lan0 $(pid spark-lan) ${lan%.*}.1/24 $lan/24
     mkdir -p /host/run/chtc-spark /host/run/htc-zygote/host /host/run/systemd/sessions
     printf 'UID=1000\nUSER=owner\nACTIVE=1\nSTATE=active\nTYPE=wayland\nCLASS=user\n' > /host/run/systemd/sessions/spark-test"
-docker exec -d spark-cm sh -c 'mkdir -p /srv/www; echo hello from the internet > /srv/www/index.html; cd /srv/www; exec python3 -m http.server 80'
+docker exec -d spark-cm sh -c 'mkdir -p /srv/www; echo hello from the internet > /srv/www/index.html; cd /srv/www; exec python3 -u -m http.server 80 > /internet.log 2>&1'
 docker exec -d spark-lan sh -c 'mkdir -p /srv/www; echo private > /srv/www/index.html; cd /srv/www; exec python3 -u -m http.server 80 > /lan.log 2>&1'
 docker cp -q "$here/world/registry" spark-cm:/registry
-docker exec -d spark-cm /registry $lan
+docker exec -d spark-cm sh -c "exec /registry $lan > /registry.log 2>&1"
 docker run -d --name spark-published -p 5098:80 spark-test-desktop python3 -m http.server 80 >/dev/null
 docker run -d --name spark-service --network host spark-test-desktop python3 -m http.server 5097 >/dev/null
 docker run -d --name spark-images --network container:spark-cm registry:2 >/dev/null
+serving spark-cm 80 /internet.log
+serving spark-lan 80 /lan.log
+serving spark-cm 5001 /registry.log
+serving spark-published 80
+serving spark-service 5097
+serving spark-images 5000
 docker pull -q alpine:3.22 >/dev/null
 docker save alpine:3.22 > "$work/alpine.tar"
 docker run --rm -i --network container:spark-cm --entrypoint sh "$image" -c \
@@ -566,7 +603,8 @@ DOCKERFILE
 publish "$work/vpn" vpn; with_vpn=$published
 docker cp -q "$CCB/htc-ccb" spark-cm:/usr/local/bin/htc-ccb
 docker cp -q "$here/world/dns" spark-cm:/dns
-docker exec -d spark-cm /dns $cm
+docker exec -d spark-cm sh -c "exec /dns $cm > /tmp/dns.out 2>&1"
+serving spark-cm 53 /tmp/dns.out
 as_root_file() { docker exec -i spark-cm sh -c "cat > $1"; }
 as_root_file /etc/condor/config.d/99-exit.conf <<CONF
 CCB_CARRIER_LISTEN = wss://0.0.0.0:443/ccb/tunnel
@@ -579,7 +617,10 @@ CCB_VPN_TARGET_ALLOWLIST = $cm
 CCB.ALLOW_DAEMON = EP@$cm/*
 CCB_LOG = /var/log/condor/ExitLog
 CONF
-exit_broker() { docker exec -d spark-cm sh -c "exec htc-ccb -listen 0.0.0.0:9700 -public $cm:9700 > /tmp/exit.out 2>&1"; }
+exit_broker() {
+    docker exec -d spark-cm sh -c "exec htc-ccb -listen 0.0.0.0:9700 -public $cm:9700 > /tmp/exit.out 2>&1"
+    serving spark-cm 9700 /tmp/exit.out
+}
 exit_broker
 "$top/tools/release" --vpn --image "$with_vpn" --version test --epoch 1 "$work/release-real"
 render -set broker=wss://$cm/ccb/tunnel "$work/release-real"

@@ -208,6 +208,8 @@ jobs:
         working-directory: spark
         env:
           STRICT: '1'
+          # htc-ccb with the VPN is not released yet.
+          MAY_SKIP: 'the VPN, because CCB does not say where'
 
   # The one check that a branch rule needs to require.
   ok:
