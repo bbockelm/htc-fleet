@@ -22,7 +22,7 @@
 | `chtc-spark-VERSION.json`, `chtc-spark-vpn-VERSION.json` | Signed releases for a fleet's configuration repository |
 | `SHA256SUMS` | Checksums |
 | `ghcr.io/bbockelm/htc-fleetd` | The web service as a container |
-| `ghcr.io/bbockelm/chtc-spark` | What the Spark releases run |
+| `ghcr.io/bbockelm/htc-ep` | The execution point that the Spark releases run |
 
 ## Signing
 

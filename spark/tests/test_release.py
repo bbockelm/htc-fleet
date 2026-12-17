@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 TOP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-IMAGES = ["ghcr.io/x/chtc-spark@sha256:" + c * 64 for c in "ab"]
+IMAGES = ["ghcr.io/x/htc-ep@sha256:" + c * 64 for c in "ab"]
 
 
 def tool(name, *args):

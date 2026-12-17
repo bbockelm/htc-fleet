@@ -12,7 +12,7 @@ a Docker container of its own.
 | `vpn` | Carries jobs' traffic through a broker (`chtc-spark-vpn` only) |
 | `ep` | HTCondor's execution point |
 
-All of them run one image. Two releases are made from it: `chtc-spark`, and
+All of them run one image, `htc-ep`. Two releases are made from it: `chtc-spark`, and
 `chtc-spark-vpn`, which needs a broker. [docs/DESIGN.md](docs/DESIGN.md)
 explains how the parts work together.
 
@@ -89,11 +89,11 @@ pre- and post-commands.
 ## Build and release
 
 ```sh
-docker buildx build --platform linux/arm64,linux/amd64 --push -t ghcr.io/OWNER/chtc-spark:1.2 \
+docker buildx build --platform linux/arm64,linux/amd64 --push -t ghcr.io/OWNER/htc-ep:1.2 \
     --build-arg CCB_VERSION=v1.0.0 \
     --build-arg CCB_SHA256_ARM64=... --build-arg CCB_SHA256_AMD64=... .
-tools/release       --image ghcr.io/OWNER/chtc-spark@sha256:... --version 1.2 --epoch 1 out/chtc-spark
-tools/release --vpn --image ghcr.io/OWNER/chtc-spark@sha256:... --version 1.2 --epoch 1 out/chtc-spark-vpn
+tools/release       --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark
+tools/release --vpn --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark-vpn
 htc-release check out/chtc-spark
 ```
 

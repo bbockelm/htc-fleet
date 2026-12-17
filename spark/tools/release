@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write a finished release directory, ready for "htc-release sign".
 
-    tools/release --image ghcr.io/owner/chtc-spark@sha256:... --version 1.2 --epoch 3 OUTDIR
+    tools/release --image ghcr.io/owner/htc-ep@sha256:... --version 1.2 --epoch 3 OUTDIR
 
 Two releases come from the one source. chtc-spark offers the job networks nat and none.
 With --vpn it is chtc-spark-vpn, which offers vpn and none, and adds the vpn component,

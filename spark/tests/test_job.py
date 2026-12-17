@@ -12,7 +12,7 @@ import chtc_spark as cs
 hook = load("prepare-job")
 docker = load("docker")
 
-OWN = "ghcr.io/x/chtc-spark@sha256:" + "a" * 64
+OWN = "ghcr.io/x/htc-ep@sha256:" + "a" * 64
 SETTINGS = {"settings": {"JOB_NETWORK": "nat", "IMAGE": OWN, "DEFAULT_IMAGE": ""}, "limits": {"ALLOW_NETS": ""}}
 
 
