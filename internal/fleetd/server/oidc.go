@@ -157,9 +157,36 @@ type person struct {
 	Principal string
 	Name      string
 	Groups    []string
-	Claims    []string // the names in the userinfo response, sorted
 	// Labels to tell people apart by. They never identify anyone.
 	Email, EPPN string
+	// What the provider sent, to show the person: the names of the claims
+	// in the userinfo response and in the ID token, sorted, whether the ID
+	// token was read, and where the groups came from.
+	Claims        []string
+	IDToken       string // idTokenAbsent, idTokenRefused or idTokenRead
+	IDTokenClaims []string
+	GroupsFrom    string // groupsFromUserinfo, groupsFromIDToken or ""
+}
+
+// What became of the ID token, and where the groups came from.
+const (
+	idTokenAbsent      = "absent"
+	idTokenRefused     = "refused"
+	idTokenRead        = "read"
+	groupsFromUserinfo = "userinfo"
+	groupsFromIDToken  = "id_token"
+)
+
+// claimNames are the names of claims, to show, sorted and bounded.
+func claimNames(claims map[string]any) []string {
+	out := []string{}
+	for c := range claims {
+		if n := cleanText(c, maxField); n != "" && len(out) < maxClaims {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // finish redeems an authorization code and reads the person's claims.
@@ -179,13 +206,30 @@ func (p *oidcProvider) finish(ctx context.Context, ep *oidcEndpoints, redirect, 
 	if err := p.getJSON(ctx, ep.UserInfoURL, tok.AccessToken, &claims); err != nil {
 		return nil, fmt.Errorf("userinfo: %w", err)
 	}
-	if _, ok := claims[p.cfg.GroupsClaim]; !ok {
-		raw, _ := tok.Extra("id_token").(string)
-		if g, ok := p.idTokenClaims(ep, raw, claims, time.Now())[p.cfg.GroupsClaim]; ok {
-			claims[p.cfg.GroupsClaim] = g
+	names, from := claimNames(claims), ""
+	if _, ok := claims[p.cfg.GroupsClaim]; ok {
+		from = groupsFromUserinfo
+	}
+	raw, _ := tok.Extra("id_token").(string)
+	state, idClaims := idTokenAbsent, map[string]any(nil)
+	if raw != "" {
+		state = idTokenRefused
+		if idClaims = p.idTokenClaims(ep, raw, claims, time.Now()); idClaims != nil {
+			state = idTokenRead
 		}
 	}
-	return p.read(ep, claims)
+	if g, ok := idClaims[p.cfg.GroupsClaim]; ok && from == "" {
+		claims[p.cfg.GroupsClaim], from = g, groupsFromIDToken
+	}
+	who, err := p.read(ep, claims)
+	if err != nil {
+		return nil, err
+	}
+	who.Claims, who.IDToken, who.GroupsFrom = names, state, from
+	if idClaims != nil {
+		who.IDTokenClaims = claimNames(idClaims)
+	}
+	return who, nil
 }
 
 // idTokenClaims returns the claims of an ID token from the token endpoint, or
@@ -236,12 +280,6 @@ func (p *oidcProvider) read(ep *oidcEndpoints, claims map[string]any) (*person, 
 		return nil, fmt.Errorf("the identity provider returned no usable %q claim", p.cfg.IdentityClaim)
 	}
 	who := &person{Principal: id}
-	for c := range claims {
-		if n := cleanText(c, maxField); n != "" && len(who.Claims) < maxClaims {
-			who.Claims = append(who.Claims, n)
-		}
-	}
-	slices.Sort(who.Claims)
 	if p.cfg.IdentityClaim == "sub" {
 		// A subject is unique only within its issuer.
 		who.Principal = ep.Issuer + "," + id
@@ -417,7 +455,8 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, req *reques
 	if req.sessionID != "" {
 		_ = s.store.EndSession(r.Context(), req.sessionID)
 	}
-	sent := store.Sent{Claims: who.Claims, Email: who.Email, EPPN: who.EPPN}
+	sent := store.Sent{Claims: who.Claims, IDToken: who.IDToken, IDTokenClaims: who.IDTokenClaims, GroupsFrom: who.GroupsFrom,
+		Email: who.Email, EPPN: who.EPPN}
 	for _, g := range who.Groups {
 		sent.Groups = append(sent.Groups, truncate(g, maxField))
 	}
@@ -428,7 +467,8 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, req *reques
 		return
 	}
 	s.setCookie(w, sessionCookie, id, 0)
-	s.log.Info("signed in", "who", who.Principal, "client", s.clientIP(r), "groups", len(who.Groups), "claims", who.Claims)
+	s.log.Info("signed in", "who", who.Principal, "client", s.clientIP(r), "groups", len(who.Groups), "groups_from", who.GroupsFrom,
+		"claims", who.Claims, "id_token", who.IDToken, "id_token_claims", who.IDTokenClaims)
 	http.Redirect(w, r, in.next, http.StatusSeeOther)
 }
 

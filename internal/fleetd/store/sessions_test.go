@@ -12,7 +12,8 @@ import (
 func TestSessionKeepsWhatWasSent(t *testing.T) {
 	s := open(t)
 	a := Actor{Principal: "https://idp.example.org,olive", Name: "Olive"}
-	id, err := s.CreateSession(t.Context(), a, []string{"members"}, Sent{Groups: []string{"members", "lab"}, Claims: []string{"groups", "sub"}})
+	id, err := s.CreateSession(t.Context(), a, []string{"members"}, Sent{Groups: []string{"members", "lab"}, Claims: []string{"groups", "sub"},
+		IDToken: "read", IDTokenClaims: []string{"aud", "sub"}, GroupsFrom: "userinfo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +22,8 @@ func TestSessionKeepsWhatWasSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if sess.Sent == nil || !slices.Equal(sess.Sent.Groups, []string{"members", "lab"}) || !slices.Equal(sess.Sent.Claims, []string{"groups", "sub"}) ||
-		!slices.Equal(sess.Groups, []string{"members"}) || sess.SeenAt.IsZero() {
+		!slices.Equal(sess.Groups, []string{"members"}) || sess.SeenAt.IsZero() || sess.Sent.IDToken != "read" ||
+		!slices.Equal(sess.Sent.IDTokenClaims, []string{"aud", "sub"}) || sess.Sent.GroupsFrom != "userinfo" {
 		t.Errorf("%+v %+v", sess, sess.Sent)
 	}
 	// Nothing sent is not the same as nothing recorded.

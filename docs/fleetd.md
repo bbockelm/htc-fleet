@@ -15,9 +15,10 @@ htc-fleetd demo
 
 This runs the service on <http://localhost:8380> with an identity provider that
 asks for no password, and a sample repository signed with a key made on the
-spot. Sign in as `olive` (may add machines), `stan` (staff) or `otto` (in no
-group). It prints the settings that a test host needs: the service URL, the
-public key file, and what the host's settings must allow. Everything is kept in
+spot. Sign in as `olive` (may add machines), `stan` (staff), `otto` (in no
+group) or `ida` (may add machines, with her groups only in the ID token). It
+prints the settings that a test host needs: the service URL, the public key
+file, and what the host's settings must allow. Everything is kept in
 `./fleetd-demo`; `htc-fleetd demo -h` lists the options.
 
 The demo starts with 5 pretend machines, of which 3 send audit trails and logs.
@@ -136,8 +137,10 @@ records both (`fleet.grant.created`, `fleet.grant.withdrawn`).
 The page `/info`, linked from the signed-in person's name, shows them their
 principal, whether they are staff or may add machines and which configured groups
 decided it, every group the identity provider sent at sign-in, and the names (not
-the values) of the claims it sent. Only that person sees their groups. The log
-records the number of groups and the claim names at each sign-in.
+the values) of the claims in the userinfo response and in the ID token, and which
+of the two the groups came from. Only that person sees their groups. The log
+records the number of groups, where they came from and the claim names at each
+sign-in.
 
 Only the principal identifies a person. Pages show people by name with the
 `email` and `eppn` claims of their last sign-in, which can repeat or pass to

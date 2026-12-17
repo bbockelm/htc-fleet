@@ -66,6 +66,9 @@ var people = []idp.User{
 	// not read, as some do.
 	{Sub: "otto", Name: "Otto Outsider", Note: "is in no group, so staff must approve his machines",
 		Claims: map[string]any{"isMemberOf": []string{"fleet-members"}}},
+	// Ida's provider puts her groups only in the ID token, as some do.
+	{Sub: "ida", Name: "Ida Idtoken", Note: "may add machines; her groups come in the ID token",
+		IDTokenClaims: map[string]any{"groups": []string{"fleet-members"}}},
 }
 
 // Run runs the demo until ctx ends.
@@ -179,7 +182,8 @@ func banner(w io.Writer, r *Ready) {
 htc-fleetd demo
 
   Open       %[1]s
-  Sign in as olive (may add machines), stan (staff) or otto (an outsider).
+  Sign in as olive (may add machines), stan (staff), otto (an outsider) or
+  ida (may add machines, with her groups only in the ID token).
 
   Settings for a test host
     service URL          %[1]s

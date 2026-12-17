@@ -50,13 +50,21 @@ type webMeInfo struct {
 	Grant *webMeGrant `json:"grant,omitempty"`
 	// What the identity provider sent at sign-in. Recorded is false for a
 	// session that began before the service kept it.
-	Recorded   bool         `json:"recorded"`
-	Groups     []webMeGroup `json:"groups"`
-	Claims     []string     `json:"claims"`
-	SignedInAt time.Time    `json:"signed_in_at"`
-	IdleEndsAt time.Time    `json:"idle_ends_at"` // unless it is used again
-	EndsAt     time.Time    `json:"ends_at"`      // at the latest
-	Version    string       `json:"version"`
+	Recorded bool         `json:"recorded"`
+	Groups   []webMeGroup `json:"groups"`
+	Claims   []string     `json:"claims"` // of the userinfo response
+	// IDToken is "absent", "refused" or "read", or empty for a session
+	// that began before it was recorded; IDTokenClaims are the claims of
+	// one that was read.
+	IDToken       string   `json:"id_token"`
+	IDTokenClaims []string `json:"id_token_claims"`
+	// GroupsFrom is "userinfo", "id_token", or empty if neither had the
+	// groups claim.
+	GroupsFrom string    `json:"groups_from"`
+	SignedInAt time.Time `json:"signed_in_at"`
+	IdleEndsAt time.Time `json:"idle_ends_at"` // unless it is used again
+	EndsAt     time.Time `json:"ends_at"`      // at the latest
+	Version    string    `json:"version"`
 }
 
 // webMe shows a person who the service takes them to be. The groups are
@@ -75,7 +83,7 @@ func (s *Server) webMe(w http.ResponseWriter, r *http.Request, q *request) {
 	out := webMeInfo{Principal: sess.Principal, Name: sess.Name, Issuer: o.Issuer, IdentityClaim: o.IdentityClaim,
 		GroupsClaim: o.GroupsClaim, Staff: q.staff, MayEnroll: q.mayEnroll,
 		StaffGroups: nonNil(o.StaffGroups), EnrollGroups: nonNil(o.EnrollGroups),
-		MatchedStaff: []string{}, MatchedEnroll: []string{}, Groups: []webMeGroup{}, Claims: []string{},
+		MatchedStaff: []string{}, MatchedEnroll: []string{}, Groups: []webMeGroup{}, Claims: []string{}, IDTokenClaims: []string{},
 		SignedInAt: sess.CreatedAt, EndsAt: sess.CreatedAt.Add(o.SessionLifetime.D()), Version: version.Version}
 	if out.IdleEndsAt = sess.SeenAt.Add(o.SessionIdle.D()); out.IdleEndsAt.After(out.EndsAt) {
 		out.IdleEndsAt = out.EndsAt
@@ -100,6 +108,7 @@ func (s *Server) webMe(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	if sess.Sent != nil {
 		out.Recorded, out.Claims = true, nonNil(sess.Sent.Claims)
+		out.IDToken, out.IDTokenClaims, out.GroupsFrom = sess.Sent.IDToken, nonNil(sess.Sent.IDTokenClaims), sess.Sent.GroupsFrom
 		for _, g := range sess.Sent.Groups {
 			name := cleanText(g, maxField)
 			out.Groups = append(out.Groups, webMeGroup{Name: name, Altered: name != g,

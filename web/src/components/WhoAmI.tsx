@@ -65,14 +65,43 @@ function Why({ me }: { me: Me }) {
 
 // Missing explains a groups claim that did not come.
 function Missing({ me }: { me: Me }) {
-  if (!me.recorded || me.staff || me.claims.includes(me.groups_claim)) return null;
+  if (!me.recorded || me.staff || me.groups_from !== '') return null;
   return (
     <Notice tone="busy" title={`The identity provider sent no “${me.groups_claim}” claim.`}>
       <p>
-        The service reads groups from the claim <Code>{me.groups_claim}</Code>, so it found none for you. The claims that came are listed below; if one of
-        them holds your groups, the service&rsquo;s setting <Code>groups_claim</Code> may need to name it.
+        The service reads groups from the claim <Code>{me.groups_claim}</Code> of the userinfo response, or of the ID token if userinfo has none, so it
+        found none for you. The claims that came are listed below; if one of them holds your groups, the service&rsquo;s setting{' '}
+        <Code>groups_claim</Code> may need to name it.
       </p>
     </Notice>
+  );
+}
+
+const from = {
+  userinfo: 'They came in the userinfo response.',
+  id_token: 'They came in the ID token, because the userinfo response had none.',
+  '': '',
+};
+
+const idToken = {
+  absent: 'The identity provider sent no ID token.',
+  refused: 'The ID token was not for this service and this person, or had expired, so the service did not read it.',
+  read: '',
+  '': 'This session began before the service kept this. Sign out and in again to see it.',
+};
+
+// ClaimList names claims, and marks those that the service reads.
+function ClaimList({ me, label, claims }: { me: Me; label: string; claims: string[] }) {
+  return (
+    <ul aria-label={label} className="flex flex-wrap gap-2">
+      {claims.map((c) => (
+        <li key={c} className="inline-flex items-center gap-1">
+          <Code>{c}</Code>
+          {c === me.groups_claim && <Badge tone="good">groups</Badge>}
+          {c === me.identity_claim && <Badge tone="idle">identity</Badge>}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -108,11 +137,13 @@ export function WhoAmI({ me }: { me: Me }) {
           <p>This session began before the service kept this. Sign out and in again to see it.</p>
         ) : me.groups.length === 0 ? (
           <p>
-            It sent no groups in the claim <Code>{me.groups_claim}</Code>.
+            {me.groups_from ? `It sent no groups in the claim “${me.groups_claim}”. ${from[me.groups_from]}` : `It sent no claim “${me.groups_claim}”.`}
           </p>
         ) : (
           <div className="space-y-3">
-            <p className="text-sm text-muted">Only you can see these. They are as they were when you signed in.</p>
+            <p className="text-sm text-muted">
+              {from[me.groups_from]} Only you can see these. They are as they were when you signed in.
+            </p>
             <DataTable
               label="Groups the identity provider sent"
               noun="groups"
@@ -132,17 +163,16 @@ export function WhoAmI({ me }: { me: Me }) {
         {!me.recorded ? (
           <p>This session began before the service kept this. Sign out and in again to see it.</p>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-4">
             <p className="text-sm text-muted">Their names, not their values.</p>
-            <ul aria-label="Claims" className="flex flex-wrap gap-2">
-              {me.claims.map((c) => (
-                <li key={c} className="inline-flex items-center gap-1">
-                  <Code>{c}</Code>
-                  {c === me.groups_claim && <Badge tone="good">groups</Badge>}
-                  {c === me.identity_claim && <Badge tone="idle">identity</Badge>}
-                </li>
-              ))}
-            </ul>
+            <section aria-label="In the userinfo response" className="space-y-2">
+              <h3 className="font-semibold text-strong">In the userinfo response</h3>
+              <ClaimList me={me} label="Claims in the userinfo response" claims={me.claims} />
+            </section>
+            <section aria-label="In the ID token" className="space-y-2">
+              <h3 className="font-semibold text-strong">In the ID token</h3>
+              {me.id_token === 'read' ? <ClaimList me={me} label="Claims in the ID token" claims={me.id_token_claims} /> : <p>{idToken[me.id_token]}</p>}
+            </section>
           </div>
         )}
       </Card>

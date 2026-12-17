@@ -47,7 +47,12 @@ export interface Me {
   // than the service's record of it.
   recorded: boolean;
   groups: { name: string; staff: boolean; enroll: boolean; altered?: boolean }[];
-  claims: string[];
+  claims: string[]; // of the userinfo response
+  // Whether the ID token was absent, refused or read; empty if not recorded.
+  id_token: 'absent' | 'refused' | 'read' | '';
+  id_token_claims: string[];
+  // Where the groups came from; empty if neither had the groups claim.
+  groups_from: 'userinfo' | 'id_token' | '';
   signed_in_at: string;
   idle_ends_at: string;
   ends_at: string;

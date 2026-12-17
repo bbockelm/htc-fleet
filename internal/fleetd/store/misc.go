@@ -27,6 +27,12 @@ type Session struct {
 type Sent struct {
 	Groups []string // all of them, as they were sent
 	Claims []string // the names of the claims, not their values
+	// IDToken says whether the ID token was absent, refused or read, and
+	// IDTokenClaims names its claims if it was read.
+	IDToken       string
+	IDTokenClaims []string
+	// GroupsFrom is "userinfo", "id_token", or empty if neither had groups.
+	GroupsFrom string
 	// Labels that tell people apart, and never identify anyone.
 	Email, EPPN string
 }
@@ -41,10 +47,14 @@ func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string, sen
 	if sent.Claims == nil {
 		sent.Claims = []string{}
 	}
+	idToken := toJSON(struct {
+		State  string   `json:"state"`
+		Claims []string `json:"claims"`
+	}{sent.IDToken, sent.IDTokenClaims})
 	return id, s.tx(ctx, func(t *sql.Tx) error {
-		if _, err := t.ExecContext(ctx, `INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at, sent_groups, claims)
-			VALUES (?,?,?,?,?,?,?,?,?)`, secret.Hash(id), a.Principal, a.Name, toJSON(groups), secret.New(), now, now,
-			toJSON(sent.Groups), toJSON(sent.Claims)); err != nil {
+		if _, err := t.ExecContext(ctx, `INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at, sent_groups, claims,
+			id_token, groups_from) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, secret.Hash(id), a.Principal, a.Name, toJSON(groups), secret.New(), now, now,
+			toJSON(sent.Groups), toJSON(sent.Claims), idToken, sent.GroupsFrom); err != nil {
 			return err
 		}
 		if err := s.signedIn(ctx, t, a, sent); err != nil {
@@ -57,10 +67,12 @@ func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string, sen
 // Session returns the live session with an id, or ErrNotFound.
 func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Duration) (*Session, error) {
 	var sess Session
-	var groups, sentGroups, claims string
+	var groups, sentGroups, claims, idToken string
 	var created, seen int64
-	err := s.db.QueryRowContext(ctx, `SELECT principal, name, groups, csrf, created_at, seen_at, sent_groups, claims FROM sessions WHERE id_hash = ?`,
-		secret.Hash(id)).Scan(&sess.Principal, &sess.Name, &groups, &sess.CSRF, &created, &seen, &sentGroups, &claims)
+	var groupsFrom string
+	err := s.db.QueryRowContext(ctx, `SELECT principal, name, groups, csrf, created_at, seen_at, sent_groups, claims, id_token, groups_from
+		FROM sessions WHERE id_hash = ?`, secret.Hash(id)).Scan(&sess.Principal, &sess.Name, &groups, &sess.CSRF, &created, &seen,
+		&sentGroups, &claims, &idToken, &groupsFrom)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -79,9 +91,19 @@ func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Dura
 		sess.SeenAt = fromMillis(millis(now))
 	}
 	if sentGroups != "" && claims != "" {
-		sess.Sent = &Sent{}
+		sess.Sent = &Sent{GroupsFrom: groupsFrom}
 		if err := errors.Join(json.Unmarshal([]byte(sentGroups), &sess.Sent.Groups), json.Unmarshal([]byte(claims), &sess.Sent.Claims)); err != nil {
 			return nil, err
+		}
+		if idToken != "" {
+			var t struct {
+				State  string   `json:"state"`
+				Claims []string `json:"claims"`
+			}
+			if err := json.Unmarshal([]byte(idToken), &t); err != nil {
+				return nil, err
+			}
+			sess.Sent.IDToken, sess.Sent.IDTokenClaims = t.State, t.Claims
 		}
 	}
 	return &sess, json.Unmarshal([]byte(groups), &sess.Groups)

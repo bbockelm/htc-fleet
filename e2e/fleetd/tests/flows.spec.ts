@@ -255,8 +255,9 @@ test('a person sees who the service takes them to be, and why', async ({ page, d
   await expect(main.getByText(`${demo.ready.issuer},otto`)).toBeVisible();
   await expect(main.getByText(/^No\. Staff are the members of “fleet-staff”/)).toBeVisible();
   await expect(main.getByText('The identity provider sent no “groups” claim.')).toBeVisible();
-  await expect(main.getByRole('list', { name: 'Claims' })).toContainText('isMemberOf');
-  await expect(main.getByText('It sent no groups in the claim')).toBeVisible();
+  await expect(main.getByRole('list', { name: 'Claims in the userinfo response' })).toContainText('isMemberOf');
+  await expect(main.getByRole('list', { name: 'Claims in the ID token' })).toContainText('aud');
+  await expect(main.getByText('It sent no claim “groups”.')).toBeVisible();
 
   const context = await browser.newContext();
   const owner = await context.newPage();
@@ -268,6 +269,16 @@ test('a person sees who the service takes them to be, and why', async ({ page, d
   await owner.getByLabel('Counts for').selectOption('Nothing');
   await expect(table.getByRole('row')).toHaveCount(2);
   await context.close();
+
+  // Ida's groups come only in the ID token.
+  const other = await browser.newContext();
+  const ida = await other.newPage();
+  await signIn(ida, demo, 'ida', '/info');
+  await expect(ida.getByText(/^They came in the ID token, because the userinfo response had none\./)).toBeVisible();
+  await expect(ida.getByText('Yes, as a member of “fleet-members”.')).toBeVisible();
+  await expect(ida.getByRole('list', { name: 'Claims in the ID token' })).toContainText('groups');
+  await expect(ida.getByRole('list', { name: 'Claims in the userinfo response' })).not.toContainText('groups');
+  await other.close();
 });
 
 test('staff let one person add machines without approval, and withdraw it', async ({ page, demo, browser }) => {

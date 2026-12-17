@@ -69,6 +69,9 @@ func TestMe(t *testing.T) {
 	if !slices.Equal(m.Claims, []string{"email", "eppn", "groups", "name", "preferred_username", "sub"}) {
 		t.Errorf("olive's claims: %v", m.Claims)
 	}
+	if m.IDToken != idTokenRead || m.GroupsFrom != groupsFromUserinfo || !slices.Equal(m.IDTokenClaims, []string{"aud", "exp", "iat", "iss", "sub"}) {
+		t.Errorf("olive's ID token: %+v", m)
+	}
 	if m.Email != "olive@example.org" || m.EPPN != "olive@example.edu" {
 		t.Errorf("olive's labels: %+v", m)
 	}
@@ -92,7 +95,7 @@ func TestMeWithoutGroups(t *testing.T) {
 	// Someone the provider sends no groups for.
 	m := f.signInVia("nemo").me()
 	if m.Staff || m.MayEnroll || !m.Recorded || len(m.Groups) != 0 || slices.Contains(m.Claims, "groups") || !slices.Contains(m.Claims, "sub") ||
-		len(m.MatchedStaff)+len(m.MatchedEnroll) != 0 {
+		len(m.MatchedStaff)+len(m.MatchedEnroll) != 0 || m.GroupsFrom != "" || m.IDToken != idTokenRead {
 		t.Errorf("nemo: %+v", m)
 	}
 	(&browser{f: f}).expect(401, "GET", "/me", nil, nil)
@@ -111,5 +114,15 @@ func TestMeCleansGroups(t *testing.T) {
 	want := []webMeGroup{{Name: "members", Enroll: true}, {Name: "staff", Altered: true}, {Name: "xy", Altered: true}}
 	if !slices.Equal(m.Groups, want) || m.Staff {
 		t.Errorf("%+v", m.Groups)
+	}
+}
+
+// Groups that only the ID token has are read from it, and the page says so.
+func TestMeGroupsFromIDToken(t *testing.T) {
+	f := newFleet(t)
+	m := f.signInVia("ida").me()
+	if !m.MayEnroll || m.GroupsFrom != groupsFromIDToken || slices.Contains(m.Claims, "groups") || !slices.Contains(m.IDTokenClaims, "groups") ||
+		!slices.Equal(m.MatchedEnroll, []string{"members"}) || !slices.Equal(groupNames(m.Groups, func(g webMeGroup) bool { return g.Enroll }), []string{"members"}) {
+		t.Errorf("%+v", m)
 	}
 }

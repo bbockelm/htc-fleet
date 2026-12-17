@@ -176,7 +176,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 	created_at INTEGER NOT NULL,
 	seen_at    INTEGER NOT NULL,
 	sent_groups TEXT NOT NULL DEFAULT '',
-	claims     TEXT NOT NULL DEFAULT ''
+	claims     TEXT NOT NULL DEFAULT '',
+	id_token   TEXT NOT NULL DEFAULT '',
+	groups_from TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS people (
 	principal TEXT PRIMARY KEY,
@@ -282,6 +284,8 @@ CREATE TRIGGER IF NOT EXISTS audit_keep BEFORE DELETE ON audit WHEN OLD.routine 
 var addedColumns = []struct{ table, column string }{
 	{"sessions", "sent_groups TEXT NOT NULL DEFAULT ''"},
 	{"sessions", "claims TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "id_token TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "groups_from TEXT NOT NULL DEFAULT ''"},
 	{"host_values", "set_by_principal TEXT NOT NULL DEFAULT ''"},
 }
 
