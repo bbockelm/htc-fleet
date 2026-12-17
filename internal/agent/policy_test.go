@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -229,5 +230,25 @@ func TestProfileName(t *testing.T) {
 		if got != want || (err == nil) != (want != "") {
 			t.Errorf("%q: got %q, %v", names, got, err)
 		}
+	}
+}
+
+// The release workflow publishes the execution point's image; a machine with
+// no settings of its own must allow it.
+func TestDefaultPolicyAllowsReleasedImage(t *testing.T) {
+	wf, err := os.ReadFile("../../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^\s*EP_IMAGE:\s*ghcr\.io/\$\{\{ github\.repository_owner \}\}/(\S+)\s*$`).FindSubmatch(wf)
+	if m == nil {
+		t.Fatal("release.yml sets no EP_IMAGE in the form this test reads")
+	}
+	p, err := DefaultPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if image := "ghcr.io/bbockelm/" + string(m[1]); !p.allowsImage(image) {
+		t.Errorf("the default policy does not allow %s, the image the release workflow publishes", image)
 	}
 }
