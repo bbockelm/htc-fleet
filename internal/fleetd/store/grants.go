@@ -74,16 +74,34 @@ func (s *Store) GrantEnroll(ctx context.Context, a Actor, principal string, expi
 		if err != nil {
 			return err
 		}
+		var was sql.NullInt64
+		if err := t.QueryRowContext(ctx, `SELECT expires_at FROM enroll_grants WHERE principal = ?`, principal).Scan(&was); err != nil &&
+			!errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		if _, err := t.ExecContext(ctx, `INSERT INTO enroll_grants (principal, by, by_name, created_at, expires_at) VALUES (?,?,?,?,?)
 			ON CONFLICT (principal) DO UPDATE SET by = excluded.by, by_name = excluded.by_name, created_at = excluded.created_at,
 			expires_at = excluded.expires_at`, principal, a.Principal, a.Name, millis(s.now()), millis(expires)); err != nil {
 			return err
 		}
-		until, f := "", Fields{"Person": principal, "Name": who}
+		event, f := EnrollGranted, Fields{"Person": principal, "Name": who, "Expires": "never"}
 		if !expires.IsZero() {
-			until, f["Expires"] = " until "+expires.UTC().Format(time.RFC3339), expires.UTC()
+			f["Expires"] = expires.UTC()
 		}
-		return s.audit(ctx, t, a, EnrollGranted, "", fmt.Sprintf("%s (%s) may add machines without approval%s.", quote(who), principal, until), f)
+		text := fmt.Sprintf("%s (%s) may add machines without approval%s.", quote(who), principal, until(expires))
+		if was.Valid {
+			// A grant that ended and was not yet pruned changes too.
+			prev := time.Time{}
+			if was.Int64 != 0 {
+				prev = fromMillis(was.Int64)
+			}
+			event, f["Previous"] = EnrollGrantChanged, "never"
+			if !prev.IsZero() {
+				f["Previous"] = prev.UTC()
+			}
+			text = fmt.Sprintf("%s (%s) may add machines without approval%s (before:%s).", quote(who), principal, until(expires), until(prev))
+		}
+		return s.audit(ctx, t, a, event, "", text, f)
 	})
 }
 
@@ -101,4 +119,12 @@ func (s *Store) WithdrawGrant(ctx context.Context, a Actor, principal string) er
 		return s.audit(ctx, t, a, EnrollGrantWithdrawn, "", fmt.Sprintf("%s (%s) may no longer add machines without approval.", quote(who), principal),
 			Fields{"Person": principal, "Name": who})
 	})
+}
+
+// until says when a grant ends, if it does.
+func until(t time.Time) string {
+	if t.IsZero() {
+		return " with no end"
+	}
+	return " until " + t.UTC().Format(time.RFC3339)
 }

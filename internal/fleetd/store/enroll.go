@@ -229,14 +229,15 @@ func (s *Store) EnrollmentByUserCode(ctx context.Context, signature string) (*En
 const maxAwaitingPerOwner = 20
 
 // Claim makes the machine that made a request a host that belongs to a.
-// Unless approved, it waits for staff. The caller records the answer to the
-// request in the same transaction.
-func (s *Store) Claim(ctx context.Context, a Actor, e *Enrollment, label, profile string, approved bool) (*Host, error) {
+// With no basis (BasisCode or BasisGrant) for approving it, it waits for
+// staff. The caller records the answer to the request in the same
+// transaction.
+func (s *Store) Claim(ctx context.Context, a Actor, e *Enrollment, label, profile, basis string) (*Host, error) {
 	var h *Host
 	err := s.tx(ctx, func(t *sql.Tx) error {
-		state, event, basis := StateActive, MachineAuthorized, BasisCode
-		if !approved {
-			state, event, basis = StateAwaiting, MachineRequested, ""
+		state, event := StateActive, MachineAuthorized
+		if basis == "" {
+			state, event = StateAwaiting, MachineRequested
 			var n int
 			if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts WHERE state = 'awaiting' AND owner = ?`, a.Principal).Scan(&n); err != nil {
 				return err

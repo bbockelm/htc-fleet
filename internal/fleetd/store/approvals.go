@@ -15,8 +15,9 @@ import (
 
 // What an approval rests on, as the audit log has it.
 const (
-	BasisCode = "code" // a person confirmed the code that the machine showed
-	BasisList = "list" // the key was on a list
+	BasisCode  = "code"  // a person confirmed the code that the machine showed
+	BasisList  = "list"  // the key was on a list
+	BasisGrant = "grant" // as BasisCode, by a person whom staff let add machines
 )
 
 // ChangedError means that a list no longer means what a person was shown.

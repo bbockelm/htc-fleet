@@ -132,7 +132,10 @@ Staff can also let one person add machines without approval on the Grants
 page, for good or until a time, and withdraw it there. A grant names the person
 by principal, so they must have signed in once. It takes effect at their next
 request, without a new sign-in, and never makes anybody staff. The audit log
-records both (`fleet.grant.created`, `fleet.grant.withdrawn`).
+records each grant (`fleet.grant.created`), each new end of one with the end
+before (`fleet.grant.changed`, `Previous`), each withdrawal
+(`fleet.grant.withdrawn`), and each machine that joined because of one
+(`fleet.machine.authorized`, with `Basis` `grant`).
 
 The page `/info`, linked from the signed-in person's name, shows them their
 principal, whether they are staff or may add machines and which configured groups

@@ -47,10 +47,31 @@ func TestGrants(t *testing.T) {
 		t.Errorf("%+v %v", all, err)
 	}
 
-	// Again, for good, and withdrawn.
+	// Again, for good: pruning never takes it.
 	noErr(t, x.GrantEnroll(ctx, stan, "i,otto", time.Time{}))
 	if g, err := x.GrantOf(ctx, "i,otto"); err != nil || !g.ExpiresAt.IsZero() {
 		t.Errorf("%+v %v", g, err)
+	}
+	if c := x.audited(EnrollGranted); len(c) != 2 || fields(t, c[0])["Expires"] != "never" { // newest first
+		t.Errorf("%+v", c)
+	}
+	x.at = x.at.Add(10 * 365 * 24 * time.Hour)
+	noErr(t, x.Prune(ctx, keep))
+	if g, err := x.GrantOf(ctx, "i,otto"); err != nil || !g.ExpiresAt.IsZero() {
+		t.Errorf("pruned for good: %+v %v", g, err)
+	}
+
+	// Given again, it changes, and the log keeps when it would have ended.
+	until = x.at.Add(time.Hour)
+	noErr(t, x.GrantEnroll(ctx, stan, "i,otto", until))
+	noErr(t, x.GrantEnroll(ctx, stan, "i,otto", until.Add(time.Hour)))
+	changed := x.audited(EnrollGrantChanged)
+	if len(changed) != 2 || fields(t, changed[1])["Previous"] != "never" || fields(t, changed[1])["Expires"] != until.UTC().Format(time.RFC3339) ||
+		fields(t, changed[0])["Previous"] != until.UTC().Format(time.RFC3339) {
+		t.Errorf("%+v", changed)
+	}
+	if c := x.audited(EnrollGranted); len(c) != 2 {
+		t.Errorf("a change counted as a grant: %+v", c)
 	}
 	noErr(t, x.WithdrawGrant(ctx, stan, "i,otto"))
 	if _, err := x.GrantOf(ctx, "i,otto"); !errors.Is(err, ErrNotFound) {

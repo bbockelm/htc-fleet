@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/url"
 	"strconv"
 	"testing"
@@ -42,6 +43,14 @@ func TestGrants(t *testing.T) {
 	if !mayEnroll() || claim() != "joined" {
 		t.Error("otto may not enroll after the grant")
 	}
+	// The log says why it joined: not as a member of a group.
+	var basis struct{ Basis string }
+	joined := f.audit(store.AuditFilter{Events: []string{store.MachineAuthorized.Name}})
+	if len(joined) != 1 || json.Unmarshal(joined[0].Fields, &basis) != nil || basis.Basis != store.BasisGrant {
+		t.Errorf("%+v", joined)
+	}
+	// Changing it is not another grant.
+	stan.post("/grants", map[string]any{"principal": otto.who.Principal, "expires": until})
 	m := otto.me()
 	if m.Staff || !m.MayEnroll || m.Grant == nil || m.Grant.By != (webPerson{Name: "Stan"}) || m.Grant.ExpiresAt == nil || !m.Grant.ExpiresAt.Equal(until) {
 		t.Errorf("%+v %+v", m, m.Grant)
@@ -61,7 +70,7 @@ func TestGrants(t *testing.T) {
 		t.Error("otto may enroll after the withdrawal")
 	}
 
-	for _, e := range []store.Event{store.EnrollGranted, store.EnrollGrantWithdrawn} {
+	for _, e := range []store.Event{store.EnrollGranted, store.EnrollGrantChanged, store.EnrollGrantWithdrawn} {
 		log := stan.auditPage("/audit", url.Values{"event": {e.Name}})
 		if log.Total != 1 || log.Entries[0].WhoPerson == nil || log.Entries[0].WhoPerson.Principal != stan.who.Principal {
 			t.Errorf("%s: %+v", e.Name, log.Entries)

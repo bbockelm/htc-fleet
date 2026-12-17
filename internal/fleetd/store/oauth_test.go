@@ -134,7 +134,7 @@ func TestApprovalNeedsHost(t *testing.T) {
 		}
 	}
 	status(oauth2.DeviceAuthorizeStatusDenied)
-	h, err := s.Claim(ctx, Actor{Principal: "p"}, &Enrollment{ClientID: id}, "l", "p", false)
+	h, err := s.Claim(ctx, Actor{Principal: "p"}, &Enrollment{ClientID: id}, "l", "p", "")
 	noErr(t, err)
 	status(oauth2.DeviceAuthorizeStatusApproved)
 	noErr(t, s.ApproveHost(ctx, Actor{Principal: "stan"}, h.ID, time.Hour))

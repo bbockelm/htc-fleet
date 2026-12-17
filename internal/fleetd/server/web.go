@@ -464,6 +464,13 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 		s.webFail(w, r, err)
 		return
 	}
+	basis := ""
+	switch {
+	case q.grant != nil:
+		basis = store.BasisGrant
+	case q.mayEnroll:
+		basis = store.BasisCode
+	}
 	label := cleanText(in.Label, maxLabel)
 	if label == "" {
 		label = cleanText(e.Machine.Hostname, maxLabel)
@@ -472,7 +479,7 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 		label = "unnamed machine"
 	}
 	h, err := s.answer(r.Context(), q.actor(), info.Code, e, func(ctx context.Context) (*store.Host, error) {
-		return s.store.Claim(ctx, q.actor(), e, label, s.cfg.DefaultProfile, q.mayEnroll)
+		return s.store.Claim(ctx, q.actor(), e, label, s.cfg.DefaultProfile, basis)
 	})
 	switch {
 	case notOpen(err):
