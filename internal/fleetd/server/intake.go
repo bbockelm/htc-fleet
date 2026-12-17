@@ -1,6 +1,7 @@
 package server
 
 import (
+	"compress/gzip"
 	"errors"
 	"io"
 	"math"
@@ -87,9 +88,26 @@ func (s *Server) readBatch(w http.ResponseWriter, r *http.Request, host string, 
 	}
 	body := &counter{ReadCloser: r.Body}
 	r.Body = body
-	ok = readJSON(w, r, api.MaxBatchBytes, v)
-	i.share.take(host, body.n)
-	return done, ok
+	defer func() { i.share.take(host, body.n) }()
+	switch enc := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))); enc {
+	case "", "identity":
+	case "gzip":
+		// The limit is on what the body holds once uncompressed: readJSON
+		// applies it to what is read from here.
+		z, err := gzip.NewReader(http.MaxBytesReader(w, body, api.MaxBatchBytes))
+		if err != nil {
+			apiError(w, http.StatusBadRequest, errInvalidRequest, "the body is not gzip")
+			return done, false
+		}
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{z, body}
+	default:
+		apiError(w, http.StatusUnsupportedMediaType, errInvalidRequest, "the Content-Encoding is not gzip")
+		return done, false
+	}
+	return done, readJSON(w, r, api.MaxBatchBytes, v)
 }
 
 // apiAudit takes records of a host's audit journal. A host writes only to its
