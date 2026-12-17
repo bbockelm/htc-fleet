@@ -21,7 +21,6 @@ export function SignIn({ session, returnTo, reason }: { session: Session; return
       <a href={'/login?return_to=' + encodeURIComponent(returnTo)} className="btn btn-primary text-base">
         Sign in
       </a>
-      <p className="text-sm text-muted">You sign in at {session.provider}. This service has no passwords.</p>
       <p className="text-xs text-muted">Version {session.version}</p>
     </main>
   );
