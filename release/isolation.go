@@ -30,7 +30,8 @@ type Isolation struct {
 
 // Zone is one network whose containers are isolated. The network must be one of
 // the release's, with driver "bridge" and the option
-// com.docker.network.bridge.name set.
+// com.docker.network.bridge.name set to a name that starts with "htc-" or
+// "chtc-".
 type Zone struct {
 	Name    string  `json:"name"`
 	Network string  `json:"network"`
@@ -42,10 +43,14 @@ type Zone struct {
 type Reach struct {
 	// Resolvers allows DNS, TCP and UDP port 53, to the host's IPv4 resolvers.
 	Resolvers bool `json:"resolvers,omitempty"`
-	// Host is a name the host looks up (IPv4). Ports is then required.
+	// Host is a DNS name, not an address, that the host looks up (IPv4).
+	// Ports is then required. When the host makes the rules, an address the
+	// name resolves to that lies in a blocked range is used only if it is
+	// inside the open_nets of the host's policy.
 	Host string `json:"host,omitempty"`
 	// Nets is a comma-separated list of IPv4 networks. Without Ports, every
-	// port is allowed. The host's policy may limit which networks can be named.
+	// port is allowed. Each must lie inside the open_nets of the host's
+	// policy. If a template leaves no network, the exception is dropped.
 	Nets string `json:"nets,omitempty"`
 	// Ports are "N/tcp" or "N/udp".
 	Ports []string `json:"ports,omitempty"`
@@ -60,9 +65,15 @@ type Block struct {
 // bridgeOption is the Docker network option that names the bridge.
 const bridgeOption = "com.docker.network.bridge.name"
 
+// ownTable is the table that htc-zygote loads; no release may supersede it.
+const ownTable = "inet htc_zygote"
+
 var (
-	bridgeRE    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
-	hostRE      = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+	// bridgeRE keeps zones to bridges named like the release's own, never one
+	// such as docker0 or eth0.
+	bridgeRE    = regexp.MustCompile(`^c?htc-[A-Za-z0-9_.-]+$`)
+	labelRE     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	numericRE   = regexp.MustCompile(`^[0-9]+$`)
 	supersedeRE = regexp.MustCompile(`^inet (htc|chtc)_[A-Za-z0-9_]{1,58}$`)
 )
 
@@ -80,7 +91,13 @@ func (r *Release) Bridge(zone *Zone) string {
 func (r *Release) validateIsolation() (errs []error) {
 	iso := r.Isolation
 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
-	names, networks, bridges := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	names, networks := map[string]bool{}, map[string]bool{}
+	others := map[string]int{} // bridge name: how many of the release's networks have it
+	for _, n := range r.Networks {
+		if b := n.Options[bridgeOption]; b != "" {
+			others[b]++
+		}
+	}
 	for i := range iso.Zones {
 		z := &iso.Zones[i]
 		if !nameRE.MatchString(z.Name) || names[z.Name] {
@@ -102,12 +119,11 @@ func (r *Release) validateIsolation() (errs []error) {
 			bad("zone %s: network %q is not one of the release's", z.Name, z.Network)
 		case n.Driver != "bridge":
 			bad("zone %s: network %s has driver %s, not bridge", z.Name, n.Name, n.Driver)
-		case !bridgeRE.MatchString(bridge):
-			bad("zone %s: network %s needs %s, of at most 15 letters, digits, '_', '.' or '-'", z.Name, n.Name, bridgeOption)
-		case bridges[bridge]:
-			bad("zone %s: bridge %s is in another zone", z.Name, bridge)
-		default:
-			bridges[bridge] = true
+		case !bridgeRE.MatchString(bridge) || len(bridge) > 15:
+			bad("zone %s: network %s needs %s, starting with htc- or chtc-, of at most 15 letters, digits, '_', '.' or '-'",
+				z.Name, n.Name, bridgeOption)
+		case others[bridge] > 1:
+			bad("zone %s: bridge %s is another network's too", z.Name, bridge)
 		}
 		for j, x := range z.Reach {
 			for _, err := range r.validateReach(x) {
@@ -123,10 +139,17 @@ func (r *Release) validateIsolation() (errs []error) {
 			bad("block: %w", err)
 		}
 	}
+	seen := map[string]bool{}
 	for _, s := range iso.Supersedes {
-		if !supersedeRE.MatchString(s) {
+		switch {
+		case !supersedeRE.MatchString(s):
 			bad("supersedes %q: not \"inet htc_...\" or \"inet chtc_...\"", s)
+		case s == ownTable:
+			bad("supersedes %q: that is htc-zygote's own", s)
+		case seen[s]:
+			bad("supersedes %q twice", s)
 		}
+		seen[s] = true
 	}
 	return errs
 }
@@ -156,8 +179,14 @@ func (r *Release) validateReach(x Reach) (errs []error) {
 				errs = append(errs, err)
 			}
 		}
+	case varRE.MatchString(x.Nets):
+		errs = append(errs, r.checkTemplate(x.Nets)...)
 	default:
-		errs = append(errs, r.validateNets(x.Nets)...)
+		if nets, err := ParseNets(x.Nets); err != nil {
+			errs = append(errs, err)
+		} else if len(nets) == 0 {
+			errs = append(errs, fmt.Errorf("nets %q has no network", x.Nets))
+		}
 	}
 	return append(errs, checkPorts(x.Ports)...)
 }
@@ -174,9 +203,17 @@ func (r *Release) validateNets(text string) []error {
 	return nil
 }
 
+// checkHost wants a DNS name of two labels or more, whose last label is not a
+// number, so that no spelling of an address passes.
 func checkHost(host string) error {
-	if !hostRE.MatchString(host) {
-		return fmt.Errorf("host %q is not a host name", host)
+	labels := strings.Split(host, ".")
+	ok := len(host) <= 253 && len(labels) >= 2 && !numericRE.MatchString(labels[len(labels)-1])
+	for _, l := range labels {
+		ok = ok && labelRE.MatchString(l)
+	}
+	lower := strings.ToLower(host)
+	if !ok || lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
+		return fmt.Errorf("host %q is not a DNS name", host)
 	}
 	return nil
 }
@@ -227,9 +264,8 @@ func renderIsolation(iso *Isolation, fill func(string) string) (*Isolation, erro
 	out.Supersedes = append([]string(nil), iso.Supersedes...)
 	out.Zones = make([]Zone, len(iso.Zones))
 	for i, z := range iso.Zones {
-		z.Reach = append([]Reach(nil), z.Reach...)
-		for j := range z.Reach {
-			x := &z.Reach[j]
+		reach := make([]Reach, 0, len(z.Reach))
+		for j, x := range z.Reach {
 			x.Ports = append([]string(nil), x.Ports...)
 			switch {
 			case x.Host != "":
@@ -239,11 +275,17 @@ func renderIsolation(iso *Isolation, fill func(string) string) (*Isolation, erro
 				}
 			case x.Nets != "":
 				x.Nets = fill(x.Nets)
-				if _, err := ParseNets(x.Nets); err != nil {
+				nets, err := ParseNets(x.Nets)
+				if err != nil {
 					errs = append(errs, fmt.Errorf("zone %s: reach %d: %w", z.Name, j+1, err))
 				}
+				if len(nets) == 0 {
+					continue // it opens nothing
+				}
 			}
+			reach = append(reach, x)
 		}
+		z.Reach = reach
 		out.Zones[i] = z
 	}
 	if iso.Block != nil {
