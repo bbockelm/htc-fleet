@@ -1,0 +1,56 @@
+{
+  "//": [
+    "The configuration of htc-fleetd; docs/fleetd.md in github.com/bbockelm/htc-fleet describes every setting.",
+    "Unknown members are errors. The files under /etc/htc-fleetd/oidc and /etc/htc-fleetd/pool are Secrets (deployment.yaml).",
+    "trusted_proxies is any peer, as for htcondor-api: only traefik can connect (networkpolicy.yaml), and traefik replaces the X-Forwarded-For a client sends."
+  ],
+
+  "public_url": "https://htc-fleet.chtcdev.chtc.io",
+  "listen": ":8080",
+  "behind_tls_proxy": true,
+  "trusted_proxies": ["0.0.0.0/0", "::/0"],
+  "data_dir": "/var/lib/htc-fleetd",
+
+  "oidc": {
+    "//": "The CILogon client of htcondor-api in chtcdev, which also lists https://htc-fleet.chtcdev.chtc.io/login/callback.",
+    "issuer": "https://cilogon.org",
+    "client_id": "cilogon:/client_id/1ea76cf7bbe285b0de360378bce6e7f5",
+    "client_secret_file": "/etc/htc-fleetd/oidc/client-secret",
+    "scopes": ["openid", "profile", "email", "org.cilogon.userinfo"],
+    "groups_claim": "groups",
+    "staff_groups": ["CHTC-Staff"]
+  },
+
+  "git": {
+    "//": "A private repository, read with a deploy key over ssh on port 443 (networkpolicy.yaml allows only 443).",
+    "repository": "ssh://git@ssh.github.com:443/bbockelm/htc-fleet-chtc.git",
+    "branch": "main",
+    "ssh_key_file": "/etc/htc-fleetd/git/deploy-key",
+    "ssh_known_hosts_file": "/etc/htc-fleetd/git/known_hosts"
+  },
+
+  "release_keys": [
+    "/usr/share/htc-fleet/keys/ci.pub",
+    "/usr/share/htc-fleet/keys/offline.pub"
+  ],
+  "default_profile": "demo",
+
+  "pool_tokens": {
+    "//": "The key's file name is its key id. cm.chtc.wisc.edu needs the same key under the same name in SEC_PASSWORD_DIRECTORY.",
+    "enabled": true,
+    "signing_key_file": "/etc/htc-fleetd/pool/bbockelm-fleetd",
+    "trust_domain": "cm.chtc.wisc.edu",
+    "identity": "bbockelm-fleetd-{host}@cm.chtc.wisc.edu"
+  },
+
+  "audit": {
+    "//": "Machines' audit trails, capped to fit the 10Gi volume (pvc.yaml) with the logs below. htcondor-auditd reads the service's journal on 9618 (auditd-access.yaml), with the settings of condor_config.",
+    "machines_mb": 2500,
+    "read_address": ":9618",
+    "condor_config": "/etc/htc-fleetd/condor_config"
+  },
+
+  "logs": {
+    "total_mb": 5000
+  }
+}

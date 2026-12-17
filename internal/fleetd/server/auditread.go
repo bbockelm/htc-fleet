@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
 	"github.com/htcondor/cedar/commands"
 	"github.com/htcondor/cedar/security"
 	cedarserver "github.com/htcondor/cedar/server"
@@ -21,21 +22,40 @@ import (
 // level DAEMON.
 type auditReader struct{ srv *cedarserver.Server }
 
-func newAuditReader(condorConfig string, journal *audit.Journal) (*auditReader, error) {
-	cfg, err := condorconfig.NewWithOptions(condorconfig.ConfigOptions{Subsystem: "FLEETD", ConfigFile: condorConfig})
-	if err != nil {
-		return nil, fmt.Errorf("audit.condor_config: %w", err)
-	}
+// auditSecurity is how the reader authenticates and authorizes, from cfg.
+func auditSecurity(cfg *condorconfig.Config) (*security.SecurityConfig, *authz.Policy, error) {
 	sec, err := htcondor.GetServerSecurityConfig(cfg, commands.AUDIT_READ, "DAEMON")
 	if err != nil {
-		return nil, fmt.Errorf("audit.condor_config: %w", err)
+		return nil, nil, fmt.Errorf("the audit reader's security settings: %w", err)
 	}
 	current := func() *condorconfig.Config { return cfg }
 	sec.SciTokensMapper = htcondor.SciTokensMapper(current)
 	sec.TokenRevoked = htcondor.TokenRevocationCheck(current)
-	policy, err := authz.NewPolicy(cfg, "FLEETD")
+	policy, err := authz.NewPolicy(cfg, config.Subsystem)
 	if err != nil {
-		return nil, fmt.Errorf("audit.condor_config: %w", err)
+		return nil, nil, fmt.Errorf("the audit reader's authorization: %w", err)
+	}
+	return sec, policy, nil
+}
+
+// CheckAuditReader reports whether the audit reader that cfg describes could
+// serve. It is nil if cfg has none.
+func CheckAuditReader(cfg *config.Config) error {
+	if cfg.Audit.ReadAddress == "" {
+		return nil
+	}
+	cc, err := cfg.HTCondor()
+	if err != nil {
+		return err
+	}
+	_, _, err = auditSecurity(cc)
+	return err
+}
+
+func newAuditReader(cfg *condorconfig.Config, journal *audit.Journal) (*auditReader, error) {
+	sec, policy, err := auditSecurity(cfg)
+	if err != nil {
+		return nil, err
 	}
 	srv := cedarserver.New(sec)
 	srv.SecurityConfigForCommand = func(int) *security.SecurityConfig { return sec }

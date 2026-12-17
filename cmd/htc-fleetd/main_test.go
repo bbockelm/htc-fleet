@@ -4,6 +4,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -62,5 +65,87 @@ func TestHealthcheckTLS(t *testing.T) {
 	tr.TLSClientConfig.ServerName = ""
 	if err := healthcheck(t.Context(), client, url); err != nil {
 		t.Error(err)
+	}
+}
+
+// Without -config, a JSON file of an earlier release is read while it is
+// there, so that an upgrade keeps it.
+func TestConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	old, def := filepath.Join(dir, "htc-fleetd.json"), filepath.Join(dir, "htc-fleetd.conf")
+	if got := configFile("", old, def); got != def {
+		t.Errorf("without the JSON: %s", got)
+	}
+	if err := os.WriteFile(old, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := configFile("", old, def); got != old {
+		t.Errorf("with the JSON: %s", got)
+	}
+	if got := configFile("x.conf", old, def); got != "x.conf" {
+		t.Errorf("named: %s", got)
+	}
+}
+
+// The configuration that packages install passes htc-fleetd check once it
+// names a repository that is there.
+func TestCheckShippedConf(t *testing.T) {
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	if err := os.Mkdir(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"commit", "-q", "--allow-empty", "-m", "empty"}} {
+		//nolint:gosec // the arguments are written here
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.org",
+			"-c", "commit.gpgsign=false"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	data, err := os.ReadFile("../../packaging/htc-fleetd.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := filepath.Abs("../../keys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(string(data), "/usr/share/htc-fleet/keys", keys)
+	text = strings.ReplaceAll(text, "https://git.example.org/example/fleet-configuration.git", repo)
+	text = strings.ReplaceAll(text, "/etc/htc-fleetd/config.d", filepath.Join(dir, "config.d"))
+	if text == string(data) || !strings.Contains(text, "FLEETD_REPOSITORY = "+repo) {
+		t.Fatal("the sample changed; change the test")
+	}
+	file := filepath.Join(dir, "htc-fleetd.conf")
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil { //nolint:gosec // in the test's own directory
+		t.Fatal(err)
+	}
+	if err := run([]string{"check", "-config", file}); err != nil {
+		t.Error(err)
+	}
+	// The same with the audit reader on, which reads its security settings
+	// from the same file.
+	if err := os.WriteFile(file, []byte(text+"FLEETD_COMMAND_LISTEN_ADDR = :9618\nALLOW_AUDIT = auditd@pool.example.org\n"), 0o600); err != nil { //nolint:gosec // in the test's own directory
+		t.Fatal(err)
+	}
+	if err := run([]string{"check", "-config", file}); err != nil {
+		t.Error(err)
+	}
+	if err := os.WriteFile(file, []byte(text+"FLEETD_SESSION_LIFETIME = 31 * 24 * $(HOUR)\n"), 0o600); err != nil { //nolint:gosec // in the test's own directory
+		t.Fatal(err)
+	}
+	if err := run([]string{"check", "-config", file}); err == nil || !strings.Contains(err.Error(), "FLEETD_SESSION_LIFETIME") {
+		t.Errorf("a bad setting passed: %v", err)
+	}
+}
+
+// convert-config wants one file that is there. The config package tests what it prints.
+func TestConvertConfigArgs(t *testing.T) {
+	if err := run([]string{"convert-config"}); err == nil {
+		t.Error("converted nothing")
+	}
+	if err := run([]string{"convert-config", filepath.Join(t.TempDir(), "none.json")}); err == nil {
+		t.Error("converted a file that is not there")
 	}
 }

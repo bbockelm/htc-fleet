@@ -39,7 +39,7 @@ func load(t *testing.T, v any) (*Config, error) {
 	if err := os.WriteFile(p, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return Load(p)
+	return loadJSON(p)
 }
 
 func TestDefaults(t *testing.T) {
@@ -239,10 +239,10 @@ func TestKeyFromFile(t *testing.T) {
 	}
 }
 
-// The sample that packages install must be right but for the files that an
+// The sample that packages installed must be right but for the files that an
 // administrator makes.
 func TestSample(t *testing.T) {
-	data, err := os.ReadFile("../../../packaging/htc-fleetd.json")
+	data, err := os.ReadFile("testdata/sample.json")
 	if err != nil {
 		t.Fatal(err)
 	}

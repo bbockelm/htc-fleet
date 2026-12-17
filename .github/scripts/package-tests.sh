@@ -18,7 +18,10 @@ set -eu
 htc-fleetd version
 htc-zygote version
 getent passwd htc-fleetd
-test "$(stat -c "%U %G %a" /etc/htc-fleetd/htc-fleetd.json)" = "root htc-fleetd 640"
+test "$(stat -c "%U %G %a" /etc/htc-fleetd/htc-fleetd.conf)" = "root htc-fleetd 640"
+test "$(stat -c "%U %G %a" /etc/htc-fleetd/pool)" = "root htc-fleetd 750"
+test -d /etc/htc-fleetd/config.d
+test ! -e /etc/htc-fleetd/htc-fleetd.json
 for f in /usr/share/htc-fleet/zygote/htc-zygote-linux-amd64 /usr/share/htc-fleet/zygote/htc-zygote-linux-arm64 \
 	/usr/share/htc-fleet/zygote/update.json /usr/share/htc-fleet/keys/ci.pub /usr/share/htc-fleet/keys/offline.pub \
 	/usr/share/htc-zygote/release-keys; do

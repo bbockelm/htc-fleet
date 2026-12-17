@@ -250,7 +250,11 @@ func (s *Server) open(ctx context.Context) error {
 		return err
 	}
 	if s.cfg.Audit.ReadAddress != "" {
-		if s.reader, err = newAuditReader(s.cfg.Audit.CondorConfig, s.journal.journal); err != nil {
+		cc, err := s.cfg.HTCondor()
+		if err != nil {
+			return err
+		}
+		if s.reader, err = newAuditReader(cc, s.journal.journal); err != nil {
 			return err
 		}
 	}

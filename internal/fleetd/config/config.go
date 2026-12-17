@@ -21,6 +21,7 @@ import (
 	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/seal"
 	"github.com/bbockelm/htc-fleet/release"
+	condorconfig "github.com/htcondor/golang-htcondor/config"
 )
 
 // Comment is a member named "//", which may hold anything and is ignored.
@@ -28,7 +29,8 @@ type Comment struct {
 	Text json.RawMessage `json:"//,omitempty"`
 }
 
-// Config is the configuration file, in JSON.
+// Config is the configuration. Its file is HTCondor configuration (knobs.go)
+// or, from earlier releases, JSON (these tags).
 type Config struct {
 	Comment
 	// PublicURL is the origin that browsers and hosts use.
@@ -69,6 +71,7 @@ type Config struct {
 	releaseKeys []*mldsa.PublicKey
 	proxies     []netip.Prefix
 	warnings    []string
+	condor      *condorconfig.Config // the configuration, if it is HTCondor's
 }
 
 // OIDC is how people sign in and who may do what.
@@ -148,7 +151,8 @@ type Audit struct {
 	PerMachineMB int      `json:"per_machine_mb"`
 	MachinesMB   int      `json:"machines_mb"` // all together
 	// ReadAddress serves the journal to HTCondor's audit collector, with the
-	// security settings of CondorConfig. It is off if empty.
+	// security settings of the configuration (HTCondor), or those of
+	// CondorConfig (JSON). It is off if empty.
 	ReadAddress  string `json:"read_address"`
 	CondorConfig string `json:"condor_config"`
 }
@@ -192,21 +196,12 @@ func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Durat
 // D is d as a time.Duration.
 func (d Duration) D() time.Duration { return time.Duration(d) }
 
-// Load reads and checks a configuration file. Relative file names are taken
-// from the file's directory.
-func Load(path string) (*Config, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // the operator names the file
+// loadJSON reads and checks a configuration file in JSON. Relative file names
+// are taken from the file's directory.
+func loadJSON(path string) (*Config, error) {
+	file, err := decodeJSON(path)
 	if err != nil {
 		return nil, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	var file withRemoved
-	if err := dec.Decode(&file); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s: trailing data", path)
 	}
 	c := file.config()
 	dir, err := filepath.Abs(filepath.Dir(path))
@@ -235,6 +230,24 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return c, nil
+}
+
+// decodeJSON reads a configuration file in JSON, as it is written.
+func decodeJSON(path string) (*withRemoved, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // the operator names the file
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var file withRemoved
+	if err := dec.Decode(&file); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: trailing data", path)
+	}
+	return &file, nil
 }
 
 func setDefault[T comparable](p *T, v T) {

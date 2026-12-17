@@ -30,6 +30,8 @@ import (
 const usage = `Usage:
   htc-fleetd serve [-config FILE] [-log-level LEVEL]   run the service
   htc-fleetd check [-config FILE]                      check the configuration file and the repository
+  htc-fleetd convert-config FILE.json                  print a configuration file of earlier releases
+                                                       as HTCondor configuration
   htc-fleetd check-repo -key PUBFILE [-branch NAME] REPOSITORY
                                                        check a repository of releases and profiles
   htc-fleetd keygen FILE                               make a signing key for pool tokens
@@ -37,9 +39,40 @@ const usage = `Usage:
                                                        where the configuration has it, or at URL
   htc-fleetd demo [-dir DIR] ...                       try it on this machine (demo -h lists the options)
   htc-fleetd version
+
+FILE is HTCondor configuration, or the JSON form of earlier releases if its
+name ends in .json. Without -config it is /etc/htc-fleetd/htc-fleetd.json if
+that exists, and otherwise /etc/htc-fleetd/htc-fleetd.conf.
 `
 
-const defaultConfig = "/etc/htc-fleetd/htc-fleetd.json"
+const (
+	defaultConfig = "/etc/htc-fleetd/htc-fleetd.conf"
+	// jsonConfig is the file of earlier releases. While it is there it is
+	// read instead, so that an upgrade keeps the configuration that works.
+	jsonConfig = "/etc/htc-fleetd/htc-fleetd.json"
+)
+
+// configFlag adds -config to fs.
+func configFlag(fs *flag.FlagSet) *string {
+	return fs.String("config", "", "the configuration `file` (default "+defaultConfig+", or "+jsonConfig+" while it exists)")
+}
+
+// loadConfig loads the file that -config names, or the default one.
+func loadConfig(file string) (*config.Config, error) {
+	return config.Load(configFile(file, jsonConfig, defaultConfig))
+}
+
+// configFile is the file to read: the one named, or else old while it
+// exists, or else def.
+func configFile(named, old, def string) string {
+	if named != "" {
+		return named
+	}
+	if _, err := os.Stat(old); err == nil {
+		return old
+	}
+	return def
+}
 
 // renderInstaller makes the script that installs htc-zygote on a machine.
 func renderInstaller(p server.InstallerParams) ([]byte, error) {
@@ -69,18 +102,20 @@ func run(args []string) error {
 	case "serve":
 		return serve(ctx, fs, args[1:])
 	case "check":
-		file := fs.String("config", defaultConfig, "the configuration `file`")
+		file := configFlag(fs)
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		cfg, err := config.Load(*file)
+		cfg, err := loadConfig(*file)
 		if err != nil {
 			return err
 		}
 		for _, w := range cfg.Warnings() {
 			fmt.Fprintln(os.Stderr, "warning:", w)
 		}
-		return errors.Join(checkRepo(ctx, cfg), checkBuilds(cfg))
+		return errors.Join(server.CheckAuditReader(cfg), checkRepo(ctx, cfg), checkBuilds(cfg))
+	case "convert-config":
+		return convertConfig(fs, args[1:])
 	case "check-repo":
 		return checkRepoArgs(ctx, fs, args[1:])
 	case "keygen":
@@ -92,14 +127,14 @@ func run(args []string) error {
 		}
 		return mint.CreateKey(fs.Arg(0))
 	case "healthcheck":
-		file := fs.String("config", defaultConfig, "the configuration `file`")
+		file := configFlag(fs)
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() > 0 {
 			return healthcheck(ctx, http.DefaultClient, fs.Arg(0))
 		}
-		cfg, err := config.Load(*file)
+		cfg, err := loadConfig(*file)
 		if err != nil {
 			return err
 		}
@@ -134,7 +169,7 @@ func logger(level string, json bool) (*slog.Logger, error) {
 }
 
 func serve(ctx context.Context, fs *flag.FlagSet, args []string) error {
-	file := fs.String("config", defaultConfig, "the configuration `file`")
+	file := configFlag(fs)
 	level := fs.String("log-level", "info", "debug, info, warn or error")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -143,7 +178,7 @@ func serve(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load(*file)
+	cfg, err := loadConfig(*file)
 	if err != nil {
 		return err
 	}
@@ -156,6 +191,25 @@ func serve(ctx context.Context, fs *flag.FlagSet, args []string) error {
 		return errors.Join(err, ln.Close())
 	}
 	return srv.Run(ctx, ln)
+}
+
+// convertConfig prints a JSON configuration file as HTCondor configuration.
+func convertConfig(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("want the configuration file to convert")
+	}
+	out, warnings, err := config.Convert(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		fmt.Fprintln(os.Stderr, "warning:", w)
+	}
+	_, err = os.Stdout.Write(out)
+	return err
 }
 
 func runDemo(ctx context.Context, fs *flag.FlagSet, args []string) error {

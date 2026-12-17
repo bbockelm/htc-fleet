@@ -10,7 +10,7 @@ for dir in dist/single/*/; do
 	name=htc-fleetd-$VERSION-$platform
 	stage=$(mktemp -d)/$name
 	mkdir -p "$stage"
-	cp "$dir/htc-fleetd" LICENSE packaging/htc-fleetd.service packaging/htc-fleetd.json "$stage/"
+	cp "$dir/htc-fleetd" LICENSE packaging/htc-fleetd.service packaging/htc-fleetd.conf "$stage/"
 	tar -C "$(dirname "$stage")" --owner=0 --group=0 --numeric-owner -czf "$out/$name.tar.gz" "$name"
 done
 cp dist/packages/*.rpm dist/packages/*.deb "$out/"
