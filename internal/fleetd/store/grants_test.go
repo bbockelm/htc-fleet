@@ -46,13 +46,22 @@ func TestGrants(t *testing.T) {
 	if all, err := x.Grants(ctx); err != nil || len(all) != 0 {
 		t.Errorf("%+v %v", all, err)
 	}
+}
 
-	// Again, for good: pruning never takes it.
+// A grant for good outlasts pruning; a new end is a change, and the
+// log keeps the one before.
+func TestGrantForGood(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	stan := Actor{Principal: "i,stan", Name: "Stan"}
+	_, err := x.CreateSession(ctx, Actor{Principal: "i,otto", Name: "Otto"}, nil, Sent{})
+	noErr(t, err)
+	keep := Lifetimes{SessionIdle: time.Hour, Session: time.Hour, Approval: time.Hour, RoutineAudit: time.Hour, Trail: time.Hour, People: time.Hour}
 	noErr(t, x.GrantEnroll(ctx, stan, "i,otto", time.Time{}))
 	if g, err := x.GrantOf(ctx, "i,otto"); err != nil || !g.ExpiresAt.IsZero() {
 		t.Errorf("%+v %v", g, err)
 	}
-	if c := x.audited(EnrollGranted); len(c) != 2 || fields(t, c[0])["Expires"] != "never" { // newest first
+	if c := x.audited(EnrollGranted); len(c) != 1 || fields(t, c[0])["Expires"] != "never" {
 		t.Errorf("%+v", c)
 	}
 	x.at = x.at.Add(10 * 365 * 24 * time.Hour)
@@ -62,7 +71,7 @@ func TestGrants(t *testing.T) {
 	}
 
 	// Given again, it changes, and the log keeps when it would have ended.
-	until = x.at.Add(time.Hour)
+	until := x.at.Add(time.Hour)
 	noErr(t, x.GrantEnroll(ctx, stan, "i,otto", until))
 	noErr(t, x.GrantEnroll(ctx, stan, "i,otto", until.Add(time.Hour)))
 	changed := x.audited(EnrollGrantChanged)
@@ -70,7 +79,7 @@ func TestGrants(t *testing.T) {
 		fields(t, changed[0])["Previous"] != until.UTC().Format(time.RFC3339) {
 		t.Errorf("%+v", changed)
 	}
-	if c := x.audited(EnrollGranted); len(c) != 2 {
+	if c := x.audited(EnrollGranted); len(c) != 1 {
 		t.Errorf("a change counted as a grant: %+v", c)
 	}
 	noErr(t, x.WithdrawGrant(ctx, stan, "i,otto"))

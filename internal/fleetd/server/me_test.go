@@ -151,7 +151,7 @@ func TestMeLongGroups(t *testing.T) {
 }
 
 func TestClaimNames(t *testing.T) {
-	claims := map[string]any{"b\t": 1, "b ": 1, "a": 1, "": 1, "\u0000": 1}
+	claims := map[string]any{"b\t": 1, "b\u0000": 1, "a": 1, "": 1, "\u0000": 1}
 	for i := range maxClaims + 50 {
 		claims[fmt.Sprintf("z%03d", i)] = 1
 	}
