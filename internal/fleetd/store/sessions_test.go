@@ -55,7 +55,7 @@ func oldDatabase(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.db")
-	db, err := connect(src, 1, "journal_mode(WAL)", "wal_autocheckpoint(0)")
+	db, err := connect(src, 1, "", "journal_mode(WAL)", "wal_autocheckpoint(0)")
 	if err != nil {
 		t.Fatal(err)
 	}

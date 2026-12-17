@@ -427,23 +427,30 @@ func Open(path string, now func() time.Time) (*Store, error) {
 	if err := f.Close(); err != nil {
 		return nil, err
 	}
-	// What is deleted is overwritten with zeros.
-	db, err := connect(path, 1, "busy_timeout(10000)", "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)", "secure_delete(1)")
+	// What is deleted is overwritten with zeros. A change takes the write lock
+	// when it begins: one that took it at its first write, after reading,
+	// would fail at once if another process had written in between.
+	db, err := connect(path, 1, "immediate", "busy_timeout(10000)", "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)", "secure_delete(1)")
 	if err != nil {
 		return nil, err
 	}
 	if err := migrate(context.Background(), db); err != nil {
 		return nil, errors.Join(fmt.Errorf("creating the tables in %s: %w", path, err), db.Close())
 	}
-	read, err := connect(path, 4, "busy_timeout(10000)", "query_only(1)")
+	read, err := connect(path, 4, "", "busy_timeout(10000)", "query_only(1)")
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
 	return &Store{db: db, read: read, now: now, audited: make(chan struct{}, 1), maxContacts: maxContacts}, nil
 }
 
-func connect(path string, conns int, pragmas ...string) (*sql.DB, error) {
+// connect opens path. txlock is how a transaction begins, if not the
+// default.
+func connect(path string, conns int, txlock string, pragmas ...string) (*sql.DB, error) {
 	q := url.Values{"_pragma": pragmas}
+	if txlock != "" {
+		q.Set("_txlock", txlock)
+	}
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Opaque: url.PathEscape(path), RawQuery: q.Encode()}).String())
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
