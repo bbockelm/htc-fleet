@@ -5,7 +5,9 @@
 set -euo pipefail
 conf=${HTC_EP_CONF:-/etc/htc-ep/network}
 setting() { sed -n "s/^$1=//p" "$conf" | tr ',' ' '; }
-ep=htc-ep0
+# The execution point's bridges: chtc-ep0 is an earlier release's, whose execution point
+# may still be draining when these rules replace that release's.
+eps='"htc-ep0", "chtc-ep0"'
 jobs=chtc-jobs0
 
 # Every network this machine is directly on, which on campus is often a public one.
@@ -31,7 +33,7 @@ pool_rule=
 pool=$(timeout 5 getent ahostsv4 "$(setting POOL)" | awk '{print $1}' || true)
 if [[ -n $pool ]]; then
     # shellcheck disable=SC2086
-    pool_rule="iifname \"$ep\" ip daddr { $(elements $pool) } tcp dport 9618 accept"
+    pool_rule="iifname { $eps } ip daddr { $(elements $pool) } tcp dport 9618 accept"
 fi
 
 # Docker looks names up at this machine's own resolvers, which may be local.
@@ -69,13 +71,13 @@ table inet htc_ep {
     }
     chain forward {
         type filter hook forward priority -10; policy accept;
-        iifname { \"$ep\", \"$jobs\" } jump from_container
-        oifname { \"$ep\", \"$jobs\" } ct state new drop
+        iifname { $eps, \"$jobs\" } jump from_container
+        oifname { $eps, \"$jobs\" } ct state new drop
     }
     chain input {
         type filter hook input priority -10; policy accept;
-        iifname { \"$ep\", \"$jobs\" } ct state established,related accept
-        iifname { \"$ep\", \"$jobs\" } reject
+        iifname { $eps, \"$jobs\" } ct state established,related accept
+        iifname { $eps, \"$jobs\" } reject
     }
 }"
 if [[ ${1:-} == --print ]]; then

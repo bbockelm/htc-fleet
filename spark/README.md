@@ -69,9 +69,16 @@ has finished, or after four hours.
 
 Earlier releases used `/run/chtc-spark`, `/var/lib/chtc-spark`, the
 network `chtc-ep`, the table `inet chtc_spark` and the profiles `chtc-spark` and
-`chtc-spark-watch`. `guard` removes the old table. The old network goes when the
-old `ep` does. The old directories are left in place and can be deleted after
-the update; the old profiles stay loaded until the next reboot.
+`chtc-spark-watch`. `guard` removes the old table, and its rules also cover the
+old `chtc-ep0` while the old `ep` drains. The old network goes when the old `ep`
+does. The old directories are left in place and can be deleted after the
+update. The old profiles stay loaded until the next reboot; uninstalling
+htc-zygote does not unload them either.
+
+After going back to an earlier release, by hand or because htc-zygote rolled
+back, the earlier `guard` loads `inet chtc_spark` again but leaves
+`inet htc_ep` in place, with the settings it had. Remove it with
+`nft delete table inet htc_ep`, or reboot.
 
 ## What is sent to the service
 
