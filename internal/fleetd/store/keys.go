@@ -21,6 +21,7 @@ import (
 var sealedTables = []struct{ table, id string }{
 	{"sessions", "id_hash"},
 	{"logins", "state_hash"},
+	{"secrets", "name"},
 }
 
 // sealContext binds a sealed value to its row.
@@ -104,8 +105,11 @@ func (s *Store) UseKeys(ctx context.Context, kekFile string, keys []seal.Signing
 }
 
 // resetHint is how to start over when the KEK is lost.
-const resetHint = "To start over, losing every session and sign-in in flight, stop the service and run " +
-	"sqlite3 fleet.db 'DELETE FROM sessions; DELETE FROM logins; DELETE FROM db_kek_wraps; DELETE FROM kek_metadata'"
+const resetHint = "To start over, losing every session, sign-in in flight and request in progress, stop the service and run " +
+	"sqlite3 fleet.db '" + resetSQL + "'"
+
+// resetSQL forgets the database KEK and everything encrypted under it.
+const resetSQL = "DELETE FROM sessions; DELETE FROM logins; DELETE FROM secrets; DELETE FROM db_kek_wraps; DELETE FROM kek_metadata"
 
 func (s *Store) resolveKEK(ctx context.Context, t *sql.Tx, kekFile string, keys []seal.SigningKey) (*seal.Sealer, *KeySetup, error) {
 	wraps, err := readWraps(ctx, t)

@@ -184,6 +184,12 @@ CREATE TABLE IF NOT EXISTS logins (
 	data_dek   BLOB
 );
 CREATE INDEX IF NOT EXISTS logins_created ON logins(created_at);
+CREATE TABLE IF NOT EXISTS secrets (
+	name       TEXT PRIMARY KEY,
+	created_at INTEGER NOT NULL,
+	data       BLOB NOT NULL,
+	data_dek   BLOB
+);
 CREATE TABLE IF NOT EXISTS kek_metadata (
 	id         INTEGER PRIMARY KEY CHECK (id = 1),
 	salt       BLOB NOT NULL,
@@ -305,14 +311,22 @@ var addedColumns = []struct{ table, column string }{
 
 func migrate(ctx context.Context, db *sql.DB) error {
 	// Sessions of an earlier version kept everything in plain columns.
-	// They are dropped, and their people sign in again.
+	// They are dropped, and their people sign in again. With secure_delete
+	// their pages are zeroed; VACUUM then rewrites the file without them, and
+	// the checkpoint empties the WAL, which held them too.
 	var old int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'principal'`).Scan(&old); err != nil {
 		return err
 	}
 	if old > 0 {
-		if _, err := db.ExecContext(ctx, `DROP TABLE sessions`); err != nil {
-			return err
+		for _, q := range []string{`DROP TABLE sessions`, `VACUUM`} {
+			if _, err := db.ExecContext(ctx, q); err != nil {
+				return fmt.Errorf("removing the sessions of an earlier version: %w", err)
+			}
+		}
+		var busy, frames, done int
+		if err := db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil || busy != 0 {
+			return errors.Join(errors.New("removing the sessions of an earlier version: the WAL could not be emptied; is another copy running?"), err)
 		}
 	}
 	if _, err := db.ExecContext(ctx, schema); err != nil {
@@ -350,7 +364,8 @@ func Open(path string, now func() time.Time) (*Store, error) {
 	if err := f.Close(); err != nil {
 		return nil, err
 	}
-	db, err := connect(path, 1, "busy_timeout(10000)", "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)")
+	// What is deleted is overwritten with zeros.
+	db, err := connect(path, 1, "busy_timeout(10000)", "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)", "secure_delete(1)")
 	if err != nil {
 		return nil, err
 	}

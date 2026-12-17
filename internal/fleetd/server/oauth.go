@@ -131,20 +131,60 @@ func newAuthServer(s *Server, key []byte) *authServer {
 	}
 }
 
-// oauthSecret reads the key that codes and access tokens are made with, or
-// makes it. Without it nobody who is in the middle of something can go on, and
-// nothing else is lost.
-func oauthSecret(dir string) ([]byte, error) {
-	const size = 32
-	name := filepath.Join(dir, "oauth.key")
+// oauthKeySize is the length of the key that codes and access tokens are made
+// with.
+const oauthKeySize = 32
+
+// oauthKeyName is the key in the database, and oauthKeyFile where it was kept
+// before, or is kept while the database has no key of its own.
+const (
+	oauthKeyName = "oauth_hmac"
+	oauthKeyFile = "oauth.key"
+)
+
+// oauthKey reads the key that codes and access tokens are made with, or makes
+// it. Without it nobody who is in the middle of something can go on, and
+// nothing else is lost. It is kept in the database, encrypted; a file left by
+// an earlier version is taken in once and removed. Without a database key it
+// is kept in a file in data_dir.
+func (s *Server) oauthKey(ctx context.Context) ([]byte, error) {
+	file := filepath.Join(s.cfg.DataDir, oauthKeyFile)
+	key, err := s.store.Secret(ctx, oauthKeyName, oauthKeySize, func() ([]byte, error) {
+		key, err := readOAuthKeyFile(file)
+		if key != nil {
+			s.log.Info("the OAuth key is moved into the database", "file", file)
+		}
+		return key, err
+	})
+	if errors.Is(err, store.ErrNoKey) {
+		s.log.Warn("the OAuth key is kept unencrypted, in a file: there is neither a signing key nor database.kek_file", "file", file)
+		return oauthKeyInFile(file)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return key, removeOAuthKeyFile(file)
+}
+
+// readOAuthKeyFile returns the key in a file, or nil if there is none.
+func readOAuthKeyFile(name string) ([]byte, error) {
 	key, err := os.ReadFile(name) //nolint:gosec // in the configured data directory
-	if err == nil && len(key) != size {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil && len(key) != oauthKeySize {
 		return nil, fmt.Errorf("%s is damaged; remove it to have it made again", name)
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
+	return key, err
+}
+
+// oauthKeyInFile reads the key from a file, or makes the file.
+func oauthKeyInFile(name string) ([]byte, error) {
+	key, err := readOAuthKeyFile(name)
+	if key != nil || err != nil {
 		return key, err
 	}
-	key = make([]byte, size)
+	key = make([]byte, oauthKeySize)
 	_, _ = rand.Read(key) // never fails
 	// A half-written file must not be taken for the key.
 	tmp := name + ".new"
@@ -152,6 +192,26 @@ func oauthSecret(dir string) ([]byte, error) {
 		return nil, err
 	}
 	return key, os.Rename(tmp, name)
+}
+
+// removeOAuthKeyFile overwrites the file of a key that the database now holds,
+// and removes it.
+func removeOAuthKeyFile(name string) error {
+	f, err := os.OpenFile(name, os.O_WRONLY, 0) //nolint:gosec // in the configured data directory
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(make([]byte, oauthKeySize))
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return fmt.Errorf("clearing %s: %w", name, err)
+	}
+	return os.Remove(name)
 }
 
 // refusal is an answer other than the library's.

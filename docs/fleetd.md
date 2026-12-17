@@ -209,8 +209,11 @@ machine's page lists the identifiers of its tokens, for use in
 
 Sessions and sign-ins in flight are kept in the database encrypted: who the
 person is, their groups, what the identity provider sent, the CSRF token, and
-the PKCE verifier and return address of a sign-in. Cookies and the `state` of a
-sign-in are stored only as hashes.
+the PKCE verifier and return address of a sign-in. So is the key with which
+codes and access tokens for machines are made, which earlier versions kept in
+`oauth.key` in `data_dir`; that file is taken in at the first start with a
+key, and removed. Cookies and the `state` of a sign-in are stored only as
+hashes. What is deleted from the database is overwritten.
 
 Each row has its own key, which is encrypted under the database's key with
 AES-256-GCM. The database's key is made when the service first starts with a
@@ -232,21 +235,27 @@ under the signing keys cannot be given a `kek_file` later.
 To change the pool key, list the old one in `signing_key_files`, start the
 service once, and then remove it.
 
-Without a signing key or a `kek_file`, sessions are stored unencrypted, and the
-log says so. They are encrypted when a key is first available.
+Both settings are optional. A file named in either that cannot be read is
+named in the log, and in the error if the service does not start.
+
+Without a signing key or a `kek_file`, sessions are stored unencrypted, the
+OAuth key stays in `oauth.key`, and the log says so. They are encrypted when a
+key is first available.
 
 The service does not start if the database's key is kept only under keys that
 are not available, or was derived from a `kek_file` that is no longer set,
 rather than make a new key under which nothing stored could be read. If those
-keys are lost, stop the service and forget the sessions, the sign-ins in flight
-and the key:
+keys are lost, stop the service and forget the sessions, the sign-ins in flight,
+the OAuth key and the database's key:
 
 ```
-sqlite3 /var/lib/htc-fleetd/fleet.db 'DELETE FROM sessions; DELETE FROM logins; DELETE FROM db_kek_wraps; DELETE FROM kek_metadata'
+sqlite3 /var/lib/htc-fleetd/fleet.db 'DELETE FROM sessions; DELETE FROM logins; DELETE FROM secrets; DELETE FROM db_kek_wraps; DELETE FROM kek_metadata'
 ```
 
-Everybody then signs in again. An upgrade from a version that kept sessions
-unencrypted does the same for the sessions.
+Everybody then signs in again, and machines that are enrolling start again;
+machines that have joined go on. An upgrade from a version that kept sessions
+unencrypted removes them, also from the file and its WAL, and everybody signs
+in again.
 
 ### `enrollment`
 

@@ -361,7 +361,7 @@ func TestKeysLostKEKRefused(t *testing.T) {
 	k.refuse(path)
 	k.refuse("")
 	// What the message says to do works.
-	if _, err := k.s.db.ExecContext(t.Context(), `DELETE FROM sessions; DELETE FROM logins; DELETE FROM db_kek_wraps; DELETE FROM kek_metadata`); err != nil {
+	if _, err := k.s.db.ExecContext(t.Context(), resetSQL); err != nil {
 		t.Fatal(err)
 	}
 	k.start("", signingKey(t, "pool"))
@@ -494,5 +494,48 @@ func TestLogins(t *testing.T) {
 		if err := x.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM logins`).Scan(&n); err != nil || n != 0 {
 			t.Errorf("%d %v", n, err)
 		}
+	}
+}
+
+func TestSecrets(t *testing.T) {
+	k := newKeyed(t)
+	k.start("")
+	if _, err := k.s.Secret(t.Context(), "oauth", 32, func() ([]byte, error) { return nil, nil }); !errors.Is(err, ErrNoKey) {
+		t.Errorf("without a key: %v", err)
+	}
+	pool := signingKey(t, "pool")
+	k.start("", pool)
+	previous := bytes.Repeat([]byte{7}, 32)
+	got, err := k.s.Secret(t.Context(), "oauth", 32, func() ([]byte, error) { return previous, nil })
+	if err != nil || !bytes.Equal(got, previous) {
+		t.Fatalf("%x %v", got, err)
+	}
+	var data []byte
+	if err := k.s.db.QueryRowContext(t.Context(), `SELECT data FROM secrets WHERE name = 'oauth'`).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, previous) {
+		t.Error("the secret is stored in the clear")
+	}
+	// Kept, and previous is asked no more.
+	k.start("", pool)
+	got, err = k.s.Secret(t.Context(), "oauth", 32, func() ([]byte, error) { return nil, errors.New("asked") })
+	if err != nil || !bytes.Equal(got, previous) {
+		t.Errorf("%x %v", got, err)
+	}
+	// Made when there is no previous one, and of the size asked for.
+	made, err := k.s.Secret(t.Context(), "other", 32, func() ([]byte, error) { return nil, nil })
+	if err != nil || len(made) != 32 || bytes.Equal(made, previous) {
+		t.Errorf("%x %v", made, err)
+	}
+	if _, err := k.s.Secret(t.Context(), "short", 32, func() ([]byte, error) { return []byte("x"), nil }); err == nil {
+		t.Error("a secret of the wrong size was kept")
+	}
+	// A secret encrypted under a lost KEK keeps a new one from being made.
+	if _, err := k.s.db.ExecContext(t.Context(), `DELETE FROM db_kek_wraps`); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.refused("", pool); !strings.Contains(err.Error(), "secrets") {
+		t.Errorf("%v", err)
 	}
 }

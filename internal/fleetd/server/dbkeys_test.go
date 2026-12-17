@@ -1,6 +1,9 @@
 package server
 
 import (
+	"bytes"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -9,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
 // A sign-in that began before a restart finishes after it, and the session
@@ -107,5 +112,74 @@ func TestDatabaseKeyRotation(t *testing.T) {
 	b.get("/session", &s)
 	if !s.SignedIn {
 		t.Errorf("with the new key: %+v", s)
+	}
+}
+
+// writeOAuthKey leaves an OAuth key file as an earlier version did.
+func writeOAuthKey(key []byte) func(*fleet) {
+	return func(f *fleet) {
+		if err := os.WriteFile(filepath.Join(f.cfg.DataDir, oauthKeyFile), key, 0o600); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// With a signing key the OAuth key of an earlier version moves into the
+// database, encrypted, and its file goes.
+func TestOAuthKeyMovesIntoTheDatabase(t *testing.T) {
+	key := bytes.Repeat([]byte{0x5a}, oauthKeySize)
+	f := newFleet(t, withPoolTokens, writeOAuthKey(key))
+	file := filepath.Join(f.cfg.DataDir, oauthKeyFile)
+	if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the file is still there: %v", err)
+	}
+	got, err := f.srv.store.Secret(t.Context(), oauthKeyName, oauthKeySize, func() ([]byte, error) { return nil, errors.New("asked") })
+	if err != nil || !bytes.Equal(got, key) {
+		t.Errorf("%v", err)
+	}
+	// Hosts go on after a restart.
+	h := f.joined(f.owner(), "one")
+	f.stop()
+	f.start()
+	if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the file came back: %v", err)
+	}
+	f.desired(h)
+}
+
+// Without any key the OAuth key stays in its file.
+func TestOAuthKeyInAFileWithoutKeys(t *testing.T) {
+	f := newFleet(t)
+	file := filepath.Join(f.cfg.DataDir, oauthKeyFile)
+	before, err := os.ReadFile(file) //nolint:gosec // in the test's directory
+	if err != nil || len(before) != oauthKeySize {
+		t.Fatalf("%d %v", len(before), err)
+	}
+	f.stop()
+	f.start()
+	after, err := os.ReadFile(file) //nolint:gosec // in the test's directory
+	if err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the key changed: %v", err)
+	}
+	if _, err := f.srv.store.Secret(t.Context(), oauthKeyName, oauthKeySize, nil); !errors.Is(err, store.ErrNoKey) {
+		t.Error(err)
+	}
+}
+
+// A signing key that cannot be read is named when the service does not start.
+func TestUnreadableSigningKeyNamed(t *testing.T) {
+	f := newFleet(t, withPoolTokens)
+	f.stop()
+	gone := filepath.Join(t.TempDir(), "gone-key")
+	cfg := *f.cfg
+	cfg.PoolTokens = config.PoolTokens{}
+	cfg.Database.SigningKeyFiles = []string{gone}
+	cfg.PublicURL, cfg.OIDC.Issuer = f.url, "http://"+idpAddr
+	if err := cfg.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := New(t.Context(), &cfg, f.opts)
+	if err == nil || !strings.Contains(err.Error(), gone) {
+		t.Errorf("%v", err)
 	}
 }

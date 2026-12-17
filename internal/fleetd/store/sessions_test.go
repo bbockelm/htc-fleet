@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -45,32 +47,74 @@ func TestSessionKeepsWhatWasSent(t *testing.T) {
 }
 
 // A database of an earlier version gains the new columns. Its sessions, kept
-// in plain columns, are dropped, and new ones work.
+// in plain columns, are dropped, also from the file and its WAL, and new ones
+// work.
 func TestOpenAddsColumns(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "old.db")
-	db, err := connect(p, 1)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.db")
+	db, err := connect(src, 1, "journal_mode(WAL)", "wal_autocheckpoint(0)")
 	if err != nil {
 		t.Fatal(err)
 	}
+	const marker = "olive-was-here"
 	now := time.Now().UnixMilli()
 	if _, err := db.ExecContext(t.Context(), `CREATE TABLE sessions (id_hash TEXT PRIMARY KEY, principal TEXT NOT NULL, name TEXT NOT NULL,
 		groups TEXT NOT NULL, csrf TEXT NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL,
 		sent_groups TEXT NOT NULL DEFAULT '', claims TEXT NOT NULL DEFAULT '', id_token TEXT NOT NULL DEFAULT '', groups_from TEXT NOT NULL DEFAULT '');
-		INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at) VALUES (?, 'p', 'n', '["staff"]', 'c', ?, ?);
 		CREATE TABLE host_values (host_id TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, by_staff INTEGER NOT NULL,
-		set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (host_id, name))`, secret.Hash("old"), now, now); err != nil {
+		set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (host_id, name));
+		PRAGMA wal_checkpoint(FULL)`); err != nil {
 		t.Fatal(err)
+	}
+	// One session in the file, and one only in the WAL.
+	for i, where := range []string{"file", "wal"} {
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at)
+			VALUES (?, ?, 'n', '["staff"]', ?, ?, ?)`, secret.Hash(where), marker+where, marker+"csrf", now, now); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if _, err := db.ExecContext(t.Context(), `PRAGMA wal_checkpoint(FULL)`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A copy as it is while the old version runs, as after a crash.
+	p := filepath.Join(dir, "old.db")
+	for _, ext := range []string{"", "-wal"} {
+		b, err := os.ReadFile(src + ext) //nolint:gosec // in the test's directory
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(b, []byte(marker)) {
+			t.Fatalf("the test's %q file has no session", ext)
+		}
+		if err := os.WriteFile(p+ext, b, 0o600); err != nil { //nolint:gosec // in the test's directory
+			t.Fatal(err)
+		}
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 { // and again, once they are there
+	for i := range 2 { // and again, once they are there
 		s, err := Open(p, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Session(t.Context(), "old", time.Hour, time.Hour); !errors.Is(err, ErrNotFound) {
-			t.Errorf("the old session: %v", err)
+		if i == 0 {
+			for _, ext := range []string{"", "-wal"} {
+				b, err := os.ReadFile(p + ext) //nolint:gosec // in the test's directory
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				if bytes.Contains(b, []byte(marker)) {
+					t.Errorf("the %q file still holds an old session", ext)
+				}
+			}
+		}
+		for _, old := range []string{"file", "wal"} {
+			if _, err := s.Session(t.Context(), old, time.Hour, time.Hour); !errors.Is(err, ErrNotFound) {
+				t.Errorf("the old session: %v", err)
+			}
 		}
 		id, err := s.CreateSession(t.Context(), Actor{Principal: "p", Name: "n"}, []string{"staff"}, Sent{})
 		if err != nil {
@@ -86,6 +130,35 @@ func TestOpenAddsColumns(t *testing.T) {
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// What is deleted does not stay in the file.
+func TestSecureDelete(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.db")
+	s, err := Open(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "gone-after-delete"
+	if err := s.SaveLogin(t.Context(), "state", Login{Verifier: marker, Next: "/"}, time.Hour, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TakeLogin(t.Context(), "state", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(t.Context(), `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p) //nolint:gosec // in the test's directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte(marker)) {
+		t.Error("a deleted row is in the file")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
