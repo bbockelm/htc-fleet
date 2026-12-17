@@ -176,7 +176,8 @@ func (s *Server) oauthKey(ctx context.Context) ([]byte, error) {
 }
 
 // readOAuthKeyFile returns the key in a file, or nil if there is none. The
-// file must be a file, not a link, and the service's own, as secfile checks.
+// file must be a file, not a link, and the service's own, as
+// secfile.CheckWritten checks.
 func readOAuthKeyFile(name string) ([]byte, error) {
 	li, err := os.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -196,7 +197,7 @@ func readOAuthKeyFile(name string) ([]byte, error) {
 	if fi, err := f.Stat(); err != nil || !os.SameFile(li, fi) {
 		return nil, errors.Join(fmt.Errorf("%s changed while it was read", name), err)
 	}
-	if err := secfile.Check(f, "the OAuth key file"); err != nil {
+	if err := secfile.CheckWritten(f, "the OAuth key file"); err != nil {
 		return nil, err
 	}
 	key, err := io.ReadAll(io.LimitReader(f, oauthKeySize+1))
