@@ -3,9 +3,9 @@
 # Prints the rules instead of loading them when given --print, and the networks
 # it blocks when given --blocked.
 set -euo pipefail
-conf=${CHTC_SPARK_CONF:-/etc/chtc-spark/network}
+conf=${HTC_EP_CONF:-/etc/htc-ep/network}
 setting() { sed -n "s/^$1=//p" "$conf" | tr ',' ' '; }
-ep=chtc-ep0
+ep=htc-ep0
 jobs=chtc-jobs0
 
 # Every network this machine is directly on, which on campus is often a public one.
@@ -44,10 +44,14 @@ if [[ -n $resolvers ]]; then
     dns_rule="ip daddr { $(elements $resolvers) } meta l4proto { tcp, udp } th dport 53 accept"
 fi
 
+# Earlier releases loaded these rules as the table chtc_spark, which the first two lines
+# remove: left in place, its old settings would still apply to the jobs' network.
 # shellcheck disable=SC2086
 rules="table inet chtc_spark {}
 delete table inet chtc_spark
-table inet chtc_spark {
+table inet htc_ep {}
+delete table inet htc_ep
+table inet htc_ep {
     set blocked {
         type ipv4_addr
         flags interval

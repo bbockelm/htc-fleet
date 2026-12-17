@@ -5,8 +5,8 @@
 #   reload  read changed settings
 set -uo pipefail
 lib=$(cd "$(dirname "$0")" && pwd)
-run=/run/chtc-spark-ep
-execute=/var/lib/chtc-spark/execute
+run=/run/htc-ep-local
+execute=/var/lib/htc-ep/execute
 sock=/var/run/docker.sock
 
 case ${1:-} in
@@ -65,7 +65,7 @@ trap 'if [[ -n $master ]]; then kill -TERM $master; else exit 0; fi; stopping=1'
 stopping=
 : > "$run/detected.conf"
 
-if grep -qx JOB_NETWORK=vpn /etc/chtc-spark/settings; then
+if grep -qx JOB_NETWORK=vpn /etc/htc-ep/settings; then
     [[ -x /usr/local/bin/htc-ccb ]] || say "this image was built without htc-ccb; there will be no VPN"
     while :; do "$lib/vpn-check"; sleep 1; done &
     "$0" token

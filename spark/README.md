@@ -57,6 +57,22 @@ Changes to `idle_minutes`, `block_nets` and the `_free_mb` thresholds take effec
 at once. The others replace the execution point's container once the running job
 has finished, or after four hours.
 
+## On the machine
+
+| | |
+|---|---|
+| `/run/htc-ep` | What `guard` and `watch` report to `ep` |
+| `/var/lib/htc-ep/execute` | Jobs' sandboxes |
+| Docker networks `htc-ep` and `chtc-jobs` (`chtc-vpn` with the VPN) | Bridges `htc-ep0` and `chtc-jobs0` |
+| nftables table `inet htc_ep` | The firewall. It stays when `guard` stops. |
+| AppArmor profiles `htc-ep` and `htc-ep-watch` | |
+
+Earlier releases used `/run/chtc-spark`, `/var/lib/chtc-spark`, the
+network `chtc-ep`, the table `inet chtc_spark` and the profiles `chtc-spark` and
+`chtc-spark-watch`. `guard` removes the old table. The old network goes when the
+old `ep` does. The old directories are left in place and can be deleted after
+the update; the old profiles stay loaded until the next reboot.
+
 ## What is sent to the service
 
 htc-zygote forwards each component's standard output. That is HTCondor's daemon

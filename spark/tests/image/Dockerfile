@@ -6,4 +6,4 @@ COPY nvidia-smi /usr/bin/nvidia-smi
 COPY htc-ccb htc-ccb-vpn /usr/local/bin/
 COPY 99-test.conf /etc/condor/config.d/99-test.conf
 COPY registries.conf /etc/containers/registries.conf
-RUN : > /usr/local/lib/chtc-spark/gpu-args
+RUN : > /usr/local/lib/htc-ep/gpu-args

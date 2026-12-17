@@ -11,7 +11,7 @@ import re
 import subprocess
 import time
 
-REPORT = "/run/chtc-spark/owner"
+REPORT = "/run/htc-ep/owner"
 AGENT = "/run/htc-zygote/host/owner"       # whether the owner has paused this machine
 SESSIONS = "/run/systemd/sessions"
 OURS = "/host/cgroup"                      # /sys/fs/cgroup/htc.slice, where everything of CHTC's runs

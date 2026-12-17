@@ -21,7 +21,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import chtc_spark as cs  # noqa: E402  pylint: disable=wrong-import-position
+import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
 
 DOCKER = "/usr/bin/docker"
 CONTAINER = re.compile(r"HTCJob\d+_\d+_[A-Za-z0-9_]*_PID\d+")
@@ -29,7 +29,7 @@ SANDBOX = re.compile(re.escape(cs.EXECUTE) + r"/dir_\d+(/scratch)?")
 OURS = "chtc-job/"          # jobs' images on this machine
 ANNOTATED = "htcondor.org/"  # HTCondor's second tag on each, which names the user
 FIRST_UID = 1900000000
-LABEL = "edu.wisc.chtc.spark.job=true"  # job_label in release.json
+LABEL = "edu.wisc.chtc.htc-ep.job=true"  # job_label in release.json
 
 # What the starter passes to "docker create". True: the option has a value.
 OPTIONS = {
@@ -42,7 +42,7 @@ OPTIONS = {
 
 def refuse(why):
     cs.log("ContainerLog", f"refused: {why}")
-    sys.exit(f"chtc-spark: {why}")
+    sys.exit(f"htc-ep: {why}")
 
 
 def parse_create(args):

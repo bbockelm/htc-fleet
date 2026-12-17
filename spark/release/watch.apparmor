@@ -2,7 +2,7 @@
 # the file system as a process of the owner's sees it, and the session's bus.
 #include <tunables/global>
 
-profile chtc-spark-watch flags=(attach_disconnected,mediate_deleted) {
+profile htc-ep-watch flags=(attach_disconnected,mediate_deleted) {
   #include <abstractions/base>
 
   network,
@@ -18,7 +18,7 @@ profile chtc-spark-watch flags=(attach_disconnected,mediate_deleted) {
   # without these, Docker cannot stop the container.
   signal (receive) peer=runc,
   signal (receive) peer=crun,
-  signal (send,receive) peer=chtc-spark-watch,
+  signal (send,receive) peer=htc-ep-watch,
 
   deny mount,
   deny @{PROC}/sysrq-trigger rwklx,

@@ -1,6 +1,6 @@
 #!/bin/sh
 # The processes that use the simulated GPU; an error if the test has not said.
 case "$*" in
-    *query-compute-apps=pid*) cat /run/chtc-spark/test-gpu-pids ;;
+    *query-compute-apps=pid*) cat /run/htc-ep/test-gpu-pids ;;
     *) exit 1 ;;
 esac

@@ -26,7 +26,7 @@ RUN set -eu; mkdir /ccb; \
 FROM htcondor
 RUN dnf -y install --setopt=install_weak_deps=False iproute nftables skopeo && dnf clean all && rm -rf /var/cache/dnf
 COPY --from=ccb /ccb/ /usr/local/bin/
-COPY files/ /usr/local/lib/chtc-spark/
+COPY files/ /usr/local/lib/htc-ep/
 # The accounts that jobs run under get user numbers that nobody on the host has: the base
 # image starts at 1000, which is the owner's.
 RUN set -eu; \
@@ -35,7 +35,7 @@ RUN set -eu; \
         usermod -u $((1900000000 + n)) -g "slot1_$n" "slot1_$n" 2>/dev/null; \
     done; \
     rm -f /etc/condor/config.d/01-ccb.conf; \
-    printf 'LOCAL_CONFIG_DIR = /usr/share/condor/config.d, /etc/condor/config.d, /etc/chtc-spark/condor.d\n' >> /etc/condor/condor_config; \
+    printf 'LOCAL_CONFIG_DIR = /usr/share/condor/config.d, /etc/condor/config.d, /etc/htc-ep/condor.d\n' >> /etc/condor/condor_config; \
     mkdir -m 700 /host; \
     rm -f /start.sh /update-config /update-secrets
-CMD ["/usr/local/lib/chtc-spark/ep"]
+CMD ["/usr/local/lib/htc-ep/ep"]

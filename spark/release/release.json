@@ -89,11 +89,11 @@
   },
   "networks": [
     {
-      "name": "chtc-ep",
+      "name": "htc-ep",
       "driver": "bridge",
       "after": "guard",
       "options": {
-        "com.docker.network.bridge.name": "chtc-ep0"
+        "com.docker.network.bridge.name": "htc-ep0"
       }
     },
     {
@@ -111,7 +111,7 @@
       "name": "guard",
       "image": "@IMAGE@",
       "command": [
-        "/usr/local/lib/chtc-spark/guard"
+        "/usr/local/lib/htc-ep/guard"
       ],
       "network": "host",
       "cap_add": [
@@ -120,8 +120,8 @@
       "mounts": [
         {
           "type": "bind",
-          "source": "/run/chtc-spark",
-          "target": "/run/chtc-spark",
+          "source": "/run/htc-ep",
+          "target": "/run/htc-ep",
           "create": true
         },
         {
@@ -133,7 +133,7 @@
         }
       ],
       "pids_limit": 64,
-      "config_dir": "/etc/chtc-spark",
+      "config_dir": "/etc/htc-ep",
       "files": [
         {
           "path": "network",
@@ -150,7 +150,7 @@
       "name": "watch",
       "image": "@IMAGE@",
       "command": [
-        "/usr/local/lib/chtc-spark/watch"
+        "/usr/local/lib/htc-ep/watch"
       ],
       "network": "none",
       "host_pid": true,
@@ -162,8 +162,8 @@
       "mounts": [
         {
           "type": "bind",
-          "source": "/run/chtc-spark",
-          "target": "/run/chtc-spark",
+          "source": "/run/htc-ep",
+          "target": "/run/htc-ep",
           "create": true
         },
         {
@@ -201,13 +201,13 @@
       "name": "ep",
       "image": "@IMAGE@",
       "command": [
-        "/usr/local/lib/chtc-spark/ep"
+        "/usr/local/lib/htc-ep/ep"
       ],
       "after": [
         "guard",
         "watch"
       ],
-      "network": "chtc-ep",
+      "network": "htc-ep",
       "gpus": true,
       "cap_add": [
         "CHOWN",
@@ -221,14 +221,14 @@
       "mounts": [
         {
           "type": "bind",
-          "source": "/var/lib/chtc-spark/execute",
-          "target": "/var/lib/chtc-spark/execute",
+          "source": "/var/lib/htc-ep/execute",
+          "target": "/var/lib/htc-ep/execute",
           "create": true
         },
         {
           "type": "bind",
-          "source": "/run/chtc-spark",
-          "target": "/run/chtc-spark",
+          "source": "/run/htc-ep",
+          "target": "/run/htc-ep",
           "read_only": true,
           "create": true
         },
@@ -247,7 +247,7 @@
       ],
       "apparmor": "@ep.apparmor",
       "pids_limit": 4096,
-      "config_dir": "/etc/chtc-spark",
+      "config_dir": "/etc/htc-ep",
       "files": [
         {
           "path": "settings",
@@ -270,20 +270,20 @@
       ],
       "token_file": "/etc/condor/tokens.d/pool",
       "reload": [
-        "/usr/local/lib/chtc-spark/ep",
+        "/usr/local/lib/htc-ep/ep",
         "reload"
       ],
       "drain": [
-        "/usr/local/lib/chtc-spark/ep",
+        "/usr/local/lib/htc-ep/ep",
         "drain"
       ],
       "idle": [
-        "/usr/local/lib/chtc-spark/ep",
+        "/usr/local/lib/htc-ep/ep",
         "idle"
       ],
       "drain_limit_seconds": 14400,
       "stop_timeout_seconds": 90,
-      "job_label": "edu.wisc.chtc.spark.job=true"
+      "job_label": "edu.wisc.chtc.htc-ep.job=true"
     }
   ]
 }
