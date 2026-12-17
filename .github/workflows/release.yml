@@ -109,6 +109,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Read which golang-ccb release goes in
+        run: grep -E '^CCB_[A-Z0-9_]+=[A-Za-z0-9.]+$' spark/ccb.env >> "$GITHUB_ENV"
       # The releases name the image by digest, so this push gives nothing to
       # hosts before the signing.
       - id: image
@@ -119,6 +121,10 @@ jobs:
           push: ${{ github.event_name == 'release' }}
           outputs: ${{ github.event_name != 'release' && 'type=oci,dest=/tmp/spark.oci' || '' }}
           tags: ${{ env.EP_IMAGE }}:${{ needs.build.outputs.version }}
+          build-args: |
+            CCB_VERSION=${{ env.CCB_VERSION }}
+            CCB_SHA256_AMD64=${{ env.CCB_SHA256_AMD64 }}
+            CCB_SHA256_ARM64=${{ env.CCB_SHA256_ARM64 }}
       - name: Write the releases
         env:
           IMAGE: ${{ env.EP_IMAGE }}@${{ steps.image.outputs.digest }}

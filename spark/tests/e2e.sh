@@ -614,12 +614,18 @@ CCB_OUTBOUND_PROXY = True
 CCB_OUTBOUND_TARGET_ALLOWLIST = 192.0.2.1
 CCB_VPN_EXIT = True
 CCB_VPN_TARGET_ALLOWLIST = $cm
+CCB_VPN_ALLOW = EP@$cm/*
 CCB.ALLOW_DAEMON = EP@$cm/*
 CCB_LOG = /var/log/condor/ExitLog
+# Under the pool's condor_master, its CEDAR goes through the shared port.
+CCB = /usr/local/bin/htc-ccb
+DAEMON_LIST = \$(DAEMON_LIST), CCB
+DC_DAEMON_LIST = +CCB
 CONF
+on_cm condor_reconfig -daemon master >/dev/null
 exit_broker() {
-    docker exec -d spark-cm sh -c "exec htc-ccb -listen 0.0.0.0:9700 -public $cm:9700 > /tmp/exit.out 2>&1"
-    serving spark-cm 9700 /tmp/exit.out
+    on_cm condor_on -daemon CCB >/dev/null
+    serving spark-cm 443 /var/log/condor/ExitLog
 }
 exit_broker
 "$top/tools/release" --vpn --image "$with_vpn" --version test --epoch 1 "$work/release-real"
@@ -647,7 +653,7 @@ arguments = 3600
 $runs")
 comes
 docker kill spark-vpn >/dev/null; leaves "the VPN's driver stopped" 90; up; comes
-on_cm pkill -x htc-ccb
+on_cm condor_off -fast -daemon CCB >/dev/null
 sleep 20
 docker ps --filter label=edu.wisc.chtc.htc-ep.job=true --format '{{.Networks}}' | grep -vx chtc-vpn && die "a job is on another network"
 ok "without its broker a job has no other network"
