@@ -133,6 +133,7 @@ CREATE TABLE IF NOT EXISTS host_values (
 	by_staff INTEGER NOT NULL,
 	set_by   TEXT NOT NULL,
 	set_at   INTEGER NOT NULL,
+	set_by_principal TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (host_id, name)
 );
 CREATE TABLE IF NOT EXISTS host_desired (
@@ -176,6 +177,14 @@ CREATE TABLE IF NOT EXISTS sessions (
 	seen_at    INTEGER NOT NULL,
 	sent_groups TEXT NOT NULL DEFAULT '',
 	claims     TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS people (
+	principal TEXT PRIMARY KEY,
+	name      TEXT NOT NULL,
+	email     TEXT NOT NULL,
+	eppn      TEXT NOT NULL,
+	first_at  INTEGER NOT NULL,
+	last_at   INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS configuration (
 	id      INTEGER PRIMARY KEY CHECK (id = 1),
@@ -266,6 +275,7 @@ CREATE TRIGGER IF NOT EXISTS audit_keep BEFORE DELETE ON audit WHEN OLD.routine 
 var addedColumns = []struct{ table, column string }{
 	{"sessions", "sent_groups TEXT NOT NULL DEFAULT ''"},
 	{"sessions", "claims TEXT NOT NULL DEFAULT ''"},
+	{"host_values", "set_by_principal TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {

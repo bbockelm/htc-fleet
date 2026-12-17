@@ -1,7 +1,7 @@
 'use client';
 
 import type { Me } from '@/lib/api';
-import { dateTime } from '@/lib/format';
+import { dateTime, shortPrincipal } from '@/lib/format';
 import type { Column, Filter } from '@/lib/table';
 import { useView } from '@/lib/useView';
 import { DataTable } from './DataTable';
@@ -82,7 +82,10 @@ export function WhoAmI({ me }: { me: Me }) {
         <Facts
           rows={[
             ['Name', me.name],
+            ['Email address', me.email],
+            ['eduPersonPrincipalName', me.eppn],
             ['Principal', <Code key="p">{me.principal}</Code>],
+            ['Short form', `id ${shortPrincipal(me.principal)}`],
             ['Identity provider', <span key="i" title={me.issuer}>{me.provider}</span>],
             ['Identified by the claim', <Code key="c">{me.identity_claim}</Code>],
           ]}

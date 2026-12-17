@@ -66,8 +66,11 @@ func TestMe(t *testing.T) {
 	if got := groupNames(m.Groups, func(g webMeGroup) bool { return g.Enroll && !g.Staff }); !slices.Equal(got, []string{"members"}) {
 		t.Errorf("olive's groups that count: %v", got)
 	}
-	if !slices.Equal(m.Claims, []string{"groups", "name", "preferred_username", "sub"}) {
+	if !slices.Equal(m.Claims, []string{"email", "eppn", "groups", "name", "preferred_username", "sub"}) {
 		t.Errorf("olive's claims: %v", m.Claims)
+	}
+	if m.Email != "olive@example.org" || m.EPPN != "olive@example.edu" {
+		t.Errorf("olive's labels: %+v", m)
 	}
 	if !m.SignedInAt.Before(m.IdleEndsAt) || m.IdleEndsAt.After(m.EndsAt) || m.EndsAt.Sub(m.SignedInAt) != 8*time.Hour || m.Version == "" {
 		t.Errorf("olive's times: %+v", m)

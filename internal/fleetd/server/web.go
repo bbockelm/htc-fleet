@@ -196,6 +196,7 @@ type webHost struct {
 	ID        string     `json:"id"`
 	Label     string     `json:"label"`
 	Owner     string     `json:"owner"`
+	OwnerWho  webPerson  `json:"owner_person"`
 	State     webState   `json:"state"`
 	Hostname  string     `json:"hostname"`
 	Product   string     `json:"product"`
@@ -230,9 +231,9 @@ func (s *Server) assignment(h *store.Host) *assignment {
 	return nil
 }
 
-func (s *Server) summary(h *store.Host, names map[string]store.ReleaseName) webHost {
+func (s *Server) summary(h *store.Host, names map[string]store.ReleaseName, who people, q *request) webHost {
 	a := s.assignment(h)
-	out := webHost{ID: h.ID, Label: h.Label, Owner: display(h.OwnerName, h.Owner), State: s.describe(h, a),
+	out := webHost{ID: h.ID, Label: h.Label, Owner: display(h.OwnerName, h.Owner), OwnerWho: who.show(q, h.Owner, h.OwnerName), State: s.describe(h, a),
 		Hostname: h.Machine.Hostname, Product: h.Machine.Product, Arch: h.Machine.Arch, Profile: h.Profile, Agent: s.agent(h),
 		SeenAt: timeOrNil(h.SeenAt), CreatedAt: h.CreatedAt}
 	if a != nil && a.Release != nil {
@@ -255,10 +256,14 @@ func releaseLabel(digest string, names map[string]store.ReleaseName) string {
 	return "a release this service does not know"
 }
 
-func (s *Server) webList(w http.ResponseWriter, r *http.Request, hosts []*store.Host, err error) {
+func (s *Server) webList(w http.ResponseWriter, r *http.Request, q *request, hosts []*store.Host, err error) {
 	var names map[string]store.ReleaseName
+	var who people
 	if err == nil {
 		names, err = s.store.ReleaseNames(r.Context())
+	}
+	if err == nil {
+		who, err = s.people(r.Context(), owners(hosts)...)
 	}
 	if err != nil {
 		s.webFail(w, r, err)
@@ -266,23 +271,35 @@ func (s *Server) webList(w http.ResponseWriter, r *http.Request, hosts []*store.
 	}
 	out := make([]webHost, len(hosts))
 	for i, h := range hosts {
-		out[i] = s.summary(h, names)
+		out[i] = s.summary(h, names, who, q)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"machines": out})
 }
 
 func (s *Server) webMyMachines(w http.ResponseWriter, r *http.Request, q *request) {
 	hosts, err := s.store.HostsOwnedBy(r.Context(), q.session.Principal)
-	s.webList(w, r, hosts, err)
+	s.webList(w, r, q, hosts, err)
 }
 
-func (s *Server) webFleet(w http.ResponseWriter, r *http.Request, _ *request) {
+func (s *Server) webFleet(w http.ResponseWriter, r *http.Request, q *request) {
 	hosts, err := s.store.Hosts(r.Context())
-	s.webList(w, r, hosts, err)
+	s.webList(w, r, q, hosts, err)
 }
 
-func (s *Server) webApprovals(w http.ResponseWriter, r *http.Request, _ *request) {
+func owners(hosts []*store.Host) []string {
+	out := make([]string, len(hosts))
+	for i, h := range hosts {
+		out[i] = h.Owner
+	}
+	return out
+}
+
+func (s *Server) webApprovals(w http.ResponseWriter, r *http.Request, q *request) {
 	hosts, err := s.store.HostsAwaiting(r.Context(), s.cfg.Enrollment.ApprovalLifetime.D())
+	var who people
+	if err == nil {
+		who, err = s.people(r.Context(), owners(hosts)...)
+	}
 	if err != nil {
 		s.webFail(w, r, err)
 		return
@@ -292,6 +309,7 @@ func (s *Server) webApprovals(w http.ResponseWriter, r *http.Request, _ *request
 		Label     string      `json:"label"`
 		Owner     string      `json:"owner"`
 		Principal string      `json:"principal"`
+		OwnerWho  webPerson   `json:"owner_person"`
 		Machine   api.Machine `json:"machine"`
 		SourceIP  string      `json:"source_ip"`
 		CreatedAt time.Time   `json:"created_at"`
@@ -301,7 +319,7 @@ func (s *Server) webApprovals(w http.ResponseWriter, r *http.Request, _ *request
 	}
 	out := make([]waiting, len(hosts))
 	for i, h := range hosts {
-		out[i] = waiting{h.ID, h.Label, display(h.OwnerName, h.Owner), h.Owner, h.Machine, h.SourceIP, h.CreatedAt, h.Thumbprint, nil}
+		out[i] = waiting{h.ID, h.Label, display(h.OwnerName, h.Owner), h.Owner, who.show(q, h.Owner, h.OwnerName), h.Machine, h.SourceIP, h.CreatedAt, h.Thumbprint, nil}
 		c, err := s.store.ContactOf(r.Context(), h.Thumbprint)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			s.webFail(w, r, err)

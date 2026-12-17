@@ -15,10 +15,22 @@ export interface Session {
   awaiting?: number;
 }
 
+// Person is somebody who signed in. Only the principal identifies them: the
+// name, the address and the eduPersonPrincipalName are labels, which repeat or
+// pass to somebody else. Others than staff see only the names of others.
+export interface Person {
+  principal?: string;
+  name?: string;
+  email?: string;
+  eppn?: string;
+}
+
 // Me is who the service takes the person to be, and why.
 export interface Me {
   principal: string;
   name: string;
+  email?: string;
+  eppn?: string;
   provider: string;
   issuer: string;
   identity_claim: string;
@@ -58,6 +70,7 @@ export interface MachineSummary {
   id: string;
   label: string;
   owner: string;
+  owner_person: Person;
   state: State;
   hostname: string;
   product: string;
@@ -94,6 +107,7 @@ export interface Setting {
   from: 'profile' | 'release' | '';
   own: string | null;
   set_by?: string;
+  set_by_person?: Person;
   set_at?: string | null;
   editable: boolean;
   owner_may_set: boolean;
@@ -119,6 +133,7 @@ export interface AuditEntry {
   at: string;
   who: string;
   principal?: string;
+  who_person?: Person;
   address?: string;
   event: string;
   action?: string;
@@ -204,6 +219,7 @@ export interface Approval {
   label: string;
   owner: string;
   principal: string;
+  owner_person: Person;
   machine: MachineFacts;
   source_ip: string;
   created_at: string;
@@ -275,6 +291,7 @@ export interface ApprovedList {
   profile: string;
   by: string;
   principal: string;
+  by_person: Person;
   created_at: string;
   expires: string;
   used: number;

@@ -158,6 +158,8 @@ type person struct {
 	Name      string
 	Groups    []string
 	Claims    []string // the names in the userinfo response, sorted
+	// Labels to tell people apart by. They never identify anyone.
+	Email, EPPN string
 }
 
 // finish redeems an authorization code and reads the person's claims.
@@ -250,6 +252,9 @@ func (p *oidcProvider) read(ep *oidcEndpoints, claims map[string]any) (*person, 
 			break
 		}
 	}
+	who.Email, _ = claims["email"].(string)
+	who.EPPN, _ = claims["eppn"].(string)
+	who.Email, who.EPPN = cleanText(who.Email, maxField), cleanText(who.EPPN, maxField)
 	switch g := claims[p.cfg.GroupsClaim].(type) {
 	case string:
 		who.Groups = []string{g}
@@ -412,7 +417,7 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, req *reques
 	if req.sessionID != "" {
 		_ = s.store.EndSession(r.Context(), req.sessionID)
 	}
-	sent := store.Sent{Claims: who.Claims}
+	sent := store.Sent{Claims: who.Claims, Email: who.Email, EPPN: who.EPPN}
 	for _, g := range who.Groups {
 		sent.Groups = append(sent.Groups, truncate(g, maxField))
 	}

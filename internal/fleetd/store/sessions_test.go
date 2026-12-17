@@ -45,7 +45,9 @@ func TestOpenAddsColumns(t *testing.T) {
 	now := time.Now().UnixMilli()
 	if _, err := db.ExecContext(t.Context(), `CREATE TABLE sessions (id_hash TEXT PRIMARY KEY, principal TEXT NOT NULL, name TEXT NOT NULL,
 		groups TEXT NOT NULL, csrf TEXT NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL);
-		INSERT INTO sessions VALUES (?, 'p', 'n', '["staff"]', 'c', ?, ?)`, secret.Hash("old"), now, now); err != nil {
+		INSERT INTO sessions VALUES (?, 'p', 'n', '["staff"]', 'c', ?, ?);
+		CREATE TABLE host_values (host_id TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, by_staff INTEGER NOT NULL,
+		set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (host_id, name))`, secret.Hash("old"), now, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -63,5 +65,35 @@ func TestOpenAddsColumns(t *testing.T) {
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestPeople(t *testing.T) {
+	s := open(t)
+	sign := func(principal, name, email string) {
+		t.Helper()
+		if _, err := s.CreateSession(t.Context(), Actor{Principal: principal, Name: name}, nil, Sent{Email: email, EPPN: "o@example.edu"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sign("i,1", "Olive", "olive@example.org")
+	sign("i,2", "Olive", "other@example.org")
+	sign("i,1", "Olive Owner", "olive@example.org")
+	got, err := s.People(t.Context(), []string{"i,1", "i,2", "i,3"})
+	if err != nil || len(got) != 2 || got["i,1"].Name != "Olive Owner" || got["i,2"].Email != "other@example.org" || got["i,1"].EPPN != "o@example.edu" ||
+		got["i,1"].FirstAt.IsZero() {
+		t.Errorf("%+v %v", got, err)
+	}
+	found, err := s.FindPeople(t.Context(), "OLIVE", 10)
+	if err != nil || len(found) != 2 {
+		t.Errorf("%+v %v", found, err)
+	}
+	for _, q := range []string{"other@", "i,2"} {
+		if found, err := s.FindPeople(t.Context(), q, 10); err != nil || len(found) != 1 || found[0].Principal != "i,2" {
+			t.Errorf("%s: %+v %v", q, found, err)
+		}
+	}
+	if found, err := s.FindPeople(t.Context(), "%", 10); err != nil || len(found) != 0 {
+		t.Errorf("%%: %+v %v", found, err)
 	}
 }

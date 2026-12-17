@@ -48,13 +48,15 @@ type Host struct {
 type Value struct {
 	Value   string
 	ByStaff bool
-	SetBy   string
+	SetBy   string // a name to show
 	SetAt   time.Time
+	// SetByPrincipal is empty for a value set before it was recorded.
+	SetByPrincipal string
 }
 
 const hostColumns = `id, label, (SELECT public_key FROM clients WHERE clients.id = client_id), client_id, state, owner, owner_name, profile, suspended, machine, status,
 	status_at, seen_at, source_ip, offered, offered_at, created_at, revoked_at,
-	(SELECT json_group_array(json_object('name', name, 'value', value, 'by_staff', by_staff, 'by', set_by, 'at', set_at))
+	(SELECT json_group_array(json_object('name', name, 'value', value, 'by_staff', by_staff, 'by', set_by, 'at', set_at, 'principal', set_by_principal))
 		FROM host_values WHERE host_id = hosts.id)`
 
 func scanHost(scan func(...any) error) (*Host, error) {
@@ -74,12 +76,13 @@ func scanHost(scan func(...any) error) (*Host, error) {
 		ByStaff     int    `json:"by_staff"`
 		By          string `json:"by"`
 		At          int64  `json:"at"`
+		Principal   string `json:"principal"`
 	}
 	if err := json.Unmarshal([]byte(values), &set); err != nil {
 		return nil, err
 	}
 	for _, v := range set {
-		h.Values[v.Name] = Value{Value: v.Value, ByStaff: v.ByStaff != 0, SetBy: v.By, SetAt: fromMillis(v.At)}
+		h.Values[v.Name] = Value{Value: v.Value, ByStaff: v.ByStaff != 0, SetBy: v.By, SetAt: fromMillis(v.At), SetByPrincipal: v.Principal}
 	}
 	if status != "" {
 		h.Status = &api.Status{}
@@ -277,10 +280,10 @@ func (s *Store) SetValues(ctx context.Context, a Actor, id string, changes map[s
 				before = quote(old.Value)
 			}
 			if v := changes[n]; v != nil {
-				_, err = t.ExecContext(ctx, `INSERT INTO host_values (host_id, name, value, by_staff, set_by, set_at)
-					VALUES (?,?,?,?,?,?) ON CONFLICT (host_id, name) DO UPDATE SET value = excluded.value,
-					by_staff = excluded.by_staff, set_by = excluded.set_by, set_at = excluded.set_at`,
-					id, n, *v, byStaff, name(a.Name, a.Principal), millis(s.now()))
+				_, err = t.ExecContext(ctx, `INSERT INTO host_values (host_id, name, value, by_staff, set_by, set_at, set_by_principal)
+					VALUES (?,?,?,?,?,?,?) ON CONFLICT (host_id, name) DO UPDATE SET value = excluded.value,
+					by_staff = excluded.by_staff, set_by = excluded.set_by, set_at = excluded.set_at, set_by_principal = excluded.set_by_principal`,
+					id, n, *v, byStaff, name(a.Name, a.Principal), millis(s.now()), a.Principal)
 				detail = append(detail, fmt.Sprintf("%s: %s to %s.", n, before, quote(*v)))
 				set[n] = *v
 			} else {

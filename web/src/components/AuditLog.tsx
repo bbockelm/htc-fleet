@@ -7,6 +7,7 @@ import { number, seconds } from '@/lib/format';
 import { order, type Column, type View } from '@/lib/table';
 import { useView } from '@/lib/useView';
 import { Choice, cleared, Found, Nothing, Pager, SortChoice, Table, TextFilter, TimeFilter, Tools } from './DataTable';
+import { PersonName } from './Person';
 import { Badge, Loaded, Notice } from './ui';
 
 const filterKeys = ['q', 'source', 'machine', 'actor', 'event', 'from', 'to', 'failed'];
@@ -57,7 +58,7 @@ const who: Column<AuditEntry> = {
   sort: bySort,
   cell: (e) => (
     <>
-      <span title={e.principal}>{e.who || 'nobody named'}</span>
+      {e.who_person ? <PersonName person={e.who_person} fallback={e.who} /> : <span title={e.principal}>{e.who || 'nobody named'}</span>}
       {e.source === 'machine' && (
         <div>
           <Badge tone="idle">From the machine</Badge>

@@ -28,7 +28,7 @@ beforeEach(() => at('/'));
 afterEach(() => vi.restoreAllMocks());
 
 const machine = (i: number, more: Partial<MachineSummary> = {}): MachineSummary => ({
-  id: `h-${i}`, label: `lab ${i}`, owner: i % 2 ? 'Olive' : 'Otto', state: { key: 'running', tone: 'good', text: '' }, hostname: '', product: '', arch: 'amd64',
+  id: `h-${i}`, label: `lab ${i}`, owner: i % 2 ? 'Olive' : 'Otto', owner_person: { name: i % 2 ? 'Olive' : 'Otto' }, state: { key: 'running', tone: 'good', text: '' }, hostname: '', product: '', arch: 'amd64',
   profile: 'default', release: '', running: `sample 1.${i}`, paused: false, agent: { version: `v1.${i}.0`, current: i === 11, updates: 'on', text: '' },
   seen_at: new Date(Date.UTC(2026, 4, 1) - i * 3600_000).toISOString(), created_at: '', ...more,
 });

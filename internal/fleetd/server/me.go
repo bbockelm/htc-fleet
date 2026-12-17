@@ -25,6 +25,8 @@ type webMeGroup struct {
 type webMeInfo struct {
 	Principal     string `json:"principal"`
 	Name          string `json:"name"`
+	Email         string `json:"email,omitempty"`
+	EPPN          string `json:"eppn,omitempty"`
 	Provider      string `json:"provider"`
 	Issuer        string `json:"issuer"`
 	IdentityClaim string `json:"identity_claim"`
@@ -50,8 +52,13 @@ type webMeInfo struct {
 
 // webMe shows a person who the service takes them to be. The groups are
 // their own, and are shown only to them.
-func (s *Server) webMe(w http.ResponseWriter, _ *http.Request, q *request) {
+func (s *Server) webMe(w http.ResponseWriter, r *http.Request, q *request) {
 	o, sess := s.cfg.OIDC, q.session
+	who, err := s.people(r.Context(), sess.Principal)
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
 	out := webMeInfo{Principal: sess.Principal, Name: sess.Name, Issuer: o.Issuer, IdentityClaim: o.IdentityClaim,
 		GroupsClaim: o.GroupsClaim, Staff: q.staff, MayEnroll: q.mayEnroll,
 		StaffGroups: nonNil(o.StaffGroups), EnrollGroups: nonNil(o.EnrollGroups),
@@ -59,6 +66,9 @@ func (s *Server) webMe(w http.ResponseWriter, _ *http.Request, q *request) {
 		SignedInAt: sess.CreatedAt, EndsAt: sess.CreatedAt.Add(o.SessionLifetime.D()), Version: version.Version}
 	if out.IdleEndsAt = sess.SeenAt.Add(o.SessionIdle.D()); out.IdleEndsAt.After(out.EndsAt) {
 		out.IdleEndsAt = out.EndsAt
+	}
+	if p := who[sess.Principal]; p != nil {
+		out.Email, out.EPPN = p.Email, p.EPPN
 	}
 	if u, err := url.Parse(o.Issuer); err == nil {
 		out.Provider = u.Hostname()

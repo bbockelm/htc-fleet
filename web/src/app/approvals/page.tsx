@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { DataTable } from '@/components/DataTable';
 import { MachineFactsList } from '@/components/MachineFactsList';
+import { PersonName, personKey, personNames, personWords } from '@/components/Person';
 import { Ago, Card, ErrorText, Loaded, Page } from '@/components/ui';
 import { api, type Approval } from '@/lib/api';
 import { useChange } from '@/lib/hooks';
@@ -32,13 +33,8 @@ const columns: Column<Approval>[] = [
   {
     key: 'owner',
     head: 'Added by',
-    sort: (a) => a.owner,
-    cell: (a) => (
-      <>
-        {a.owner}
-        {a.owner !== a.principal && <div className="break-all text-muted">{a.principal}</div>}
-      </>
-    ),
+    sort: (a) => `${a.owner}\n${a.principal}`,
+    cell: (a) => <PersonName person={a.owner_person} fallback={a.owner} />,
   },
   { key: 'address', head: 'Address', sort: (a) => a.source_ip, cell: (a) => a.source_ip },
   {
@@ -53,7 +49,8 @@ const columns: Column<Approval>[] = [
 ];
 
 const filters: Filter<Approval>[] = [
-  { key: 'owner', head: 'Added by', values: (a) => a.owner },
+  // Its choices are named by the list.
+  { key: 'owner', head: 'Added by', values: (a) => personKey(a.owner_person, a.principal) },
   { key: 'arch', head: 'Processor', values: (a) => a.machine.arch },
 ];
 
@@ -80,8 +77,8 @@ export default function Approvals() {
               rowKey={(a) => a.id}
               view={view}
               columns={columns}
-              filters={filters}
-              words={(a) => [a.id, a.thumbprint, a.label, a.owner, a.principal, a.source_ip, a.machine.hostname, a.machine.product, a.machine.os]}
+              filters={filters.map((f) => (f.key === 'owner' ? { ...f, name: personNames(list, (a) => [a.owner_person, a.principal]) } : f))}
+              words={(a) => [a.id, a.thumbprint, a.label, a.owner, ...personWords(a.owner_person), a.source_ip, a.machine.hostname, a.machine.product, a.machine.os]}
               placeholder="Name, person or address"
               sort="added"
             />

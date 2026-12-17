@@ -27,6 +27,8 @@ type Session struct {
 type Sent struct {
 	Groups []string // all of them, as they were sent
 	Claims []string // the names of the claims, not their values
+	// Labels that tell people apart, and never identify anyone.
+	Email, EPPN string
 }
 
 // CreateSession starts a session for a and returns its id, the cookie's value.
@@ -43,6 +45,9 @@ func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string, sen
 		if _, err := t.ExecContext(ctx, `INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at, sent_groups, claims)
 			VALUES (?,?,?,?,?,?,?,?,?)`, secret.Hash(id), a.Principal, a.Name, toJSON(groups), secret.New(), now, now,
 			toJSON(sent.Groups), toJSON(sent.Claims)); err != nil {
+			return err
+		}
+		if err := s.signedIn(ctx, t, a, sent); err != nil {
 			return err
 		}
 		return s.audit(ctx, t, a, SignedIn, "", "", Fields{"Groups": groups})

@@ -133,6 +133,12 @@ decided it, every group the identity provider sent at sign-in, and the names (no
 the values) of the claims it sent. Only that person sees their groups. The log
 records the number of groups and the claim names at each sign-in.
 
+Only the principal identifies a person. Pages show people by name with the
+`email` and `eppn` claims of their last sign-in, which can repeat or pass to
+somebody else, and the end of the principal, such as `id 12345`; it shows the
+whole principal on hover and copies it on a click. People other than staff see
+only the names of others.
+
 ### `git`
 
 | Setting | Default | |

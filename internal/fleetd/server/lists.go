@@ -164,6 +164,7 @@ type webList struct {
 	Profile   string    `json:"profile"`
 	By        string    `json:"by"`
 	Principal string    `json:"principal"`
+	ByWho     webPerson `json:"by_person"`
 	CreatedAt time.Time `json:"created_at"`
 	Expires   time.Time `json:"expires"`
 	Used      int       `json:"used"`
@@ -172,20 +173,28 @@ type webList struct {
 	Withdrawn int       `json:"withdrawn"`
 }
 
-func listOut(l *store.ApprovalList) webList {
-	return webList{l.ID, l.Group, l.Source, l.Profile, display(l.By.Name, l.By.Principal), l.By.Principal, l.CreatedAt, l.ExpiresAt,
-		l.Used, l.Unused, l.Expired, l.Withdrawn}
+func listOut(l *store.ApprovalList, who people, q *request) webList {
+	return webList{l.ID, l.Group, l.Source, l.Profile, display(l.By.Name, l.By.Principal), l.By.Principal, who.show(q, l.By.Principal, l.By.Name),
+		l.CreatedAt, l.ExpiresAt, l.Used, l.Unused, l.Expired, l.Withdrawn}
 }
 
-func (s *Server) webLists(w http.ResponseWriter, r *http.Request, _ *request) {
+func (s *Server) webLists(w http.ResponseWriter, r *http.Request, q *request) {
 	lists, err := s.store.ApprovalLists(r.Context())
+	var who people
+	if err == nil {
+		principals := []string{}
+		for _, l := range lists {
+			principals = append(principals, l.By.Principal)
+		}
+		who, err = s.people(r.Context(), principals...)
+	}
 	if err != nil {
 		s.webFail(w, r, err)
 		return
 	}
 	out := []webList{}
 	for _, l := range lists {
-		out = append(out, listOut(l))
+		out = append(out, listOut(l, who, q))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"lists": out})
 }
@@ -207,7 +216,7 @@ type webListKey struct {
 	Disagrees []string `json:"disagrees"`
 }
 
-func (s *Server) webListDetail(w http.ResponseWriter, r *http.Request, _ *request) {
+func (s *Server) webListDetail(w http.ResponseWriter, r *http.Request, q *request) {
 	l, err := s.store.ApprovalList(r.Context(), r.PathValue("list"))
 	if errors.Is(err, store.ErrNotFound) {
 		webError(w, http.StatusNotFound, "not_found", "There is no such list.")
@@ -224,6 +233,10 @@ func (s *Server) webListDetail(w http.ResponseWriter, r *http.Request, _ *reques
 		}
 	}
 	labels, err := s.store.Labels(r.Context(), ids)
+	var who people
+	if err == nil {
+		who, err = s.people(r.Context(), l.By.Principal)
+	}
 	if err != nil {
 		s.webFail(w, r, err)
 		return
@@ -250,7 +263,7 @@ func (s *Server) webListDetail(w http.ResponseWriter, r *http.Request, _ *reques
 		}
 		keys = append(keys, out)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"list": listOut(l), "keys": keys})
+	writeJSON(w, http.StatusOK, map[string]any{"list": listOut(l, who, q), "keys": keys})
 }
 
 func (s *Server) webWithdrawList(w http.ResponseWriter, r *http.Request, q *request) {

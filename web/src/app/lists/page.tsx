@@ -3,6 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { DataTable } from '@/components/DataTable';
+import { PersonName, personKey, personNames, personWords } from '@/components/Person';
 import { Ago, Card, Loaded, Page } from '@/components/ui';
 import { api, type ApprovedList } from '@/lib/api';
 import type { Column, Filter } from '@/lib/table';
@@ -25,7 +26,7 @@ const columns: Column<ApprovedList>[] = [
     ),
   },
   { key: 'profile', head: 'Profile', sort: (l) => l.profile, cell: (l) => l.profile },
-  { key: 'by', head: 'Approved by', sort: (l) => l.by, cell: (l) => l.by },
+  { key: 'by', head: 'Approved by', sort: (l) => `${l.by}\n${l.principal}`, cell: (l) => <PersonName person={l.by_person} fallback={l.by} /> },
   { key: 'created', head: 'Approved', kind: 'time', down: true, sort: (l) => l.created_at, cell: (l) => <Ago at={l.created_at} /> },
   {
     key: 'expires',
@@ -42,7 +43,8 @@ const columns: Column<ApprovedList>[] = [
 const filters: Filter<ApprovedList>[] = [
   { key: 'state', head: 'State', values: (l) => (ended(l) ? 'Ended' : 'Open') },
   { key: 'profile', head: 'Profile', values: (l) => l.profile },
-  { key: 'by', head: 'Approved by', values: (l) => l.by },
+  // Its choices are named by the list.
+  { key: 'by', head: 'Approved by', values: (l) => personKey(l.by_person, l.principal) },
 ];
 
 export default function Lists() {
@@ -68,8 +70,8 @@ export default function Lists() {
               rowKey={(l) => l.id}
               view={view}
               columns={columns}
-              filters={filters}
-              words={(l) => [l.id, l.group, l.source, l.profile, l.by, l.principal]}
+              filters={filters.map((f) => (f.key === 'by' ? { ...f, name: personNames(all, (l) => [l.by_person, l.principal]) } : f))}
+              words={(l) => [l.id, l.group, l.source, l.profile, l.by, ...personWords(l.by_person)]}
               placeholder="Name, source or person"
               sort="-created"
             />

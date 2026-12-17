@@ -74,7 +74,7 @@ test('an owner changes a value, and the machine gets it', async ({ page, demo })
   await workers.fill('4');
   await page.getByLabel('greeting', { exact: true }).fill('good day');
   await page.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByText('Set for this machine by Olive Owner.').first()).toBeVisible();
+  await expect(page.getByText('Set for this machine by Olive Owner (olive@example.org, identifier olive).').first()).toBeVisible();
   await lab.said('applied', (d) => d.values.workers === '4' && d.values.greeting === 'good day');
 
   // Staff did not leave this one to owners.
@@ -101,6 +101,8 @@ test('a machine of an outsider waits for staff', async ({ page, demo, browser })
   await staff.getByRole('link', { name: /Approvals/ }).click();
   const row = staff.getByRole('row', { name: /garage/ });
   await expect(row).toContainText('Otto Outsider');
+  await expect(row).toContainText('otto@example.org');
+  await expect(row.getByRole('button', { name: 'id otto' })).toHaveAttribute('title', `${demo.ready.issuer},otto (copies it)`);
   await row.getByRole('button', { name: 'Approve' }).click();
   await expect(staff.getByText('No machine is waiting.')).toBeVisible();
   await context.close();
