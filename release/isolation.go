@@ -73,7 +73,7 @@ var (
 	// such as docker0 or eth0.
 	bridgeRE    = regexp.MustCompile(`^c?htc-[A-Za-z0-9_.-]+$`)
 	labelRE     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
-	numericRE   = regexp.MustCompile(`^[0-9]+$`)
+	numericRE   = regexp.MustCompile(`^([0-9]+|0[xX][0-9A-Fa-f]*)$`)
 	supersedeRE = regexp.MustCompile(`^inet (htc|chtc)_[A-Za-z0-9_]{1,58}$`)
 )
 
@@ -204,7 +204,7 @@ func (r *Release) validateNets(text string) []error {
 }
 
 // checkHost wants a DNS name of two labels or more, whose last label is not a
-// number, so that no spelling of an address passes.
+// number, decimal or hexadecimal, so that no spelling of an address passes.
 func checkHost(host string) error {
 	labels := strings.Split(host, ".")
 	ok := len(host) <= 253 && len(labels) >= 2 && !numericRE.MatchString(labels[len(labels)-1])
