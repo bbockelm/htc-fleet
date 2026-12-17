@@ -20,7 +20,7 @@ func TestOAuthKeyFileOfTheGroup(t *testing.T) {
 	group := func(f *fleet) {
 		writeOAuthKey(key)(f)
 		file := filepath.Join(f.cfg.DataDir, oauthKeyFile)
-		if err := os.Chmod(file, 0o660); err != nil {
+		if err := os.Chmod(file, 0o660); err != nil { //nolint:gosec // as Kubernetes leaves it
 			f.t.Fatal(err)
 		}
 		fi, err := os.Stat(file)
