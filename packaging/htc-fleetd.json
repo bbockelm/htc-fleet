@@ -37,7 +37,6 @@
     "/usr/share/htc-fleet/keys/ci.pub",
     "/usr/share/htc-fleet/keys/offline.pub"
   ],
-  "default_profile": "default",
 
   "pool_tokens": {
     "//": [

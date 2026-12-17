@@ -150,19 +150,19 @@ func newFleet(t *testing.T, change ...func(*fleet)) *fleet {
 		"releases/1.json":       testRelease("1"),
 		"profiles/default.json": profile{"description": "The usual.", "release": "r/1", "values": profile{"a": "a1"}, "owner_may_set": []string{"b"}},
 		"profiles/other.json":   profile{"release": "r/1", "values": profile{"a": "a2"}},
+		"fleet.json":            profile{"default_profile": "default"},
 	})
 	f.cfg = &config.Config{
 		DataDir: t.TempDir(),
 		OIDC: config.OIDC{ClientID: "fleet", StaffGroups: []string{"staff"}, EnrollGroups: []string{"members"},
 			ClientSecretFile: filepath.Join(t.TempDir(), "secret")},
-		Git:            config.Git{Repository: f.repo, PollInterval: config.Duration(time.Hour)},
-		ReleaseKeys:    []string{release.FormatPublicKey(pub)},
-		DefaultProfile: "default",
+		Git:         config.Git{Repository: f.repo},
+		ReleaseKeys: []string{release.FormatPublicKey(pub)},
 	}
 	if err := os.WriteFile(f.cfg.OIDC.ClientSecretFile, []byte("client-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.opts = Options{Logger: slog.New(slog.NewTextHandler(t.Output(), nil))}
+	f.opts = Options{Logger: slog.New(slog.NewTextHandler(t.Output(), nil)), PollInterval: time.Hour}
 	for _, c := range change {
 		c(f)
 	}
@@ -173,6 +173,11 @@ func newFleet(t *testing.T, change ...func(*fleet)) *fleet {
 		f.web.CloseIdleConnections()
 	})
 	return f
+}
+
+// withEnrollLimits replaces the fixed limits of enrollment.
+func withEnrollLimits(l enrollmentLimits) func(*fleet) {
+	return func(f *fleet) { f.opts.enrollment = &l }
 }
 
 // withHTTPS serves the service's own certificate, at port 443.

@@ -90,7 +90,7 @@ type trail struct {
 	noted map[string]string // what was last recorded about things that last
 }
 
-func auditDir(cfg *Config) string { return filepath.Join(cfg.StateDir, "audit") }
+func auditDir(cfg *Config) string { return filepath.Join(cfg.stateDir, "audit") }
 
 // openTrail opens the journal. Only one process may have it open, which the
 // lock on the state directory ensures.
@@ -344,10 +344,10 @@ func (e *engine) altered(ev docker.Event, b *box) string {
 
 // RefuseConfig stops everything because the settings cannot be used.
 func RefuseConfig(ctx context.Context, cfg *Config, d dockerAPI, why error) error {
-	if err := makeDir(cfg.StateDir, 0o700); err != nil {
+	if err := makeDir(cfg.stateDir, 0o700); err != nil {
 		return err
 	}
-	unlock, err := lock(cfg.StateDir)
+	unlock, err := lock(cfg.stateDir)
 	if err != nil {
 		return err
 	}

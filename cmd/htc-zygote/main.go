@@ -104,21 +104,42 @@ func run(args []string) error {
 	if args[0] == "install" {
 		return install(ctx, f)
 	}
-	cfg, err := agent.LoadConfig(f.config)
+	cfg, err := settingsFor(args[0], func() (*agent.Config, error) { return agent.LoadConfig(f.config) }, func(err error) error {
+		return agent.RefuseConfig(ctx, agent.DefaultPaths(), docker.New(agent.DockerSocket), err)
+	})
 	if err != nil {
-		switch args[0] {
-		case "run":
-			// Containers of an earlier run must not go on under settings that
-			// cannot be read.
-			return errors.Join(err, agent.RefuseConfig(ctx, agent.DefaultPaths(), docker.New(agent.DefaultPaths().DockerSocket), err))
-		case "pause", "status", "logs", "remove":
-			fmt.Fprintln(os.Stderr, "htc-zygote:", err)
-			cfg = agent.DefaultPaths()
-		default:
-			return err
+		return err
+	}
+	if args[0] != "run" { // the agent logs them
+		for _, w := range cfg.Warnings() {
+			fmt.Fprintln(os.Stderr, "htc-zygote: warning:", w)
 		}
 	}
 	return command(ctx, cfg, f, fs.Args())
+}
+
+// settingsFor loads the settings for a command. If they cannot be used, run
+// calls refuse, which stops what runs, and some commands go on with the
+// default paths.
+func settingsFor(command string, load func() (*agent.Config, error), refuse func(error) error) (*agent.Config, error) {
+	cfg, err := load()
+	if moved := (*agent.MovedError)(nil); errors.As(err, &moved) {
+		// The agent's files and containers are elsewhere: touch nothing.
+		return nil, err
+	}
+	if err == nil {
+		return cfg, nil
+	}
+	switch command {
+	case "run":
+		// Containers of an earlier run must not go on under settings that
+		// cannot be read.
+		return nil, errors.Join(err, refuse(err))
+	case "pause", "status", "logs", "remove":
+		fmt.Fprintln(os.Stderr, "htc-zygote:", err)
+		return agent.DefaultPaths(), nil
+	}
+	return nil, err
 }
 
 type flags struct {
@@ -150,6 +171,9 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		return err
 	}
 	defer unlock()
+	for _, w := range cfg.Warnings() {
+		a.Log().Warn(w)
+	}
 	if a.OnTrial() {
 		// Until this is done a signal ends the program and nothing else.
 		if err := a.Prove(ctx); err != nil {
@@ -206,23 +230,29 @@ func started() error {
 }
 
 func install(ctx context.Context, f flags) error {
-	cfg := agent.Config{Service: f.service}
+	if f.config != agent.DefaultConfigPath {
+		return fmt.Errorf("install takes no -config: the service reads %s", agent.DefaultConfigPath)
+	}
+	var keys []string
 	switch {
 	case f.service != "" && f.keys != "":
 		var err error
-		if cfg.ReleaseKeys, err = readKeys(f.keys); err != nil {
+		if keys, err = readKeys(f.keys); err != nil {
 			return err
 		}
+	case f.service != "" || f.keys != "":
+		return errors.New("want both -service and -release-keys")
 	default:
-		// The settings may have come with a package.
-		if _, err := os.Stat(agent.DefaultConfigPath); err != nil {
-			return errors.New("want -service and -release-keys")
+		// The settings may be there already, from an earlier install or from
+		// the file.
+		if _, err := agent.LoadConfig(f.config); err != nil {
+			return fmt.Errorf("want -service and -release-keys: %w", err)
 		}
 	}
-	if _, err := docker.New("/run/docker.sock").Info(ctx); err != nil {
+	if _, err := docker.New(agent.DockerSocket).Info(ctx); err != nil {
 		return fmt.Errorf("%w. Install Docker 25 or later, or start it, and try again", err)
 	}
-	return setup.Install(ctx, cfg)
+	return setup.Install(ctx, f.service, keys)
 }
 
 // readKeys reads release keys, one on each line.
@@ -378,6 +408,17 @@ func describe(w io.Writer, o *agent.Overview) {
 	if o.SendProblem != "" && o.Enrolled {
 		say("Sending them does not work at the moment: %s", o.SendProblem)
 	}
+	if len(o.Settings) > 0 {
+		say("")
+		t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintln(t, "SETTING\tFROM")
+		for _, name := range agent.Settings {
+			if from, ok := o.Settings[name]; ok {
+				_, _ = fmt.Fprintf(t, "%s\t%s\n", name, origin(from, o.SettingsFile))
+			}
+		}
+		_ = t.Flush()
+	}
 	if len(o.Status.Components) > 0 {
 		say("")
 		t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
@@ -387,6 +428,17 @@ func describe(w io.Writer, o *agent.Overview) {
 		}
 		_ = t.Flush()
 	}
+}
+
+// origin says where a setting came from.
+func origin(from, file string) string {
+	switch from {
+	case agent.FromFile:
+		return file
+	case agent.FromState:
+		return "htc-zygote install"
+	}
+	return from
 }
 
 // awaiting says where a machine stands that its owner accepted and staff have
@@ -508,12 +560,17 @@ func key(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
 }
 
 func policy(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	if cfg.Origins()["allow"] == agent.FromFile {
+		fmt.Fprintf(os.Stderr, "From allow in %s:\n", cfg.File())
+	} else {
+		fmt.Fprintf(os.Stderr, "The default; allow in %s would replace it:\n", agent.DefaultConfigPath)
+	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(cfg.Allow)
 }
 
-func logs(ctx context.Context, cfg *agent.Config, f flags, args []string) error {
+func logs(ctx context.Context, _ *agent.Config, f flags, args []string) error {
 	if len(args) == 0 {
 		argv := []string{"--unit", "htc-zygote", "--lines", "200", "--no-pager"}
 		if f.follow {
@@ -523,7 +580,7 @@ func logs(ctx context.Context, cfg *agent.Config, f flags, args []string) error 
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		return cmd.Run()
 	}
-	d := docker.New(cfg.DockerSocket)
+	d := docker.New(agent.DockerSocket)
 	names, id, err := agent.FindComponent(ctx, d, args[0])
 	if err != nil {
 		return err
@@ -556,7 +613,7 @@ func remove(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
 		return err
 	}
 	defer unlock()
-	if err := agent.StopAll(ctx, cfg, docker.New(cfg.DockerSocket), true); err != nil {
+	if err := agent.StopAll(ctx, cfg, docker.New(agent.DockerSocket), true); err != nil {
 		return fmt.Errorf("some things are left, so the settings were kept; try again once this is solved: %w", err)
 	}
 	if f.keepSettings {

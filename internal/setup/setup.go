@@ -4,7 +4,6 @@ package setup
 import (
 	"context"
 	_ "embed" // for the units
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -179,9 +178,10 @@ func installLocally() error {
 	return replace(localReceipt, []byte(version.Version+"\n"), 0o644)
 }
 
-// Install sets this machine up and starts the agent. Settings that are there
-// already are kept.
-func Install(ctx context.Context, cfg agent.Config) error {
+// Install sets this machine up and starts the agent. With a service and keys
+// it keeps them in the state directory; a settings file that names others
+// wins over them. Without, the settings must be there already.
+func Install(ctx context.Context, service string, keys []string) error {
 	if !exists("/run/systemd/system") {
 		return errors.New("this machine does not run systemd")
 	}
@@ -190,12 +190,12 @@ func Install(ctx context.Context, cfg agent.Config) error {
 		return errors.New("htc-zygote was installed as a package; upgrade it with the package manager")
 	}
 	path := agent.DefaultConfigPath
-	if !exists(path) {
-		data, err := json.MarshalIndent(cfg, "", "  ")
-		if err != nil {
-			return err
-		}
-		if err := replace(path, append(data, '\n'), 0o644); err != nil {
+	// A file that would be refused stops this before anything is written.
+	if err := agent.CheckFile(path); err != nil {
+		return err
+	}
+	if service != "" {
+		if err := agent.SaveInstalled(path, service, keys); err != nil {
 			return err
 		}
 	}
@@ -203,8 +203,12 @@ func Install(ctx context.Context, cfg agent.Config) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Service != "" && now.Service != cfg.Service {
-		fmt.Printf("Keeping the settings in %s, which name another service: %s\n", path, now.Service)
+	from := now.Origins()
+	if service != "" && from["service"] == agent.FromFile && now.Service != strings.TrimRight(service, "/") {
+		fmt.Printf("%s names another service, which it keeps: %s\n", path, now.Service)
+	}
+	if service != "" && from["release_keys"] == agent.FromFile {
+		fmt.Printf("%s has release_keys of its own, which it keeps.\n", path)
 	}
 	if !packaged {
 		if err := installLocally(); err != nil {
@@ -244,7 +248,7 @@ func RemoveFiles(ctx context.Context, cfg *agent.Config) error {
 			errs = append(errs, systemctl(ctx, "daemon-reload"))
 		}
 	}
-	for _, d := range []string{cfg.StateDir, cfg.RunDir, filepath.Dir(agent.DefaultConfigPath)} {
+	for _, d := range []string{cfg.StateDir(), cfg.RunDir(), filepath.Dir(agent.DefaultConfigPath)} {
 		errs = append(errs, os.RemoveAll(d))
 	}
 	return errors.Join(errs...)

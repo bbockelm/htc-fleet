@@ -138,7 +138,7 @@ func TestReloadKeepsTheContainer(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)
 		w.job()
-		file := filepath.Join(w.cfg.StateDir, "components/ep/config/ep.conf")
+		file := filepath.Join(w.cfg.stateDir, "components/ep/config/ep.conf")
 		dir, err := os.Stat(filepath.Dir(file))
 		if err != nil {
 			t.Fatal(err)
@@ -418,7 +418,7 @@ func TestPause(t *testing.T) {
 		if err := w.agent.setPaused(true, "uid:1000"); err != nil {
 			t.Fatal(err)
 		}
-		if data, err := os.ReadFile(filepath.Join(w.cfg.RunDir, "host/owner")); err != nil || string(data) != "OwnerPaused = True\n" {
+		if data, err := os.ReadFile(filepath.Join(w.cfg.runDir, "host/owner")); err != nil || string(data) != "OwnerPaused = True\n" {
 			t.Errorf("%q, %v", data, err)
 		}
 		w.until("draining", 2*time.Second, func() bool { return w.docker.running("ep").drained })
@@ -498,7 +498,7 @@ func TestRevoked(t *testing.T) {
 		w.fleet.Revoke(true)
 		stopped := func() bool { return len(w.docker.containers) == 0 }
 		w.until("a stop", 5*time.Second, stopped)
-		if found := grep(t, filepath.Dir(w.cfg.StateDir), "secret"); found != "" {
+		if found := grep(t, filepath.Dir(w.cfg.stateDir), "secret"); found != "" {
 			t.Errorf("the pool token is still in %s", found)
 		}
 		w.kill()
@@ -519,7 +519,7 @@ func TestRevoked(t *testing.T) {
 		w.fleet.Revoke(true)
 		w.start(0)
 		time.Sleep(time.Minute)
-		if found := grep(t, filepath.Dir(w.cfg.StateDir), "secret"); found != "" {
+		if found := grep(t, filepath.Dir(w.cfg.stateDir), "secret"); found != "" {
 			t.Errorf("the pool token is still in %s", found)
 		}
 	})
@@ -588,11 +588,11 @@ func TestOfflineLimit(t *testing.T) {
 func TestOfflineClock(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		// The wall clock was set back a year while the machine was off.
-		path := filepath.Join(w.cfg.StateDir, "offline.json")
+		path := filepath.Join(w.cfg.stateDir, "offline.json")
 		if err := writeJSON(path, offlineFile{UsedSeconds: 3600, SavedAt: time.Now().AddDate(1, 0, 0)}); err != nil {
 			t.Fatal(err)
 		}
-		o, err := openOffline(w.cfg.StateDir, func() time.Duration { return time.Since(w.boot) })
+		o, err := openOffline(w.cfg.stateDir, func() time.Duration { return time.Since(w.boot) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -665,7 +665,7 @@ func TestStoredStateIsVerified(t *testing.T) {
 		running(w)
 		w.setOffline(true)
 		w.kill()
-		path := filepath.Join(w.cfg.StateDir, "state.json")
+		path := filepath.Join(w.cfg.stateDir, "state.json")
 		var s State
 		if err := readJSON(path, &s); err != nil {
 			t.Fatal(err)
@@ -705,7 +705,7 @@ func TestPoolToken(t *testing.T) {
 		w.want(r)
 		w.start(0)
 		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
-		file := filepath.Join(w.cfg.StateDir, "components/ep/token/pool")
+		file := filepath.Join(w.cfg.stateDir, "components/ep/token/pool")
 		check := func(want string) {
 			t.Helper()
 			data, err := os.ReadFile(file) //nolint:gosec // below t.TempDir

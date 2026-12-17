@@ -178,7 +178,7 @@ func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, file
 		plans: map[*api.Desired]planned{}, busy: map[string]*work{}, records: map[string]*record{},
 		leaving:  map[string]time.Time{},
 		troubles: map[string]*trouble{}, since: map[string]api.ComponentStatus{},
-		tokens: openTokens(cfg.StateDir),
+		tokens: openTokens(cfg.stateDir),
 	}
 }
 

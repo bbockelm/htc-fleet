@@ -240,7 +240,7 @@ func TestPublicKeyIsNotEnough(t *testing.T) {
 func TestEnrollLimits(t *testing.T) { synctest.Test(t, testEnrollLimits) }
 
 func testEnrollLimits(t *testing.T) {
-	f := newFleet(t, func(f *fleet) { f.cfg.Enrollment.MaxPerSource, f.cfg.Enrollment.MaxTotal = 3, 5 })
+	f := newFleet(t, withEnrollLimits(enrollmentLimits{perMinute: 20, maxPerSource: 3, maxTotal: 5}))
 	olive := f.owner()
 	a := f.at("192.0.2.1")
 	first := a.host("x")
@@ -270,7 +270,7 @@ func testEnrollLimits(t *testing.T) {
 func TestEnrollLimitsIPv6(t *testing.T) { synctest.Test(t, testEnrollLimitsIPv6) }
 
 func testEnrollLimitsIPv6(t *testing.T) {
-	f := newFleet(t, func(f *fleet) { f.cfg.Enrollment.MaxPerSource, f.cfg.Enrollment.MaxTotal = 2, 100 })
+	f := newFleet(t, withEnrollLimits(enrollmentLimits{perMinute: 20, maxPerSource: 2, maxTotal: 100}))
 	ask := func(address string) error {
 		pass(10 * time.Second)
 		return f.at(address).newHost("x").Enroll(t.Context())
@@ -294,7 +294,7 @@ func testEnrollLimitsIPv6(t *testing.T) {
 }
 
 func TestEnrollRate(t *testing.T) {
-	f := newFleet(t, func(f *fleet) { f.cfg.Enrollment.PerMinute = 3 })
+	f := newFleet(t, withEnrollLimits(enrollmentLimits{perMinute: 3, maxPerSource: 50, maxTotal: 2000}))
 	h := f.newHost("x")
 	for range 3 {
 		if err := h.Enroll(t.Context()); err != nil {

@@ -27,7 +27,7 @@ func sum(data string) string {
 // update it.
 func (w *world) installed() {
 	w.t.Helper()
-	dir := filepath.Join(filepath.Dir(w.cfg.StateDir), "lib")
+	dir := filepath.Join(filepath.Dir(w.cfg.stateDir), "lib")
 	path := filepath.Join(dir, "htc-zygote")
 	guard, err := os.ReadFile("../setup/guard")
 	if err != nil {
@@ -47,7 +47,7 @@ func (w *world) installed() {
 // load is the moment the program on disk becomes the running one.
 func (w *world) load(mode string) {
 	w.t.Helper()
-	path := filepath.Join(filepath.Dir(w.cfg.StateDir), "lib", "htc-zygote")
+	path := filepath.Join(filepath.Dir(w.cfg.stateDir), "lib", "htc-zygote")
 	s, err := SumOf(path)
 	if err != nil {
 		w.t.Fatal(err)

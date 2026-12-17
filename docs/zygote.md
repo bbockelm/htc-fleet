@@ -32,8 +32,25 @@ agent again, with its settings read anew, and leaves containers running.
 
 ## Settings
 
-`/etc/htc-zygote/config.json` belongs to the machine's administrator. The agent
-refuses to run, and stops all components, if anybody but root can change it.
+The installer runs `htc-zygote install -service URL -release-keys FILE`, which
+keeps the service and the release keys in `/var/lib/htc-zygote/settings.json`.
+Only `install` writes that file; nothing the service sends changes it. Running
+`install` again with other values replaces them, but where the settings file
+below has `service` or `release_keys`, the file's stay in effect.
+
+Where there is no settings file, `install` also writes the same two settings
+to `/etc/htc-zygote/config.json`, for versions from before `settings.json` in
+case an update is taken back. A later `install` changes that file only while
+it is still that copy, byte for byte; `status` counts it as from
+`htc-zygote install`. A file that anybody else wrote is never changed.
+
+`/etc/htc-zygote/config.json` is optional, for configuration management such as
+Puppet. Every setting in it is optional, and each one it has wins over what
+`install` kept and over the default. A file that is not there is not an error.
+Each member must be spelled as below, in lower case, and appear once. The agent
+refuses to run, and stops all components, if the file cannot be read, has a
+member that is not a setting, or anybody but root can change it. `sudo htc-zygote status` lists where each
+setting in effect came from: the file, `htc-zygote install`, or the default.
 
 ```json
 {
@@ -58,8 +75,8 @@ refuses to run, and stops all components, if anybody but root can change it.
 }
 ```
 
-Only `service` and `release_keys` are required. The values above of the three
-settings after them are the defaults. Without `allow`, the default in
+`service` and `release_keys` must come from the file or from `install`. The
+values above of the three settings after them are the defaults. Without `allow`, the default in
 [`default-policy.json`](../internal/agent/default-policy.json) applies; with it,
 only what it lists is allowed.
 
@@ -74,8 +91,13 @@ only what it lists is allowed.
 - The network driver `bridge`, and drivers that a component of the release
   provides, are always allowed. Others need an entry in `network_drivers`.
 
-`docker_socket_path`, `state_dir`, `run_dir` and `container_prefix` change where
-things are. The systemd unit expects the defaults.
+Docker is reached at `/run/docker.sock`, and the agent's containers are named
+`htc-...`. The directories are under [Files](#files).
+`docker_socket_path`, `state_dir`, `run_dir` and `container_prefix` are no
+longer settings. Until the next release, a file may still have them with the
+values above, with a warning. A file with any other value is refused by every
+command, `install` included, before it changes anything; running containers
+are left as they are.
 
 ## What the service is told
 
@@ -174,8 +196,8 @@ An agent from a package is left to the package manager.
 
 | | |
 |---|---|
-| `/etc/htc-zygote/` | Settings |
-| `/var/lib/htc-zygote/` | Host key, state, pool token, audit trail, logs that wait to be sent, and the files made for containers |
+| `/etc/htc-zygote/config.json` | Settings, if the administrator has any |
+| `/var/lib/htc-zygote/` | Service and release keys from `install`, host key, state, pool token, audit trail, logs that wait to be sent, and the files made for containers |
 | `/run/htc-zygote/` | Control socket, and what containers may know about the machine |
 | `/usr/local/lib/htc-zygote/` | Program, previous version and guard |
 | `/usr/local/sbin/htc-zygote` | Link to the program |

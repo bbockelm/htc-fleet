@@ -67,6 +67,8 @@ main() {
     lib=/usr/local/lib/htc-zygote
     $SUDO install -d -m 755 "$lib"
     $SUDO install -m 755 "$tmp/htc-zygote" "$lib/install"
+    # The service and keys are kept with the agent's state. Settings in
+    # /etc/htc-zygote/config.json, if it exists, win over them.
     if ! release_keys | $SUDO "$lib/install" install -service "$service" -release-keys -; then
         $SUDO rm -f "$lib/install"
         $SUDO rmdir "$lib" 2>/dev/null || true

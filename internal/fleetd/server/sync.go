@@ -34,6 +34,34 @@ func (s *Server) setSync(fn func(*syncState)) {
 
 func (s *Server) snapshot() *fleetrepo.Snapshot { return s.snap.Load() }
 
+// defaultProfile is the profile of a new host under snap: that of its
+// fleet.json, or else the configuration file's if snap has that profile.
+func (s *Server) defaultProfile(snap *fleetrepo.Snapshot) string {
+	switch {
+	case snap == nil:
+		return ""
+	case snap.Fleet.DefaultProfile != "":
+		return snap.Fleet.DefaultProfile
+	case snap.Profiles[s.cfg.DefaultProfile] != nil:
+		return s.cfg.DefaultProfile
+	}
+	return ""
+}
+
+// warnDefaultProfile says so if snap leaves the default profile to the
+// configuration file.
+func (s *Server) warnDefaultProfile(snap *fleetrepo.Snapshot) {
+	switch {
+	case snap.Fleet.DefaultProfile != "" || s.cfg.DefaultProfile == "":
+	case snap.Profiles[s.cfg.DefaultProfile] == nil:
+		s.log.Warn("default_profile in the configuration file names no profile of the commit in force, so new machines get none; "+
+			"set default_profile in fleet.json", "default_profile", s.cfg.DefaultProfile, "commit", snap.Commit)
+	default:
+		s.log.Warn("fleet.json in the repository has no default_profile, so the one in the configuration file is used; "+
+			"move it to fleet.json", "default_profile", s.cfg.DefaultProfile)
+	}
+}
+
 // loadConfiguration puts the stored commit back in force. It is checked again
 // because the trusted keys may have changed.
 func (s *Server) loadConfiguration(ctx context.Context) error {
@@ -52,12 +80,13 @@ func (s *Server) loadConfiguration(ctx context.Context) error {
 	}
 	s.snap.Store(snap)
 	s.setSync(func(i *syncState) { i.Since = c.At })
+	s.warnDefaultProfile(snap)
 	return nil
 }
 
 // follow checks the repository at once, then at each interval or prompt.
 func (s *Server) follow(ctx context.Context) {
-	t := time.NewTicker(s.cfg.Git.PollInterval.D())
+	t := time.NewTicker(s.poll)
 	defer t.Stop()
 	for {
 		s.Sync(ctx)
@@ -172,6 +201,7 @@ func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
 	s.snap.Store(snap)
 	s.setSync(func(i *syncState) { i.BadCommit, i.BadReason, i.Since = "", "", time.Now() })
 	s.log.Info("accepted a commit", "commit", snap.Commit, "changed", changed, "held", held)
+	s.warnDefaultProfile(snap)
 	s.hub.allChanged()
 	s.updateSoon()
 	return nil

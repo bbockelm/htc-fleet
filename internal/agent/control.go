@@ -15,7 +15,7 @@ import (
 )
 
 // ControlSocket is where the owner's commands go. Only root can open it.
-func (c *Config) ControlSocket() string { return filepath.Join(c.RunDir, "control.sock") }
+func (c *Config) ControlSocket() string { return filepath.Join(c.runDir, "control.sock") }
 
 // Overview is what "htc-zygote status" shows.
 type Overview struct {
@@ -43,6 +43,10 @@ type Overview struct {
 	LogsWaiting  int64      `json:"logs_waiting"`
 	SendProblem  string     `json:"send_problem,omitempty"`
 	Status       api.Status `json:"status"`
+	// Settings say where each setting in effect came from: FromFile,
+	// FromState or FromDefault. SettingsFile is the file, if there is one.
+	Settings     map[string]string `json:"settings,omitempty"`
+	SettingsFile string            `json:"settings_file,omitempty"`
 }
 
 func (a *Agent) overview() Overview {
@@ -54,6 +58,7 @@ func (a *Agent) overview() Overview {
 		Service: a.cfg.Service, ServiceProblem: a.trouble, OfflineHours: away.Hours(), OfflineLimitHours: a.last.limit.Hours(),
 		Enrolled: s.HostID != "", Revoked: s.Revoked, Awaiting: s.Awaiting, HostID: s.HostID, Thumbprint: a.fleet.thumbprint(),
 		DockerProblem: a.last.docker, Trial: a.last.goal.trial, Idle: a.last.goal.why, Status: a.last.status,
+		Settings: a.cfg.Origins(), SettingsFile: a.cfg.File(),
 	}
 	o.AuditWaiting, o.LogsWaiting, o.SendProblem = a.sender.state()
 	if !a.contact.IsZero() {

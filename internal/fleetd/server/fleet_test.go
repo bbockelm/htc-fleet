@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -246,6 +247,73 @@ func TestBadCommit(t *testing.T) {
 	f.start()
 	if f.desired(h).Values["a"] != "changed" {
 		t.Error("the configuration did not survive a restart without the repository")
+	}
+}
+
+// A new machine gets the default_profile of fleet.json; without one, that
+// of the configuration file. A commit that names a profile it lacks is
+// refused.
+func TestDefaultProfile(t *testing.T) {
+	f := newFleet(t, func(f *fleet) { f.cfg.DefaultProfile = "other" })
+	stan := f.staff()
+	var c struct {
+		Default string `json:"default_profile"`
+		Bad     string `json:"refused_commit"`
+	}
+	stan.get("/configuration", &c)
+	if p := mustHost(f, f.joined(stan, "one")).Profile; p != "default" || c.Default != "default" {
+		t.Errorf("with fleet.json: %q, page %q", p, c.Default)
+	}
+	bad := f.commit(map[string]any{"fleet.json": profile{"default_profile": "nope"}})
+	f.srv.Sync(t.Context())
+	stan.get("/configuration", &c)
+	if c.Bad != bad || c.Default != "default" {
+		t.Errorf("a missing profile: %+v", c)
+	}
+	f.commit(map[string]any{"fleet.json": profile{"updates": profile{"spread": "2h"}}})
+	f.srv.Sync(t.Context())
+	c.Bad = ""
+	stan.get("/configuration", &c)
+	if p := mustHost(f, f.joined(stan, "two")).Profile; p != "other" || c.Default != "other" || c.Bad != "" {
+		t.Errorf("from the configuration file: %q, page %+v", p, c)
+	}
+	// The configuration file's must be a profile of the commit in force.
+	f.stop()
+	f.cfg.DefaultProfile = "gone"
+	f.start()
+	stan.get("/configuration", &c)
+	if p := mustHost(f, f.joined(stan, "three")).Profile; p != "" || c.Default != "" {
+		t.Errorf("with one that is not there: %q, page %q", p, c.Default)
+	}
+}
+
+// The preview of a branch marks the default profile of that branch.
+func TestPreviewDefaultProfile(t *testing.T) {
+	f := newFleet(t)
+	stan := f.staff()
+	f.git("checkout", "-q", "-b", "try")
+	f.commit(map[string]any{"fleet.json": profile{"default_profile": "other"}})
+	f.git("checkout", "-q", "main")
+	var out struct {
+		Profiles []webProfile
+		Refused  string `json:"refused_reason"`
+	}
+	stan.expect(200, "POST", "/configuration/preview", map[string]any{"branch": "try"}, &out)
+	defaults := []string{}
+	for _, p := range out.Profiles {
+		if p.Default {
+			defaults = append(defaults, p.Name)
+		}
+	}
+	if out.Refused != "" || !slices.Equal(defaults, []string{"other"}) {
+		t.Errorf("preview: %+v", out)
+	}
+	var c struct {
+		Default string `json:"default_profile"`
+	}
+	stan.get("/configuration", &c)
+	if c.Default != "default" {
+		t.Errorf("the preview changed the default: %q", c.Default)
 	}
 }
 

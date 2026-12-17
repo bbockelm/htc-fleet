@@ -166,6 +166,12 @@ func TestRefusesBadCommits(t *testing.T) {
 		"fleet.json nobody":   {func(w *work) { w.write("fleet.json", []byte(`{"updates":{"only_profiles":[]}}`)) }, "only_profiles is empty"},
 		"fleet.json too fast": {func(w *work) { w.write("fleet.json", []byte(`{"updates":{"spread":"1m"}}`)) }, "updates.spread"},
 		"fleet.json stop":     {func(w *work) { w.write("fleet.json", []byte(`{"updates":{"stop_after":0}}`)) }, "updates.stop_after"},
+		"default profile missing": {func(w *work) { w.write("fleet.json", []byte(`{"default_profile":"nope"}`)) },
+			`default_profile names "nope"`},
+		"default profile bad": {func(w *work) {
+			w.write("profiles/b.json", []byte(`{"release":"sample/9"}`))
+			w.write("fleet.json", []byte(`{"default_profile":"b"}`))
+		}, `default_profile names "b"`},
 		"fleet.json a symlink": {func(w *work) {
 			if err := os.Symlink("/etc/passwd", filepath.Join(w.dir, "fleet.json")); err != nil {
 				t.Fatal(err)
@@ -324,6 +330,22 @@ func TestFleetSettings(t *testing.T) {
 		}
 		s, err := Parse(commit, files, []*mldsa.PublicKey{pub})
 		if err != nil || !reflect.DeepEqual(s.Fleet.Updates, want) {
+			t.Errorf("%s: %+v %v", text, s, err)
+		}
+	}
+	for text, want := range map[string]string{"": "", `{"updates":{}}`: "", `{"default_profile":"p"}`: "p"} {
+		w := newWork(t)
+		w.write("releases/a.json", signed(t, key, "1"))
+		w.write("profiles/p.json", []byte(goodProfile))
+		if text != "" {
+			w.write("fleet.json", []byte(text))
+		}
+		w.commit()
+		commit, files, err := w.repo().Files(t.Context(), "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, err := Parse(commit, files, []*mldsa.PublicKey{pub}); err != nil || s.Fleet.DefaultProfile != want {
 			t.Errorf("%s: %+v %v", text, s, err)
 		}
 	}

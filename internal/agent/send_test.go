@@ -507,7 +507,7 @@ type spoolTest struct {
 }
 
 func newSpoolTest(t *testing.T) *spoolTest {
-	return &spoolTest{T: t, cfg: &Config{StateDir: t.TempDir(), LogBufferMB: 4}, at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	return &spoolTest{T: t, cfg: &Config{stateDir: t.TempDir(), LogBufferMB: 4}, at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 }
 
 func (t *spoolTest) open() *spool {

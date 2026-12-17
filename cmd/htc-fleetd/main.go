@@ -77,6 +77,9 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		for _, w := range cfg.Warnings() {
+			fmt.Fprintln(os.Stderr, "warning:", w)
+		}
 		return errors.Join(checkRepo(ctx, cfg), checkBuilds(cfg))
 	case "check-repo":
 		return checkRepoArgs(ctx, fs, args[1:])
@@ -240,8 +243,16 @@ func checkRepo(ctx context.Context, cfg *config.Config) error {
 	default:
 		fmt.Printf("  updates of htc-zygote are offered over %v\n", u.Spread.D())
 	}
-	if cfg.DefaultProfile != "" && snap.Profiles[cfg.DefaultProfile] == nil {
-		return fmt.Errorf("default_profile is %q, which is not in the repository", cfg.DefaultProfile)
+	switch {
+	case snap.Fleet.DefaultProfile != "":
+		fmt.Printf("  new machines get the profile %s\n", snap.Fleet.DefaultProfile)
+	case cfg.DefaultProfile != "":
+		if snap.Profiles[cfg.DefaultProfile] == nil {
+			return fmt.Errorf("default_profile in the configuration file is %q, which is not in the repository", cfg.DefaultProfile)
+		}
+		fmt.Printf("  new machines get the profile %s, from the configuration file; fleet.json has no default_profile\n", cfg.DefaultProfile)
+	default:
+		fmt.Println("  new machines get no profile until staff choose one")
 	}
 	return nil
 }

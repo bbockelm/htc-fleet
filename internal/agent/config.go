@@ -8,19 +8,38 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/bbockelm/htc-fleet/release"
 )
 
-// DefaultConfigPath is where the administrator's settings are.
+// DefaultConfigPath is where the administrator's settings are, if they have
+// any. The file is optional, for configuration management: each setting that
+// it has wins over what `htc-zygote install` kept.
 const DefaultConfigPath = "/etc/htc-zygote/config.json"
 
+// installedFile, in the state directory, holds what `htc-zygote install` was
+// given. Only install writes it; the agent only reads it, so nothing that the
+// service sends can change it.
+const installedFile = "settings.json"
+
+// DockerSocket is where Docker is reached.
+const DockerSocket = "/run/docker.sock"
+
+// Where the agent keeps its files, and the start of its containers' names.
+// They are fixed; the end-to-end tests change them with -ldflags -X.
+var (
+	stateDir        = "/var/lib/htc-zygote"
+	runDir          = "/run/htc-zygote"
+	containerPrefix = "htc-"
+)
+
 // Config belongs to the machine's administrator. The service can neither read
-// nor change it.
+// nor change it. It comes from the settings file, from what install kept, and
+// from defaults, in that order.
 type Config struct {
 	Service     string   `json:"service"`      // base URL, https
 	ReleaseKeys []string `json:"release_keys"` // as release.FormatPublicKey writes them
@@ -37,14 +56,39 @@ type Config struct {
 	SendLogs    *bool `json:"send_logs,omitempty"`
 	LogBufferMB int   `json:"log_buffer_mb,omitempty"`
 
-	// These have defaults and are seldom set.
-	DockerSocket    string `json:"docker_socket_path,omitempty"`
-	StateDir        string `json:"state_dir,omitempty"`
-	RunDir          string `json:"run_dir,omitempty"`
-	ContainerPrefix string `json:"container_prefix,omitempty"`
-
 	keys []*mldsa.PublicKey // ReleaseKeys
+	// Tests set these to directories of their own.
+	stateDir, runDir, containerPrefix string
+	warnings                          []string
+	file                              string            // the settings file, if there is one
+	origins                           map[string]string // by setting
 }
+
+// Where a setting came from.
+const (
+	FromFile    = "file"    // the settings file
+	FromState   = "state"   // what htc-zygote install kept
+	FromDefault = "default" // neither has it
+)
+
+// Settings are the names of the settings, in order.
+var Settings = []string{"service", "release_keys", "allow", "self_update", "send_logs", "log_buffer_mb"}
+
+// StateDir is where the agent keeps what it knows.
+func (c *Config) StateDir() string { return c.stateDir }
+
+// RunDir is where the agent keeps what lasts until the machine starts again.
+func (c *Config) RunDir() string { return c.runDir }
+
+// Warnings are about settings in the file that are no longer read.
+func (c *Config) Warnings() []string { return c.warnings }
+
+// File is the settings file that was read, or empty if there was none.
+func (c *Config) File() string { return c.file }
+
+// Origins say where each setting came from: FromFile, FromState or
+// FromDefault.
+func (c *Config) Origins() map[string]string { return maps.Clone(c.origins) }
 
 func (c *Config) sendsLogs() bool { return c.SendLogs == nil || *c.SendLogs }
 
@@ -59,34 +103,9 @@ func DefaultPolicy() (*Policy, error) {
 	return &p, dec.Decode(&p)
 }
 
-// LoadConfig reads the settings, and refuses a file that anyone but root could
-// have written.
-func LoadConfig(path string) (*Config, error) {
-	if err := checkOwnedByRoot(path, true); err != nil {
-		return nil, fmt.Errorf("refusing the settings in %s: %w", path, err)
-	}
-	data, err := os.ReadFile(path) //nolint:gosec // checked above
-	if err != nil {
-		return nil, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	var c Config
-	if err := dec.Decode(&c); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if err := c.complete(); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return &c, nil
-}
-
-// DefaultPaths are the settings that say where things are.
+// DefaultPaths are settings that say only where things are.
 func DefaultPaths() *Config {
-	return &Config{
-		DockerSocket: "/run/docker.sock", StateDir: "/var/lib/htc-zygote", RunDir: "/run/htc-zygote",
-		ContainerPrefix: "htc-",
-	}
+	return &Config{stateDir: stateDir, runDir: runDir, containerPrefix: containerPrefix}
 }
 
 // complete checks the settings and fills in defaults.
@@ -107,15 +126,13 @@ func (c *Config) complete() error {
 		}
 		c.keys = append(c.keys, key)
 	}
-	def := DefaultPaths()
-	c.DockerSocket = cmp.Or(c.DockerSocket, def.DockerSocket)
-	c.StateDir = cmp.Or(c.StateDir, def.StateDir)
-	c.RunDir = cmp.Or(c.RunDir, def.RunDir)
-	c.ContainerPrefix = cmp.Or(c.ContainerPrefix, def.ContainerPrefix)
+	c.stateDir = cmp.Or(c.stateDir, stateDir)
+	c.runDir = cmp.Or(c.runDir, runDir)
+	c.containerPrefix = cmp.Or(c.containerPrefix, containerPrefix)
 	if c.LogBufferMB = cmp.Or(c.LogBufferMB, 64); c.LogBufferMB < 4 || c.LogBufferMB > 64<<10 {
 		return fmt.Errorf("log_buffer_mb is %d; it must be at least 4 and at most 65536", c.LogBufferMB)
 	}
-	for _, p := range []string{c.DockerSocket, c.StateDir, c.RunDir} {
+	for _, p := range []string{c.stateDir, c.runDir} {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 			return fmt.Errorf("%q is not a clean absolute path", p)
 		}

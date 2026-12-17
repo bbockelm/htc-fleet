@@ -318,11 +318,14 @@ func (s *service) offerInstaller(t *testing.T, build []byte, sum string) {
 }
 
 // build compiles htc-zygote for Linux.
-func build(t *testing.T, version, arch string) []byte {
+func build(t *testing.T, version, arch string, set ...string) []byte {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "htc-zygote")
-	cmd := newLimited(t, buildLimit, "go", "build", "-trimpath", "-o", path,
-		"-ldflags", "-s -w -X github.com/bbockelm/htc-fleet/version.Version="+version, "../cmd/htc-zygote")
+	ldflags := "-s -w -X github.com/bbockelm/htc-fleet/version.Version=" + version
+	for _, s := range set {
+		ldflags += " -X " + s
+	}
+	cmd := newLimited(t, buildLimit, "go", "build", "-trimpath", "-o", path, "-ldflags", ldflags, "../cmd/htc-zygote")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
 	if out, err := cmd.output(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
