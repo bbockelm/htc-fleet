@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -227,15 +228,25 @@ func (s *Server) identify(r *http.Request, q *request) error {
 	}
 	q.staff = in(o.StaffGroups)
 	q.mayEnroll = q.staff || in(o.EnrollGroups)
-	if !q.mayEnroll {
-		// A grant from staff takes effect at the next request, and so does
-		// its withdrawal. It never makes anybody staff.
-		g, err := s.store.GrantOf(r.Context(), sess.Principal)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		q.grant, q.mayEnroll = g, g != nil
+	return nil
+}
+
+// readGrant adds a grant from staff to what the groups allow. Only the
+// handlers that decide or show whether a person may add machines without
+// approval call it, so a grant, and its withdrawal, take effect at the next
+// such request. A grant never makes anybody staff.
+func (s *Server) readGrant(ctx context.Context, q *request) error {
+	if q.session == nil || q.mayEnroll {
+		return nil
 	}
+	g, err := s.store.GrantOf(ctx, q.session.Principal)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	q.grant, q.mayEnroll = g, true
 	return nil
 }
 

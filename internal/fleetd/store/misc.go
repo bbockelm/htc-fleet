@@ -18,8 +18,6 @@ type Session struct {
 	CSRF      string
 	CreatedAt time.Time
 	SeenAt    time.Time // its last use, to the minute
-	// Sent is nil for a session that began before it was recorded.
-	Sent *Sent
 }
 
 // Sent is what the identity provider said at sign-in, kept only to show the
@@ -67,12 +65,10 @@ func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string, sen
 // Session returns the live session with an id, or ErrNotFound.
 func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Duration) (*Session, error) {
 	var sess Session
-	var groups, sentGroups, claims, idToken string
+	var groups string
 	var created, seen int64
-	var groupsFrom string
-	err := s.db.QueryRowContext(ctx, `SELECT principal, name, groups, csrf, created_at, seen_at, sent_groups, claims, id_token, groups_from
-		FROM sessions WHERE id_hash = ?`, secret.Hash(id)).Scan(&sess.Principal, &sess.Name, &groups, &sess.CSRF, &created, &seen,
-		&sentGroups, &claims, &idToken, &groupsFrom)
+	err := s.db.QueryRowContext(ctx, `SELECT principal, name, groups, csrf, created_at, seen_at FROM sessions WHERE id_hash = ?`,
+		secret.Hash(id)).Scan(&sess.Principal, &sess.Name, &groups, &sess.CSRF, &created, &seen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -90,23 +86,37 @@ func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Dura
 		}
 		sess.SeenAt = fromMillis(millis(now))
 	}
-	if sentGroups != "" && claims != "" {
-		sess.Sent = &Sent{GroupsFrom: groupsFrom}
-		if err := errors.Join(json.Unmarshal([]byte(sentGroups), &sess.Sent.Groups), json.Unmarshal([]byte(claims), &sess.Sent.Claims)); err != nil {
+	return &sess, json.Unmarshal([]byte(groups), &sess.Groups)
+}
+
+// SessionSent returns what the identity provider said when a session began:
+// nil for a session that began before it was recorded, or ErrNotFound. It
+// does not check that the session is live; Session does.
+func (s *Store) SessionSent(ctx context.Context, id string) (*Sent, error) {
+	var sentGroups, claims, idToken, groupsFrom string
+	err := s.read.QueryRowContext(ctx, `SELECT sent_groups, claims, id_token, groups_from FROM sessions WHERE id_hash = ?`,
+		secret.Hash(id)).Scan(&sentGroups, &claims, &idToken, &groupsFrom)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil || sentGroups == "" || claims == "" {
+		return nil, err
+	}
+	sent := &Sent{GroupsFrom: groupsFrom}
+	if err := errors.Join(json.Unmarshal([]byte(sentGroups), &sent.Groups), json.Unmarshal([]byte(claims), &sent.Claims)); err != nil {
+		return nil, err
+	}
+	if idToken != "" {
+		var t struct {
+			State  string   `json:"state"`
+			Claims []string `json:"claims"`
+		}
+		if err := json.Unmarshal([]byte(idToken), &t); err != nil {
 			return nil, err
 		}
-		if idToken != "" {
-			var t struct {
-				State  string   `json:"state"`
-				Claims []string `json:"claims"`
-			}
-			if err := json.Unmarshal([]byte(idToken), &t); err != nil {
-				return nil, err
-			}
-			sess.Sent.IDToken, sess.Sent.IDTokenClaims = t.State, t.Claims
-		}
+		sent.IDToken, sent.IDTokenClaims = t.State, t.Claims
 	}
-	return &sess, json.Unmarshal([]byte(groups), &sess.Groups)
+	return sent, nil
 }
 
 // SignOut ends a session because a asked for it.

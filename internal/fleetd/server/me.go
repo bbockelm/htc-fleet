@@ -1,11 +1,13 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 	"github.com/bbockelm/htc-fleet/version"
 )
 
@@ -71,6 +73,15 @@ type webMeInfo struct {
 // their own, and are shown only to them.
 func (s *Server) webMe(w http.ResponseWriter, r *http.Request, q *request) {
 	o, sess := s.cfg.OIDC, q.session
+	if err := s.readGrant(r.Context(), q); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	sent, err := s.store.SessionSent(r.Context(), q.sessionID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.webFail(w, r, err)
+		return
+	}
 	principals := []string{sess.Principal}
 	if q.grant != nil {
 		principals = append(principals, q.grant.By.Principal)
@@ -108,10 +119,10 @@ func (s *Server) webMe(w http.ResponseWriter, r *http.Request, q *request) {
 			out.MatchedEnroll = append(out.MatchedEnroll, g)
 		}
 	}
-	if sess.Sent != nil {
-		out.Recorded, out.Claims = true, nonNil(sess.Sent.Claims)
-		out.IDToken, out.IDTokenClaims, out.GroupsFrom = sess.Sent.IDToken, nonNil(sess.Sent.IDTokenClaims), sess.Sent.GroupsFrom
-		for _, g := range sess.Sent.Groups {
+	if sent != nil {
+		out.Recorded, out.Claims = true, nonNil(sent.Claims)
+		out.IDToken, out.IDTokenClaims, out.GroupsFrom = sent.IDToken, nonNil(sent.IDTokenClaims), sent.GroupsFrom
+		for _, g := range sent.Groups {
 			name := cleanText(g, maxField)
 			out.Groups = append(out.Groups, webMeGroup{Name: name, Altered: name != g,
 				Staff: slices.Contains(out.MatchedStaff, g), Enroll: slices.Contains(out.MatchedEnroll, g)})

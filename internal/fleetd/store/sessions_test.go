@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -21,18 +22,25 @@ func TestSessionKeepsWhatWasSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sess.Sent == nil || !slices.Equal(sess.Sent.Groups, []string{"members", "lab"}) || !slices.Equal(sess.Sent.Claims, []string{"groups", "sub"}) ||
-		!slices.Equal(sess.Groups, []string{"members"}) || sess.SeenAt.IsZero() || sess.Sent.IDToken != "read" ||
-		!slices.Equal(sess.Sent.IDTokenClaims, []string{"aud", "sub"}) || sess.Sent.GroupsFrom != "userinfo" {
-		t.Errorf("%+v %+v", sess, sess.Sent)
+	sent, err := s.SessionSent(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent == nil || !slices.Equal(sent.Groups, []string{"members", "lab"}) || !slices.Equal(sent.Claims, []string{"groups", "sub"}) ||
+		!slices.Equal(sess.Groups, []string{"members"}) || sess.SeenAt.IsZero() || sent.IDToken != "read" ||
+		!slices.Equal(sent.IDTokenClaims, []string{"aud", "sub"}) || sent.GroupsFrom != "userinfo" {
+		t.Errorf("%+v %+v", sess, sent)
 	}
 	// Nothing sent is not the same as nothing recorded.
 	id, err = s.CreateSession(t.Context(), a, nil, Sent{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sess, err = s.Session(t.Context(), id, time.Hour, time.Hour); err != nil || sess.Sent == nil || sess.Sent.Groups == nil || len(sess.Sent.Groups) != 0 {
-		t.Errorf("%+v %v", sess, err)
+	if sent, err = s.SessionSent(t.Context(), id); err != nil || sent == nil || sent.Groups == nil || len(sent.Groups) != 0 {
+		t.Errorf("%+v %v", sent, err)
+	}
+	if _, err := s.SessionSent(t.Context(), "nobody"); !errors.Is(err, ErrNotFound) {
+		t.Error(err)
 	}
 }
 
@@ -61,8 +69,11 @@ func TestOpenAddsColumns(t *testing.T) {
 			t.Fatal(err)
 		}
 		sess, err := s.Session(t.Context(), "old", time.Hour, time.Hour)
-		if err != nil || sess.Sent != nil || !slices.Equal(sess.Groups, []string{"staff"}) {
+		if err != nil || !slices.Equal(sess.Groups, []string{"staff"}) {
 			t.Errorf("%+v %v", sess, err)
+		}
+		if sent, err := s.SessionSent(t.Context(), "old"); err != nil || sent != nil {
+			t.Errorf("%+v %v", sent, err)
 		}
 		if err := s.Close(); err != nil {
 			t.Fatal(err)

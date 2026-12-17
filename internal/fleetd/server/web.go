@@ -119,6 +119,10 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 			}
 		}
 	}
+	if err := s.readGrant(r.Context(), q); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
 	if q.session != nil {
 		out.SignedIn, out.Name, out.Principal = true, q.session.Name, q.session.Principal
 		out.Staff, out.MayEnroll, out.CSRF = q.staff, q.mayEnroll, q.session.CSRF
@@ -454,6 +458,10 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"state": "refused"})
+		return
+	}
+	if err := s.readGrant(r.Context(), q); err != nil {
+		s.webFail(w, r, err)
 		return
 	}
 	label := cleanText(in.Label, maxLabel)
