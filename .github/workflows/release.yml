@@ -20,7 +20,7 @@ concurrency:
 
 env:
   FLEETD_IMAGE: ghcr.io/${{ github.repository_owner }}/htc-fleetd
-  SPARK_IMAGE: ghcr.io/${{ github.repository_owner }}/chtc-spark
+  EP_IMAGE: ghcr.io/${{ github.repository_owner }}/htc-ep
 
 jobs:
   build:
@@ -118,10 +118,10 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name == 'release' }}
           outputs: ${{ github.event_name != 'release' && 'type=oci,dest=/tmp/spark.oci' || '' }}
-          tags: ${{ env.SPARK_IMAGE }}:${{ needs.build.outputs.version }}
+          tags: ${{ env.EP_IMAGE }}:${{ needs.build.outputs.version }}
       - name: Write the releases
         env:
-          IMAGE: ${{ env.SPARK_IMAGE }}@${{ steps.image.outputs.digest }}
+          IMAGE: ${{ env.EP_IMAGE }}@${{ steps.image.outputs.digest }}
           VERSION: ${{ needs.build.outputs.version }}
           EPOCH: ${{ needs.build.outputs.epoch }}
         run: |
