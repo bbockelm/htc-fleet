@@ -76,7 +76,7 @@ func TestMe(t *testing.T) {
 	if m.Email != "olive@example.org" || m.EPPN != "olive@example.edu" {
 		t.Errorf("olive's labels: %+v", m)
 	}
-	if !m.SignedInAt.Before(m.IdleEndsAt) || m.IdleEndsAt.After(m.EndsAt) || m.EndsAt.Sub(m.SignedInAt) != 8*time.Hour || m.Version == "" {
+	if m.IdleEndsAt.Sub(m.SignedInAt) != 48*time.Hour || m.EndsAt.Sub(m.SignedInAt) != 30*24*time.Hour || m.Version == "" {
 		t.Errorf("olive's times: %+v", m)
 	}
 }

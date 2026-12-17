@@ -441,7 +441,7 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, req *reques
 		s.loginFailed(w, r, "unavailable", next)
 		return
 	}
-	s.setCookie(w, sessionCookie, id, 0)
+	s.setSessionCookie(w, id, min(s.cfg.OIDC.SessionIdle.D(), s.cfg.OIDC.SessionLifetime.D()))
 	s.log.Info("signed in", "who", who.Principal, "client", s.clientIP(r), "groups", len(who.Groups), "groups_from", who.GroupsFrom,
 		"claims", who.Claims, "id_token", who.IDToken, "id_token_claims", who.IDTokenClaims)
 	http.Redirect(w, r, next, http.StatusSeeOther) //nolint:gosec // a path on this host: safeNext checked it
@@ -461,10 +461,33 @@ func (s *Server) cookieName(name string) string {
 	return name
 }
 
+// setCookie sets a cookie, or removes it with a negative maxAge. It replaces
+// what the response would set before, so the last call wins.
 func (s *Server) setCookie(w http.ResponseWriter, name, value string, maxAge int) {
 	//nolint:gosec // Secure whenever the public URL is https
-	http.SetCookie(w, &http.Cookie{Name: s.cookieName(name), Value: value, Path: "/", MaxAge: maxAge,
-		HttpOnly: true, Secure: s.https, SameSite: http.SameSiteLaxMode})
+	c := &http.Cookie{Name: s.cookieName(name), Value: value, Path: "/", MaxAge: maxAge,
+		HttpOnly: true, Secure: s.https, SameSite: http.SameSiteLaxMode}
+	h := w.Header()
+	h["Set-Cookie"] = slices.DeleteFunc(h["Set-Cookie"], func(v string) bool { return strings.HasPrefix(v, c.Name+"=") })
+	http.SetCookie(w, c)
+}
+
+// sessionEnd is when a session that began at created and was last used at
+// seen ends, unless it is used again.
+func (s *Server) sessionEnd(created, seen time.Time) time.Time {
+	o := s.cfg.OIDC
+	end := seen.Add(o.SessionIdle.D())
+	if last := created.Add(o.SessionLifetime.D()); last.Before(end) {
+		return last
+	}
+	return end
+}
+
+// setSessionCookie sets the cookie of a session, to end in left, when the
+// session would.
+func (s *Server) setSessionCookie(w http.ResponseWriter, id string, left time.Duration) {
+	// A Max-Age of 0 would make it last until the browser quits.
+	s.setCookie(w, sessionCookie, id, max(1, int(left/time.Second)))
 }
 
 func (s *Server) cookie(r *http.Request, name string) string {

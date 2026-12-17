@@ -18,6 +18,9 @@ type Session struct {
 	CSRF      string
 	CreatedAt time.Time
 	SeenAt    time.Time // its last use, to the minute
+	// Renewed is that this read moved SeenAt, and with it the end of the
+	// session.
+	Renewed bool
 }
 
 // Sent is what the identity provider said at sign-in, kept only to show the
@@ -116,7 +119,7 @@ func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Dura
 		if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET seen_at = ? WHERE id_hash = ?`, millis(now), secret.Hash(id)); err != nil {
 			return nil, err
 		}
-		sess.SeenAt = fromMillis(millis(now))
+		sess.SeenAt, sess.Renewed = fromMillis(millis(now)), true
 	}
 	return sess, nil
 }

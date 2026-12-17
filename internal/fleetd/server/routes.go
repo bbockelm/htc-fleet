@@ -18,7 +18,8 @@ type access int
 
 const (
 	noRule       access = iota
-	anyone              // the handler makes its own checks, if it needs any
+	anyone              // the handler makes its own checks, if it needs any, and is not told who is signed in
+	visitor             // anyone, and the handler is told who is signed in, if anybody
 	machine             // a host, with an access token, that staff have approved
 	anyMachine          // the same, or one that waits for staff
 	signedIn            // any person
@@ -56,7 +57,7 @@ func (s *Server) routes() []route {
 	return []route{
 		{"GET", "/healthz", anyone, s.healthz},
 		{"GET", "/login", anyone, s.startLogin},
-		{"GET", "/login/callback", anyone, s.finishLogin},
+		{"GET", "/login/callback", visitor, s.finishLogin},
 		{"GET", "/install.sh", anyone, s.installScript},
 		{"GET", api.DownloadPath + "{file}", anyone, s.download},
 		{"POST", "/webhook/git", anyone, s.webhook},
@@ -74,7 +75,7 @@ func (s *Server) routes() []route {
 		{"POST", api.LogPath, machine, s.apiLogs},
 		{"", "/api/", anyone, s.apiNotFound},
 
-		{"GET", webPrefix + "/session", anyone, s.webSession},
+		{"GET", webPrefix + "/session", visitor, s.webSession},
 		{"GET", webPrefix + "/me", signedIn, s.webMe},
 		{"POST", webPrefix + "/logout", signedIn, s.webLogout},
 		{"GET", webPrefix + "/machines", signedIn, s.webMyMachines},
@@ -145,11 +146,17 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 			rt.handler(w, r, q)
 			return
 		}
-		if err := s.identify(r, q); err != nil {
+		// These routes do not read the session: caches may keep their
+		// answers, which must not set its cookie.
+		if rt.access == anyone {
+			rt.handler(w, r, q)
+			return
+		}
+		if err := s.identify(w, r, q); err != nil {
 			s.webFail(w, r, err)
 			return
 		}
-		if rt.access == anyone {
+		if rt.access == visitor {
 			rt.handler(w, r, q)
 			return
 		}
@@ -209,7 +216,9 @@ func (s *Server) loadMachine(w http.ResponseWriter, r *http.Request, q *request,
 }
 
 // identify reads the session, if there is one, and what its groups allow.
-func (s *Server) identify(r *http.Request, q *request) error {
+// When the use moves the end of the session, the cookie is set again to end
+// with it; the cookie of a session that ended is removed.
+func (s *Server) identify(w http.ResponseWriter, r *http.Request, q *request) error {
 	id := s.cookie(r, sessionCookie)
 	if id == "" {
 		return nil
@@ -217,10 +226,14 @@ func (s *Server) identify(r *http.Request, q *request) error {
 	o := s.cfg.OIDC
 	sess, err := s.store.Session(r.Context(), id, o.SessionIdle.D(), o.SessionLifetime.D())
 	if errors.Is(err, store.ErrNotFound) {
+		s.setCookie(w, sessionCookie, "", -1)
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if sess.Renewed {
+		s.setSessionCookie(w, id, s.sessionEnd(sess.CreatedAt, sess.SeenAt).Sub(sess.SeenAt))
 	}
 	q.session, q.sessionID = sess, id
 	in := func(groups []string) bool {
