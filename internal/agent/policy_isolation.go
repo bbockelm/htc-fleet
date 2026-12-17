@@ -11,11 +11,14 @@ import (
 
 // IsolationPolicy is what the administrator asks of a release's isolation.
 type IsolationPolicy struct {
-	// Required refuses a release without isolation, with a bridge network
-	// outside its zones, or with a component on Docker's own bridge network.
+	// Required refuses a release without isolation, with a network outside its
+	// zones, or with a component on Docker's own bridge network or the
+	// machine's. It covers the release's own networks, not the containers that
+	// a component with the Docker socket starts.
 	Required bool `json:"required,omitempty"`
 	// OpenNets are the IPv4 networks that a zone may be opened to. Every
-	// network a release's zones reach must lie inside one of them.
+	// network a release's zones reach must lie inside one of them, and so must
+	// an address in a blocked range that a zone's host resolves to.
 	OpenNets []string `json:"open_nets,omitempty"`
 }
 
@@ -36,13 +39,16 @@ func (p *IsolationPolicy) check(r *release.Release) (errs []error) {
 			return []error{errors.New("the release has no isolation, which this machine requires")}
 		}
 		for _, n := range r.Networks {
-			if n.Driver == "bridge" && !slices.ContainsFunc(iso.Zones, func(z release.Zone) bool { return z.Network == n.Name }) {
+			if !slices.ContainsFunc(iso.Zones, func(z release.Zone) bool { return z.Network == n.Name }) {
 				errs = append(errs, fmt.Errorf("network %s is in no isolation zone, which this machine requires", n.Name))
 			}
 		}
 		for _, c := range r.Components {
-			if c.Network == "bridge" {
+			switch c.Network {
+			case "bridge":
 				errs = append(errs, fmt.Errorf("%s: Docker's bridge network cannot be isolated, which this machine requires", c.Name))
+			case "host":
+				errs = append(errs, fmt.Errorf("%s: the machine's own network cannot be isolated, which this machine requires", c.Name))
 			}
 		}
 	}

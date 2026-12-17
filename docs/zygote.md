@@ -93,10 +93,13 @@ only what it lists is allowed.
   provides, are always allowed. Others need an entry in `network_drivers`.
 - `isolation` is about a release's isolated networks, which it declares in
   its own `isolation`. With `required`, a release is refused if it has no
-  isolation, if a `bridge` network of it is not isolated, or if a component is
-  on Docker's own `bridge` network. `open_nets` lists the IPv4 networks that an
-  isolated network may be opened to; without it, none. This version refuses
-  every release that has isolation, so a machine with `required` runs nothing.
+  isolation, if any network of it is not isolated, or if a component is on
+  Docker's own `bridge` network or on the machine's network. This covers the
+  release's own networks, not containers that a component with the Docker
+  socket starts. `open_nets` lists the IPv4 networks that an isolated network
+  may be opened to, by networks the release names or by a host name that
+  resolves into a blocked range; without it, none. This version refuses every
+  release that has isolation, so a machine with `required` runs nothing.
   Versions from before `isolation` refuse settings that have it.
 
 Docker is reached at `/run/docker.sock`, and the agent's containers are named
