@@ -144,10 +144,11 @@ func TestAccess(t *testing.T) {
 			if strings.HasSuffix(path, "/logout") && who.may {
 				continue // TestSignIn signs out
 			}
-			status, text := who.b.request(method, path, body)
+			status, text, h := who.b.do(method, path, body)
 			if got := !refused(status, text); got != who.may {
 				t.Errorf("%s as %s: %d %s; allowed %v, want %v", name, who.name, status, text, got, who.may)
 			}
+			checkCookie(t, name+" as "+who.name, rule, h)
 		}
 		if open {
 			continue
@@ -165,6 +166,15 @@ func TestAccess(t *testing.T) {
 	// None of it changed the machine.
 	if m := stan.machine(h.Token.HostID); m.Label != "one" || m.State.Key == "revoked" {
 		t.Errorf("%+v", m)
+	}
+}
+
+// checkCookie requires that only answers that no cache keeps set the
+// session's cookie, and at most once.
+func checkCookie(t *testing.T, what string, rule access, h http.Header) {
+	t.Helper()
+	if c := sessionCookies(h); len(c) > 1 || len(c) == 1 && (rule == anyone || h.Get("Cache-Control") != "no-store") {
+		t.Errorf("%s: %v, Cache-Control %q", what, c, h.Get("Cache-Control"))
 	}
 }
 

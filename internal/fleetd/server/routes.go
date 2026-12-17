@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
@@ -123,12 +124,25 @@ func (s *Server) routes() []route {
 func (s *Server) mux() (http.Handler, error) {
 	mux := http.NewServeMux()
 	for _, rt := range s.routes() {
-		if rt.access == noRule || rt.handler == nil {
-			return nil, fmt.Errorf("route %s %s has no access rule or handler", rt.method, rt.path)
+		if err := rt.check(); err != nil {
+			return nil, err
 		}
 		mux.HandleFunc(strings.TrimSpace(rt.method+" "+rt.path), s.guard(rt))
 	}
 	return mux, nil
+}
+
+// check refuses a route that the guard cannot keep safe.
+func (rt route) check() error {
+	switch {
+	case rt.access == noRule || rt.handler == nil:
+		return fmt.Errorf("route %s %s has no access rule or handler", rt.method, rt.path)
+	// The guard checks the origin of a change only for a person who is
+	// signed in.
+	case rt.access == visitor && rt.method != http.MethodGet && rt.method != http.MethodHead:
+		return fmt.Errorf("route %s %s is for visitors, which may only read", rt.method, rt.path)
+	}
+	return nil
 }
 
 // guard lets a request through to a route only if the route's rule allows it.
@@ -216,8 +230,9 @@ func (s *Server) loadMachine(w http.ResponseWriter, r *http.Request, q *request,
 }
 
 // identify reads the session, if there is one, and what its groups allow.
-// When the use moves the end of the session, the cookie is set again to end
-// with it; the cookie of a session that ended is removed.
+// The answer sets the cookie of a live session again, to end when the
+// session would. That of a session that ended is left alone: the answer may
+// arrive after a new sign-in has set the cookie, and must not remove it.
 func (s *Server) identify(w http.ResponseWriter, r *http.Request, q *request) error {
 	id := s.cookie(r, sessionCookie)
 	if id == "" {
@@ -226,15 +241,12 @@ func (s *Server) identify(w http.ResponseWriter, r *http.Request, q *request) er
 	o := s.cfg.OIDC
 	sess, err := s.store.Session(r.Context(), id, o.SessionIdle.D(), o.SessionLifetime.D())
 	if errors.Is(err, store.ErrNotFound) {
-		s.setCookie(w, sessionCookie, "", -1)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if sess.Renewed {
-		s.setSessionCookie(w, id, s.sessionEnd(sess.CreatedAt, sess.SeenAt).Sub(sess.SeenAt))
-	}
+	s.setSessionCookie(w, id, time.Until(s.sessionEnd(sess.CreatedAt, sess.SeenAt)))
 	q.session, q.sessionID = sess, id
 	in := func(groups []string) bool {
 		return slices.ContainsFunc(sess.Groups, func(g string) bool { return slices.Contains(groups, g) })
