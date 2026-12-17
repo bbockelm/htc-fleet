@@ -19,7 +19,18 @@ updates:
       go: {update-types: [minor, patch]}
 
   - package-ecosystem: npm
-    directories: [/web, /e2e/fleetd]
+    directory: /web
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
+    groups:
+      npm: {update-types: [minor, patch]}
+    # typescript-eslint, which eslint-config-next uses, does not run with TypeScript 7.
+    ignore:
+      - dependency-name: typescript
+        versions: [">=7"]
+
+  - package-ecosystem: npm
+    directory: /e2e/fleetd
     schedule: {interval: weekly}
     cooldown: {default-days: 7}
     groups:
