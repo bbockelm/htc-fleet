@@ -31,6 +31,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secfile"
 )
 
 const (
@@ -57,8 +59,9 @@ const (
 const fileInfo = "htc-fleetd/db-kek/v1"
 
 // LoadKEKFile reads a KEK file: 32 raw bytes, or 64 hexadecimal digits with
-// any whitespace after them, as `openssl rand -hex 32` writes. A file that
-// others may read or write is refused. A file that does not exist is an
+// any whitespace after them, as `openssl rand -hex 32` writes. It must belong
+// to this user or to root, and nobody else may read it, as secfile checks. A
+// file that does not exist is an
 // error; it is never created, since a key made where nothing keeps it would
 // be a different key at the next start, and nothing encrypted under the first
 // could be read.
@@ -72,15 +75,8 @@ func LoadKEKFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("the KEK file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("the KEK file: %w", err)
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("the KEK file %s is not a regular file", path)
-	}
-	if perm := fi.Mode().Perm(); perm&0o007 != 0 {
-		return nil, fmt.Errorf("the KEK file %s must not be accessible by others, has mode %04o", path, perm)
+	if err := secfile.Check(f, "the KEK file"); err != nil {
+		return nil, err
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxKEKFile))
 	if err != nil {
@@ -148,7 +144,8 @@ func New(kek []byte) (*Sealer, error) {
 // another row.
 //
 // The wrapped DEK is the version byte, a nonce and AES-GCM(KEK, DEK). The
-// value is the version byte, a nonce and AES-GCM(DEK, plaintext, context).
+// value is the version byte, a nonce and AES-GCM(DEK, plaintext), and both
+// authenticate the version byte, the value its context too.
 func (s *Sealer) Seal(plaintext, context []byte) (data, wrappedDEK []byte, err error) {
 	dek := make([]byte, KeyBytes)
 	_, _ = rand.Read(dek) // never fails
@@ -182,11 +179,22 @@ func (s *Sealer) Open(data, wrappedDEK, context []byte) ([]byte, error) {
 	return out, nil
 }
 
+// Holds reports whether a wrapped DEK was made under this KEK.
+func (s *Sealer) Holds(wrappedDEK []byte) bool {
+	dek, err := open(s.kek, wrappedDEK, nil)
+	clear(dek)
+	return err == nil && len(dek) == KeyBytes
+}
+
+// associated is what is authenticated beside a value: the version, and the
+// context.
+func associated(context []byte) []byte { return append([]byte{version}, context...) }
+
 func seal(a cipher.AEAD, plaintext, context []byte) []byte {
 	out := make([]byte, 1+nonceSize, 1+nonceSize+len(plaintext)+tagSize)
 	out[0] = version
-	_, _ = rand.Read(out[1:]) // never fails
-	return a.Seal(out, out[1:1+nonceSize], plaintext, context)
+	_, _ = rand.Read(out[1 : 1+nonceSize]) // never fails
+	return a.Seal(out, out[1:1+nonceSize], plaintext, associated(context))
 }
 
 func open(a cipher.AEAD, blob, context []byte) ([]byte, error) {
@@ -196,7 +204,7 @@ func open(a cipher.AEAD, blob, context []byte) ([]byte, error) {
 	if blob[0] != version {
 		return nil, fmt.Errorf("version %d is unknown", blob[0])
 	}
-	return a.Open(nil, blob[1:1+nonceSize], blob[1+nonceSize:], context)
+	return a.Open(nil, blob[1:1+nonceSize], blob[1+nonceSize:], associated(context))
 }
 
 func newGCM(key []byte) (cipher.AEAD, error) {

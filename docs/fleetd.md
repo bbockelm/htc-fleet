@@ -227,35 +227,42 @@ yet gets one at the next start.
 | `kek_file` | none | A key that you make, from which the database's key is derived instead. It is never created |
 | `signing_key_files` | none | Other signing keys, such as the previous pool key. They sign nothing |
 
-Make a `kek_file` with `openssl rand -hex 32 > FILE`; others must not be able
-to read it. With signing keys as well, the database's key is also kept under
+Make a `kek_file` with `openssl rand -hex 32 > FILE`. Like a signing key, it
+must belong to the service's user or to `root`, and only a file of `root`'s
+may also be readable by the service's group. With signing keys as well, the database's key is also kept under
 them, so that the file can later be removed. A database whose key was made
 under the signing keys cannot be given a `kek_file` later.
 
 To change the pool key, list the old one in `signing_key_files`, start the
 service once, and then remove it.
 
-Both settings are optional. A file named in either that cannot be read is
-named in the log, and in the error if the service does not start.
+Both settings are optional. A file named in either that cannot be read keeps
+the service from starting, and the error names it; so does
+`pool_tokens.signing_key_file`, unless pool tokens are off and the file does
+not exist.
 
 Without a signing key or a `kek_file`, sessions are stored unencrypted, the
 OAuth key stays in `oauth.key`, and the log says so. They are encrypted when a
-key is first available.
+key is first available. After that, a session or sign-in that is not
+encrypted is deleted when the service starts, and not used.
 
 The service does not start if the database's key is kept only under keys that
-are not available, or was derived from a `kek_file` that is no longer set,
-rather than make a new key under which nothing stored could be read. If those
+are not available, was derived from a `kek_file` that is no longer set, or is
+not the key the database was encrypted with (a check kept in the database
+tells), rather than make or use a key under which nothing stored could be
+read. If those
 keys are lost, stop the service and forget the sessions, the sign-ins in flight,
 the OAuth key and the database's key:
 
 ```
-sqlite3 /var/lib/htc-fleetd/fleet.db 'DELETE FROM sessions; DELETE FROM logins; DELETE FROM secrets; DELETE FROM db_kek_wraps; DELETE FROM kek_metadata'
+sqlite3 /var/lib/htc-fleetd/fleet.db 'DELETE FROM sessions; DELETE FROM logins; DELETE FROM secrets; DELETE FROM db_kek_wraps; DELETE FROM kek_metadata; DELETE FROM kek_check'
 ```
 
 Everybody then signs in again, and machines that are enrolling start again;
 machines that have joined go on. An upgrade from a version that kept sessions
 unencrypted removes them, also from the file and its WAL, and everybody signs
-in again.
+in again. An older version cannot make sessions in a database that this
+version has used, so nobody can sign in to it.
 
 ### `enrollment`
 

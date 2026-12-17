@@ -87,6 +87,9 @@ func TestOpenRefuses(t *testing.T) {
 			t.Errorf("%s: opened, to %q", name, got)
 		}
 	}
+	if !s.Holds(dek) || other.Holds(dek) || s.Holds(data) {
+		t.Error("Holds")
+	}
 	if _, err := New(random(t, 16)); err == nil {
 		t.Error("a 16-byte KEK was taken")
 	}
@@ -175,13 +178,14 @@ func TestLoadKEKFileMode(t *testing.T) {
 		t.Skip("no permission bits")
 	}
 	key := random(t, KeyBytes)
-	for _, mode := range []os.FileMode{0o604, 0o602, 0o601, 0o644} {
+	// The rule is secfile's, which its tests cover: a group may read only a
+	// file of root's, as Kubernetes mounts a secret, and this one is ours.
+	for _, mode := range []os.FileMode{0o604, 0o602, 0o601, 0o644, 0o640, 0o440, 0o660, 0o060} {
 		if _, err := LoadKEKFile(writeKEK(t, key, mode)); err == nil {
 			t.Errorf("%04o: taken", mode)
 		}
 	}
-	// Group may read: Kubernetes mounts a secret so.
-	for _, mode := range []os.FileMode{0o400, 0o600, 0o440, 0o640} {
+	for _, mode := range []os.FileMode{0o400, 0o600} {
 		if _, err := LoadKEKFile(writeKEK(t, key, mode)); err != nil {
 			t.Errorf("%04o: %v", mode, err)
 		}

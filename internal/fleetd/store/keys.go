@@ -1,13 +1,14 @@
 package store
 
 import (
-	"bytes"
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/seal"
@@ -24,25 +25,27 @@ var sealedTables = []struct{ table, id string }{
 	{"secrets", "name"},
 }
 
-// sealContext binds a sealed value to its row.
-func sealContext(table, id string) []byte { return []byte(table + "\x00" + id) }
+// sealContext binds a sealed value to its row, and to the time the row was
+// made.
+func sealContext(table, id string, created int64) []byte {
+	return []byte(table + "\x00" + id + "\x00" + strconv.FormatInt(created, 10))
+}
 
 // errUnsealed is a row that is not sealed, read while the service has a key.
 var errUnsealed = errors.New("the row is not encrypted")
 
 // sealRecord returns what to store of a record in a row.
-func (s *Store) sealRecord(table, id string, record any) (data, dek []byte, err error) {
+func (s *Store) sealRecord(table, id string, created int64, record any) (data, dek []byte, err error) {
 	plain := []byte(toJSON(record))
 	if s.sealer == nil {
 		return plain, nil, nil
 	}
-	return s.sealer.Seal(plain, sealContext(table, id))
+	return s.sealer.Seal(plain, sealContext(table, id, created))
 }
 
 // openRecord reads a record from what sealRecord returned. With a key, a row
-// that is not sealed is refused: sealing those rows is the first thing UseKeys
-// does.
-func (s *Store) openRecord(table, id string, data, dek []byte, record any) error {
+// that is not sealed is refused.
+func (s *Store) openRecord(table, id string, created int64, data, dek []byte, record any) error {
 	plain := data
 	switch {
 	case len(dek) == 0 && s.sealer != nil:
@@ -52,7 +55,7 @@ func (s *Store) openRecord(table, id string, data, dek []byte, record any) error
 		return fmt.Errorf("a row of %s is encrypted, and the service has no key", table)
 	default:
 		var err error
-		if plain, err = s.sealer.Open(data, dek, sealContext(table, id)); err != nil {
+		if plain, err = s.sealer.Open(data, dek, sealContext(table, id, created)); err != nil {
 			return err
 		}
 	}
@@ -67,8 +70,12 @@ type KeySetup struct {
 	// WrappedUnder names the signing keys that the KEK was already kept
 	// under, and Added those that it is now kept under too.
 	WrappedUnder, Added []string
-	// Sealed is how many rows were not encrypted and now are.
-	Sealed int
+	// Sealed is how many rows were not encrypted and now are, and Dropped
+	// how many rows that were not encrypted were deleted.
+	Sealed, Dropped int
+
+	// made is that the KEK was made at this start.
+	made bool
 }
 
 // UseKeys opens or makes the database KEK, and encrypts with it from now on.
@@ -87,7 +94,13 @@ type KeySetup struct {
 //     under each.
 //   - With no KEK file and no signing keys, nothing is encrypted.
 //
-// Then the rows that are not encrypted are.
+// Whichever it is, the KEK must open the check kept in kek_check, which is
+// made with it; a database made before there was a check must have no
+// encrypted rows, or one that the KEK opens.
+//
+// Rows that are not encrypted are encrypted at the start that makes the KEK,
+// and deleted at any later one: they are all of them sessions, sign-ins in
+// flight and secrets that are made again.
 func (s *Store) UseKeys(ctx context.Context, kekFile string, keys []seal.SigningKey) (*KeySetup, error) {
 	var setup *KeySetup
 	var sealer *seal.Sealer
@@ -100,7 +113,11 @@ func (s *Store) UseKeys(ctx context.Context, kekFile string, keys []seal.Signing
 		return setup, err
 	}
 	s.sealer = sealer
-	setup.Sealed, err = s.sealRows(ctx)
+	if setup.made {
+		setup.Sealed, err = s.sealRows(ctx)
+	} else {
+		setup.Dropped, err = s.dropPlainRows(ctx)
+	}
 	return setup, err
 }
 
@@ -109,7 +126,8 @@ const resetHint = "To start over, losing every session, sign-in in flight and re
 	"sqlite3 fleet.db '" + resetSQL + "'"
 
 // resetSQL forgets the database KEK and everything encrypted under it.
-const resetSQL = "DELETE FROM sessions; DELETE FROM logins; DELETE FROM secrets; DELETE FROM db_kek_wraps; DELETE FROM kek_metadata"
+const resetSQL = "DELETE FROM sessions; DELETE FROM logins; DELETE FROM secrets; DELETE FROM db_kek_wraps; DELETE FROM kek_metadata; " +
+	"DELETE FROM kek_check"
 
 func (s *Store) resolveKEK(ctx context.Context, t *sql.Tx, kekFile string, keys []seal.SigningKey) (*seal.Sealer, *KeySetup, error) {
 	wraps, err := readWraps(ctx, t)
@@ -155,12 +173,13 @@ func (s *Store) resolveKEK(ctx context.Context, t *sql.Tx, kekFile string, keys 
 			if _, err := t.ExecContext(ctx, `INSERT INTO kek_metadata (id, salt, created_at) VALUES (1, ?, ?)`, salt, millis(s.now())); err != nil {
 				return nil, nil, err
 			}
+			setup.made = true
 		}
 		if kek, err = seal.DeriveKEK(fileKey, salt); err != nil {
 			return nil, nil, err
 		}
 		defer clear(kek)
-		if wrapped != nil && !bytes.Equal(wrapped, kek) {
+		if wrapped != nil && subtle.ConstantTimeCompare(wrapped, kek) != 1 {
 			return nil, nil, fmt.Errorf("database.kek_file %s does not give the KEK that this database is encrypted under "+
 				"(the signing keys hold another): restore the original file, or remove database.kek_file to open the database "+
 				"with the signing keys", kekFile)
@@ -196,25 +215,105 @@ func (s *Store) resolveKEK(ctx context.Context, t *sql.Tx, kekFile string, keys 
 		}
 		kek = seal.NewKEK()
 		defer clear(kek)
-		setup.Source = "signing_keys"
+		setup.Source, setup.made = "signing_keys", true
 	}
 
+	sealer, err := seal.New(kek)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.checkKEK(ctx, t, sealer, setup, kekFile); err != nil {
+		return nil, nil, err
+	}
+	if setup.Added, err = s.addWraps(ctx, t, kek, keys, opened); err != nil {
+		return nil, nil, err
+	}
+	return sealer, setup, nil
+}
+
+// addWraps keeps the KEK under each key that did not open a wrapping, and
+// returns their names.
+func (s *Store) addWraps(ctx context.Context, t *sql.Tx, kek []byte, keys []seal.SigningKey, opened []bool) ([]string, error) {
+	var added []string
 	for i, k := range keys {
 		if i < len(opened) && opened[i] {
 			continue
 		}
 		w, err := seal.WrapKEK(kek, k)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if _, err := t.ExecContext(ctx, `INSERT INTO db_kek_wraps (key_id, salt, nonce, wrapped, created_at) VALUES (?,?,?,?,?)`,
 			w.KeyID, w.Salt, w.Nonce, w.Wrapped, millis(s.now())); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		setup.Added = append(setup.Added, k.ID)
+		added = append(added, k.ID)
 	}
-	sealer, err := seal.New(kek)
-	return sealer, setup, err
+	return added, nil
+}
+
+// checkLabel is the key check's value and context.
+const checkLabel = "htc-fleetd/kek-check/v1"
+
+// checkKEK refuses a KEK that does not open the database's key check, and
+// makes the check if there is none. Without a check, the KEK must open one of
+// the rows that are encrypted, if there are any.
+func (s *Store) checkKEK(ctx context.Context, t *sql.Tx, sealer *seal.Sealer, setup *KeySetup, kekFile string) error {
+	wrong := func(what string) error {
+		if setup.Source == "file" {
+			return fmt.Errorf("database.kek_file %s does not give the KEK that this database is encrypted under (%s); "+
+				"refusing to start. Restore the original file. %s", kekFile, what, resetHint)
+		}
+		return fmt.Errorf("the KEK that the signing keys hold is not the one this database is encrypted under (%s); "+
+			"refusing to start. %s", what, resetHint)
+	}
+	var data, dek []byte
+	err := t.QueryRowContext(ctx, `SELECT data, data_dek FROM kek_check WHERE id = 1`).Scan(&data, &dek)
+	switch {
+	case err == nil:
+		got, err := sealer.Open(data, dek, []byte(checkLabel))
+		if err != nil || string(got) != checkLabel {
+			return wrong("it does not open the key check")
+		}
+		return nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+	if !setup.made {
+		if err := opensARow(ctx, t, sealer); err != nil {
+			return wrong(err.Error())
+		}
+	}
+	if data, dek, err = sealer.Seal([]byte(checkLabel), []byte(checkLabel)); err != nil {
+		return err
+	}
+	_, err = t.ExecContext(ctx, `INSERT INTO kek_check (id, created_at, data, data_dek) VALUES (1, ?, ?, ?)`, millis(s.now()), data, dek)
+	return err
+}
+
+// opensARow returns an error unless there are no encrypted rows or the KEK
+// opens the key of one.
+func opensARow(ctx context.Context, t *sql.Tx, sealer *seal.Sealer) error {
+	seen, opened := 0, false
+	for _, st := range sealedTables {
+		//nolint:gosec // names from sealedTables
+		err := each(ctx, t, func(scan func(...any) error) error {
+			var dek []byte
+			if err := scan(&dek); err != nil {
+				return err
+			}
+			seen++
+			opened = opened || sealer.Holds(dek)
+			return nil
+		}, `SELECT data_dek FROM `+st.table+` WHERE data_dek IS NOT NULL`)
+		if err != nil {
+			return err
+		}
+	}
+	if seen > 0 && !opened {
+		return fmt.Errorf("it opens none of the %d encrypted rows", seen)
+	}
+	return nil
 }
 
 // noSealedRows refuses to make a KEK while rows are encrypted under one that
@@ -240,22 +339,23 @@ func (s *Store) sealRows(ctx context.Context) (int, error) {
 	err := s.tx(ctx, func(t *sql.Tx) error {
 		for _, st := range sealedTables {
 			type row struct {
-				id   string
-				data []byte
+				id      string
+				created int64
+				data    []byte
 			}
 			var todo []row
 			//nolint:gosec // names from sealedTables
 			err := each(ctx, t, func(scan func(...any) error) error {
 				var r row
-				err := scan(&r.id, &r.data)
+				err := scan(&r.id, &r.created, &r.data)
 				todo = append(todo, r)
 				return err
-			}, `SELECT `+st.id+`, data FROM `+st.table+` WHERE data_dek IS NULL`)
+			}, `SELECT `+st.id+`, created_at, data FROM `+st.table+` WHERE data_dek IS NULL`)
 			if err != nil {
 				return err
 			}
 			for _, r := range todo {
-				data, dek, err := s.sealer.Seal(r.data, sealContext(st.table, r.id))
+				data, dek, err := s.sealer.Seal(r.data, sealContext(st.table, r.id, r.created))
 				if err != nil {
 					return err
 				}
@@ -265,6 +365,26 @@ func (s *Store) sealRows(ctx context.Context) (int, error) {
 				}
 				n++
 			}
+		}
+		return nil
+	})
+	return n, err
+}
+
+// dropPlainRows deletes the rows that are not encrypted.
+func (s *Store) dropPlainRows(ctx context.Context) (int, error) {
+	n := 0
+	err := s.tx(ctx, func(t *sql.Tx) error {
+		for _, st := range sealedTables {
+			res, err := t.ExecContext(ctx, `DELETE FROM `+st.table+` WHERE data_dek IS NULL`) //nolint:gosec // names from sealedTables
+			if err != nil {
+				return err
+			}
+			d, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			n += int(d)
 		}
 		return nil
 	})

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,17 +84,18 @@ func (k *keyed) start(file string, keys ...seal.SigningKey) *KeySetup {
 func (k *keyed) refused(file string, keys ...seal.SigningKey) error {
 	k.t.Helper()
 	k.open()
-	before := k.count("db_kek_wraps") + k.count("kek_metadata")
+	before := k.count("db_kek_wraps") + k.count("kek_metadata") + k.count("kek_check")
 	_, err := k.s.UseKeys(k.t.Context(), file, keys)
 	if err == nil {
 		k.t.Fatalf("file %q, keys %v: started", file, keyNames(keys))
 	}
-	if after := k.count("db_kek_wraps") + k.count("kek_metadata"); after != before {
+	if after := k.count("db_kek_wraps") + k.count("kek_metadata") + k.count("kek_check"); after != before {
 		k.t.Errorf("a refused start changed the stored keys")
 	}
 	return err
 }
 
+// refuse is refused, when what it says does not matter.
 func (k *keyed) refuse(file string, keys ...seal.SigningKey) {
 	k.t.Helper()
 	_ = k.refused(file, keys...)
@@ -254,11 +256,13 @@ func TestKeysFromFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var data, dek []byte
+	var created int64
 	hash := secret.Hash(k.id)
-	if err := k.s.db.QueryRowContext(t.Context(), `SELECT data, data_dek FROM sessions WHERE id_hash = ?`, hash).Scan(&data, &dek); err != nil {
+	if err := k.s.db.QueryRowContext(t.Context(), `SELECT created_at, data, data_dek FROM sessions WHERE id_hash = ?`, hash).
+		Scan(&created, &data, &dek); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := byHand.Open(data, dek, sealContext("sessions", hash)); err != nil {
+	if _, err := byHand.Open(data, dek, sealContext("sessions", hash, created)); err != nil {
 		t.Error(err)
 	}
 	k.start(path)
@@ -537,5 +541,194 @@ func TestSecrets(t *testing.T) {
 	}
 	if err := k.refused("", pool); !strings.Contains(err.Error(), "secrets") {
 		t.Errorf("%v", err)
+	}
+}
+
+// A KEK file that is not the one the database was encrypted with is refused,
+// also when no signing key could tell, and also when a new key would be
+// given the wrong KEK.
+func TestKeysWrongFileRefused(t *testing.T) {
+	k := newKeyed(t)
+	path, _ := kekFile(t)
+	k.start(path)
+	k.remember()
+	other, _ := kekFile(t)
+	if err := k.refused(other); !strings.Contains(err.Error(), "key check") || !strings.Contains(err.Error(), other) {
+		t.Errorf("%v", err)
+	}
+	k.refuse(other, signingKey(t, "new"))
+	if k.count("db_kek_wraps") != 0 {
+		t.Error("the wrong KEK was kept under a new key")
+	}
+	pool := signingKey(t, "pool")
+	k.start(path, pool)
+	k.recalls()
+	k.start("", pool)
+	k.recalls()
+}
+
+// A database from before the key check takes a KEK that opens one of its
+// rows, and is given a check; one that opens none is refused.
+func TestKeysCheckAdded(t *testing.T) {
+	k := newKeyed(t)
+	path, _ := kekFile(t)
+	k.start(path)
+	k.remember()
+	if _, err := k.s.db.ExecContext(t.Context(), `DELETE FROM kek_check`); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := kekFile(t)
+	if err := k.refused(other); !strings.Contains(err.Error(), "opens none of the 1 encrypted rows") {
+		t.Errorf("%v", err)
+	}
+	k.start(path)
+	if k.count("kek_check") != 1 {
+		t.Error("no check was made")
+	}
+	k.recalls()
+	// Without rows there is nothing to tell by.
+	if _, err := k.s.db.ExecContext(t.Context(), `DELETE FROM kek_check; DELETE FROM sessions`); err != nil {
+		t.Fatal(err)
+	}
+	k.start(other)
+	k.refuse(path)
+}
+
+// Rows that are not encrypted are deleted at a start that does not make the
+// KEK, not encrypted.
+func TestKeysPlainRowsDropped(t *testing.T) {
+	k := newKeyed(t)
+	pool := signingKey(t, "pool")
+	k.start("", pool)
+	k.remember()
+	now := time.Now().UnixMilli()
+	if _, err := k.s.db.ExecContext(t.Context(), `INSERT INTO sessions (id_hash, created_at, seen_at, data) VALUES (?, ?, ?, ?);
+		INSERT INTO logins (state_hash, created_at, data) VALUES (?, ?, ?)`,
+		secret.Hash("plain"), now, now, []byte(`{"principal":"i,stan","groups":["staff"]}`),
+		secret.Hash("plain-state"), now, []byte(`{"verifier":"v","next":"/"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if setup := k.start("", pool); setup.Sealed != 0 || setup.Dropped != 2 {
+		t.Errorf("%+v", setup)
+	}
+	if _, err := k.s.Session(t.Context(), "plain", time.Hour, time.Hour); !errors.Is(err, ErrNotFound) {
+		t.Errorf("%v", err)
+	}
+	if _, err := k.s.TakeLogin(t.Context(), "plain-state", time.Hour); !errors.Is(err, ErrNotFound) {
+		t.Errorf("%v", err)
+	}
+	k.recalls()
+}
+
+// Two wrappings that hold different KEKs are refused.
+func TestKeysTwoKEKsRefused(t *testing.T) {
+	k := newKeyed(t)
+	pool := signingKey(t, "pool")
+	k.start("", pool)
+	w, err := seal.WrapKEK(seal.NewKEK(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.s.db.ExecContext(t.Context(), `INSERT INTO db_kek_wraps (key_id, salt, nonce, wrapped, created_at) VALUES (?,?,?,?,0)`,
+		w.KeyID, w.Salt, w.Nonce, w.Wrapped); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.refused("", pool); !strings.Contains(err.Error(), "two different KEKs") {
+		t.Errorf("%v", err)
+	}
+}
+
+// A row that is encrypted, read with no key, is an error, and is kept.
+func TestSealedRowWithoutKey(t *testing.T) {
+	k := newKeyed(t)
+	k.start("", signingKey(t, "pool"))
+	k.remember()
+	if err := k.s.SaveLogin(t.Context(), "state", Login{Verifier: "v"}, time.Hour, 10); err != nil {
+		t.Fatal(err)
+	}
+	k.open() // no UseKeys
+	if _, err := k.s.Session(t.Context(), k.id, time.Hour, time.Hour); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("%v", err)
+	}
+	if _, err := k.s.TakeLogin(t.Context(), "state", time.Hour); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("%v", err)
+	}
+	if k.count("sessions") != 1 {
+		t.Error("the session was deleted")
+	}
+}
+
+// A sign-in's row opens only where it was made, unchanged and encrypted.
+func TestLoginRowsRefused(t *testing.T) {
+	k := newKeyed(t)
+	k.start("", signingKey(t, "pool"))
+	ctx := t.Context()
+	save := func(state string) {
+		t.Helper()
+		if err := k.s.SaveLogin(ctx, state, Login{Verifier: "v-" + state, Next: "/"}, time.Hour, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := k.s.db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Moved: b's row under a's state.
+	save("a")
+	save("b")
+	exec(`UPDATE logins SET data = (SELECT data FROM logins WHERE state_hash = ?1), data_dek = (SELECT data_dek FROM logins WHERE state_hash = ?1)
+		WHERE state_hash = ?2`, secret.Hash("b"), secret.Hash("a"))
+	// Changed.
+	save("c")
+	exec(`UPDATE logins SET data = data || x'00' WHERE state_hash = ?`, secret.Hash("c"))
+	// Made younger.
+	save("d")
+	exec(`UPDATE logins SET created_at = created_at + 1 WHERE state_hash = ?`, secret.Hash("d"))
+	// In the clear.
+	exec(`INSERT INTO logins (state_hash, created_at, data) VALUES (?, ?, ?)`, secret.Hash("e"), time.Now().UnixMilli(), []byte(`{"verifier":"v","next":"/"}`))
+	for _, st := range []string{"a", "c", "d", "e"} {
+		if l, err := k.s.TakeLogin(ctx, st, time.Hour); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: %+v %v", st, l, err)
+		}
+	}
+	if l, err := k.s.TakeLogin(ctx, "b", time.Hour); err != nil || l.Verifier != "v-b" {
+		t.Errorf("%+v %v", l, err)
+	}
+}
+
+// Of two that take the same sign-in at once, one gets it.
+func TestTakeLoginOnce(t *testing.T) {
+	k := newKeyed(t)
+	k.start("", signingKey(t, "pool"))
+	if err := k.s.SaveLogin(t.Context(), "state", Login{Verifier: "v"}, time.Hour, 10); err != nil {
+		t.Fatal(err)
+	}
+	const n = 8
+	var wg sync.WaitGroup
+	got := make(chan error, n)
+	start := make(chan struct{})
+	for range n {
+		wg.Go(func() {
+			<-start
+			_, err := k.s.TakeLogin(t.Context(), "state", time.Hour)
+			got <- err
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(got)
+	ok := 0
+	for err := range got {
+		switch {
+		case err == nil:
+			ok++
+		case !errors.Is(err, ErrNotFound):
+			t.Error(err)
+		}
+	}
+	if ok != 1 {
+		t.Errorf("%d took it", ok)
 	}
 }

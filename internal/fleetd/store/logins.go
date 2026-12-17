@@ -19,11 +19,11 @@ type Login struct {
 // older go, and the oldest when there are max.
 func (s *Store) SaveLogin(ctx context.Context, state string, l Login, life time.Duration, maxLogins int) error {
 	hash := secret.Hash(state)
-	data, dek, err := s.sealRecord("logins", hash, l)
+	now := s.now()
+	data, dek, err := s.sealRecord("logins", hash, millis(now), l)
 	if err != nil {
 		return err
 	}
-	now := s.now()
 	return s.tx(ctx, func(t *sql.Tx) error {
 		if _, err := t.ExecContext(ctx, `DELETE FROM logins WHERE created_at < ?`, millis(now.Add(-life))); err != nil {
 			return err
@@ -57,7 +57,7 @@ func (s *Store) TakeLogin(ctx context.Context, state string, life time.Duration)
 		return nil, ErrNotFound
 	}
 	var l Login
-	if err := s.openRecord("logins", hash, data, dek, &l); err != nil {
+	if err := s.openRecord("logins", hash, created, data, dek, &l); err != nil {
 		if s.sealer == nil {
 			return nil, err
 		}

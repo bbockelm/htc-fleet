@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -11,9 +12,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/seal"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
@@ -26,35 +29,11 @@ func TestSignInAcrossRestarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &http.Client{Transport: f.web, Jar: jar}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.url+"/login?return_to=/fleet", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	atProvider := resp.Request.URL
-
+	atProvider := f.beginSignIn(c, "/fleet")
 	f.stop()
 	f.start()
-	form := atProvider.Query()
-	form.Del("response_type")
-	form.Del("code_challenge_method")
-	form.Set("user", "olive")
-	u := *atProvider
-	u.RawQuery = ""
-	if req, err = http.NewRequestWithContext(t.Context(), http.MethodPost, u.String(), strings.NewReader(form.Encode())); err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if resp, err = c.Do(req); err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.Request.URL.Path != "/fleet" {
-		t.Fatalf("ended at %s", resp.Request.URL)
+	if u := f.finishSignIn(c, atProvider, "olive"); u.Path != "/fleet" {
+		t.Fatalf("ended at %s", u)
 	}
 	base, _ := url.Parse(f.url)
 	b := &browser{f: f}
@@ -166,20 +145,164 @@ func TestOAuthKeyInAFileWithoutKeys(t *testing.T) {
 	}
 }
 
-// A signing key that cannot be read is named when the service does not start.
-func TestUnreadableSigningKeyNamed(t *testing.T) {
+// tryNew checks the fleet's configuration as changed, makes a server with it,
+// and closes it. skipCheck skips the check of the configuration, as if a file
+// changed after it.
+func (f *fleet) tryNew(change func(*config.Config), skipCheck bool) error {
+	f.t.Helper()
+	cfg := *f.cfg
+	cfg.PublicURL, cfg.OIDC.Issuer = f.url, "http://"+idpAddr
+	if err := cfg.Finish(); err != nil {
+		f.t.Fatal(err)
+	}
+	change(&cfg)
+	if err := cfg.Finish(); err != nil && !skipCheck {
+		return err
+	}
+	srv, err := New(f.t.Context(), &cfg, f.opts)
+	if err == nil {
+		err = srv.Close()
+	}
+	return err
+}
+
+// A signing key that is named and cannot be read keeps the service from
+// starting, and is named; also with a database that needs no key. The pool
+// key alone may be missing, while pool tokens are off.
+func TestSigningKeysMustBeRead(t *testing.T) {
 	f := newFleet(t, withPoolTokens)
 	f.stop()
 	gone := filepath.Join(t.TempDir(), "gone-key")
-	cfg := *f.cfg
-	cfg.PoolTokens = config.PoolTokens{}
-	cfg.Database.SigningKeyFiles = []string{gone}
-	cfg.PublicURL, cfg.OIDC.Issuer = f.url, "http://"+idpAddr
-	if err := cfg.Finish(); err != nil {
+	open := filepath.Join(t.TempDir(), "open-key")
+	if err := mint.CreateKey(open); err != nil {
 		t.Fatal(err)
 	}
-	_, err := New(t.Context(), &cfg, f.opts)
-	if err == nil || !strings.Contains(err.Error(), gone) {
+	if err := os.Chmod(open, 0o644); err != nil { //nolint:gosec // too open, to be refused
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		change func(*config.Config)
+		want   string // "" to start
+	}{
+		"missing in signing_key_files": {func(c *config.Config) { c.Database.SigningKeyFiles = []string{gone} }, gone},
+		"open in signing_key_files":    {func(c *config.Config) { c.Database.SigningKeyFiles = []string{open} }, open},
+		"pool key open, tokens off": {func(c *config.Config) {
+			c.PoolTokens = config.PoolTokens{SigningKeyFile: open}
+		}, open},
+		"pool key missing, tokens off": {func(c *config.Config) { c.PoolTokens = config.PoolTokens{SigningKeyFile: gone} }, ""},
+	} {
+		fresh := func(c *config.Config) {
+			tc.change(c)
+			c.DataDir = t.TempDir()
+		}
+		// Both when the configuration is checked, and when the service
+		// starts.
+		for _, skip := range []bool{false, true} {
+			err := f.tryNew(fresh, skip)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("%s (skip check %v): %v", name, skip, err)
+			}
+		}
+	}
+	// With the database that the pool key opens, a missing pool key is
+	// refused for that reason.
+	if err := f.tryNew(func(c *config.Config) { c.PoolTokens = config.PoolTokens{SigningKeyFile: gone} }, false); err == nil ||
+		!strings.Contains(err.Error(), "refusing to start") {
 		t.Errorf("%v", err)
 	}
+}
+
+// Two wrappings that hold different KEKs keep the service from starting.
+func TestTwoKEKsRefused(t *testing.T) {
+	f := newFleet(t, withPoolTokens)
+	f.stop()
+	material, err := mint.ReadKey(f.cfg.PoolTokens.SigningKeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := seal.WrapKEK(seal.NewKEK(), seal.SigningKey{ID: "fleet-key", Material: material})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(f.cfg.DataDir, store.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO db_kek_wraps (key_id, salt, nonce, wrapped, created_at) VALUES (?,?,?,?,0)`,
+		w.KeyID, w.Salt, w.Nonce, w.Wrapped); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tryNew(func(*config.Config) {}, false); err == nil || !strings.Contains(err.Error(), "two different KEKs") {
+		t.Errorf("%v", err)
+	}
+}
+
+// A return address read back from the database is checked again.
+func TestUnsafeNextReadBack(t *testing.T) {
+	f := newFleet(t, withPoolTokens)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &http.Client{Transport: f.web, Jar: jar}
+	atProvider := f.beginSignIn(c, "/fleet")
+	base, _ := url.Parse(f.url)
+	var state string
+	for _, k := range jar.Cookies(base) {
+		if k.Name == loginCookie {
+			state = k.Value
+		}
+	}
+	in, err := f.srv.store.TakeLogin(t.Context(), state, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Next = "//evil.example.org/x"
+	if err := f.srv.store.SaveLogin(t.Context(), state, *in, time.Hour, 10); err != nil {
+		t.Fatal(err)
+	}
+	if u := f.finishSignIn(c, atProvider, "olive"); u.Host != base.Host || u.Path != "/" {
+		t.Errorf("ended at %s", u)
+	}
+}
+
+// beginSignIn starts a sign-in, and returns the identity provider's page.
+func (f *fleet) beginSignIn(c *http.Client, next string) *url.URL {
+	f.t.Helper()
+	req, err := http.NewRequestWithContext(f.t.Context(), http.MethodGet, f.url+"/login?return_to="+url.QueryEscape(next), nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.Request.URL
+}
+
+// finishSignIn signs in at the identity provider's page, and returns the
+// last address.
+func (f *fleet) finishSignIn(c *http.Client, atProvider *url.URL, user string) *url.URL {
+	f.t.Helper()
+	form := atProvider.Query()
+	form.Del("response_type")
+	form.Del("code_challenge_method")
+	form.Set("user", user)
+	u := *atProvider
+	u.RawQuery = ""
+	req, err := http.NewRequestWithContext(f.t.Context(), http.MethodPost, u.String(), strings.NewReader(form.Encode()))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := c.Do(req)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.Request.URL
 }

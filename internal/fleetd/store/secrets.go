@@ -22,12 +22,13 @@ func (s *Store) Secret(ctx context.Context, name string, size int, previous func
 	var out []byte
 	err := s.tx(ctx, func(t *sql.Tx) error {
 		var data, dek []byte
-		err := t.QueryRowContext(ctx, `SELECT data, data_dek FROM secrets WHERE name = ?`, name).Scan(&data, &dek)
+		var created int64
+		err := t.QueryRowContext(ctx, `SELECT created_at, data, data_dek FROM secrets WHERE name = ?`, name).Scan(&created, &data, &dek)
 		if err == nil {
 			if len(dek) == 0 {
 				return fmt.Errorf("the secret %s is not encrypted", name)
 			}
-			if out, err = s.sealer.Open(data, dek, sealContext("secrets", name)); err != nil {
+			if out, err = s.sealer.Open(data, dek, sealContext("secrets", name, created)); err != nil {
 				return fmt.Errorf("the secret %s: %w", name, err)
 			}
 			if len(out) != size {
@@ -48,10 +49,11 @@ func (s *Store) Secret(ctx context.Context, name string, size int, previous func
 		if len(out) != size {
 			return fmt.Errorf("the secret %s is %d bytes, not %d", name, len(out), size)
 		}
-		if data, dek, err = s.sealer.Seal(out, sealContext("secrets", name)); err != nil {
+		created = millis(s.now())
+		if data, dek, err = s.sealer.Seal(out, sealContext("secrets", name, created)); err != nil {
 			return err
 		}
-		_, err = t.ExecContext(ctx, `INSERT INTO secrets (name, created_at, data, data_dek) VALUES (?,?,?,?)`, name, millis(s.now()), data, dek)
+		_, err = t.ExecContext(ctx, `INSERT INTO secrets (name, created_at, data, data_dek) VALUES (?,?,?,?)`, name, created, data, dek)
 		return err
 	})
 	return out, err

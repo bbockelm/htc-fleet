@@ -450,8 +450,17 @@ func (c *Config) checkRest() error {
 		}
 	}
 	if c.Database.KEKFile != "" {
-		if _, err := seal.LoadKEKFile(c.Database.KEKFile); err != nil {
+		key, err := seal.LoadKEKFile(c.Database.KEKFile)
+		clear(key)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("database.kek_file: %w", err))
+		}
+	}
+	for _, f := range c.Database.SigningKeyFiles {
+		key, err := mint.ReadKey(f)
+		clear(key)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("database.signing_key_files: %w", err))
 		}
 	}
 	if c.Enrollment.ApprovalLifetime <= 0 {

@@ -1,8 +1,8 @@
 package server
 
 import (
-	"bytes"
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,53 +15,62 @@ import (
 
 // signingKeys are the HTCondor signing keys under which the database's key is
 // kept: pool_tokens.signing_key_file, if it is set, and
-// database.signing_key_files, each once. A key that cannot be read is left
-// out with a warning: if the database needs it, UseKeys refuses and names the
-// keys it is kept under, and if not, it should not keep the service from
-// starting. unread names the files that could not be read, and why.
-func (s *Server) signingKeys() (keys []seal.SigningKey, unread []string) {
+// database.signing_key_files, each once. A file that is named and cannot be
+// read is an error, which names it; but for pool_tokens.signing_key_file that
+// does not exist while pool tokens are off.
+func (s *Server) signingKeys() ([]seal.SigningKey, error) {
+	var keys []seal.SigningKey
+	fail := func(err error) ([]seal.SigningKey, error) {
+		for _, k := range keys {
+			clear(k.Material)
+		}
+		return nil, err
+	}
 	files := append([]string{s.cfg.PoolTokens.SigningKeyFile}, s.cfg.Database.SigningKeyFiles...)
 	for i, path := range files {
-		if path == "" {
+		if path == "" && i == 0 {
 			continue
 		}
 		material, err := mint.ReadKey(path)
-		if err != nil {
-			if i > 0 || !errors.Is(err, fs.ErrNotExist) || s.cfg.PoolTokens.Enabled {
-				s.log.Warn("a signing key for the database's key cannot be read", "file", path, "err", err)
-				unread = append(unread, err.Error())
-			}
+		switch {
+		case err != nil && i == 0 && !s.cfg.PoolTokens.Enabled && errors.Is(err, fs.ErrNotExist):
 			continue
+		case err != nil && i == 0:
+			return fail(fmt.Errorf("pool_tokens.signing_key_file: %w", err))
+		case err != nil:
+			return fail(fmt.Errorf("database.signing_key_files: %w", err))
 		}
 		id, dup := filepath.Base(path), false
 		for _, k := range keys {
-			dup = dup || bytes.Equal(k.Material, material)
+			dup = dup || subtle.ConstantTimeCompare(k.Material, material) == 1
 			if k.ID == id {
 				id = path
 			}
 		}
-		if !dup {
-			keys = append(keys, seal.SigningKey{ID: id, Material: material})
+		if dup {
+			clear(material)
+			continue
 		}
+		keys = append(keys, seal.SigningKey{ID: id, Material: material})
 	}
-	return keys, unread
+	return keys, nil
 }
 
 // useKeys opens or makes the database's key.
 func (s *Server) useKeys(ctx context.Context) error {
-	keys, unread := s.signingKeys()
+	keys, err := s.signingKeys()
+	if err != nil {
+		return err
+	}
 	setup, err := s.store.UseKeys(ctx, s.cfg.Database.KEKFile, keys)
 	for _, k := range keys {
 		clear(k.Material)
-	}
-	if err != nil && len(unread) > 0 {
-		return fmt.Errorf("%w. These signing keys could not be read: %s", err, strings.Join(unread, "; "))
 	}
 	if err != nil {
 		return err
 	}
 	if setup.Source == "" {
-		s.log.Warn("sessions are stored unencrypted: there is neither a signing key nor database.kek_file", "unread", unread)
+		s.log.Warn("sessions are stored unencrypted: there is neither a signing key nor database.kek_file")
 		return nil
 	}
 	ids := make([]string, len(keys))
@@ -69,6 +78,7 @@ func (s *Server) useKeys(ctx context.Context) error {
 		ids[i] = k.ID
 	}
 	s.log.Info("the database's key is ready", "source", setup.Source, "signing_keys", strings.Join(ids, ","),
-		"kept_under", strings.Join(setup.WrappedUnder, ","), "added", strings.Join(setup.Added, ","), "encrypted_rows", setup.Sealed)
+		"kept_under", strings.Join(setup.WrappedUnder, ","), "added", strings.Join(setup.Added, ","),
+		"encrypted_rows", setup.Sealed, "dropped_unencrypted_rows", setup.Dropped)
 	return nil
 }

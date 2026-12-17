@@ -59,7 +59,7 @@ func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string, sen
 		sent.Claims = []string{}
 	}
 	hash := secret.Hash(id)
-	data, dek, err := s.sealRecord("sessions", hash, sessionRecord{Principal: a.Principal, Name: a.Name, Groups: groups, CSRF: secret.New(),
+	data, dek, err := s.sealRecord("sessions", hash, now, sessionRecord{Principal: a.Principal, Name: a.Name, Groups: groups, CSRF: secret.New(),
 		SentGroups: sent.Groups, Claims: sent.Claims, IDToken: sent.IDToken, IDTokenClaims: sent.IDTokenClaims, GroupsFrom: sent.GroupsFrom})
 	if err != nil {
 		return "", err
@@ -91,7 +91,7 @@ func (s *Store) session(ctx context.Context, id string) (*sessionRecord, int64, 
 		return nil, 0, 0, err
 	}
 	var rec sessionRecord
-	if err := s.openRecord("sessions", hash, data, dek, &rec); err != nil {
+	if err := s.openRecord("sessions", hash, created, data, dek, &rec); err != nil {
 		if s.sealer == nil {
 			return nil, 0, 0, err
 		}

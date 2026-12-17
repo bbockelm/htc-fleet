@@ -1,10 +1,10 @@
 package seal
 
 import (
-	"bytes"
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 )
@@ -58,7 +58,7 @@ func WrapKEK(kek []byte, k SigningKey) (Wrap, error) {
 	}
 	nonce := make([]byte, nonceSize)
 	_, _ = rand.Read(nonce) // never fails
-	return Wrap{KeyID: k.ID, Salt: salt, Nonce: nonce, Wrapped: a.Seal(nil, nonce, kek, nil)}, nil
+	return Wrap{KeyID: k.ID, Salt: salt, Nonce: nonce, Wrapped: a.Seal(nil, nonce, kek, []byte(wrapInfo))}, nil
 }
 
 // UnwrapKEK recovers the database KEK from wrappings with any of keys. Each
@@ -77,12 +77,18 @@ func UnwrapKEK(wraps []Wrap, keys []SigningKey) (kek []byte, opened []bool, err 
 			if err != nil {
 				continue
 			}
-			if kek != nil && !bytes.Equal(kek, got) {
+			opened[i] = true
+			if kek == nil {
+				kek = got
+				continue
+			}
+			same := subtle.ConstantTimeCompare(kek, got) == 1
+			clear(got)
+			if !same {
 				clear(kek)
 				return nil, nil, fmt.Errorf("the database holds two different KEKs (one opened by signing key %q); "+
 					"refusing to choose between them", k.ID)
 			}
-			kek, opened[i] = got, true
 		}
 	}
 	if kek == nil {
@@ -104,7 +110,7 @@ func unwrap(w Wrap, k SigningKey) ([]byte, error) {
 	if len(w.Nonce) != a.NonceSize() {
 		return nil, errors.New("bad nonce")
 	}
-	got, err := a.Open(nil, w.Nonce, w.Wrapped, nil)
+	got, err := a.Open(nil, w.Nonce, w.Wrapped, []byte(wrapInfo))
 	if err != nil {
 		return nil, err
 	}

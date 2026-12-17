@@ -195,6 +195,12 @@ CREATE TABLE IF NOT EXISTS kek_metadata (
 	salt       BLOB NOT NULL,
 	created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kek_check (
+	id         INTEGER PRIMARY KEY CHECK (id = 1),
+	created_at INTEGER NOT NULL,
+	data       BLOB NOT NULL,
+	data_dek   BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS db_kek_wraps (
 	id         INTEGER PRIMARY KEY AUTOINCREMENT,
 	key_id     TEXT NOT NULL,
