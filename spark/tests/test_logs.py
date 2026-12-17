@@ -8,7 +8,7 @@ from unittest import mock
 
 from loading import load
 
-import chtc_spark as cs
+import htc_ep as cs
 
 logs = load("logs")
 probe = load("owner-probe")

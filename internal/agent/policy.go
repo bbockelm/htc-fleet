@@ -137,11 +137,7 @@ func (p *Policy) checkComponent(c *release.Component) (errs []error) {
 }
 
 func (p *Policy) checkBind(m release.Mount) error {
-	allowed := slices.ContainsFunc(p.Binds, func(b Bind) bool {
-		under := m.Source == b.Path || b.Path == "/" || strings.HasPrefix(m.Source, b.Path+"/")
-		return under && (b.Writable || m.ReadOnly)
-	})
-	if !allowed {
+	if !p.allowsBind(m) {
 		how := "writing to"
 		if m.ReadOnly {
 			how = "reading"
@@ -149,6 +145,15 @@ func (p *Policy) checkBind(m release.Mount) error {
 		return fmt.Errorf("%s %s is not allowed", how, m.Source)
 	}
 	return checkBindSource(m)
+}
+
+// allowsBind reports whether the policy lists the source, for writing if the
+// mount is writable.
+func (p *Policy) allowsBind(m release.Mount) bool {
+	return slices.ContainsFunc(p.Binds, func(b Bind) bool {
+		under := m.Source == b.Path || b.Path == "/" || strings.HasPrefix(m.Source, b.Path+"/")
+		return under && (b.Writable || m.ReadOnly)
+	})
 }
 
 // checkBindSource makes sure that the path means what it says, now and later.

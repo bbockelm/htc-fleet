@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -457,6 +458,53 @@ func TestInstallersCopy(t *testing.T) {
 			t.Errorf("%s: changed to %s", name, now)
 		}
 		_ = os.Remove(w.path)
+	}
+}
+
+// TestDefaultPolicyAllowsSparkBinds catches a host path renamed in the release
+// but not in the default policy, which would refuse the release everywhere.
+func TestDefaultPolicyAllowsSparkBinds(t *testing.T) {
+	p, err := DefaultPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []string{"../../spark/release/release.json"}
+	// The release with the VPN is made by a script, which needs Python.
+	if python, err := exec.LookPath("python3"); err == nil {
+		out := filepath.Join(t.TempDir(), "vpn")
+		cmd := exec.CommandContext(t.Context(), python, "../../spark/tools/release", "--vpn", "--version", "test", "--epoch", "0", //nolint:gosec // the test's own arguments
+			"--image", "ghcr.io/bbockelm/htc-ep@sha256:"+strings.Repeat("0", 64), out)
+		if msg, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("tools/release --vpn: %v\n%s", err, msg)
+		}
+		files = append(files, filepath.Join(out, "release.json"))
+	} else {
+		t.Log("without python3, the release with the VPN is not checked")
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file) //nolint:gosec // the test's own files
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r release.Release
+		if err := json.Unmarshal(data, &r); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		binds := 0
+		for _, c := range r.Components {
+			for _, m := range c.Mounts {
+				if m.Type != "bind" {
+					continue
+				}
+				binds++
+				if !p.allowsBind(m) {
+					t.Errorf("%s: %s binds %s (read-only %t), which the default policy does not allow", file, c.Name, m.Source, m.ReadOnly)
+				}
+			}
+		}
+		if binds == 0 {
+			t.Errorf("%s: no binds found; has the release's format changed?", file)
+		}
 	}
 }
 

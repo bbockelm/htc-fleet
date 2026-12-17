@@ -633,8 +633,31 @@ func (e *engine) removeOrphans(ctx context.Context, s *State, v *view) {
 			e.log.Error("could not remove containers left by jobs", "label", label, "error", err)
 			v.orphans[label] = err.Error()
 			v.again(5 * time.Second)
+			continue
+		}
+		// Nothing is left with a label that the goal does not use either. A
+		// component that uses it again records it before it starts.
+		if !e.plansLabel(label) {
+			if err := e.store.update(func(s *State) {
+				s.JobLabels = slices.DeleteFunc(s.JobLabels, func(l string) bool { return l == label })
+			}); err != nil {
+				e.log.Error("could not forget a job label", "label", label, "error", err)
+			}
 		}
 	}
+}
+
+// plansLabel reports whether a component of the goal uses a job label.
+func (e *engine) plansLabel(label string) bool {
+	if e.goal.plan == nil {
+		return false
+	}
+	for _, p := range e.goal.plan.parts {
+		if p.c.JobLabel == label {
+			return true
+		}
+	}
+	return false
 }
 
 // startingOwner reports whether the component that uses a job label is being
@@ -695,7 +718,7 @@ func (e *engine) retire(ctx context.Context, v *view) {
 		about := "network " + n.Name
 		used := e.abandoning() || slices.ContainsFunc(v.boxes, func(b *box) bool { return slices.Contains(b.meta.Networks, n.Name) })
 		t := e.troubles["removing "+about]
-		if used || e.busy[about] != nil || t != nil && time.Now().Before(t.next) {
+		if used || e.busy[about] != nil || t != nil && time.Now().Before(t.next) || e.driverComing(n, v) {
 			continue
 		}
 		e.log.Info("removing network", "network", n.Name)
@@ -731,6 +754,25 @@ func (e *engine) retire(ctx context.Context, v *view) {
 		v.set(b.name, "draining", "")
 		e.drain(ctx, b, v)
 	}
+}
+
+// driverComing reports whether the component that provides a network's driver
+// is not running but the goal will start it. The network waits for it: Docker
+// needs the driver to remove the network. It waits only if the goal's network
+// of that name, if any, comes after the same component: a component that
+// needed the new network would otherwise wait for the old one to go.
+func (e *engine) driverComing(n docker.Network, v *view) bool {
+	a := n.Labels[labelAfter]
+	if a == "" || e.goal.plan == nil || e.goal.plan.parts[a] == nil {
+		return false
+	}
+	for _, g := range e.goal.plan.rel.Networks {
+		if g.Name == n.Name && g.After != a {
+			return false
+		}
+	}
+	b := v.box(a)
+	return b == nil || !b.Running()
 }
 
 // abandoning reports whether a start that the goal no longer wants has yet to
@@ -1102,6 +1144,14 @@ func (e *engine) waitsFor(p *part, v *view) string {
 	for _, a := range p.c.After {
 		if b := v.box(a); b == nil || !b.Running() || !e.keep(b) {
 			return "waiting for " + a
+		}
+	}
+	// A container on its way out runs after what it was made with. If one of
+	// those stops, a different one does not start under it until it has gone.
+	for _, other := range v.boxes {
+		if other.name != p.c.Name && other.Running() && !e.keep(other) &&
+			slices.Contains(other.meta.After, p.c.Name) && other.meta.AfterSpecs[p.c.Name] != p.hash {
+			return "waiting for the old " + other.name + " to stop"
 		}
 	}
 	for _, n := range e.goal.plan.needs[p.c.Name] {

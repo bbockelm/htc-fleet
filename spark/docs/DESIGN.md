@@ -4,9 +4,9 @@
  host network, NET_ADMIN        no network, host processes
  guard                          watch
    nftables rules                 idle time, GPU use, load, free memory
-   │ /run/chtc-spark/guard         │ /run/chtc-spark/owner
+   │ /run/htc-ep/guard             │ /run/htc-ep/owner
    ▼                               ▼
- ep (network chtc-ep, Docker socket) ────────── docker create ──▶ job containers
+ ep (network htc-ep, Docker socket) ─────────── docker create ──▶ job containers
    startd, starter, hook, docker wrapper, evict                   (network chtc-jobs,
                                                                    none or chtc-vpn;
                                                                    cgroup htc-jobs.slice)
@@ -97,7 +97,7 @@ memory.
 
 | | Can reach |
 |---|---|
-| `chtc-ep` | the pool and the internet, for HTCondor's own traffic, images and file transfers |
+| `htc-ep` | the pool and the internet, for HTCondor's own traffic, images and file transfers |
 | `chtc-jobs` (`nat`) | the internet |
 | `chtc-vpn` (`vpn`) | what the broker's exit allows |
 | none (`none`) | nothing |
@@ -113,7 +113,7 @@ container's interface and hands it over. A job's only name server is the VPN's
 gateway. When the plugin or the broker in `ep` is missing, a job has no network
 and leaves. When the other end is missing, a job has no network until it
 returns, and the startd takes no new one. HTCondor's own traffic, with the images and URLs that it downloads for
-a job, uses `chtc-ep` in both releases.
+a job, uses `htc-ep` in both releases.
 
 There are two releases because a component cannot depend on a variable: an idle
 `vpn` component would still hold the host's network and `NET_ADMIN`, and Docker
@@ -132,5 +132,5 @@ startd's policy only follows. The reason is in the machine's ad and in the log.
 ## When the execution point dies
 
 Job containers outlive `ep`. They carry the label
-`edu.wisc.chtc.spark.job=true`, which the release names in `job_label`, and
+`edu.wisc.chtc.htc-ep.job=true`, which the release names in `job_label`, and
 htc-zygote removes them whenever `ep` is not running.

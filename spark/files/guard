@@ -4,7 +4,7 @@
 # starts and a running one leaves.
 set -uo pipefail
 lib=$(cd "$(dirname "$0")" && pwd)
-report=${CHTC_SPARK_SHARED:-/run/chtc-spark}/guard
+report=${HTC_EP_SHARED:-/run/htc-ep}/guard
 trap 'exit 0' TERM INT
 
 state=

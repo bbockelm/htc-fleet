@@ -54,7 +54,7 @@ class Release(unittest.TestCase):
     def test_the_vpn_release_has_no_other_network_for_jobs(self):
         _, release = self.write("v", "--vpn")
         self.assertEqual(release["variables"]["job_network"]["enum"], ["vpn", "none"])
-        self.assertEqual([n["name"] for n in release["networks"]], ["chtc-ep", "chtc-vpn"])
+        self.assertEqual([n["name"] for n in release["networks"]], ["htc-ep", "chtc-vpn"])
 
     def test_bad_arguments(self):
         out = os.path.join(self.tmp, "x")

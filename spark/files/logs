@@ -12,7 +12,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import chtc_spark as cs  # noqa: E402  pylint: disable=wrong-import-position
+import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
 
 NAMES = {"MasterLog": "master", "StartLog": "startd", "StarterLog": "starter", "SharedPortLog": "shared_port",
          "CcbLog": "ccb", "ContainerLog": "container", "PolicyLog": "policy", "MemoryLog": "memory"}

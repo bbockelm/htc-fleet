@@ -8,10 +8,10 @@ import re
 import time
 
 LIB = os.path.dirname(os.path.abspath(__file__))
-CONFIG = "/etc/chtc-spark"     # rendered from the release
-SHARED = "/run/chtc-spark"     # written by guard and watch, read-only here
-LOCAL = "/run/chtc-spark-ep"   # written when this container starts
-EXECUTE = "/var/lib/chtc-spark/execute"
+CONFIG = "/etc/htc-ep"        # rendered from the release
+SHARED = "/run/htc-ep"        # written by guard and watch, read-only here
+LOCAL = "/run/htc-ep-local"   # written when this container starts
+EXECUTE = "/var/lib/htc-ep/execute"
 LOGS = "/var/log/condor"
 
 # The Docker network for each setting of job_network: its name, its driver and its bridge

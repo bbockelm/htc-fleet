@@ -7,7 +7,7 @@ from unittest import mock
 
 from loading import load
 
-import chtc_spark as cs
+import htc_ep as cs
 
 hook = load("prepare-job")
 docker = load("docker")
@@ -127,11 +127,11 @@ class Wrapper(unittest.TestCase):
         self.assertTrue(all(o.startswith("-") for o in options[2:] if o != "no-new-privileges"))
 
     def test_only_apptainer_gets_the_looser_profiles(self):
-        files = {cs.LOCAL + "/cgroup-parent": "x", "/proc/self/attr/apparmor/current": "chtc-spark (enforce)\n"}
+        files = {cs.LOCAL + "/cgroup-parent": "x", "/proc/self/attr/apparmor/current": "htc-ep (enforce)\n"}
         out = self.create(STARTER + [OWN, "run-sif"], files)
         self.assertIn(f"seccomp={cs.LIB}/seccomp.json", out)
-        self.assertIn("apparmor=chtc-spark", out)
-        self.assertNotIn("apparmor=chtc-spark", self.create(STARTER + ["alpine"], files))
+        self.assertIn("apparmor=htc-ep", out)
+        self.assertNotIn("apparmor=htc-ep", self.create(STARTER + ["alpine"], files))
 
     def test_the_vpn_is_the_only_network_and_resolver(self):
         args = ["--network=chtc-vpn" if a.startswith("--network") else a for a in STARTER]

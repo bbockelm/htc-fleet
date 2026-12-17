@@ -30,8 +30,8 @@ cleanup() {
     if [[ -n ${KEEP:-} ]]; then echo "kept: $work; image $image"; return; fi
     if [[ -n $image && -s $rendered ]]; then agent down "$rendered" || true; fi
     if [[ -n $image ]]; then
-        host "ip link del spark-cm0 2>/dev/null; ip link del spark-lan0 2>/dev/null; nft delete table inet chtc_spark 2>/dev/null
-              rm -rf /host/run/chtc-spark /host/run/htc-ccb /host/run/htc-zygote/host/owner /host/run/systemd/sessions/spark-test /host/var/lib/chtc-spark
+        host "ip link del spark-cm0 2>/dev/null; ip link del spark-lan0 2>/dev/null; nft delete table inet htc_ep 2>/dev/null
+              rm -rf /host/run/htc-ep /host/run/htc-ccb /host/run/htc-zygote/host/owner /host/run/systemd/sessions/spark-test /host/var/lib/htc-ep
               rmdir /host/run/htc-zygote/host /host/run/htc-zygote /host/run/systemd/sessions /host/run/systemd 2>/dev/null
               rmdir /host/sys/fs/cgroup/htc.slice/htc-jobs.slice /host/sys/fs/cgroup/htc.slice 2>/dev/null; true" || true
     fi
@@ -55,7 +55,7 @@ die() {
     docker exec spark-cm tail -15 /var/log/condor/ShadowLog 2>&1 | sed 's/^/   shadow: /' >&2 || true
     docker exec spark-cm condor_q -allusers -af:j JobStatus EnteredCurrentStatus NumShadowStarts LastVacateTime 2>&1 |
         sed 's/^/   queue (id, status, since, shadow starts, last vacated): /' >&2 || true
-    docker ps -a --filter label=edu.wisc.chtc.spark.job=true --format '{{.Names}} {{.Status}}' 2>&1 |
+    docker ps -a --filter label=edu.wisc.chtc.htc-ep.job=true --format '{{.Names}} {{.Status}}' 2>&1 |
         while read -r name rest; do
             echo "$name $rest: $(docker inspect -f 'AppArmor {{.AppArmorProfile}}, init {{.HostConfig.Init}}, runs {{.Path}}' "$name" 2>&1)"
         done | sed 's/^/   job container: /' >&2 || true
@@ -100,7 +100,7 @@ as_user() { docker exec -i -u submituser -w /home/submituser spark-cm "$@"; }
 
 # The owner
 desktop_idle() { docker exec spark-desktop sh -c "echo $1 > /idle"; } # milliseconds
-gpu_procs() { host "echo '$1' > /host/run/chtc-spark/test-gpu-pids"; }
+gpu_procs() { host "echo '$1' > /host/run/htc-ep/test-gpu-pids"; }
 owner_paused() { host "echo 'OwnerPaused = $1' > /host/run/htc-zygote/host/owner"; }
 
 # The pool
@@ -141,10 +141,10 @@ docker build -q -t spark-test-image "$top" >/dev/null
 docker build -q -t spark-test-desktop -f "$here/world/Dockerfile.desktop" "$here/world" >/dev/null
 docker rm -f -v spark-ep spark-watch spark-vpn spark-guard spark-cm spark-lan spark-desktop spark-registry spark-images \
     spark-published spark-service >/dev/null 2>&1 || true
-docker network rm chtc-ep chtc-jobs chtc-vpn >/dev/null 2>&1 || true
+docker network rm htc-ep chtc-jobs chtc-vpn >/dev/null 2>&1 || true
 docker run -d --name spark-registry -p 127.0.0.1:5099:5000 registry:2 >/dev/null
 publish() { # folder, tag, build options; sets published to the image's name in the registry
-    local name=localhost:5099/chtc-spark-$2
+    local name=localhost:5099/htc-ep-$2
     docker build -q -t "$name" "${@:3}" "$1" >/dev/null
     for _ in 1 2 3 4 5; do docker push -q "$name" >/dev/null 2>&1 && break; sleep 1; done
     published=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$name" | grep "^$name@" | head -1)
@@ -184,7 +184,7 @@ docker run -d --name spark-desktop --network none spark-test-desktop bash -c \
     'setpriv --reuid 1000 --regid 1000 --clear-groups dbus-daemon --session --address=unix:path=/run/user/1000/bus --fork
      exec setpriv --reuid 1000 --regid 1000 --clear-groups gnome-shell' >/dev/null
 host "
-    rm -f /host/run/htc-zygote/host/owner /host/run/chtc-spark/* /host/run/htc-ccb/* 2>/dev/null
+    rm -f /host/run/htc-zygote/host/owner /host/run/htc-ep/* /host/run/htc-ccb/* 2>/dev/null
     wire() { # our end, its pid, our address, its address
         ip link del \$1 2>/dev/null || true
         ip link add \$1 type veth peer name eth0 netns \$2
@@ -196,7 +196,7 @@ host "
     wire spark-cm0 $(pid spark-cm) 10.255.77.1/30 10.255.77.2/30
     ip route replace $cm via 10.255.77.2
     wire spark-lan0 $(pid spark-lan) ${lan%.*}.1/24 $lan/24
-    mkdir -p /host/run/chtc-spark /host/run/htc-zygote/host /host/run/systemd/sessions
+    mkdir -p /host/run/htc-ep /host/run/htc-zygote/host /host/run/systemd/sessions
     printf 'UID=1000\nUSER=owner\nACTIVE=1\nSTATE=active\nTYPE=wayland\nCLASS=user\n' > /host/run/systemd/sessions/spark-test"
 docker exec -d spark-cm sh -c 'mkdir -p /srv/www; echo hello from the internet > /srv/www/index.html; cd /srv/www; exec python3 -u -m http.server 80 > /internet.log 2>&1'
 docker exec -d spark-lan sh -c 'mkdir -p /srv/www; echo private > /srv/www/index.html; cd /srv/www; exec python3 -u -m http.server 80 > /lan.log 2>&1'
@@ -230,7 +230,7 @@ attached() { on_cm condor_status -constraint PartitionableSlot -af JobNetwork | 
 step "The machine joins once everything says it may"
 render "$work/release"
 up
-wait_for "the firewall to be in place" 20 docker exec spark-ep test -s /run/chtc-spark/guard
+wait_for "the firewall to be in place" 20 docker exec spark-ep test -s /run/htc-ep/guard
 wait_for "the slot in the pool" 120 slots 'PartitionableSlot && GPUs == 1'
 on_cm condor_status -constraint PartitionableSlot -af:l Name AuthenticatedIdentity Memory HasSIF SifMethod JobNetwork
 slots "AuthenticatedIdentity == \"EP@$cm\"" || die "wrong identity"
@@ -240,7 +240,7 @@ sif_method=$(on_cm condor_status -constraint PartitionableSlot -af SifMethod)
 echo "   .sif images: $sif_method"
 if [[ $sif_method != fuse ]]; then skip "mounting a .sif image with FUSE"; fi
 if [[ $(host 'if [ -d /host/sys/kernel/security/apparmor ]; then echo yes; fi') == yes ]]; then
-    docker inspect -f '{{.AppArmorProfile}}' spark-ep spark-watch | grep -c '^chtc-spark' | has -x 2 || die "AppArmor profiles are not in use"
+    docker inspect -f '{{.AppArmorProfile}}' spark-ep spark-watch | grep -c '^htc-ep' | has -x 2 || die "AppArmor profiles are not in use"
     ok "AppArmor profiles are in use"
 else
     skip "the AppArmor profiles: this kernel has no AppArmor"
@@ -270,10 +270,10 @@ echo "nnp=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' /proc/self/status)"
 echo "interfaces=$(sed -n 's/^ *\([^:]*\):.*/\1/p' /proc/net/dev | grep -vE '^(erspan|gre|gretap|ip6_vti|ip6gre|ip6tnl|ip_vti|sit|tunl)0$' | sort | tr '\n' ' ')"
 ps -o comm 2>/dev/null | sort -u | tr '\n' ' '; echo "<- processes"
 echo "pids=$(ls -d /proc/[0-9]* | wc -l | awk '{print ($1 < 40) ? "few" : "many"}')"
-for f in /var/run/docker.sock /run/docker.sock /etc/condor/tokens.d/pool /run/chtc-spark/guard /host/cgroup/cgroup.procs /secret /mnt/hostname /run/htc-ccb; do
+for f in /var/run/docker.sock /run/docker.sock /etc/condor/tokens.d/pool /run/htc-ep/guard /host/cgroup/cgroup.procs /secret /mnt/hostname /run/htc-ccb; do
     if [ -r "$f" ]; then echo "LEAK $f"; fi
 done
-echo "sandboxes=$(ls /var/lib/chtc-spark/execute | wc -l)"
+echo "sandboxes=$(ls /var/lib/htc-ep/execute | wc -l)"
 ln -s /etc/condor/tokens.d/pool token-link; ln -s /proc/1/environ environ-link
 echo the end
 PROBE
@@ -405,7 +405,7 @@ arguments = cmdline
 transfer_input_files = file:///proc/1/cmdline
 $runs")
 finish "$proc" "process 1"
-output proc | tr '\0' ' ' | has 'chtc-spark/ep' || die "process 1 is not the execution point's own"
+output proc | tr '\0' ' ' | has 'htc-ep/ep' || die "process 1 is not the execution point's own"
 ok "the pool token was unreadable, and process 1 is the execution point's"
 job_is "$ports" JobStatus 1 || die "a job that publishes a port ran"
 on_cm condor_rm "$links" "$url" "$ports" >/dev/null
@@ -460,7 +460,7 @@ long=$(submit long "executable = /bin/sleep
 transfer_executable = false
 arguments = 3600
 $runs")
-containers() { docker ps -q --filter label=edu.wisc.chtc.spark.job=true; }
+containers() { docker ps -q --filter label=edu.wisc.chtc.htc-ep.job=true; }
 on_the_machine() { job_is "$long" JobStatus 2 && [[ -n $(containers) ]]; }
 left() { job_is "$long" JobStatus 1 && [[ -z $(containers) ]]; }
 comes() { wait_for "the job to start" 120 on_the_machine; sleep 3; }
@@ -497,9 +497,9 @@ os.utime(f\"/tmp/pts/{n}\")
 time.sleep(25)"'
 leaves "somebody typed in a terminal" 60; comes
 docker kill spark-watch >/dev/null; leaves "nobody is watching" 120; up; comes
-host 'nft list table inet chtc_spark' | has 'chtc-jobs0' || die "no rules"
+host 'nft list table inet htc_ep' | has 'chtc-jobs0' || die "no rules"
 agent stop "$rendered" guard
-host 'nft list table inet chtc_spark' | has 'chtc-jobs0' || die "the rules went away with the guard"
+host 'nft list table inet htc_ep' | has 'chtc-jobs0' || die "the rules went away with the guard"
 ok "the rules outlive the guard"
 leaves "the guard stopped" 120; up; comes
 render -set owner_disk_mb=90000000 "$work/release"; agent configure "$rendered" ep
@@ -527,15 +527,15 @@ logged ep '^memory: .* MB of memory left; killed '
 docker logs spark-ep 2>&1 | grep '^memory: ' | tail -1 | sed 's/^/   | /'
 
 step "Draining"
-docker exec spark-ep /usr/local/lib/chtc-spark/ep drain
+docker exec spark-ep /usr/local/lib/htc-ep/ep drain
 sleep 20
 on_the_machine || die "draining evicted the job"
-docker exec spark-ep /usr/local/lib/chtc-spark/ep idle && die "idle with a job running"
+docker exec spark-ep /usr/local/lib/htc-ep/ep idle && die "idle with a job running"
 next=$(submit next "executable = /bin/true
 transfer_executable = false
 $runs")
 on_cm condor_rm "$long" >/dev/null
-wait_for "the machine to be idle" 60 docker exec spark-ep /usr/local/lib/chtc-spark/ep idle
+wait_for "the machine to be idle" 60 docker exec spark-ep /usr/local/lib/htc-ep/ep idle
 sleep 15; job_is "$next" JobStatus 1 || die "a job started while draining"
 agent stop "$rendered" ep; up
 finish "$next" "after the container was replaced"
@@ -547,7 +547,7 @@ arguments = 3600
 $runs")
 comes
 agent stop "$rendered" ep --kill
-[[ -z $(docker ps -aq --filter label=edu.wisc.chtc.spark.job=true) ]] || die "a job outlived the execution point"
+[[ -z $(docker ps -aq --filter label=edu.wisc.chtc.htc-ep.job=true) ]] || die "a job outlived the execution point"
 on_cm condor_rm "$long" >/dev/null
 up
 next=$(submit next "executable = /bin/true
@@ -570,7 +570,7 @@ said alone "reach internet: no"; said alone "interfaces=lo "
 step "job_network = vpn, with a VPN that fails: no job falls back to another network"
 agent down "$rendered"
 render -set broker=wss://$cm/ccb/tunnel "$work/release-vpn"
-host 'mkdir -p /host/run/chtc-spark; echo > /host/run/chtc-spark/test-gpu-pids'
+host 'mkdir -p /host/run/htc-ep; echo > /host/run/htc-ep/test-gpu-pids'
 up
 fallback=$(submit fallback "universe = docker
 docker_image = $cm:5000/alpine:3.22
@@ -649,7 +649,7 @@ comes
 docker kill spark-vpn >/dev/null; leaves "the VPN's driver stopped" 90; up; comes
 on_cm pkill -x htc-ccb
 sleep 20
-docker ps --filter label=edu.wisc.chtc.spark.job=true --format '{{.Networks}}' | grep -vx chtc-vpn && die "a job is on another network"
+docker ps --filter label=edu.wisc.chtc.htc-ep.job=true --format '{{.Networks}}' | grep -vx chtc-vpn && die "a job is on another network"
 ok "without its broker a job has no other network"
 logged ep '^policy: .* no job may start: the VPN has no connection'
 on_the_machine || die "the job had to leave"

@@ -17,12 +17,13 @@ wire() { # namespace, our end, our address, its address
 }
 # The desktop's own network uses public addresses, as on campus.
 wire job chtc-jobs0 172.30.0.1/24 172.30.0.2/24
-wire ep chtc-ep0 172.31.0.1/24 172.31.0.2/24
+wire ep htc-ep0 172.31.0.1/24 172.31.0.2/24
+wire oldep chtc-ep0 172.29.0.1/24 172.29.0.2/24   # an earlier release's, still draining
 wire lan eth0 203.0.113.1/24 203.0.113.50/24
 wire internet eth1 198.51.100.1/30 198.51.100.2/30
 ip -n internet addr add 192.0.2.80/32 dev lo; ip route add 192.0.2.80 via 198.51.100.2
 ip -n internet addr add 10.1.2.3/32 dev lo;  ip route add 10.1.2.3 via 198.51.100.2
-for ns in lan internet job ep; do for p in 25 53 80 9618; do ip netns exec $ns nc -lk $p >/dev/null 2>&1 & done; done
+for ns in lan internet job ep oldep; do for p in 25 53 80 9618; do ip netns exec $ns nc -lk $p >/dev/null 2>&1 & done; done
 nc -lk 80 >/dev/null 2>&1 &
 sleep 1
 failed=0
@@ -31,19 +32,21 @@ try() { # what, yes|no, namespace ("" is the desktop), address, port
     local got=no; "${in[@]}" nc -z -w 1 "$4" "$5" 2>/dev/null && got=yes
     if [[ $got == "$2" ]]; then echo "  ok      $1: $got"; else echo "  FAILED  $1: $got"; failed=1; fi
 }
-mkdir -p /etc/chtc-spark
-configure() { printf 'POOL=%s\nALLOW_NETS=%s\nBLOCK_NETS=%s\n' "$1" "$2" "$3" > /etc/chtc-spark/network; /files/firewall; }
+mkdir -p /etc/htc-ep
+configure() { printf 'POOL=%s\nALLOW_NETS=%s\nBLOCK_NETS=%s\n' "$1" "$2" "$3" > /etc/htc-ep/network; /files/firewall; }
 echo "Without the firewall"
-for from in job ep; do
+for from in job ep oldep; do
     try "$from to the desktop" yes $from 172.30.0.1 80
     try "$from to the desktop's LAN" yes $from 203.0.113.50 80
 done
 try "job to the execution point" yes job 172.31.0.2 9618
+nft add table inet chtc_spark   # as an earlier release left it
 configure 192.0.2.80 "" ""
 /files/firewall   # loading twice must not stack
-[[ $(nft list table inet chtc_spark | grep -c 'jump from_container') == 1 ]] || failed=1
+[[ $(nft list table inet htc_ep | grep -c 'jump from_container') == 1 ]] || failed=1
+nft list tables | grep -q chtc_spark && { echo "  FAILED  the earlier release's table is still there"; failed=1; }
 echo "With it"
-for from in job ep; do
+for from in job ep oldep; do
     try "$from to the internet" yes $from 192.0.2.80 80
     try "$from to the desktop's bridge address" no $from 172.30.0.1 80
     try "$from to the desktop's LAN address" no $from 203.0.113.1 80
@@ -60,6 +63,7 @@ try "LAN to the desktop" yes lan 203.0.113.1 80
 echo "With the pool on the LAN"
 configure 203.0.113.50 "" ""
 try "execution point to the pool" yes ep 203.0.113.50 9618
+try "earlier execution point to the pool" yes oldep 203.0.113.50 9618
 try "execution point to the pool's other ports" no ep 203.0.113.50 80
 try "job to the pool" no job 203.0.113.50 9618
 echo "With the LAN's own name server"

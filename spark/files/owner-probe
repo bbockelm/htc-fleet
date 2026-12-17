@@ -12,7 +12,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import chtc_spark as cs  # noqa: E402  pylint: disable=wrong-import-position
+import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
 
 FROM_WATCH = ("OwnerPaused", "OwnerIdleSeconds", "OwnerGpuProcs", "OwnerLoad", "HostMemAvailableMb")
 LIMITS = ("IDLE_MINUTES", "OWNER_DISK_MB", "START_FREE_MB", "EVICT_FREE_MB", "HURRY_FREE_MB")

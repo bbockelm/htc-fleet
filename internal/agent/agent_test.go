@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,6 +132,90 @@ func TestDependencyIsReplaced(t *testing.T) {
 		if got != want {
 			t.Errorf("got  %s\nwant %s", got, want)
 		}
+	})
+}
+
+// A release that renames its network and its job label: the old network goes
+// once nothing is on it, and jobs left with the old label are still removed.
+func TestRenamedNetworkAndJobLabel(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		named := func(version, network, label string) *release.Release {
+			r := sample(version)
+			r.Networks[0].Name = network
+			r.Components[1].Network = network
+			r.Components[1].JobLabel = label
+			return r
+		}
+		networks := func() []string {
+			w.docker.mu.Lock()
+			defer w.docker.mu.Unlock()
+			return slices.Sorted(maps.Keys(w.docker.networks))
+		}
+		g := w.want(named("1", "old", "job"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.job()
+		g = w.want(named("2", "new", "job2"))
+		w.until("draining", 5*time.Minute, func() bool { c := w.docker.running("ep"); return c != nil && c.drained })
+		if got := networks(); !slices.Contains(got, "old") {
+			t.Errorf("removed while the old one drains on it: networks %v", got)
+		}
+		// The job outlives the drain limit, and is left behind with the old label.
+		w.until("version 2", 2*time.Hour, func() bool { return w.runs("ep", "2") && w.settled(g) })
+		w.until("the old job removed", time.Minute, func() bool { return w.docker.jobs() == 0 })
+		if got := networks(); !slices.Equal(got, []string{"new"}) {
+			t.Errorf("networks %v", got)
+		}
+		w.until("the old label forgotten", time.Minute, func() bool {
+			return slices.Equal(w.agent.engine.store.get().JobLabels, []string{"job2"})
+		})
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		if mode := w.docker.running("ep").cfg.HostConfig.NetworkMode; mode != "new" {
+			t.Errorf("ep is on %s", mode)
+		}
+	})
+}
+
+// A dependency that stops while the old component drains is not replaced by
+// the new release's while the old component still runs after it.
+func TestDependencyStopsDuringDrain(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.job()
+		r := sample("2")
+		r.Components[0].Image = image("vpn-2")
+		g := w.want(r)
+		w.until("draining", 5*time.Minute, func() bool { c := w.docker.running("ep"); return c != nil && c.drained })
+		w.docker.mu.Lock()
+		w.docker.exit(w.docker.running("vpn"))
+		// Making the new driver's container takes a while, during which the old
+		// network must not be removed: there is no driver to remove it.
+		w.docker.createTime = time.Minute
+		w.docker.mu.Unlock()
+		under := false
+		w.until("version 2", 2*time.Hour, func() bool {
+			under = under || w.runs("vpn", "2") && w.runs("ep", "1")
+			return w.runs("vpn", "2") && w.runs("ep", "2") && w.settled(g)
+		})
+		if under {
+			t.Error("the new driver started under the old execution point")
+		}
+	})
+}
+
+// A dependency that the new release keeps as it is starts again at once, even
+// while what runs after it drains.
+func TestUnchangedDependencyRestartsDuringDrain(t *testing.T) {
+	inWorld(t, func(_ *testing.T, w *world) {
+		running(w)
+		w.job()
+		w.want(sample("2"))
+		w.until("draining", 5*time.Minute, func() bool { c := w.docker.running("ep"); return c != nil && c.drained })
+		w.docker.mu.Lock()
+		w.docker.exit(w.docker.running("vpn"))
+		w.docker.mu.Unlock()
+		w.until("the driver again", 5*time.Minute, func() bool { return w.runs("vpn", "1") && w.runs("ep", "1") })
 	})
 }
 

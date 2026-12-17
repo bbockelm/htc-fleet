@@ -3,9 +3,11 @@
 # Prints the rules instead of loading them when given --print, and the networks
 # it blocks when given --blocked.
 set -euo pipefail
-conf=${CHTC_SPARK_CONF:-/etc/chtc-spark/network}
+conf=${HTC_EP_CONF:-/etc/htc-ep/network}
 setting() { sed -n "s/^$1=//p" "$conf" | tr ',' ' '; }
-ep=chtc-ep0
+# The execution point's bridges: chtc-ep0 is an earlier release's, whose execution point
+# may still be draining when these rules replace that release's.
+eps='"htc-ep0", "chtc-ep0"'
 jobs=chtc-jobs0
 
 # Every network this machine is directly on, which on campus is often a public one.
@@ -31,7 +33,7 @@ pool_rule=
 pool=$(timeout 5 getent ahostsv4 "$(setting POOL)" | awk '{print $1}' || true)
 if [[ -n $pool ]]; then
     # shellcheck disable=SC2086
-    pool_rule="iifname \"$ep\" ip daddr { $(elements $pool) } tcp dport 9618 accept"
+    pool_rule="iifname { $eps } ip daddr { $(elements $pool) } tcp dport 9618 accept"
 fi
 
 # Docker looks names up at this machine's own resolvers, which may be local.
@@ -44,10 +46,14 @@ if [[ -n $resolvers ]]; then
     dns_rule="ip daddr { $(elements $resolvers) } meta l4proto { tcp, udp } th dport 53 accept"
 fi
 
+# Earlier releases loaded these rules as the table chtc_spark, which the first two lines
+# remove: left in place, its old settings would still apply to the jobs' network.
 # shellcheck disable=SC2086
 rules="table inet chtc_spark {}
 delete table inet chtc_spark
-table inet chtc_spark {
+table inet htc_ep {}
+delete table inet htc_ep
+table inet htc_ep {
     set blocked {
         type ipv4_addr
         flags interval
@@ -65,13 +71,13 @@ table inet chtc_spark {
     }
     chain forward {
         type filter hook forward priority -10; policy accept;
-        iifname { \"$ep\", \"$jobs\" } jump from_container
-        oifname { \"$ep\", \"$jobs\" } ct state new drop
+        iifname { $eps, \"$jobs\" } jump from_container
+        oifname { $eps, \"$jobs\" } ct state new drop
     }
     chain input {
         type filter hook input priority -10; policy accept;
-        iifname { \"$ep\", \"$jobs\" } ct state established,related accept
-        iifname { \"$ep\", \"$jobs\" } reject
+        iifname { $eps, \"$jobs\" } ct state established,related accept
+        iifname { $eps, \"$jobs\" } reject
     }
 }"
 if [[ ${1:-} == --print ]]; then

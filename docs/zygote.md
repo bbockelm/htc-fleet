@@ -156,7 +156,9 @@ line, each with the hash of the one before. Older files are compressed.
   `OwnerPaused = True`. Mount the directory, not the file.
 - A component is replaced together with every component that comes `after` it,
   and with the networks it provides the driver for. Those that depend on it are
-  drained and stopped first.
+  drained and stopped first. If it stops while they drain, its new version
+  starts once they have gone, and its old networks are removed once a version of
+  it runs again.
 - Changing a `reload` file, or the pool token, runs `reload` in the container.
   Changing anything else in a component replaces it.
 - `drain` may run more than once. A component that was drained is always

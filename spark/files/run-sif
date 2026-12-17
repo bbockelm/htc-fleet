@@ -49,11 +49,11 @@ def unpack(image, folder):
     listing = subprocess.run(["apptainer", "sif", "list", image], capture_output=True, text=True, check=True).stdout
     found = re.search(r"\|(\d+)-\d+\s*\|FS \(Squashfs", listing)
     if not found:
-        sys.exit(f"chtc-spark: there is no file system in {os.path.basename(image)}")
+        sys.exit(f"htc-ep: there is no file system in {os.path.basename(image)}")
     done = subprocess.run(["/usr/libexec/apptainer/bin/unsquashfs", "-q", "-n", "-no-xattrs", "-d", folder,
                            "-o", found.group(1), image], stdout=subprocess.DEVNULL, check=False)
     if done.returncode:
-        sys.exit(f"chtc-spark: could not unpack {os.path.basename(image)}")
+        sys.exit(f"htc-ep: could not unpack {os.path.basename(image)}")
 
 
 def self_test(scratch):

@@ -3,7 +3,7 @@
 # and gives it to the containers of jobs that bring a .sif image.
 #include <tunables/global>
 
-profile chtc-spark flags=(attach_disconnected,mediate_deleted) {
+profile htc-ep flags=(attach_disconnected,mediate_deleted) {
   #include <abstractions/base>
 
   network,
@@ -19,8 +19,8 @@ profile chtc-spark flags=(attach_disconnected,mediate_deleted) {
   # without these, Docker cannot stop the container.
   signal (receive) peer=runc,
   signal (receive) peer=crun,
-  signal (send,receive) peer=chtc-spark,
-  ptrace (trace,read,tracedby,readby) peer=chtc-spark,
+  signal (send,receive) peer=htc-ep,
+  ptrace (trace,read,tracedby,readby) peer=htc-ep,
 
   deny @{PROC}/sysrq-trigger rwklx,
   deny @{PROC}/kcore rwklx,

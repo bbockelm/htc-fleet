@@ -16,7 +16,7 @@ import shutil
 import sys
 
 SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "release")
-LIB = "/usr/local/lib/chtc-spark/"
+LIB = "/usr/local/lib/htc-ep/"
 
 
 def add_vpn(release):
