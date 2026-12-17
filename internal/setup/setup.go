@@ -189,12 +189,16 @@ func Install(ctx context.Context, service string, keys []string) error {
 	if self, err := os.Executable(); packaged && (err != nil || !ownedByPackage(ctx, self)) {
 		return errors.New("htc-zygote was installed as a package; upgrade it with the package manager")
 	}
+	path := agent.DefaultConfigPath
+	// A file that would be refused stops this before anything is written.
+	if err := agent.CheckFile(path); err != nil {
+		return err
+	}
 	if service != "" {
-		if err := agent.SaveInstalled(service, keys); err != nil {
+		if err := agent.SaveInstalled(path, service, keys); err != nil {
 			return err
 		}
 	}
-	path := agent.DefaultConfigPath
 	now, err := agent.LoadConfig(path)
 	if err != nil {
 		return err

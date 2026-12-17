@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,25 @@ import (
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/agent"
 )
+
+// Settings that move the agent's files elsewhere stop every command before
+// anything is touched; others that cannot be used stop what runs.
+func TestSettingsFor(t *testing.T) {
+	moved := fmt.Errorf("x: %w", &agent.MovedError{File: "f", Name: "state_dir", Value: `"/srv"`, Fixed: "/var/lib/htc-zygote"})
+	for _, command := range []string{"run", "status", "pause", "logs", "remove", "enroll"} {
+		for i, loaded := range []error{moved, errors.New("bad")} {
+			isMoved := i == 0
+			refused := false
+			cfg, err := settingsFor(command, func() (*agent.Config, error) { return nil, loaded },
+				func(error) error { refused = true; return nil })
+			wantRefused := command == "run" && !isMoved
+			goesOn := !isMoved && command != "run" && command != "enroll"
+			if refused != wantRefused || (err == nil) != goesOn || (cfg != nil) != goesOn {
+				t.Errorf("%s, %v: refused %v, %v %v", command, loaded, refused, cfg, err)
+			}
+		}
+	}
+}
 
 func TestShowEnrollment(t *testing.T) {
 	until := time.Date(2026, 12, 30, 9, 30, 0, 0, time.Local)

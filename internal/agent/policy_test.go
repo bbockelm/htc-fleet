@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -193,22 +196,6 @@ func TestLoadConfig(t *testing.T) {
 		c.containerPrefix != "htc-" || !c.Allow.DockerSocket || !c.sendsLogs() || c.LogBufferMB != 64 || len(c.Warnings()) != 0 {
 		t.Errorf("%+v", c)
 	}
-	// Settings that were removed are accepted, with a warning, and change
-	// nothing.
-	for _, name := range []string{"docker_socket_path", "state_dir", "run_dir", "container_prefix"} {
-		write(strings.Replace(good, "{", fmt.Sprintf(`{%q: "/elsewhere", `, name), 1), 0o644)
-		c, err := LoadConfig(path)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-			continue
-		}
-		if w := c.Warnings(); len(w) != 1 || !strings.HasPrefix(w[0], name+" in ") || !strings.Contains(w[0], "no longer a setting") {
-			t.Errorf("%s: %q", name, w)
-		}
-		if c.StateDir() != "/var/lib/htc-zygote" || c.RunDir() != "/run/htc-zygote" || c.containerPrefix != "htc-" {
-			t.Errorf("%s: %+v", name, c)
-		}
-	}
 	write(fmt.Sprintf(`{"service": "https://fleet.test", "release_keys": [%q], "allow": {"images": []}}`, key), 0o644)
 	if c, err = LoadConfig(path); err != nil || c.Allow.DockerSocket {
 		t.Errorf("settings of their own do not replace the default: %v", err)
@@ -281,11 +268,11 @@ func TestSettingsFromInstall(t *testing.T) {
 		service string
 		keys    []string
 	}{{"http://fleet.test", []string{w.mine}}, {"https://fleet.test", nil}, {"https://fleet.test", []string{"ml-dsa-87:AAAA"}}} {
-		if err := saveInstalled(w.kept, bad.service, bad.keys); err == nil {
+		if err := saveInstalled(w.path, w.kept, bad.service, bad.keys); err == nil {
 			t.Errorf("kept %+v", bad)
 		}
 	}
-	if err := saveInstalled(w.kept, "https://fleet.test/", []string{w.mine}); err != nil {
+	if err := saveInstalled(w.path, w.kept, "https://fleet.test/", []string{w.mine}); err != nil {
 		t.Fatal(err)
 	}
 	c, err := w.load()
@@ -307,7 +294,7 @@ func TestSettingsFromInstall(t *testing.T) {
 // Each setting that the file has wins over what install kept.
 func TestSettingsFileWins(t *testing.T) {
 	w := newInstalledWorld(t)
-	if err := saveInstalled(w.kept, "https://fleet.test", []string{w.mine}); err != nil {
+	if err := saveInstalled(w.path, w.kept, "https://fleet.test", []string{w.mine}); err != nil {
 		t.Fatal(err)
 	}
 	w.write(`{"service": "https://other.test", "allow": {"images": []}}`)
@@ -333,6 +320,143 @@ func TestSettingsFileWins(t *testing.T) {
 		if _, err := w.load(); err == nil {
 			t.Errorf("took a %s", name)
 		}
+	}
+}
+
+// A removed setting is accepted with the value that is now fixed, and
+// refused with any other, before anything is touched.
+func TestRemovedPathSettings(t *testing.T) {
+	w := newInstalledWorld(t)
+	if err := saveInstalled(filepath.Join(t.TempDir(), "x.json"), w.kept, "https://fleet.test", []string{w.mine}); err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range []string{`"docker_socket_path": "/run/docker.sock"`, `"state_dir": "/var/lib/htc-zygote/"`,
+		`"run_dir": "/run/htc-zygote"`, `"container_prefix": "htc-"`} {
+		w.write("{" + setting + "}")
+		c, err := w.load()
+		if err != nil {
+			t.Errorf("%s: %v", setting, err)
+			continue
+		}
+		name, _, _ := strings.Cut(strings.Trim(setting, `"`), `"`)
+		if ws := c.Warnings(); len(ws) != 1 || !strings.HasPrefix(ws[0], name+" in ") || !strings.Contains(ws[0], "no longer a setting") {
+			t.Errorf("%s: %q", setting, ws)
+		}
+		if c.StateDir() != "/var/lib/htc-zygote" || c.RunDir() != "/run/htc-zygote" || c.containerPrefix != "htc-" {
+			t.Errorf("%s: %+v", setting, c)
+		}
+	}
+	for _, setting := range []string{`"docker_socket_path": "/srv/docker.sock"`, `"state_dir": "/srv/zygote"`,
+		`"run_dir": "/srv/run"`, `"container_prefix": "zyg-"`, `"state_dir": 5`, `"run_dir": "run"`} {
+		w.write("{" + setting + "}")
+		var moved *MovedError
+		if _, err := w.load(); !errors.As(err, &moved) || !strings.Contains(err.Error(), "Nothing on this machine was touched") {
+			t.Errorf("%s: %v", setting, err)
+		}
+		if err := CheckFile(w.path); !errors.As(err, &moved) {
+			t.Errorf("%s: the check took it: %v", setting, err)
+		}
+	}
+}
+
+// Each member of the file is named exactly as a setting is, once, and
+// nothing follows.
+func TestSettingsSpelling(t *testing.T) {
+	w := newInstalledWorld(t)
+	if err := saveInstalled(filepath.Join(t.TempDir(), "x.json"), w.kept, "https://fleet.test", []string{w.mine}); err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]string{
+		`{"Service": "https://other.test"}`:                        `it is written "service"`,
+		fmt.Sprintf(`{"Release_Keys": [%q]}`, w.theirs):            `it is written "release_keys"`,
+		`{"service": "https://other.test", "service": null}`:       "service is given twice",
+		`{"allow": {"images": []}, "allow": {"images": ["x/"]}}`:   "allow is given twice",
+		`{"service": "https://other.test"} {}`:                     "something follows",
+		`{"service": "https://other.test"} x`:                      "",
+		`["service"]`:                                              "must be a JSON object",
+		`{"send_logs": false, "STATE_DIR": "/var/lib/htc-zygote"}`: `it is written "state_dir"`,
+	} {
+		w.write(text)
+		if _, err := w.load(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", text, err, want)
+		}
+	}
+}
+
+// install writes a copy of its settings for older versions where there is no
+// settings file, and changes only a copy that it wrote.
+func TestInstallersCopy(t *testing.T) {
+	w := newInstalledWorld(t)
+	if err := saveInstalled(w.path, w.kept, "https://fleet.test", []string{w.mine}); err != nil {
+		t.Fatal(err)
+	}
+	copied, err := os.ReadFile(w.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What an older version reads: these two settings and nothing more.
+	var older struct {
+		Service     string   `json:"service"`
+		ReleaseKeys []string `json:"release_keys"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(copied))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&older); err != nil || older.Service != "https://fleet.test" || !slices.Equal(older.ReleaseKeys, []string{w.mine}) {
+		t.Errorf("the copy: %v %s", err, copied)
+	}
+	if info, err := os.Stat(w.path); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("the copy's mode: %v %v", info, err)
+	}
+	c, err := w.load()
+	if err != nil || c.File() != "" || c.Origins()["service"] != FromState || c.Origins()["release_keys"] != FromState {
+		t.Errorf("the copy counts as the file: %+v %v", c, err)
+	}
+	// Install again with other values: the copy follows.
+	if err := saveInstalled(w.path, w.kept, "https://next.test", []string{w.theirs}); err != nil {
+		t.Fatal(err)
+	}
+	if c, err = w.load(); err != nil || c.Service != "https://next.test" || c.File() != "" {
+		t.Errorf("after a second install: %+v %v", c, err)
+	}
+	// If install stopped after the copy, the same install again finishes.
+	kept, err := os.ReadFile(w.kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(w.kept, bytes.Replace(kept, []byte("next.test"), []byte("prior.test"), 1), 0o600); err != nil { //nolint:gosec // below the test's own directory
+		t.Fatal(err)
+	}
+	if err := saveInstalled(w.path, w.kept, "https://next.test", []string{w.theirs}); err != nil {
+		t.Fatal(err)
+	}
+	if c, err = w.load(); err != nil || c.Service != "https://next.test" || c.File() != "" {
+		t.Errorf("after an install that stopped half way: %+v %v", c, err)
+	}
+	// A file that somebody else wrote is never changed.
+	if err := os.Remove(w.path); err != nil {
+		t.Fatal(err)
+	}
+	for name, setUp := range map[string]func(){
+		"same settings, other spacing": func() { w.write(fmt.Sprintf(`{"service": "https://next.test", "release_keys": [%q]}`, w.theirs)) },
+		"settings of its own":          func() { w.write(`{"service": "https://mine.test", "send_logs": false}`) },
+		"a link": func() {
+			if err := os.Symlink(filepath.Join(t.TempDir(), "elsewhere.json"), w.path); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		setUp()
+		before, _ := os.Readlink(w.path)
+		data, _ := os.ReadFile(w.path)
+		if err := saveInstalled(w.path, w.kept, "https://third.test", []string{w.mine}); err != nil {
+			t.Fatal(err)
+		}
+		after, _ := os.Readlink(w.path)
+		now, _ := os.ReadFile(w.path)
+		if !bytes.Equal(now, data) || before != after {
+			t.Errorf("%s: changed to %s", name, now)
+		}
+		_ = os.Remove(w.path)
 	}
 }
 

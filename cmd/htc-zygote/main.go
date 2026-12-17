@@ -104,19 +104,11 @@ func run(args []string) error {
 	if args[0] == "install" {
 		return install(ctx, f)
 	}
-	cfg, err := agent.LoadConfig(f.config)
+	cfg, err := settingsFor(args[0], func() (*agent.Config, error) { return agent.LoadConfig(f.config) }, func(err error) error {
+		return agent.RefuseConfig(ctx, agent.DefaultPaths(), docker.New(agent.DockerSocket), err)
+	})
 	if err != nil {
-		switch args[0] {
-		case "run":
-			// Containers of an earlier run must not go on under settings that
-			// cannot be read.
-			return errors.Join(err, agent.RefuseConfig(ctx, agent.DefaultPaths(), docker.New(agent.DockerSocket), err))
-		case "pause", "status", "logs", "remove":
-			fmt.Fprintln(os.Stderr, "htc-zygote:", err)
-			cfg = agent.DefaultPaths()
-		default:
-			return err
-		}
+		return err
 	}
 	if args[0] != "run" { // the agent logs them
 		for _, w := range cfg.Warnings() {
@@ -124,6 +116,30 @@ func run(args []string) error {
 		}
 	}
 	return command(ctx, cfg, f, fs.Args())
+}
+
+// settingsFor loads the settings for a command. If they cannot be used, run
+// calls refuse, which stops what runs, and some commands go on with the
+// default paths.
+func settingsFor(command string, load func() (*agent.Config, error), refuse func(error) error) (*agent.Config, error) {
+	cfg, err := load()
+	if moved := (*agent.MovedError)(nil); errors.As(err, &moved) {
+		// The agent's files and containers are elsewhere: touch nothing.
+		return nil, err
+	}
+	if err == nil {
+		return cfg, nil
+	}
+	switch command {
+	case "run":
+		// Containers of an earlier run must not go on under settings that
+		// cannot be read.
+		return nil, errors.Join(err, refuse(err))
+	case "pause", "status", "logs", "remove":
+		fmt.Fprintln(os.Stderr, "htc-zygote:", err)
+		return agent.DefaultPaths(), nil
+	}
+	return nil, err
 }
 
 type flags struct {
@@ -214,6 +230,9 @@ func started() error {
 }
 
 func install(ctx context.Context, f flags) error {
+	if f.config != agent.DefaultConfigPath {
+		return fmt.Errorf("install takes no -config: the service reads %s", agent.DefaultConfigPath)
+	}
 	var keys []string
 	switch {
 	case f.service != "" && f.keys != "":
