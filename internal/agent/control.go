@@ -129,7 +129,7 @@ func (a *Agent) enroll(ctx context.Context, show func(EnrollEvent)) {
 		a.startWaiting(id)
 		a.watchStaff(ctx, show)
 	default:
-		a.accept(nil)
+		a.accept(nil, true) // the service let it in
 		notify(a.kick)
 		notify(a.changed)
 		show(EnrollEvent{Done: true})

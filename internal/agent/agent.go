@@ -307,7 +307,7 @@ func (a *Agent) sync(ctx context.Context) {
 		if err := a.offline.contact(); err != nil {
 			a.log.Error("could not save the time of contact", "error", err)
 		}
-		a.accept(d)
+		a.accept(d, false)
 		if d != nil {
 			generation = d.Generation
 		}
@@ -397,7 +397,7 @@ func (a *Agent) standing(st *api.HostState) {
 	case api.HostActive:
 		a.log.Info("staff approved this machine")
 		a.fleet.approved()
-		a.accept(nil)
+		a.accept(nil, true)
 		notify(a.kick)
 	case api.HostAwaiting:
 		until := time.Now().Add(time.Duration(st.ApprovalExpiresIn) * time.Second)
@@ -432,8 +432,11 @@ func (a *Agent) notApproved(how string) {
 	})
 }
 
-// accept stores what the service wants; nil means nothing new.
-func (a *Agent) accept(d *api.Desired) {
+// accept stores what the service wants; nil means nothing new. While the
+// machine waits for staff, only admitted ends that: the service has said that
+// staff approved it. An answer to a request from before the wait, which may
+// arrive after it began, does not.
+func (a *Agent) accept(d *api.Desired, admitted bool) {
 	a.fleet.mu.Lock()
 	id := a.fleet.hostID
 	a.fleet.mu.Unlock()
@@ -447,7 +450,11 @@ func (a *Agent) accept(d *api.Desired) {
 	if d == nil && !s.Revoked && s.HostID == id {
 		return
 	}
+	waits := false
 	a.update(func(s *State) {
+		if waits = s.waiting() && !admitted; waits {
+			return
+		}
 		if s.Revoked || s.HostID != id {
 			a.trail.record(auditEnrolled, audit.AppEvent{Subject: id})
 		}
@@ -468,6 +475,10 @@ func (a *Agent) accept(d *api.Desired) {
 			s.Trial = nil
 		}
 	})
+	if waits {
+		a.log.Info("instructions from before the wait for staff are left aside")
+		return
+	}
 	a.sender.wake()
 	notify(a.changed)
 	if d != nil {

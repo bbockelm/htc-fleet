@@ -231,6 +231,9 @@ func TestEnrolledAgainAwaitsStaff(t *testing.T) {
 		w.want(sample("1"))
 		w.start(0)
 		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+		// It asks for what is next, and waits for that past the time that
+		// it waits for staff.
+		time.Sleep(10 * time.Second)
 		w.fleet.LoseHosts(true)
 		w.fleet.StaffDecide(true)
 		var events []EnrollEvent
@@ -265,6 +268,16 @@ func TestEnrolledAgainAwaitsStaff(t *testing.T) {
 			t.Errorf("asked %d times for what it may not have", n)
 		}
 		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+		// It began to wait once, and joined at first and once staff approved
+		// it: the answer to what it asked before did not end the wait.
+		count := func(event string) int {
+			return strings.Count(strings.Join(w.fleet.Received().Audit, "\n"), `.`+event+`"`)
+		}
+		w.until("the trail", 10*time.Minute, func() bool { return count(auditEnrolled) >= 2 })
+		time.Sleep(10 * time.Minute)
+		if a, e := count(auditAwaiting), count(auditEnrolled); a != 1 || e != 2 {
+			t.Errorf("began to wait %d times, and joined %d times", a, e)
+		}
 	})
 }
 
