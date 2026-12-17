@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -130,6 +131,45 @@ func TestDependencyIsReplaced(t *testing.T) {
 			"start vpn reg.test/vpn-2, network jobs, start ep reg.test/ep-1"
 		if got != want {
 			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	})
+}
+
+// A release that renames its network and its job label: the old network goes
+// once nothing is on it, and jobs left with the old label are still removed.
+func TestRenamedNetworkAndJobLabel(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		named := func(version, network, label string) *release.Release {
+			r := sample(version)
+			r.Networks[0].Name = network
+			r.Components[1].Network = network
+			r.Components[1].JobLabel = label
+			return r
+		}
+		networks := func() []string {
+			w.docker.mu.Lock()
+			defer w.docker.mu.Unlock()
+			return slices.Sorted(maps.Keys(w.docker.networks))
+		}
+		g := w.want(named("1", "old", "job"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.job()
+		g = w.want(named("2", "new", "job2"))
+		w.until("draining", 5*time.Minute, func() bool { c := w.docker.running("ep"); return c != nil && c.drained })
+		if got := networks(); !slices.Contains(got, "old") {
+			t.Errorf("removed while the old one drains on it: networks %v", got)
+		}
+		// The job outlives the drain limit, and is left behind with the old label.
+		w.until("version 2", 2*time.Hour, func() bool { return w.runs("ep", "2") && w.settled(g) })
+		w.until("the old job removed", time.Minute, func() bool { return w.docker.jobs() == 0 })
+		if got := networks(); !slices.Equal(got, []string{"new"}) {
+			t.Errorf("networks %v", got)
+		}
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		if mode := w.docker.running("ep").cfg.HostConfig.NetworkMode; mode != "new" {
+			t.Errorf("ep is on %s", mode)
 		}
 	})
 }
