@@ -84,6 +84,8 @@ service, on a local file system. To back it up while it runs:
 sqlite3 /var/lib/htc-fleetd/fleet.db ".backup fleet-backup.db"
 ```
 
+The sessions in a backup open only with one of the keys in [`database`](#database).
+
 Hosts go on with what they have while the service is away.
 
 ## Configuration file
@@ -202,6 +204,49 @@ work. Revoking a machine ends that.
 A token stays valid until it expires, also after its machine is revoked. The
 machine's page lists the identifiers of its tokens, for use in
 `SEC_TOKEN_REVOCATION_EXPR`.
+
+### `database`
+
+Sessions and sign-ins in flight are kept in the database encrypted: who the
+person is, their groups, what the identity provider sent, the CSRF token, and
+the PKCE verifier and return address of a sign-in. Cookies and the `state` of a
+sign-in are stored only as hashes.
+
+Each row has its own key, which is encrypted under the database's key with
+AES-256-GCM. The database's key is made when the service first starts with a
+signing key, and is kept in the database encrypted under each available
+signing key: `pool_tokens.signing_key_file` if it is set, and those in
+`signing_key_files`. Any one of them opens it. A signing key that has no copy
+yet gets one at the next start.
+
+| Setting | Default | |
+|---|---|---|
+| `kek_file` | none | A key that you make, from which the database's key is derived instead. It is never created |
+| `signing_key_files` | none | Other signing keys, such as the previous pool key. They sign nothing |
+
+Make a `kek_file` with `openssl rand -hex 32 > FILE`; others must not be able
+to read it. With signing keys as well, the database's key is also kept under
+them, so that the file can later be removed. A database whose key was made
+under the signing keys cannot be given a `kek_file` later.
+
+To change the pool key, list the old one in `signing_key_files`, start the
+service once, and then remove it.
+
+Without a signing key or a `kek_file`, sessions are stored unencrypted, and the
+log says so. They are encrypted when a key is first available.
+
+The service does not start if the database's key is kept only under keys that
+are not available, or was derived from a `kek_file` that is no longer set,
+rather than make a new key under which nothing stored could be read. If those
+keys are lost, stop the service and forget the sessions, the sign-ins in flight
+and the key:
+
+```
+sqlite3 /var/lib/htc-fleetd/fleet.db 'DELETE FROM sessions; DELETE FROM logins; DELETE FROM db_kek_wraps; DELETE FROM kek_metadata'
+```
+
+Everybody then signs in again. An upgrade from a version that kept sessions
+unencrypted does the same for the sessions.
 
 ### `enrollment`
 

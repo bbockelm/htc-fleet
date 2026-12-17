@@ -35,6 +35,19 @@ type Sent struct {
 	Email, EPPN string
 }
 
+// sessionRecord is what is kept of a session, encrypted.
+type sessionRecord struct {
+	Principal     string   `json:"principal"`
+	Name          string   `json:"name"`
+	Groups        []string `json:"groups"`
+	CSRF          string   `json:"csrf"`
+	SentGroups    []string `json:"sent_groups"`
+	Claims        []string `json:"claims"`
+	IDToken       string   `json:"id_token"`
+	IDTokenClaims []string `json:"id_token_claims"`
+	GroupsFrom    string   `json:"groups_from"`
+}
+
 // CreateSession starts a session for a and returns its id, the cookie's value.
 func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string, sent Sent) (string, error) {
 	id := secret.New()
@@ -45,14 +58,15 @@ func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string, sen
 	if sent.Claims == nil {
 		sent.Claims = []string{}
 	}
-	idToken := toJSON(struct {
-		State  string   `json:"state"`
-		Claims []string `json:"claims"`
-	}{sent.IDToken, sent.IDTokenClaims})
+	hash := secret.Hash(id)
+	data, dek, err := s.sealRecord("sessions", hash, sessionRecord{Principal: a.Principal, Name: a.Name, Groups: groups, CSRF: secret.New(),
+		SentGroups: sent.Groups, Claims: sent.Claims, IDToken: sent.IDToken, IDTokenClaims: sent.IDTokenClaims, GroupsFrom: sent.GroupsFrom})
+	if err != nil {
+		return "", err
+	}
 	return id, s.tx(ctx, func(t *sql.Tx) error {
-		if _, err := t.ExecContext(ctx, `INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at, sent_groups, claims,
-			id_token, groups_from) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, secret.Hash(id), a.Principal, a.Name, toJSON(groups), secret.New(), now, now,
-			toJSON(sent.Groups), toJSON(sent.Claims), idToken, sent.GroupsFrom); err != nil {
+		if _, err := t.ExecContext(ctx, `INSERT INTO sessions (id_hash, created_at, seen_at, data, data_dek) VALUES (?,?,?,?,?)`,
+			hash, now, now, data, dek); err != nil {
 			return err
 		}
 		if err := s.signedIn(ctx, t, a, sent); err != nil {
@@ -62,20 +76,38 @@ func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string, sen
 	})
 }
 
+// session reads the record of a session, or returns ErrNotFound. A row that
+// does not open is ended: it is of no use to anybody.
+func (s *Store) session(ctx context.Context, id string) (*sessionRecord, int64, int64, error) {
+	hash := secret.Hash(id)
+	var data, dek []byte
+	var created, seen int64
+	err := s.db.QueryRowContext(ctx, `SELECT created_at, seen_at, data, data_dek FROM sessions WHERE id_hash = ?`, hash).
+		Scan(&created, &seen, &data, &dek)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, 0, ErrNotFound
+	}
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	var rec sessionRecord
+	if err := s.openRecord("sessions", hash, data, dek, &rec); err != nil {
+		if s.sealer == nil {
+			return nil, 0, 0, err
+		}
+		return nil, 0, 0, errors.Join(ErrNotFound, s.EndSession(ctx, id))
+	}
+	return &rec, created, seen, nil
+}
+
 // Session returns the live session with an id, or ErrNotFound.
 func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Duration) (*Session, error) {
-	var sess Session
-	var groups string
-	var created, seen int64
-	err := s.db.QueryRowContext(ctx, `SELECT principal, name, groups, csrf, created_at, seen_at FROM sessions WHERE id_hash = ?`,
-		secret.Hash(id)).Scan(&sess.Principal, &sess.Name, &groups, &sess.CSRF, &created, &seen)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+	rec, created, seen, err := s.session(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	sess.CreatedAt, sess.SeenAt = fromMillis(created), fromMillis(seen)
+	sess := &Session{Principal: rec.Principal, Name: rec.Name, Groups: rec.Groups, CSRF: rec.CSRF,
+		CreatedAt: fromMillis(created), SeenAt: fromMillis(seen)}
 	now := s.now()
 	if now.Sub(sess.SeenAt) > idle || now.Sub(sess.CreatedAt) > lifetime {
 		return nil, errors.Join(ErrNotFound, s.EndSession(ctx, id))
@@ -86,37 +118,18 @@ func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Dura
 		}
 		sess.SeenAt = fromMillis(millis(now))
 	}
-	return &sess, json.Unmarshal([]byte(groups), &sess.Groups)
+	return sess, nil
 }
 
-// SessionSent returns what the identity provider said when a session began:
-// nil for a session that began before it was recorded, or ErrNotFound. It
-// does not check that the session is live; Session does.
+// SessionSent returns what the identity provider said when a session began,
+// or ErrNotFound. It does not check that the session is live; Session does.
 func (s *Store) SessionSent(ctx context.Context, id string) (*Sent, error) {
-	var sentGroups, claims, idToken, groupsFrom string
-	err := s.read.QueryRowContext(ctx, `SELECT sent_groups, claims, id_token, groups_from FROM sessions WHERE id_hash = ?`,
-		secret.Hash(id)).Scan(&sentGroups, &claims, &idToken, &groupsFrom)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil || sentGroups == "" || claims == "" {
+	rec, _, _, err := s.session(ctx, id)
+	if err != nil {
 		return nil, err
 	}
-	sent := &Sent{GroupsFrom: groupsFrom}
-	if err := errors.Join(json.Unmarshal([]byte(sentGroups), &sent.Groups), json.Unmarshal([]byte(claims), &sent.Claims)); err != nil {
-		return nil, err
-	}
-	if idToken != "" {
-		var t struct {
-			State  string   `json:"state"`
-			Claims []string `json:"claims"`
-		}
-		if err := json.Unmarshal([]byte(idToken), &t); err != nil {
-			return nil, err
-		}
-		sent.IDToken, sent.IDTokenClaims = t.State, t.Claims
-	}
-	return sent, nil
+	return &Sent{Groups: rec.SentGroups, Claims: rec.Claims, IDToken: rec.IDToken, IDTokenClaims: rec.IDTokenClaims,
+		GroupsFrom: rec.GroupsFrom}, nil
 }
 
 // SignOut ends a session because a asked for it.

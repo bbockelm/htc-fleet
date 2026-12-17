@@ -1,6 +1,7 @@
 // Package store keeps the service's state in one SQLite database. Secrets
-// are stored only as hashes. Every change that a person makes is written in
-// the same transaction as its audit entry.
+// are stored only as hashes, and sessions and sign-ins in flight encrypted
+// (see UseKeys). Every change that a person makes is written in the same
+// transaction as its audit entry.
 package store
 
 import (
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/internal/fleetd/seal"
 	_ "modernc.org/sqlite" // the "sqlite" driver
 )
 
@@ -33,6 +35,7 @@ type Store struct {
 	read    *sql.DB
 	now     func() time.Time
 	audited chan struct{}
+	sealer  *seal.Sealer // nil if nothing is encrypted; set by UseKeys
 
 	maxContacts int
 }
@@ -169,16 +172,30 @@ CREATE TABLE IF NOT EXISTS pool_tokens (
 CREATE INDEX IF NOT EXISTS pool_tokens_host ON pool_tokens(host_id, issued_at);
 CREATE TABLE IF NOT EXISTS sessions (
 	id_hash    TEXT PRIMARY KEY,
-	principal  TEXT NOT NULL,
-	name       TEXT NOT NULL,
-	groups     TEXT NOT NULL,
-	csrf       TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	seen_at    INTEGER NOT NULL,
-	sent_groups TEXT NOT NULL DEFAULT '',
-	claims     TEXT NOT NULL DEFAULT '',
-	id_token   TEXT NOT NULL DEFAULT '',
-	groups_from TEXT NOT NULL DEFAULT ''
+	data       BLOB NOT NULL,
+	data_dek   BLOB
+);
+CREATE TABLE IF NOT EXISTS logins (
+	state_hash TEXT PRIMARY KEY,
+	created_at INTEGER NOT NULL,
+	data       BLOB NOT NULL,
+	data_dek   BLOB
+);
+CREATE INDEX IF NOT EXISTS logins_created ON logins(created_at);
+CREATE TABLE IF NOT EXISTS kek_metadata (
+	id         INTEGER PRIMARY KEY CHECK (id = 1),
+	salt       BLOB NOT NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS db_kek_wraps (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	key_id     TEXT NOT NULL,
+	salt       BLOB NOT NULL,
+	nonce      BLOB NOT NULL,
+	wrapped    BLOB NOT NULL,
+	created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS people (
 	principal TEXT PRIMARY KEY,
@@ -283,14 +300,21 @@ CREATE TRIGGER IF NOT EXISTS audit_keep BEFORE DELETE ON audit WHEN OLD.routine 
 
 // addedColumns are those that tables of an earlier version lack.
 var addedColumns = []struct{ table, column string }{
-	{"sessions", "sent_groups TEXT NOT NULL DEFAULT ''"},
-	{"sessions", "claims TEXT NOT NULL DEFAULT ''"},
-	{"sessions", "id_token TEXT NOT NULL DEFAULT ''"},
-	{"sessions", "groups_from TEXT NOT NULL DEFAULT ''"},
 	{"host_values", "set_by_principal TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {
+	// Sessions of an earlier version kept everything in plain columns.
+	// They are dropped, and their people sign in again.
+	var old int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'principal'`).Scan(&old); err != nil {
+		return err
+	}
+	if old > 0 {
+		if _, err := db.ExecContext(ctx, `DROP TABLE sessions`); err != nil {
+			return err
+		}
+	}
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return err
 	}
@@ -406,8 +430,11 @@ type Lifetimes struct {
 	SessionIdle, Session, Approval time.Duration
 	RoutineAudit, Trail            time.Duration
 	// People is how long the names of a person who has not signed in are
-	// kept, unless a host, a session or a grant is about them.
+	// kept, unless a host or a grant is about them. They are kept at least
+	// as long as a session lasts.
 	People time.Duration
+	// Login is how long a sign-in in flight lasts.
+	Login time.Duration
 }
 
 // keepRequests is how long a request is kept after it expired, and a client
@@ -442,10 +469,13 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			{`DELETE FROM sessions WHERE seen_at < ?`, now.Add(-keep.SessionIdle)},
 			{`DELETE FROM enroll_grants WHERE expires_at != 0 AND expires_at < ?`, now.Add(-keepGrants)},
 			{`DELETE FROM sessions WHERE created_at < ?`, now.Add(-keep.Session)},
-			// After what is about them. The audit log keeps the principal.
+			{`DELETE FROM logins WHERE created_at < ?`, now.Add(-keep.Login)},
+			// After what is about them. The audit log keeps the principal. A
+			// session's principal is encrypted, but each sign-in sets last_at,
+			// so somebody with a session signed in within keep.Session.
 			{`DELETE FROM people WHERE last_at < ? AND principal NOT IN (SELECT owner FROM hosts)
-				AND principal NOT IN (SELECT principal FROM sessions) AND principal NOT IN (SELECT principal FROM enroll_grants)
-				AND principal NOT IN (SELECT by FROM enroll_grants)`, now.Add(-keep.People)},
+				AND principal NOT IN (SELECT principal FROM enroll_grants)
+				AND principal NOT IN (SELECT by FROM enroll_grants)`, now.Add(-max(keep.People, keep.Session))},
 			// What the journal does not have yet stays.
 			{`DELETE FROM audit WHERE routine = 1 AND at < ? AND id <= (SELECT COALESCE(MAX(entry), 0) FROM journaled)`, now.Add(-keep.RoutineAudit)},
 		} {

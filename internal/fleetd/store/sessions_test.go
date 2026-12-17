@@ -44,8 +44,8 @@ func TestSessionKeepsWhatWasSent(t *testing.T) {
 	}
 }
 
-// A database of an earlier version gains the new columns, and its sessions
-// go on.
+// A database of an earlier version gains the new columns. Its sessions, kept
+// in plain columns, are dropped, and new ones work.
 func TestOpenAddsColumns(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "old.db")
 	db, err := connect(p, 1)
@@ -54,8 +54,9 @@ func TestOpenAddsColumns(t *testing.T) {
 	}
 	now := time.Now().UnixMilli()
 	if _, err := db.ExecContext(t.Context(), `CREATE TABLE sessions (id_hash TEXT PRIMARY KEY, principal TEXT NOT NULL, name TEXT NOT NULL,
-		groups TEXT NOT NULL, csrf TEXT NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL);
-		INSERT INTO sessions VALUES (?, 'p', 'n', '["staff"]', 'c', ?, ?);
+		groups TEXT NOT NULL, csrf TEXT NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL,
+		sent_groups TEXT NOT NULL DEFAULT '', claims TEXT NOT NULL DEFAULT '', id_token TEXT NOT NULL DEFAULT '', groups_from TEXT NOT NULL DEFAULT '');
+		INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at) VALUES (?, 'p', 'n', '["staff"]', 'c', ?, ?);
 		CREATE TABLE host_values (host_id TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, by_staff INTEGER NOT NULL,
 		set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (host_id, name))`, secret.Hash("old"), now, now); err != nil {
 		t.Fatal(err)
@@ -68,12 +69,19 @@ func TestOpenAddsColumns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sess, err := s.Session(t.Context(), "old", time.Hour, time.Hour)
-		if err != nil || !slices.Equal(sess.Groups, []string{"staff"}) {
+		if _, err := s.Session(t.Context(), "old", time.Hour, time.Hour); !errors.Is(err, ErrNotFound) {
+			t.Errorf("the old session: %v", err)
+		}
+		id, err := s.CreateSession(t.Context(), Actor{Principal: "p", Name: "n"}, []string{"staff"}, Sent{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sess, err := s.Session(t.Context(), id, time.Hour, time.Hour); err != nil || !slices.Equal(sess.Groups, []string{"staff"}) {
 			t.Errorf("%+v %v", sess, err)
 		}
-		if sent, err := s.SessionSent(t.Context(), "old"); err != nil || sent != nil {
-			t.Errorf("%+v %v", sent, err)
+		var n int
+		if err := s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pragma_table_info('host_values') WHERE name = 'set_by_principal'`).Scan(&n); err != nil || n != 1 {
+			t.Errorf("host_values.set_by_principal: %d %v", n, err)
 		}
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
@@ -141,14 +149,20 @@ func TestPrunePeople(t *testing.T) {
 	if err != nil || len(got) != 4 || got["gone"] != nil {
 		t.Errorf("%+v %v", got, err)
 	}
-	// The one with a session stays while it lasts.
+	// One with a session stays while it may last, also when names are kept
+	// for less.
 	x.at = x.at.Add(48 * time.Hour)
 	_, err = x.CreateSession(ctx, Actor{Principal: "again", Name: "again"}, nil, Sent{})
 	noErr(t, err)
-	_, err = x.db.ExecContext(ctx, `UPDATE people SET last_at = 0 WHERE principal = 'again'`)
-	noErr(t, err)
+	keep.People, keep.Session = time.Hour, 8*time.Hour
+	x.at = x.at.Add(7 * time.Hour)
 	noErr(t, x.Prune(ctx, keep))
 	if got, err := x.People(ctx, []string{"again", "recent"}); err != nil || len(got) != 1 || got["again"] == nil {
 		t.Errorf("%+v %v", got, err)
+	}
+	x.at = x.at.Add(2 * time.Hour)
+	noErr(t, x.Prune(ctx, keep))
+	if got, err := x.People(ctx, []string{"again"}); err != nil || len(got) != 0 {
+		t.Errorf("after the session: %+v %v", got, err)
 	}
 }
