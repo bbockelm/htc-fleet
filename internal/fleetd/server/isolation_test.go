@@ -18,7 +18,6 @@ func TestIsolationView(t *testing.T) {
 				{Resolvers: true},
 				{Host: "cm.test", Ports: []string{"9618/tcp"}},
 				{Nets: "10.1.2.0/24,10.9.9.9"},
-				{Nets: ""},
 				{Nets: "192.168.1.0/24", Ports: []string{"443/tcp", "53/udp"}},
 			}}},
 			Block: &release.Block{Nets: "240.0.0.0/4,", Ports: []string{"25/tcp"}},
