@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -68,25 +69,6 @@ func TestHealthcheckTLS(t *testing.T) {
 	}
 }
 
-// Without -config, a JSON file of an earlier release is read while it is
-// there, so that an upgrade keeps it.
-func TestConfigFile(t *testing.T) {
-	dir := t.TempDir()
-	old, def := filepath.Join(dir, "htc-fleetd.json"), filepath.Join(dir, "htc-fleetd.conf")
-	if got := configFile("", old, def); got != def {
-		t.Errorf("without the JSON: %s", got)
-	}
-	if err := os.WriteFile(old, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := configFile("", old, def); got != old {
-		t.Errorf("with the JSON: %s", got)
-	}
-	if got := configFile("x.conf", old, def); got != "x.conf" {
-		t.Errorf("named: %s", got)
-	}
-}
-
 // The configuration that packages install passes htc-fleetd check once it
 // names a repository that is there.
 func TestCheckShippedConf(t *testing.T) {
@@ -137,6 +119,36 @@ func TestCheckShippedConf(t *testing.T) {
 	}
 	if err := run([]string{"check", "-config", file}); err == nil || !strings.Contains(err.Error(), "FLEETD_SESSION_LIFETIME") {
 		t.Errorf("a bad setting passed: %v", err)
+	}
+	// check also checks the audit reader's settings, which the JSON form
+	// reads from another file.
+	conf := map[string]any{
+		"public_url": "https://fleet.example.org", "data_dir": filepath.Join(dir, "data"),
+		"oidc":         map[string]any{"issuer": "https://idp.example.org", "client_id": "x", "staff_groups": []string{"s"}},
+		"git":          map[string]any{"repository": repo},
+		"release_keys": []string{filepath.Join(keys, "ci.pub")},
+		"audit":        map[string]any{"read_address": ":9618", "condor_config": filepath.Join(dir, "none")},
+	}
+	b, err := json.Marshal(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file = filepath.Join(dir, "htc-fleetd.json")
+	if err := os.WriteFile(file, b, 0o600); err != nil { //nolint:gosec // in the test's own directory
+		t.Fatal(err)
+	}
+	if err := run([]string{"check", "-config", file}); err == nil || !strings.Contains(err.Error(), "audit.condor_config") {
+		t.Errorf("the audit reader's settings were not checked: %v", err)
+	}
+	delete(conf, "audit")
+	if b, err = json.Marshal(conf); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, b, 0o600); err != nil { //nolint:gosec // in the test's own directory
+		t.Fatal(err)
+	}
+	if err := run([]string{"check", "-config", file}); err != nil {
+		t.Error(err)
 	}
 }
 

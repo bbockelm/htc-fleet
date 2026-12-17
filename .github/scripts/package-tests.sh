@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Install both packages in fresh containers, run the programs, and remove them.
+# With a second directory, also upgrade to them from the packages there.
 #
-#   package-tests.sh DIR    the directory with the .rpm and .deb files
+#   package-tests.sh DIR [PREVIOUS]
+#     DIR        the directory with the .rpm and .deb files
+#     PREVIOUS   one with those of an earlier release (previous-packages.sh)
 #
 # It tests the packages for this machine's architecture.
 set -euo pipefail
 dir=$(cd "$1" && pwd)
+previous=
+if [ $# -gt 1 ]; then previous=$(cd "$2" && pwd); fi
 case $(uname -m) in
 x86_64) deb=amd64 rpm=x86_64 ;;
 aarch64 | arm64) deb=arm64 rpm=aarch64 ;;
@@ -19,9 +24,13 @@ htc-fleetd version
 htc-zygote version
 getent passwd htc-fleetd
 test "$(stat -c "%U %G %a" /etc/htc-fleetd/htc-fleetd.conf)" = "root htc-fleetd 640"
+test "$(stat -c "%U %G %a" /etc/htc-fleetd/htc-fleetd.json)" = "root htc-fleetd 640"
 test "$(stat -c "%U %G %a" /etc/htc-fleetd/pool)" = "root htc-fleetd 750"
 test -d /etc/htc-fleetd/config.d
-test ! -e /etc/htc-fleetd/htc-fleetd.json
+# The JSON sample of earlier releases is there, and is not read. The check
+# fails at the example repository.
+htc-fleetd check > /tmp/check.out 2>&1 || true
+grep -q "htc-fleetd.json is the sample that a package installed, unchanged, and is not read" /tmp/check.out
 for f in /usr/share/htc-fleet/zygote/htc-zygote-linux-amd64 /usr/share/htc-fleet/zygote/htc-zygote-linux-arm64 \
 	/usr/share/htc-fleet/zygote/update.json /usr/share/htc-fleet/keys/ci.pub /usr/share/htc-fleet/keys/offline.pub \
 	/usr/share/htc-zygote/release-keys; do
@@ -42,6 +51,25 @@ for f in /usr/sbin/htc-fleetd /usr/sbin/htc-zygote /usr/lib/systemd/system/htc-z
 done
 '
 
+# Upgrade from the earlier release, with an administrator's change to its JSON
+# file, which is kept and read; removing keeps it too.
+# shellcheck disable=SC2016
+edit='
+same() { test "$(sha256sum < "$1")" = "$(sha256sum < "$2")"; }
+sed -i "s|\"listen\": \"127.0.0.1:8080\"|\"listen\": \"127.0.0.1:8081\"|" /etc/htc-fleetd/htc-fleetd.json
+grep -q 127.0.0.1:8081 /etc/htc-fleetd/htc-fleetd.json
+cp /etc/htc-fleetd/htc-fleetd.json /tmp/edited.json
+'
+# shellcheck disable=SC2016
+upgraded='
+set -eu
+same /tmp/edited.json /etc/htc-fleetd/htc-fleetd.json
+test -s /etc/htc-fleetd/htc-fleetd.conf
+if ls /etc/htc-fleetd | grep -E "\.(rpmnew|rpmsave|dpkg-[a-z]+)$"; then exit 1; fi
+htc-fleetd check > /tmp/check.out 2>&1 || true
+grep -q "htc-fleetd.json is in the JSON form" /tmp/check.out
+'
+
 for image in debian:trixie-slim ubuntu:24.04; do
 	echo "== $image"
 	docker run --rm --platform "linux/$deb" -e ARCH="$deb" -v "$dir:/packages:ro" "docker.io/library/$image" sh -euc "
@@ -52,6 +80,21 @@ for image in debian:trixie-slim ubuntu:24.04; do
 		apt-get install -y -qq --reinstall /packages/htc-fleetd_*_$deb.deb /packages/htc-zygote_*_$deb.deb > /dev/null
 		apt-get purge -y -qq htc-fleetd htc-zygote > /dev/null
 		$gone"
+	[ -n "$previous" ] || continue
+	echo "== $image, upgrade"
+	docker run --rm --platform "linux/$deb" -e ARCH="$deb" -v "$dir:/packages:ro" -v "$previous:/previous:ro" \
+		"docker.io/library/$image" sh -euc "
+		export DEBIAN_FRONTEND=noninteractive
+		apt-get update -qq
+		apt-get install -y -qq /previous/htc-fleetd_*_$deb.deb /previous/htc-zygote_*_$deb.deb > /dev/null
+		$edit
+		# A build that is not a release has a lower version.
+		apt-get install -y -qq --allow-downgrades /packages/htc-fleetd_*_$deb.deb /packages/htc-zygote_*_$deb.deb > /dev/null
+		$upgraded
+		apt-get remove -y -qq htc-fleetd htc-zygote > /dev/null
+		same /tmp/edited.json /etc/htc-fleetd/htc-fleetd.json
+		apt-get purge -y -qq htc-fleetd htc-zygote > /dev/null
+		test ! -e /etc/htc-fleetd/htc-fleetd.json"
 done
 for image in rockylinux/rockylinux:9 fedora:latest; do
 	echo "== $image"
@@ -61,5 +104,17 @@ for image in rockylinux/rockylinux:9 fedora:latest; do
 		dnf reinstall -y -q /packages/htc-fleetd-*.$rpm.rpm /packages/htc-zygote-*.$rpm.rpm > /dev/null
 		dnf remove -y -q htc-fleetd htc-zygote > /dev/null
 		$gone"
+	[ -n "$previous" ] || continue
+	echo "== $image, upgrade"
+	docker run --rm --platform "linux/$deb" -e ARCH="$deb" -v "$dir:/packages:ro" -v "$previous:/previous:ro" \
+		"docker.io/$image" sh -euc "
+		dnf install -y -q /previous/htc-fleetd-*.$rpm.rpm /previous/htc-zygote-*.$rpm.rpm > /dev/null
+		$edit
+		# A build that is not a release has a lower version. Fedora's rpm
+		# refuses unsigned packages, which dnf installs with a warning.
+		rpm -U --oldpackage --nosignature --quiet /packages/htc-fleetd-*.$rpm.rpm /packages/htc-zygote-*.$rpm.rpm
+		$upgraded
+		dnf remove -y -q htc-fleetd htc-zygote > /dev/null
+		same /tmp/edited.json /etc/htc-fleetd/htc-fleetd.json.rpmsave"
 done
 echo "the packages install, upgrade and leave cleanly"

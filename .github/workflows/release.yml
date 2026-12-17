@@ -282,8 +282,12 @@ jobs:
           make rpm deb PKG_ARCH=arm64
       - name: Test what is embedded
         run: .github/scripts/embedded-tests.sh bin/signer.pub
+      - name: Download the previous release's packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/previous-packages.sh dist/previous
       - name: Test the packages
-        run: .github/scripts/package-tests.sh dist/packages
+        run: .github/scripts/package-tests.sh dist/packages dist/previous
       - name: Collect
         run: .github/scripts/collect.sh artifacts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

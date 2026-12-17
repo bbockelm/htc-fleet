@@ -57,11 +57,13 @@ contents:
     dst: /etc/htc-fleetd/htc-fleetd.conf
     type: config|noreplace
     file_info: {mode: 0640, group: htc-fleetd}
-  # Earlier releases installed this. htc-fleetd reads it while it is there.
-  # As a ghost, rpm leaves an administrator's copy in place on an upgrade
-  # instead of moving it to .rpmsave; dpkg leaves an obsolete conffile anyway.
-  - dst: /etc/htc-fleetd/htc-fleetd.json
-    type: ghost
+  # The sample of earlier releases, unchanged, for one more release: rpm and
+  # dpkg then leave an administrator's copy as it is on an upgrade, and keep
+  # it on removal (as .rpmsave, or until a purge). htc-fleetd reads it while
+  # it is there and differs from the sample.
+  - src: packaging/htc-fleetd.json
+    dst: /etc/htc-fleetd/htc-fleetd.json
+    type: config|noreplace
     file_info: {mode: 0640, group: htc-fleetd}
   # The deb packager leaves out entries of type license.
   - src: LICENSE

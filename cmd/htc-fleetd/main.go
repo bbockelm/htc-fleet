@@ -41,37 +41,30 @@ const usage = `Usage:
   htc-fleetd version
 
 FILE is HTCondor configuration, or the JSON form of earlier releases if its
-name ends in .json. Without -config it is /etc/htc-fleetd/htc-fleetd.json if
-that exists, and otherwise /etc/htc-fleetd/htc-fleetd.conf.
+name ends in .json or it starts with '{'. Without -config it is
+/etc/htc-fleetd/htc-fleetd.json if that exists and is not the sample that a
+package installed, unchanged, and otherwise /etc/htc-fleetd/htc-fleetd.conf.
 `
 
 const (
 	defaultConfig = "/etc/htc-fleetd/htc-fleetd.conf"
-	// jsonConfig is the file of earlier releases. While it is there it is
-	// read instead, so that an upgrade keeps the configuration that works.
+	// jsonConfig is the file of earlier releases. While it is there, and
+	// is not the unchanged sample, it is read instead, so that an upgrade
+	// keeps the configuration that works.
 	jsonConfig = "/etc/htc-fleetd/htc-fleetd.json"
 )
 
 // configFlag adds -config to fs.
 func configFlag(fs *flag.FlagSet) *string {
-	return fs.String("config", "", "the configuration `file` (default "+defaultConfig+", or "+jsonConfig+" while it exists)")
+	return fs.String("config", "", "the configuration `file` (default "+defaultConfig+", or "+jsonConfig+" while it exists and is not the sample)")
 }
 
 // loadConfig loads the file that -config names, or the default one.
 func loadConfig(file string) (*config.Config, error) {
-	return config.Load(configFile(file, jsonConfig, defaultConfig))
-}
-
-// configFile is the file to read: the one named, or else old while it
-// exists, or else def.
-func configFile(named, old, def string) string {
-	if named != "" {
-		return named
+	if file != "" {
+		return config.Load(file)
 	}
-	if _, err := os.Stat(old); err == nil {
-		return old
-	}
-	return def
+	return config.LoadDefault(jsonConfig, defaultConfig)
 }
 
 // renderInstaller makes the script that installs htc-zygote on a machine.

@@ -96,7 +96,8 @@ HTCondor configuration, read with the subsystem name `FLEETD`:
 `include`, `$(NAME)`, `FLEETD.NAME`, `LOCAL_CONFIG_DIR` and `_CONDOR_NAME` in
 the environment work as in HTCondor. `-config` names the file. Without it, the
 file is `/etc/htc-fleetd/htc-fleetd.conf`, or `/etc/htc-fleetd/htc-fleetd.json`
-while that exists. A file whose name ends in `.json`, or that starts with `{`, is [the JSON
+while that exists and is not the sample that a package installed, unchanged.
+A file whose name ends in `.json`, or that starts with `{`, is [the JSON
 form](#the-json-form).
 
 File names are used as written, as in HTCondor: a relative one is taken from
