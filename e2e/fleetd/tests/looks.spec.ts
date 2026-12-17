@@ -51,6 +51,7 @@ for (const look of looks) {
         ['configuration', '/configuration', 'Trusted keys'],
         ['audit', '/audit', 'Stan Staff'],
         ['info', '/info', 'Who the service takes you to be'],
+        ['grants', '/grants', 'Find a person who has signed in'],
       ] as const) {
         await page.goto(demo.url + at);
         await expect(page.getByRole('main').getByText(typeof seen === 'string' ? seen : look.name).first()).toBeVisible();

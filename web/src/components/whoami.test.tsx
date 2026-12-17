@@ -89,6 +89,19 @@ describe('WhoAmI', () => {
     expect(screen.getByText('Yes, as staff.')).toBeVisible();
     expect(within(screen.getByRole('table')).getByText('Staff')).toBeVisible();
   });
+  it('names who granted the right to add machines', () => {
+    render(
+      <WhoAmI
+        me={{
+          ...olive,
+          matched_enroll: [],
+          groups: [],
+          grant: { by: { name: 'Stan Staff' }, created_at: '2026-05-01T08:00:00Z', expires_at: null },
+        }}
+      />,
+    );
+    expect(screen.getByText(/^Yes, granted by Stan Staff on /)).toBeVisible();
+  });
   it('says when the session is older than the record', () => {
     render(<WhoAmI me={{ ...olive, recorded: false, groups: [], claims: [] }} />);
     expect(screen.getAllByText(/began before the service kept this/)).toHaveLength(2);

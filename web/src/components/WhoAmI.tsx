@@ -1,7 +1,7 @@
 'use client';
 
 import type { Me } from '@/lib/api';
-import { dateTime, shortPrincipal } from '@/lib/format';
+import { dateTime, day, personText, shortPrincipal } from '@/lib/format';
 import type { Column, Filter } from '@/lib/table';
 import { useView } from '@/lib/useView';
 import { DataTable } from './DataTable';
@@ -47,6 +47,8 @@ function Why({ me }: { me: Me }) {
     : `No. Staff are the members of ${names(me.staff_groups)}, and the identity provider did not say that you are in one.`;
   let enroll: string;
   if (me.staff) enroll = 'Yes, as staff.';
+  else if (me.grant)
+    enroll = `Yes, granted by ${personText(me.grant.by)} on ${day(me.grant.created_at)}${me.grant.expires_at ? `, until ${dateTime(me.grant.expires_at)}` : ''}.`;
   else if (me.may_enroll) enroll = `Yes, as a member of ${names(me.matched_enroll)}.`;
   else if (me.enroll_groups.length > 0)
     enroll = `No. The members of ${names(me.enroll_groups)} may, and the identity provider did not say that you are in one. Staff approve the machines you add.`;

@@ -186,6 +186,13 @@ CREATE TABLE IF NOT EXISTS people (
 	first_at  INTEGER NOT NULL,
 	last_at   INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS enroll_grants (
+	principal  TEXT PRIMARY KEY,
+	by         TEXT NOT NULL,
+	by_name    TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS configuration (
 	id      INTEGER PRIMARY KEY CHECK (id = 1),
 	commit_id TEXT NOT NULL,
@@ -425,6 +432,7 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			{`DELETE FROM contacts WHERE last_at < ? AND ` + unneeded, now.Add(-keepContacts)},
 			{`DELETE FROM pool_tokens WHERE expires_at < ?`, now.Add(-90 * 24 * time.Hour)},
 			{`DELETE FROM sessions WHERE seen_at < ?`, now.Add(-keep.SessionIdle)},
+			{`DELETE FROM enroll_grants WHERE expires_at != 0 AND expires_at < ?`, now.Add(-keepGrants)},
 			{`DELETE FROM sessions WHERE created_at < ?`, now.Add(-keep.Session)},
 			// What the journal does not have yet stays.
 			{`DELETE FROM audit WHERE routine = 1 AND at < ? AND id <= (SELECT COALESCE(MAX(entry), 0) FROM journaled)`, now.Add(-keep.RoutineAudit)},

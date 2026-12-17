@@ -269,3 +269,34 @@ test('a person sees who the service takes them to be, and why', async ({ page, d
   await expect(table.getByRole('row')).toHaveCount(2);
   await context.close();
 });
+
+test('staff let one person add machines without approval, and withdraw it', async ({ page, demo, browser }) => {
+  await signIn(page, demo, 'otto', '/add');
+  await expect(page.getByText('You can ask to add a machine. Staff then approve it.')).toBeVisible();
+
+  const context = await browser.newContext();
+  const staff = await context.newPage();
+  await signIn(staff, demo, 'stan');
+  await staff.getByRole('link', { name: 'Grants' }).click();
+  await staff.getByLabel('Find a person who has signed in').fill('outsider');
+  await staff.getByRole('radio', { name: /Otto Outsider/ }).check();
+  await staff.getByRole('button', { name: /^Let Otto Outsider \(otto@example\.org, identifier otto\) add machines$/ }).click();
+  const row = staff.getByRole('row', { name: /Otto Outsider/ });
+  await expect(row).toContainText('Never');
+  await expect(row).toContainText('Stan Staff');
+
+  // At the next step, without signing in again.
+  const host = demo.host('workbench');
+  await authorize(page, host, 'Authorize');
+  await host.said('applied');
+  await page.goto(demo.url + '/info');
+  await expect(page.getByText(/^Yes, granted by Stan Staff on /)).toBeVisible();
+  await expect(page.getByText(/^No\. Staff are the members of/)).toBeVisible();
+
+  await row.getByRole('button', { name: 'Withdraw' }).click();
+  await staff.getByRole('dialog').getByRole('button', { name: 'Withdraw' }).click();
+  await expect(staff.getByText('Nobody has a grant.')).toBeVisible();
+  await context.close();
+  await page.goto(demo.url + '/add');
+  await expect(page.getByText('You can ask to add a machine. Staff then approve it.')).toBeVisible();
+});

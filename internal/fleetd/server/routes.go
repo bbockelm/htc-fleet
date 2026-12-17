@@ -43,7 +43,8 @@ type request struct {
 	sessionID string
 	staff     bool
 	mayEnroll bool
-	peer      string // the address it came from
+	grant     *store.Grant // if that is why the person may enroll
+	peer      string       // the address it came from
 }
 
 func (q *request) actor() store.Actor {
@@ -92,6 +93,10 @@ func (s *Server) routes() []route {
 		{"GET", webPrefix + "/fleet", staffOnly, s.webFleet},
 		{"GET", webPrefix + "/approvals", staffOnly, s.webApprovals},
 		{"POST", webPrefix + "/approvals/{id}", staffOnly, s.webDecideApproval},
+		{"GET", webPrefix + "/grants", staffOnly, s.webGrants},
+		{"POST", webPrefix + "/grants", staffOnly, s.webGrant},
+		{"POST", webPrefix + "/grants/withdraw", staffOnly, s.webWithdrawGrant},
+		{"GET", webPrefix + "/people", staffOnly, s.webPeople},
 		{"GET", webPrefix + "/lists", staffOnly, s.webLists},
 		{"POST", webPrefix + "/lists", staffOnly, s.webApproveList},
 		{"POST", webPrefix + "/lists/check", staffOnly, s.webCheckList},
@@ -222,6 +227,15 @@ func (s *Server) identify(r *http.Request, q *request) error {
 	}
 	q.staff = in(o.StaffGroups)
 	q.mayEnroll = q.staff || in(o.EnrollGroups)
+	if !q.mayEnroll {
+		// A grant from staff takes effect at the next request, and so does
+		// its withdrawal. It never makes anybody staff.
+		g, err := s.store.GrantOf(r.Context(), sess.Principal)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		q.grant, q.mayEnroll = g, g != nil
+	}
 	return nil
 }
 

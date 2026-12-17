@@ -41,6 +41,8 @@ export interface Me {
   enroll_groups: string[];
   matched_staff: string[];
   matched_enroll: string[];
+  // staff's leave to add machines without approval, if that is why they may
+  grant?: { by: Person; created_at: string; expires_at: string | null };
   // What the identity provider sent at sign-in, unless the session is older
   // than the service's record of it.
   recorded: boolean;
@@ -50,6 +52,21 @@ export interface Me {
   idle_ends_at: string;
   ends_at: string;
   version: string;
+}
+
+// Grant lets one person add machines without approval. It is keyed by the
+// principal, and never makes anybody staff.
+export interface Grant {
+  person: Person;
+  by: Person;
+  created_at: string;
+  expires_at: string | null;
+  live: boolean;
+}
+
+export interface FoundPerson extends Person {
+  principal: string;
+  last_at: string;
 }
 
 export interface State {
@@ -463,6 +480,10 @@ export const api = {
     call<{ state: string; machine_id?: string }>('POST', `/enrollments/${id(code)}`, { accept, label }),
   approvals: () => call<{ machines: Approval[] }>('GET', '/approvals').then((r) => r.machines),
   decideApproval: (m: string, approve: boolean) => call('POST', `/approvals/${id(m)}`, { approve }),
+  grants: () => call<{ grants: Grant[] }>('GET', '/grants').then((r) => r.grants),
+  grant: (principal: string, expires: string | null) => call('POST', '/grants', { principal, expires }),
+  withdrawGrant: (principal: string) => call('POST', '/grants/withdraw', { principal }),
+  people: (q: string, signal?: AbortSignal) => call<{ people: FoundPerson[]; more: boolean }>('GET', `/people?q=${id(q)}`, undefined, signal),
   lists: () => call<{ lists: ApprovedList[] }>('GET', '/lists').then((r) => r.lists),
   list: (l: string) => call<{ list: ApprovedList; keys: ListEntry[] }>('GET', `/lists/${id(l)}`),
   checkList: (l: ListInput) => call<ListCheck>('POST', '/lists/check', l),

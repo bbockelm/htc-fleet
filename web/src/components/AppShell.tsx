@@ -16,6 +16,7 @@ const staff: [string, string][] = [
   ['/fleet', 'Fleet'],
   ['/approvals', 'Approvals'],
   ['/lists', 'Machine lists'],
+  ['/grants', 'Grants'],
   ['/register', 'Register a key'],
   ['/configuration', 'Configuration'],
   ['/audit', 'Audit log'],

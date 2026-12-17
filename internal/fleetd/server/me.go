@@ -21,6 +21,12 @@ type webMeGroup struct {
 	Altered bool `json:"altered,omitempty"`
 }
 
+type webMeGrant struct {
+	By        webPerson  `json:"by"`
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt *time.Time `json:"expires_at"`
+}
+
 // webMeInfo is who the service takes the person to be, and why.
 type webMeInfo struct {
 	Principal     string `json:"principal"`
@@ -39,6 +45,9 @@ type webMeInfo struct {
 	// Those of the configured groups that this session is in.
 	MatchedStaff  []string `json:"matched_staff"`
 	MatchedEnroll []string `json:"matched_enroll"`
+	// Grant is staff's leave to add machines without approval, if that is
+	// why the person may.
+	Grant *webMeGrant `json:"grant,omitempty"`
 	// What the identity provider sent at sign-in. Recorded is false for a
 	// session that began before the service kept it.
 	Recorded   bool         `json:"recorded"`
@@ -54,7 +63,11 @@ type webMeInfo struct {
 // their own, and are shown only to them.
 func (s *Server) webMe(w http.ResponseWriter, r *http.Request, q *request) {
 	o, sess := s.cfg.OIDC, q.session
-	who, err := s.people(r.Context(), sess.Principal)
+	principals := []string{sess.Principal}
+	if q.grant != nil {
+		principals = append(principals, q.grant.By.Principal)
+	}
+	who, err := s.people(r.Context(), principals...)
 	if err != nil {
 		s.webFail(w, r, err)
 		return
@@ -66,6 +79,9 @@ func (s *Server) webMe(w http.ResponseWriter, r *http.Request, q *request) {
 		SignedInAt: sess.CreatedAt, EndsAt: sess.CreatedAt.Add(o.SessionLifetime.D()), Version: version.Version}
 	if out.IdleEndsAt = sess.SeenAt.Add(o.SessionIdle.D()); out.IdleEndsAt.After(out.EndsAt) {
 		out.IdleEndsAt = out.EndsAt
+	}
+	if g := q.grant; g != nil {
+		out.Grant = &webMeGrant{By: who.show(q, g.By.Principal, g.By.Name), CreatedAt: g.CreatedAt, ExpiresAt: timeOrNil(g.ExpiresAt)}
 	}
 	if p := who[sess.Principal]; p != nil {
 		out.Email, out.EPPN = p.Email, p.EPPN
