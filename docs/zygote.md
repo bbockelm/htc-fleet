@@ -70,7 +70,8 @@ setting in effect came from: the file, `htc-zygote install`, or the default.
     "capabilities": ["CHOWN", "SETUID"],
     "devices": ["/dev/fuse"],
     "binds": [{"path": "/run/htc-zygote/host"}, {"path": "/srv/jobs", "writable": true}],
-    "network_drivers": []
+    "network_drivers": [],
+    "isolation": {"required": false, "open_nets": ["10.1.2.0/24"]}
   }
 }
 ```
@@ -90,6 +91,16 @@ only what it lists is allowed.
   by root, and no part of the path may be a symbolic link.
 - The network driver `bridge`, and drivers that a component of the release
   provides, are always allowed. Others need an entry in `network_drivers`.
+- `isolation` is about a release's isolated networks, which it declares in
+  its own `isolation`. With `required`, a release is refused if it has no
+  isolation, if any network of it is not isolated, or if a component is on
+  Docker's own `bridge` network or on the machine's network. This covers the
+  release's own networks, not containers that a component with the Docker
+  socket starts. `open_nets` lists the IPv4 networks that an isolated network
+  may be opened to, by networks the release names or by a host name that
+  resolves into a blocked range; without it, none. This version refuses every
+  release that has isolation, so a machine with `required` runs nothing.
+  Versions from before `isolation` refuse settings that have it.
 
 Docker is reached at `/run/docker.sock`, and the agent's containers are named
 `htc-...`. The directories are under [Files](#files).
@@ -165,6 +176,7 @@ line, each with the hash of the one before. Older files are compressed.
   replaced, even if it is wanted again. `drain_limit_seconds` of 0 does not wait.
 - Containers with the `job_label` are removed whenever the component is not
   running. It needs `docker_socket`.
+- A release with [`isolation`](../release/isolation.go) is refused for now.
 
 A new release counts as good once every component has run for a minute without
 exiting. If a component fails three times before that, the previous release
