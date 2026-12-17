@@ -317,6 +317,13 @@ func TestKeysFileRequiredUntilKept(t *testing.T) {
 	if err := k.refused("", signingKey(t, "pool")); !strings.Contains(err.Error(), "database.kek_file") {
 		t.Errorf("%v", err)
 	}
+	// The errors name the settings as the configuration does.
+	k.open()
+	k.s.Settings = KeySettings{KEKFile: "FLEETD_DATABASE_KEK_FILE"}
+	if _, err := k.s.UseKeys(t.Context(), "", []seal.SigningKey{signingKey(t, "pool")}); err == nil ||
+		!strings.Contains(err.Error(), "Set FLEETD_DATABASE_KEK_FILE to") || strings.Contains(err.Error(), "database.kek_file") {
+		t.Errorf("%v", err)
+	}
 	k.refuse("")
 	k.refuse(filepath.Join(t.TempDir(), "gone"))
 	k.start(path)

@@ -285,7 +285,7 @@ func TestTokenIsNotInArguments(t *testing.T) {
 	}
 	g := &git{}
 	dir := t.TempDir()
-	if err := g.setEnv(config.Git{Repository: "https://git.example.org/a/b.git", TokenFile: tok, TokenUser: "u"}, dir); err != nil {
+	if err := g.setEnv(config.Git{Repository: "https://git.example.org/a/b.git", TokenFile: tok, TokenUser: "u"}, "git.token_file", dir); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(strings.Join(g.env, " "), "s3cret") || strings.Contains(strings.Join(g.env, " "), "dTpzM2NyZXQ=") {

@@ -96,22 +96,26 @@ HTCondor configuration, read with the subsystem name `FLEETD`:
 `include`, `$(NAME)`, `FLEETD.NAME`, `LOCAL_CONFIG_DIR` and `_CONDOR_NAME` in
 the environment work as in HTCondor. `-config` names the file. Without it, the
 file is `/etc/htc-fleetd/htc-fleetd.conf`, or `/etc/htc-fleetd/htc-fleetd.json`
-while that exists.
+while that exists. A file whose name ends in `.json`, or that starts with `{`, is [the JSON
+form](#the-json-form).
 
-File names may be relative to the configuration file. Times are seconds, and
-may be written like `8 * $(HOUR)`. Lists are separated by commas or spaces;
-lists of groups by commas only. A list may also be a JSON array. A name that
-starts with `FLEETD_` or `FLEET_` and is not a setting is a warning.
+File names are used as written, as in HTCondor: a relative one is taken from
+the directory that htc-fleetd runs in. Times are seconds, and may be written
+like `8 * $(HOUR)`. Lists are separated by commas or spaces; lists of groups by
+commas only. A list may also be a JSON array. A name that starts with `FLEETD_`
+or `FLEET_` and is not a setting is a warning, but for HTCondor's settings of
+every daemon, such as `FLEETD_LOG` and `FLEETD_ARGS`.
 
 On a central manager, `-config /etc/condor/condor_config` reads the pool's own
 configuration. Then set `FLEETD.SPOOL`, not `SPOOL`, and likewise any other
-setting that the pool has.
+setting that the pool has. htc-fleetd reads its signing key's name only from
+`FLEETD.SEC_TOKEN_ISSUER_KEY`: `SEC_TOKEN_ISSUER_KEY` alone is the pool's.
 
 | Setting | Default | |
 |---|---|---|
 | `FLEETD_URL` | required | Scheme and host that browsers and hosts use |
 | `FLEETD_LISTEN_ADDR` | `127.0.0.1:8080` | Address to serve on |
-| `AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE` | | Certificate, for serving https. HTCondor's default is not used |
+| `AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE` | none | Certificate and key, one file each. Setting them turns on https for the web listener; the audit reader uses them too. HTCondor's default is not used |
 | `FLEETD_BEHIND_TLS_PROXY` | `False` | Allow plain http on an address other than loopback |
 | `FLEETD_TRUSTED_PROXIES` | `127.0.0.1, ::1` | Addresses or prefixes of proxies |
 | `SPOOL` | required | Where the database is. HTCondor's default is not used |
@@ -127,8 +131,13 @@ next one will not. To convert a file:
 htc-fleetd convert-config /etc/htc-fleetd/htc-fleetd.json > htc-fleetd.conf
 ```
 
-It prints the same configuration. `audit.condor_config` is copied in, and a
-setting that it and the JSON give different values is an error.
+It prints the same configuration, with absolute file names. With the audit
+reader on, `audit.condor_config` comes first: copied in, or included if it
+reads other files. Then htc-fleetd's settings that are also HTCondor's are
+written as `FLEETD.NAME`, so that the files read after it do not change them.
+A conversion that would change a setting of the audit reader, or one of
+htc-fleetd's, is an error, and so is a signing key in a directory with other
+files of htc-fleetd's.
 `default_profile` is left out: set it in [`fleet.json`](#fleetjson). Check the
 result with `htc-fleetd check -config htc-fleetd.conf`, put it in place, and
 remove the `.json`.
@@ -147,7 +156,7 @@ a warning:
 | Setting | Default | |
 |---|---|---|
 | `FLEETD_OAUTH2_ISSUER`, `FLEETD_OAUTH2_CLIENT_ID` | required | The identity provider |
-| `FLEETD_OAUTH2_CLIENT_SECRET_FILE` | | |
+| `FLEETD_OAUTH2_CLIENT_SECRET_FILE` | none | |
 | `FLEETD_OAUTH2_SCOPES` | `openid, profile, email` | |
 | `FLEETD_OAUTH2_IDENTITY_CLAIM` | `sub` | What identifies a person. `email` is refused |
 | `FLEETD_OAUTH2_GROUPS_CLAIM` | `groups` | Claim with the list of groups |
@@ -201,9 +210,9 @@ only the names of others.
 |---|---|---|
 | `FLEETD_REPOSITORY` | required | An absolute path, or an https or ssh address |
 | `FLEETD_REPOSITORY_BRANCH` | `main` | |
-| `FLEETD_REPOSITORY_TOKEN_FILE` | | For a private https repository |
+| `FLEETD_REPOSITORY_TOKEN_FILE` | none | For a private https repository |
 | `FLEETD_REPOSITORY_TOKEN_USER` | `x-access-token` | The user name sent with the token |
-| `FLEETD_REPOSITORY_SSH_KEY_FILE`, `FLEETD_REPOSITORY_SSH_KNOWN_HOSTS_FILE` | | Both are required for ssh |
+| `FLEETD_REPOSITORY_SSH_KEY_FILE`, `FLEETD_REPOSITORY_SSH_KNOWN_HOSTS_FILE` | none | Both are required for ssh |
 | `FLEETD_WEBHOOK_SECRET_FILE` | off | Accept webhooks of GitHub or GitLab at `/webhook/git` |
 
 The repository is checked every minute, and at once on a webhook.
@@ -217,15 +226,16 @@ which to join a pool.
 |---|---|---|
 | `FLEETD_POOL_TOKENS` | `False` | |
 | `SEC_PASSWORD_DIRECTORY` | HTCondor's | Where the signing key is |
-| `SEC_TOKEN_ISSUER_KEY` | | The name of the signing key's file, which is also the key's id. `POOL` is refused |
+| `FLEETD.SEC_TOKEN_ISSUER_KEY` | none | The name of the signing key's file, which is also the key's id. Required for pool tokens. `POOL` is refused |
 | `TRUST_DOMAIN` | HTCondor's, `$(UID_DOMAIN)` | The pool's `TRUST_DOMAIN` |
 | `FLEETD_POOL_TOKEN_IDENTITY` | `{host}@$(TRUST_DOMAIN)` | `{host}` is the machine's identifier here |
 | `FLEETD_POOL_TOKEN_AUTHZ` | `ADVERTISE_STARTD` | Authorization levels of a token |
-| `SEC_ISSUED_TOKEN_EXPIRATION` | `24 * $(HOUR)` | |
+| `SEC_ISSUED_TOKEN_EXPIRATION` | `24 * $(HOUR)` | How long each token is good for. In HTCondor it is the most that a daemon grants, and unset by default |
 
 Make a key with `htc-fleetd keygen FILE`, and copy it under the same name to
 `SEC_PASSWORD_DIRECTORY` on the central manager. With pool tokens off, a key
-that `SEC_TOKEN_ISSUER_KEY` names is still one of [the database's](#the-database). Allow the identities there:
+that `FLEETD.SEC_TOKEN_ISSUER_KEY` names is still one of [the database's](#the-database).
+Keep `SEC_PASSWORD_DIRECTORY` for signing keys only. Allow the identities there:
 
 ```
 ALLOW_ADVERTISE_STARTD = $(ALLOW_ADVERTISE_STARTD), *@pool.example.org
@@ -252,7 +262,7 @@ hashes. What is deleted from the database is overwritten.
 Each row has its own key, which is encrypted under the database's key with
 AES-256-GCM. The database's key is made when the service first starts with a
 signing key, and is kept in the database encrypted under each available
-signing key: the one that `SEC_TOKEN_ISSUER_KEY` names, if it is set, and
+signing key: the one that `FLEETD.SEC_TOKEN_ISSUER_KEY` names, if it is set, and
 those in `FLEETD_DATABASE_SIGNING_KEYS`. Any one of them opens it. A signing key that has no copy
 yet gets one at the next start.
 
@@ -272,7 +282,7 @@ service once, and then remove it.
 
 Both settings are optional. A file named in either that cannot be read keeps
 the service from starting, and the error names it; so does
-the key that `SEC_TOKEN_ISSUER_KEY` names, unless pool tokens are off and the
+the key that `FLEETD.SEC_TOKEN_ISSUER_KEY` names, unless pool tokens are off and the
 file does not exist.
 
 Without a signing key or a `FLEETD_DATABASE_KEK_FILE`, sessions are stored unencrypted, the
@@ -404,6 +414,11 @@ ALLOW_AUDIT_FLEETD = auditd@pool.example.org
 
 A reader needs both. Without `ALLOW_AUDIT_FLEETD` and `ALLOW_AUDIT`, the level
 `DAEMON` decides instead of them.
+
+The reader takes every file in `SEC_PASSWORD_DIRECTORY` for a signing key, and
+machines' pool tokens authenticate to it, so `FLEETD_POOL_TOKEN_AUTHZ` should
+not include `READ` when `ALLOW_READ` or `ALLOW_AUDIT` could match a machine's
+identity.
 
 ### What machines send
 

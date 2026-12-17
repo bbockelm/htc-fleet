@@ -1,9 +1,15 @@
 package config
 
 import (
+	"bufio"
+	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,10 +22,12 @@ import (
 const Subsystem = "FLEETD"
 
 // Load reads and checks a configuration file. It is HTCondor configuration,
-// unless its name ends in .json: then it is the JSON form of earlier
-// releases. Relative file names are taken from the file's directory.
+// unless its name ends in .json or it starts with '{': then it is the JSON
+// form of earlier releases. In HTCondor configuration file names are used as
+// they are written, as HTCondor uses them; in the JSON form relative ones are
+// taken from the file's directory.
 func Load(path string) (*Config, error) {
-	if !strings.EqualFold(filepath.Ext(path), ".json") {
+	if !strings.EqualFold(filepath.Ext(path), ".json") && !looksLikeJSON(path) {
 		return loadCondor(path)
 	}
 	c, err := loadJSON(path)
@@ -31,16 +39,29 @@ func Load(path string) (*Config, error) {
 	return c, nil
 }
 
-func loadCondor(path string) (*Config, error) {
-	dir, err := filepath.Abs(filepath.Dir(path))
+// looksLikeJSON reports whether the file starts with '{', which no HTCondor
+// configuration does.
+func looksLikeJSON(path string) bool {
+	f, err := os.Open(path) //nolint:gosec // the operator names the file
 	if err != nil {
-		return nil, err
+		return false
 	}
+	defer func() { _ = f.Close() }()
+	b, err := bufio.NewReader(f).Peek(512)
+	if err != nil && !errors.Is(err, io.EOF) && len(b) == 0 {
+		return false
+	}
+	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+	b = bytes.TrimLeft(b, " \t\r\n")
+	return len(b) > 0 && b[0] == '{'
+}
+
+func loadCondor(path string) (*Config, error) {
 	cc, err := condorconfig.NewWithOptions(condorconfig.ConfigOptions{ConfigFile: path, Subsystem: Subsystem})
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	c, err := fromCondor(cc, dir)
+	c, err := fromCondor(cc)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -60,19 +81,18 @@ func configured(cc *condorconfig.Config, name string) bool {
 	return ok && o.Kind != condorconfig.OriginDefault && o.Kind != condorconfig.OriginDetected
 }
 
-// reader reads knobs from one configuration and keeps their errors.
-type reader struct {
-	cc   *condorconfig.Config
-	dir  string
-	errs []error
+// scoped reports whether the configuration sets name for htc-fleetd alone,
+// as FLEETD.name.
+func scoped(cc *condorconfig.Config, name string) bool {
+	o, ok := cc.Origin(name)
+	return ok && configured(cc, name) && strings.HasPrefix(strings.ToUpper(o.Param), Subsystem+".")
 }
 
-// path is a file name, taken from the configuration file's directory.
-func (r *reader) path(s string) string {
-	if s != "" && !filepath.IsAbs(s) {
-		return filepath.Join(r.dir, s)
-	}
-	return s
+// reader reads knobs from one configuration and keeps their errors.
+type reader struct {
+	cc       *condorconfig.Config
+	errs     []error
+	warnings []string
 }
 
 // own is k's value if the configuration sets it, and "" if HTCondor's
@@ -82,6 +102,17 @@ func (r *reader) own(k condorconfig.StringKnob) string {
 		return ""
 	}
 	return k.Get(r.cc)
+}
+
+// oneFile is k's value, which HTCondor reads as a list of files, if it lists
+// one.
+func (r *reader) oneFile(k condorconfig.StringKnob) string {
+	v := r.own(k)
+	if strings.Contains(v, ",") {
+		r.errs = append(r.errs, fmt.Errorf("%s lists more than one file; htc-fleetd serves https with one", k.Name()))
+		return ""
+	}
+	return strings.TrimSpace(v)
 }
 
 func (r *reader) seconds(k condorconfig.SecondsKnob) Duration { return Duration(k.Get(r.cc)) }
@@ -96,8 +127,8 @@ func (r *reader) mb(k condorconfig.IntKnob) int {
 }
 
 // fromCondor makes a Config of the knobs in cc. It is not finished.
-func fromCondor(cc *condorconfig.Config, dir string) (*Config, error) {
-	r := &reader{cc: cc, dir: dir}
+func fromCondor(cc *condorconfig.Config) (*Config, error) {
+	r := &reader{cc: cc}
 	cc.SetKnobErrorHandler(func(k condorconfig.Knob, raw string, err error) {
 		r.errs = append(r.errs, fmt.Errorf("%s = %s: %w", k.Name(), raw, err))
 	})
@@ -105,16 +136,16 @@ func fromCondor(cc *condorconfig.Config, dir string) (*Config, error) {
 	c := &Config{
 		PublicURL:      knobURL.Get(cc),
 		Listen:         knobListen.Get(cc),
-		TLSCertFile:    r.path(r.own(knobCertFile)),
-		TLSKeyFile:     r.path(r.own(knobKeyFile)),
+		TLSCertFile:    r.oneFile(knobCertFile),
+		TLSKeyFile:     r.oneFile(knobKeyFile),
 		BehindTLSProxy: knobBehindTLSProxy.Get(cc),
 		TrustedProxies: knobTrustedProxies.Get(cc),
-		DataDir:        r.path(r.own(knobSpool)),
-		ZygoteDir:      r.path(knobZygoteDir.Get(cc)),
+		DataDir:        r.own(knobSpool),
+		ZygoteDir:      knobZygoteDir.Get(cc),
 		OIDC: OIDC{
 			Issuer:           knobIssuer.Get(cc),
 			ClientID:         knobClientID.Get(cc),
-			ClientSecretFile: r.path(knobClientSecretFile.Get(cc)),
+			ClientSecretFile: knobClientSecretFile.Get(cc),
 			Scopes:           knobScopes.Get(cc),
 			IdentityClaim:    knobIdentityClaim.Get(cc),
 			GroupsClaim:      knobGroupsClaim.Get(cc),
@@ -126,14 +157,15 @@ func fromCondor(cc *condorconfig.Config, dir string) (*Config, error) {
 		Git: Git{
 			Repository:        knobRepository.Get(cc),
 			Branch:            knobBranch.Get(cc),
-			TokenFile:         r.path(knobTokenFile.Get(cc)),
+			TokenFile:         knobTokenFile.Get(cc),
 			TokenUser:         knobTokenUser.Get(cc),
-			SSHKeyFile:        r.path(knobSSHKeyFile.Get(cc)),
-			SSHKnownHostsFile: r.path(knobSSHKnownHostsFile.Get(cc)),
-			WebhookSecretFile: r.path(knobWebhookSecretFile.Get(cc)),
+			SSHKeyFile:        knobSSHKeyFile.Get(cc),
+			SSHKnownHostsFile: knobSSHKnownHostsFile.Get(cc),
+			WebhookSecretFile: knobWebhookSecretFile.Get(cc),
 		},
-		Database:   Database{KEKFile: r.path(knobKEKFile.Get(cc))},
-		Enrollment: Enrollment{ApprovalLifetime: r.seconds(knobApprovalLifetime)},
+		ReleaseKeys: knobReleaseKeys.Get(cc),
+		Database:    Database{KEKFile: knobKEKFile.Get(cc)},
+		Enrollment:  Enrollment{ApprovalLifetime: r.seconds(knobApprovalLifetime)},
 		Audit: Audit{
 			KeepRoutine:  r.seconds(knobAuditKeepRoutine),
 			KeepPeople:   r.seconds(knobAuditKeepPeople),
@@ -149,17 +181,15 @@ func fromCondor(cc *condorconfig.Config, dir string) (*Config, error) {
 		},
 		condor: cc,
 	}
-	for _, k := range knobReleaseKeys.Get(cc) {
-		// Base64 may look like a path, but a key's written form has a colon.
-		if !strings.Contains(k, ":") {
-			k = r.path(k)
-		}
-		c.ReleaseKeys = append(c.ReleaseKeys, k)
-	}
 	r.poolTokens(c)
-	c.warnings = unknownKnobs(cc)
+	c.warnings = slices.Concat(r.warnings, unknownKnobs(cc))
 	return c, errors.Join(r.errs...)
 }
+
+// issuerKey is the knob that names htc-fleetd's signing key. Without
+// FLEETD., SEC_TOKEN_ISSUER_KEY is the pool's setting, as in a central
+// manager's own configuration, and htc-fleetd does not use it.
+const issuerKey = Subsystem + ".SEC_TOKEN_ISSUER_KEY"
 
 // poolTokens reads the issuer of pool tokens, and the keys that keep the
 // database's key.
@@ -168,28 +198,42 @@ func (r *reader) poolTokens(c *Config) {
 	p := &c.PoolTokens
 	p.Enabled = knobPoolTokens.Get(cc)
 	dir := knobPasswordDirectory.Get(cc)
-	// The key signs tokens; if it is set, it also keeps the database's key,
-	// as pool_tokens.signing_key_file did with pool tokens off. HTCondor's
-	// default, POOL, is refused for tokens and is no database key.
-	if p.Enabled || configured(cc, knobIssuerKey.Name()) {
-		switch name := knobIssuerKey.Get(cc); {
-		case name == "" || strings.Contains(name, "/"):
-			r.errs = append(r.errs, fmt.Errorf("%s must name a file in %s, not %q", knobIssuerKey.Name(), knobPasswordDirectory.Name(), name))
-		default:
-			p.SigningKeyFile = r.path(filepath.Join(dir, name))
-		}
+	// The key signs tokens. If it is set, it also keeps the database's key,
+	// as pool_tokens.signing_key_file did with pool tokens off.
+	own, pools := scoped(cc, knobIssuerKey.Name()), configured(cc, knobIssuerKey.Name())
+	switch name := knobIssuerKey.Get(cc); {
+	case own && (name == "" || strings.Contains(name, "/")):
+		r.errs = append(r.errs, fmt.Errorf("%s must name a file in %s, not %q", issuerKey, knobPasswordDirectory.Name(), name))
+	case own && strings.EqualFold(name, "POOL"):
+		r.errs = append(r.errs, fmt.Errorf("%s = %s would be the pool's signing key, SEC_TOKEN_POOL_SIGNING_KEY_FILE: "+
+			"name a key of htc-fleetd's own", issuerKey, name))
+	case own:
+		p.SigningKeyFile = filepath.Join(dir, name)
+	case p.Enabled && pools:
+		r.errs = append(r.errs, fmt.Errorf("pool tokens need %s, the name of htc-fleetd's key in %s; "+
+			"SEC_TOKEN_ISSUER_KEY without FLEETD. is the pool's, and htc-fleetd does not use it", issuerKey, knobPasswordDirectory.Name()))
+	case p.Enabled:
+		r.errs = append(r.errs, fmt.Errorf("pool tokens need %s, the name of htc-fleetd's key in %s", issuerKey, knobPasswordDirectory.Name()))
+	case pools:
+		r.warnings = append(r.warnings, fmt.Sprintf("SEC_TOKEN_ISSUER_KEY = %s is the pool's setting, and htc-fleetd does not use it; "+
+			"htc-fleetd's own key is %s", name, issuerKey))
 	}
-	if p.Enabled || configured(cc, knobTrustDomain.Name()) {
+	if p.Enabled {
 		p.TrustDomain = knobTrustDomain.Get(cc)
 	}
 	p.Identity = knobPoolTokenIdentity.Get(cc)
 	p.Scopes = knobPoolTokenAuthz.Get(cc)
 	p.Lifetime = r.seconds(knobTokenLifetime)
 	for _, k := range knobDatabaseSigningKeys.Get(cc) {
-		if !strings.Contains(k, "/") {
+		switch {
+		case strings.EqualFold(k, "POOL"):
+			r.errs = append(r.errs, fmt.Errorf("%s: POOL would be the pool's signing key, SEC_TOKEN_POOL_SIGNING_KEY_FILE: "+
+				"give the path of a key file", knobDatabaseSigningKeys.Name()))
+			continue
+		case !strings.Contains(k, "/"):
 			k = filepath.Join(dir, k)
 		}
-		c.Database.SigningKeyFiles = append(c.Database.SigningKeyFiles, r.path(k))
+		c.Database.SigningKeyFiles = append(c.Database.SigningKeyFiles, k)
 	}
 }
 
@@ -203,7 +247,7 @@ func unknownKnobs(cc *condorconfig.Config) []string {
 	for _, key := range cc.Keys() {
 		name := strings.ToUpper(key)
 		name = strings.TrimPrefix(name, Subsystem+".")
-		if (strings.HasPrefix(name, "FLEETD_") || strings.HasPrefix(name, "FLEET_")) && !known[name] && configured(cc, key) {
+		if (strings.HasPrefix(name, "FLEETD_") || strings.HasPrefix(name, "FLEET_")) && !known[name] && !daemonKnob(name) && configured(cc, key) {
 			out = append(out, key+" is not a setting of htc-fleetd, and is ignored")
 		}
 	}
@@ -211,44 +255,85 @@ func unknownKnobs(cc *condorconfig.Config) []string {
 	return out
 }
 
+// daemonSettings are the settings that HTCondor has for every daemon, as
+// <SUBSYS>_LOG, which condor_master and HTCondor's daemons read.
+var daemonSettings = []string{"ADDRESS_FILE", "ADMIN_EMAIL", "ARGS", "ATTRS", "CLASSAD_USER_MAP_NAMES", "DAEMON_AD_FILE",
+	"DAEMON_HISTORY", "DEBUG", "DEBUG_WAIT", "ENVIRONMENT", "FLAG", "KILL_CHILDREN_ON_EXIT", "LOCK", "LOG", "LOG_KEEP_OPEN",
+	"MAX_FILE_DESCRIPTORS", "NOT_RESPONDING_TIMEOUT", "SUPER_ADDRESS_FILE", "TIMEOUT_MULTIPLIER", "USERID", "WAIT_FOR_DEBUGGER",
+	"WATCH_FILE"}
+
+// daemonKnob reports whether name is one of HTCondor's settings of the
+// daemon FLEETD, including FLEETD_<LEVEL>_LOG.
+func daemonKnob(name string) bool {
+	rest, ok := strings.CutPrefix(name, Subsystem+"_")
+	return ok && (slices.Contains(daemonSettings, rest) || strings.HasSuffix(rest, "_LOG"))
+}
+
+// knobNames are the knobs of the settings of the JSON form, by the settings'
+// names.
+var knobNames = map[string]string{
+	"public_url": knobURL.Name(), "listen": knobListen.Name(), "tls_cert_file": knobCertFile.Name(),
+	"tls_key_file": knobKeyFile.Name(), "behind_tls_proxy": knobBehindTLSProxy.Name(),
+	"trusted_proxies": knobTrustedProxies.Name(), "data_dir": knobSpool.Name(), "zygote_dir": knobZygoteDir.Name(),
+	"release_keys": knobReleaseKeys.Name(),
+
+	"oidc.issuer": knobIssuer.Name(), "oidc.client_id": knobClientID.Name(),
+	"oidc.client_secret_file": knobClientSecretFile.Name(), "oidc.scopes": knobScopes.Name(),
+	"oidc.identity_claim": knobIdentityClaim.Name(), "oidc.groups_claim": knobGroupsClaim.Name(),
+	"oidc.staff_groups": knobStaffGroups.Name(), "oidc.enroll_groups": knobEnrollGroups.Name(),
+	"oidc.session_idle": knobSessionIdle.Name(), "oidc.session_lifetime": knobSessionLifetime.Name(),
+
+	"git.repository": knobRepository.Name(), "git.branch": knobBranch.Name(), "git.token_file": knobTokenFile.Name(),
+	"git.token_user": knobTokenUser.Name(), "git.ssh_key_file": knobSSHKeyFile.Name(),
+	"git.ssh_known_hosts_file": knobSSHKnownHostsFile.Name(), "git.webhook_secret_file": knobWebhookSecretFile.Name(),
+
+	"pool_tokens.enabled": knobPoolTokens.Name(), "pool_tokens.signing_key_file": issuerKey,
+	"pool_tokens.trust_domain": knobTrustDomain.Name(), "pool_tokens.identity": knobPoolTokenIdentity.Name(),
+	"pool_tokens.scopes": knobPoolTokenAuthz.Name(), "pool_tokens.lifetime": knobTokenLifetime.Name(),
+
+	"database.kek_file": knobKEKFile.Name(), "database.signing_key_files": knobDatabaseSigningKeys.Name(),
+
+	"enrollment.approval_lifetime": knobApprovalLifetime.Name(),
+
+	"audit.keep_routine": knobAuditKeepRoutine.Name(), "audit.keep_people": knobAuditKeepPeople.Name(),
+	"audit.keep_machines": knobAuditKeepMachines.Name(), "audit.per_machine_mb": knobAuditMachineMB.Name(),
+	"audit.machines_mb": knobAuditTotalMB.Name(), "audit.read_address": knobCommandListen.Name(),
+
+	"logs.keep": knobLogsKeep.Name(), "logs.per_machine_mb": knobLogsMachineMB.Name(), "logs.total_mb": knobLogsTotalMB.Name(),
+}
+
+// Setting is the name of the setting that the JSON form calls name, in the
+// form that c was read from.
+func (c *Config) Setting(name string) string {
+	if k, ok := knobNames[name]; ok && c.condor != nil {
+		return k
+	}
+	return name
+}
+
 // condorNames turns the names of JSON settings in Finish's errors into the
-// names of knobs. The longest come first: at each place, the first that
-// matches wins.
-var condorNames = strings.NewReplacer(
-	"the sizes in audit and logs must be positive",
-	knobAuditMachineMB.Name()+" and "+knobLogsMachineMB.Name()+" must be positive",
-	"git: an ssh repository needs ssh_key_file and ssh_known_hosts_file",
-	"an ssh repository needs "+knobSSHKeyFile.Name()+" and "+knobSSHKnownHostsFile.Name(),
-	"oidc: a group has no name", knobStaffGroups.Name()+" or "+knobEnrollGroups.Name()+": a group has no name",
-	"oidc.identity_claim", knobIdentityClaim.Name(),
-	"oidc.session_lifetime", knobSessionLifetime.Name(),
-	"oidc.staff_groups", knobStaffGroups.Name(),
-	"oidc.session_idle", knobSessionIdle.Name(),
-	"oidc.client_id", knobClientID.Name(),
-	"oidc.issuer", knobIssuer.Name(),
-	"git.repository", knobRepository.Name(),
-	"git.token_file", knobTokenFile.Name(),
-	"git.branch", knobBranch.Name(),
-	"database.signing_key_files", knobDatabaseSigningKeys.Name(),
-	"database.kek_file", knobKEKFile.Name(),
-	"enrollment.approval_lifetime", knobApprovalLifetime.Name(),
-	"audit.keep_routine", knobAuditKeepRoutine.Name(),
-	"audit.keep_people", knobAuditKeepPeople.Name(),
-	"audit.keep_machines", knobAuditKeepMachines.Name(),
-	"audit.machines_mb", knobAuditTotalMB.Name(),
-	"audit.read_address", knobCommandListen.Name(),
-	"logs.total_mb", knobLogsTotalMB.Name(),
-	"logs.keep", knobLogsKeep.Name(),
-	"behind_tls_proxy", knobBehindTLSProxy.Name(),
-	"trusted_proxies", knobTrustedProxies.Name(),
-	"tls_cert_file", knobCertFile.Name(),
-	"tls_key_file", knobKeyFile.Name(),
-	"release_keys", knobReleaseKeys.Name(),
-	"pool_tokens: ", "pool tokens: ",
-	"public_url", knobURL.Name(),
-	"data_dir", knobSpool.Name(),
-	"listen: ", knobListen.Name()+": ",
-)
+// names of knobs. At each place the first that matches wins, so the phrases
+// come first and then the names, longest first. "listen" alone is also part
+// of other words.
+var condorNames = func() *strings.Replacer {
+	pairs := []string{
+		"the sizes in audit and logs must be positive",
+		knobAuditMachineMB.Name() + " and " + knobLogsMachineMB.Name() + " must be positive",
+		"git: an ssh repository needs ssh_key_file and ssh_known_hosts_file",
+		"an ssh repository needs " + knobSSHKeyFile.Name() + " and " + knobSSHKnownHostsFile.Name(),
+		"oidc: a group has no name", knobStaffGroups.Name() + " or " + knobEnrollGroups.Name() + ": a group has no name",
+		"pool_tokens: ", "pool tokens: ",
+		"listen: ", knobListen.Name() + ": ",
+	}
+	names := slices.Collect(maps.Keys(knobNames))
+	slices.SortFunc(names, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	for _, n := range names {
+		if n != "listen" {
+			pairs = append(pairs, n, knobNames[n])
+		}
+	}
+	return strings.NewReplacer(pairs...)
+}()
 
 // HTCondor is the configuration with which the audit reader serves: the
 // configuration itself, or for the JSON form the file audit.condor_config,

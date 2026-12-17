@@ -208,6 +208,15 @@ func loadJSON(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.resolve(dir)
+	if err := c.Finish(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, nil
+}
+
+// resolve takes relative file names from dir, as the JSON form does.
+func (c *Config) resolve(dir string) {
 	for _, f := range []*string{&c.TLSCertFile, &c.TLSKeyFile, &c.DataDir, &c.OIDC.ClientSecretFile, &c.Git.TokenFile,
 		&c.Git.SSHKeyFile, &c.Git.SSHKnownHostsFile, &c.Git.WebhookSecretFile, &c.PoolTokens.SigningKeyFile, &c.ZygoteDir, &c.Audit.CondorConfig,
 		&c.Database.KEKFile} {
@@ -226,10 +235,6 @@ func loadJSON(path string) (*Config, error) {
 			c.ReleaseKeys[i] = filepath.Join(dir, k)
 		}
 	}
-	if err := c.Finish(); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return c, nil
 }
 
 // decodeJSON reads a configuration file in JSON, as it is written.

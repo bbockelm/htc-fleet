@@ -242,7 +242,7 @@ func TestKeyFromFile(t *testing.T) {
 // The sample that packages installed must be right but for the files that an
 // administrator makes.
 func TestSample(t *testing.T) {
-	data, err := os.ReadFile("testdata/sample.json")
+	data, err := os.ReadFile("../../../packaging/htc-fleetd.json")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package fleetrepo
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -41,6 +42,9 @@ type Repo struct {
 	Config config.Git
 	// TempDir is where the bare repositories go.
 	TempDir string
+	// TokenSetting names Config.TokenFile in errors, as the configuration
+	// does; git.token_file if it is empty.
+	TokenSetting string
 }
 
 var commitRE = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
@@ -160,7 +164,7 @@ func (r *Repo) withGit(ctx context.Context, fn func(*git) error) error {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	g := &git{dir: filepath.Join(dir, "repo.git")}
-	if err := g.setEnv(r.Config, dir); err != nil {
+	if err := g.setEnv(r.Config, cmp.Or(r.TokenSetting, "git.token_file"), dir); err != nil {
 		return err
 	}
 	if _, err := g.run(ctx, "init", "--quiet", "--bare", "--template=", g.dir); err != nil {
@@ -171,7 +175,7 @@ func (r *Repo) withGit(ctx context.Context, fn func(*git) error) error {
 
 // setEnv gives git a configuration of its own, so that neither the user's
 // settings nor the repository's can run anything.
-func (g *git) setEnv(c config.Git, dir string) error {
+func (g *git) setEnv(c config.Git, tokenSetting, dir string) error {
 	settings := [][2]string{
 		{"core.hooksPath", os.DevNull},
 		{"core.fsmonitor", "false"},
@@ -202,7 +206,7 @@ func (g *git) setEnv(c config.Git, dir string) error {
 		if c.TokenFile != "" {
 			token, err := config.ReadSecret(c.TokenFile)
 			if err != nil {
-				return fmt.Errorf("git.token_file: %w", err)
+				return fmt.Errorf("%s: %w", tokenSetting, err)
 			}
 			settings = append(settings, [2]string{"http." + u.Scheme + "://" + u.Host + "/.extraHeader",
 				"Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(c.TokenUser+":"+token))})

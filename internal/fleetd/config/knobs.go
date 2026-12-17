@@ -22,7 +22,7 @@ var (
 	knobListen = condorconfig.DefineString("FLEETD_LISTEN_ADDR", "127.0.0.1:8080", condorconfig.Startup,
 		"Address to serve on.")
 	knobCertFile = condorconfig.DefineString("AUTH_SSL_SERVER_CERTFILE", "", condorconfig.Startup,
-		"Certificate, for serving https. HTCondor's default is not used.")
+		"Certificate, for serving https; the audit reader's too. One file. HTCondor's default is not used.")
 	knobKeyFile = condorconfig.DefineString("AUTH_SSL_SERVER_KEYFILE", "", condorconfig.Startup,
 		"Its key.")
 	knobBehindTLSProxy = condorconfig.DefineBool("FLEETD_BEHIND_TLS_PROXY", false, condorconfig.Startup,
@@ -78,7 +78,7 @@ var (
 	knobPasswordDirectory = condorconfig.DefineString("SEC_PASSWORD_DIRECTORY", "", condorconfig.Startup,
 		"Where the signing keys are. HTCondor's default applies.")
 	knobIssuerKey = condorconfig.DefineString("SEC_TOKEN_ISSUER_KEY", "", condorconfig.Startup,
-		"The name of the key that signs pool tokens. POOL is refused.")
+		"The name of the key that signs pool tokens, read only as FLEETD.SEC_TOKEN_ISSUER_KEY. POOL is refused.")
 	knobTrustDomain = condorconfig.DefineString("TRUST_DOMAIN", "", condorconfig.Startup,
 		"The pool's TRUST_DOMAIN. HTCondor's default applies.")
 	knobPoolTokenIdentity = condorconfig.DefineString("FLEETD_POOL_TOKEN_IDENTITY", "", condorconfig.Startup,
@@ -86,7 +86,7 @@ var (
 	knobPoolTokenAuthz = condorconfig.DefineList("FLEETD_POOL_TOKEN_AUTHZ", []string{"ADVERTISE_STARTD"}, condorconfig.Startup,
 		"The authorization levels of a token.")
 	knobTokenLifetime = condorconfig.DefineSeconds("SEC_ISSUED_TOKEN_EXPIRATION", day, condorconfig.Startup,
-		"How long a token is good for.")
+		"How long each token is good for. In HTCondor it is the most that a daemon grants.")
 
 	knobKEKFile = condorconfig.DefineString("FLEETD_DATABASE_KEK_FILE", "", condorconfig.Startup,
 		"A key that you make, from which the database's key is derived.")

@@ -166,7 +166,7 @@ func (s *Server) oauthKey(ctx context.Context) ([]byte, error) {
 		return key, err
 	})
 	if errors.Is(err, store.ErrNoKey) {
-		s.log.Warn("the OAuth key is kept unencrypted, in a file: there is neither a signing key nor database.kek_file", "file", file)
+		s.log.Warn("the OAuth key is kept unencrypted, in a file: there is neither a signing key nor "+s.cfg.Setting("database.kek_file"), "file", file)
 		return oauthKeyInFile(file)
 	}
 	if err != nil {
