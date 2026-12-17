@@ -204,6 +204,7 @@ CREATE TABLE IF NOT EXISTS kek_check (
 CREATE TABLE IF NOT EXISTS db_kek_wraps (
 	id         INTEGER PRIMARY KEY AUTOINCREMENT,
 	key_id     TEXT NOT NULL,
+	version    INTEGER NOT NULL,
 	salt       BLOB NOT NULL,
 	nonce      BLOB NOT NULL,
 	wrapped    BLOB NOT NULL,
@@ -313,30 +314,44 @@ CREATE TRIGGER IF NOT EXISTS audit_keep BEFORE DELETE ON audit WHEN OLD.routine 
 // addedColumns are those that tables of an earlier version lack.
 var addedColumns = []struct{ table, column string }{
 	{"host_values", "set_by_principal TEXT NOT NULL DEFAULT ''"},
+	// Wrappings made before there were versions are of none.
+	{"db_kek_wraps", "version INTEGER NOT NULL DEFAULT 0"},
 }
+
+// wipeHook, when set, runs before each step of wiping the sessions of an
+// earlier version, and may make it fail. Tests use it. Nil in production.
+var wipeHook func(step string) error
 
 func migrate(ctx context.Context, db *sql.DB) error {
 	// Sessions of an earlier version kept everything in plain columns.
-	// They are dropped, and their people sign in again. With secure_delete
-	// their pages are zeroed; VACUUM then rewrites the file without them, and
-	// the checkpoint empties the WAL, which held them too.
+	// They are dropped, and their people sign in again. The drop and the
+	// note that their space must still be wiped are one change, and the note
+	// goes only when the wipe is done, so a wipe cut short is done at the
+	// next start.
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS pending_wipe (id INTEGER PRIMARY KEY CHECK (id = 1))`); err != nil {
+		return err
+	}
 	var old int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'principal'`).Scan(&old); err != nil {
 		return err
 	}
 	if old > 0 {
-		for _, q := range []string{`DROP TABLE sessions`, `VACUUM`} {
-			if _, err := db.ExecContext(ctx, q); err != nil {
-				return fmt.Errorf("removing the sessions of an earlier version: %w", err)
-			}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
 		}
-		var busy, frames, done int
-		if err := db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil || busy != 0 {
-			return errors.Join(errors.New("removing the sessions of an earlier version: the WAL could not be emptied; is another copy running?"), err)
+		if _, err := tx.ExecContext(ctx, `DROP TABLE sessions; INSERT OR IGNORE INTO pending_wipe (id) VALUES (1)`); err != nil {
+			return errors.Join(fmt.Errorf("removing the sessions of an earlier version: %w", err), tx.Rollback())
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("removing the sessions of an earlier version: %w", err)
 		}
 	}
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return err
+	}
+	if err := wipe(ctx, db); err != nil {
+		return fmt.Errorf("wiping the sessions of an earlier version: %w", err)
 	}
 	for _, c := range addedColumns {
 		name, _, _ := strings.Cut(c.column, " ")
@@ -352,6 +367,48 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// wipe clears what is left of rows that were dropped, if pending_wipe says
+// so. With secure_delete their pages were zeroed; VACUUM rewrites the file
+// without them, and the checkpoint empties the WAL, which held them too.
+func wipe(ctx context.Context, db *sql.DB) error {
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pending_wipe`).Scan(&n); err != nil || n == 0 {
+		return err
+	}
+	step := func(name string) error {
+		if wipeHook != nil {
+			return wipeHook(name)
+		}
+		return nil
+	}
+	if err := step("vacuum"); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `VACUUM`); err != nil {
+		return err
+	}
+	checkpoint := func() error {
+		if err := step("checkpoint"); err != nil {
+			return err
+		}
+		var busy, frames, done int
+		if err := db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil {
+			return err
+		}
+		if busy != 0 {
+			return errors.New("the WAL could not be emptied; is another copy running?")
+		}
+		return nil
+	}
+	if err := checkpoint(); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM pending_wipe`); err != nil {
+		return err
+	}
+	return checkpoint()
 }
 
 // FileName is what the database is called in the data directory.

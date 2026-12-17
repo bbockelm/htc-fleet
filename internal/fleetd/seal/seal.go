@@ -179,13 +179,6 @@ func (s *Sealer) Open(data, wrappedDEK, context []byte) ([]byte, error) {
 	return out, nil
 }
 
-// Holds reports whether a wrapped DEK was made under this KEK.
-func (s *Sealer) Holds(wrappedDEK []byte) bool {
-	dek, err := open(s.kek, wrappedDEK, nil)
-	clear(dek)
-	return err == nil && len(dek) == KeyBytes
-}
-
 // associated is what is authenticated beside a value: the version, and the
 // context.
 func associated(context []byte) []byte { return append([]byte{version}, context...) }

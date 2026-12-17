@@ -14,6 +14,10 @@ import (
 // from the same keys: HTCondor's own ("master jwt") and the KEK file's.
 const wrapInfo = "htc-fleetd/db-kek-wrap/v1"
 
+// WrapVersion is the format of a Wrap: AES-256-GCM under HKDF-SHA256 with
+// wrapInfo, which it authenticates. A database keeps it beside each.
+const WrapVersion = 1
+
 // wrapSaltBytes is the length of each wrapping's own salt.
 const wrapSaltBytes = 16
 

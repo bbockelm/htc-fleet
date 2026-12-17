@@ -95,8 +95,8 @@ type KeySetup struct {
 //   - With no KEK file and no signing keys, nothing is encrypted.
 //
 // Whichever it is, the KEK must open the check kept in kek_check, which is
-// made with it; a database made before there was a check must have no
-// encrypted rows, or one that the KEK opens.
+// made with it. A KEK that has no check, and was not made at this start, is
+// refused, as is a wrapping of a version this one does not read.
 //
 // Rows that are not encrypted are encrypted at the start that makes the KEK,
 // and deleted at any later one: they are all of them sessions, sign-ins in
@@ -243,8 +243,8 @@ func (s *Store) addWraps(ctx context.Context, t *sql.Tx, kek []byte, keys []seal
 		if err != nil {
 			return nil, err
 		}
-		if _, err := t.ExecContext(ctx, `INSERT INTO db_kek_wraps (key_id, salt, nonce, wrapped, created_at) VALUES (?,?,?,?,?)`,
-			w.KeyID, w.Salt, w.Nonce, w.Wrapped, millis(s.now())); err != nil {
+		if _, err := t.ExecContext(ctx, `INSERT INTO db_kek_wraps (key_id, version, salt, nonce, wrapped, created_at) VALUES (?,?,?,?,?,?)`,
+			w.KeyID, seal.WrapVersion, w.Salt, w.Nonce, w.Wrapped, millis(s.now())); err != nil {
 			return nil, err
 		}
 		added = append(added, k.ID)
@@ -256,64 +256,33 @@ func (s *Store) addWraps(ctx context.Context, t *sql.Tx, kek []byte, keys []seal
 const checkLabel = "htc-fleetd/kek-check/v1"
 
 // checkKEK refuses a KEK that does not open the database's key check, and
-// makes the check if there is none. Without a check, the KEK must open one of
-// the rows that are encrypted, if there are any.
+// makes the check with a KEK made at this start. A KEK that was not made now
+// and has no check is refused: there is nothing to tell it by.
 func (s *Store) checkKEK(ctx context.Context, t *sql.Tx, sealer *seal.Sealer, setup *KeySetup, kekFile string) error {
-	wrong := func(what string) error {
-		if setup.Source == "file" {
-			return fmt.Errorf("database.kek_file %s does not give the KEK that this database is encrypted under (%s); "+
-				"refusing to start. Restore the original file. %s", kekFile, what, resetHint)
-		}
-		return fmt.Errorf("the KEK that the signing keys hold is not the one this database is encrypted under (%s); "+
-			"refusing to start. %s", what, resetHint)
-	}
 	var data, dek []byte
 	err := t.QueryRowContext(ctx, `SELECT data, data_dek FROM kek_check WHERE id = 1`).Scan(&data, &dek)
 	switch {
 	case err == nil:
 		got, err := sealer.Open(data, dek, []byte(checkLabel))
-		if err != nil || string(got) != checkLabel {
-			return wrong("it does not open the key check")
+		if err == nil && string(got) == checkLabel {
+			return nil
 		}
-		return nil
+		if setup.Source == "file" {
+			return fmt.Errorf("database.kek_file %s does not give the KEK that this database is encrypted under (it does not open "+
+				"the key check); refusing to start. Restore the original file. %s", kekFile, resetHint)
+		}
+		return fmt.Errorf("the KEK that the signing keys hold does not open this database's key check; refusing to start. %s", resetHint)
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
-	}
-	if !setup.made {
-		if err := opensARow(ctx, t, sealer); err != nil {
-			return wrong(err.Error())
-		}
+	case !setup.made:
+		return fmt.Errorf("this database has a KEK but no key check, which every database this version made has: it was made by "+
+			"a version before this one was released; refusing to start. %s", resetHint)
 	}
 	if data, dek, err = sealer.Seal([]byte(checkLabel), []byte(checkLabel)); err != nil {
 		return err
 	}
 	_, err = t.ExecContext(ctx, `INSERT INTO kek_check (id, created_at, data, data_dek) VALUES (1, ?, ?, ?)`, millis(s.now()), data, dek)
 	return err
-}
-
-// opensARow returns an error unless there are no encrypted rows or the KEK
-// opens the key of one.
-func opensARow(ctx context.Context, t *sql.Tx, sealer *seal.Sealer) error {
-	seen, opened := 0, false
-	for _, st := range sealedTables {
-		//nolint:gosec // names from sealedTables
-		err := each(ctx, t, func(scan func(...any) error) error {
-			var dek []byte
-			if err := scan(&dek); err != nil {
-				return err
-			}
-			seen++
-			opened = opened || sealer.Holds(dek)
-			return nil
-		}, `SELECT data_dek FROM `+st.table+` WHERE data_dek IS NOT NULL`)
-		if err != nil {
-			return err
-		}
-	}
-	if seen > 0 && !opened {
-		return fmt.Errorf("it opens none of the %d encrypted rows", seen)
-	}
-	return nil
 }
 
 // noSealedRows refuses to make a KEK while rows are encrypted under one that
@@ -395,10 +364,17 @@ func readWraps(ctx context.Context, q querier) ([]seal.Wrap, error) {
 	var out []seal.Wrap
 	err := each(ctx, q, func(scan func(...any) error) error {
 		var w seal.Wrap
-		err := scan(&w.KeyID, &w.Salt, &w.Nonce, &w.Wrapped)
+		var version int
+		if err := scan(&w.KeyID, &version, &w.Salt, &w.Nonce, &w.Wrapped); err != nil {
+			return err
+		}
+		if version != seal.WrapVersion {
+			return fmt.Errorf("db_kek_wraps holds a wrapping of version %d, which this version does not read; refusing to start. %s",
+				version, resetHint)
+		}
 		out = append(out, w)
-		return err
-	}, `SELECT key_id, salt, nonce, wrapped FROM db_kek_wraps ORDER BY id`)
+		return nil
+	}, `SELECT key_id, version, salt, nonce, wrapped FROM db_kek_wraps ORDER BY id`)
 	return out, err
 }
 

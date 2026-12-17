@@ -212,7 +212,8 @@ person is, their groups, what the identity provider sent, the CSRF token, and
 the PKCE verifier and return address of a sign-in. So is the key with which
 codes and access tokens for machines are made, which earlier versions kept in
 `oauth.key` in `data_dir`; that file is taken in at the first start with a
-key, and removed. Cookies and the `state` of a sign-in are stored only as
+key, and removed. A file of all zeros, a link, or one that others may read is
+refused. Cookies and the `state` of a sign-in are stored only as
 hashes. What is deleted from the database is overwritten.
 
 Each row has its own key, which is encrypted under the database's key with
@@ -229,8 +230,8 @@ yet gets one at the next start.
 
 Make a `kek_file` with `openssl rand -hex 32 > FILE`. Like a signing key, it
 must belong to the service's user or to `root`, and only a file of `root`'s
-may also be readable by the service's group. With signing keys as well, the database's key is also kept under
-them, so that the file can later be removed. A database whose key was made
+may also be readable by the service's group. With signing keys as well, the
+database's key is also kept under them, so that the file can later be removed. A database whose key was made
 under the signing keys cannot be given a `kek_file` later.
 
 To change the pool key, list the old one in `signing_key_files`, start the
@@ -250,18 +251,19 @@ The service does not start if the database's key is kept only under keys that
 are not available, was derived from a `kek_file` that is no longer set, or is
 not the key the database was encrypted with (a check kept in the database
 tells), rather than make or use a key under which nothing stored could be
-read. If those
-keys are lost, stop the service and forget the sessions, the sign-ins in flight,
+read. A database whose key has no such check, made before this version was
+released, is refused too. If those keys are lost, stop the service and forget the sessions, the sign-ins in flight,
 the OAuth key and the database's key:
 
 ```
 sqlite3 /var/lib/htc-fleetd/fleet.db 'DELETE FROM sessions; DELETE FROM logins; DELETE FROM secrets; DELETE FROM db_kek_wraps; DELETE FROM kek_metadata; DELETE FROM kek_check'
 ```
 
-Everybody then signs in again, and machines that are enrolling start again;
-machines that have joined go on. An upgrade from a version that kept sessions
-unencrypted removes them, also from the file and its WAL, and everybody signs
-in again. An older version cannot make sessions in a database that this
+Everybody then signs in again. Machines' codes and access tokens stop working:
+machines that are enrolling start again, and machines that have joined get a
+new token with their own key at their next request. An upgrade from a version that kept sessions
+unencrypted removes them, also from the file and its WAL (at the next start,
+if one is cut short), and everybody signs in again. An older version cannot make sessions in a database that this
 version has used, so nobody can sign in to it.
 
 ### `enrollment`

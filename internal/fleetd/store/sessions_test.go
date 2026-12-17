@@ -46,17 +46,20 @@ func TestSessionKeepsWhatWasSent(t *testing.T) {
 	}
 }
 
-// A database of an earlier version gains the new columns. Its sessions, kept
-// in plain columns, are dropped, also from the file and its WAL, and new ones
-// work.
-func TestOpenAddsColumns(t *testing.T) {
+// oldSessionsMarker is in every session of oldDatabase.
+const oldSessionsMarker = "olive-was-here"
+
+// oldDatabase makes a database of an earlier version, with sessions in plain
+// columns: one in the file, and one only in its WAL, as after a crash.
+func oldDatabase(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.db")
 	db, err := connect(src, 1, "journal_mode(WAL)", "wal_autocheckpoint(0)")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const marker = "olive-was-here"
+	marker := oldSessionsMarker
 	now := time.Now().UnixMilli()
 	if _, err := db.ExecContext(t.Context(), `CREATE TABLE sessions (id_hash TEXT PRIMARY KEY, principal TEXT NOT NULL, name TEXT NOT NULL,
 		groups TEXT NOT NULL, csrf TEXT NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL,
@@ -95,21 +98,36 @@ func TestOpenAddsColumns(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return p
+}
+
+// noOldSessions fails unless the database's file and WAL are clear of the
+// sessions of oldDatabase.
+func noOldSessions(t *testing.T, p string) {
+	t.Helper()
+	for _, ext := range []string{"", "-wal"} {
+		b, err := os.ReadFile(p + ext) //nolint:gosec // in the test's directory
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if bytes.Contains(b, []byte(oldSessionsMarker)) {
+			t.Errorf("the %q file still holds an old session", ext)
+		}
+	}
+}
+
+// A database of an earlier version gains the new columns. Its sessions, kept
+// in plain columns, are dropped, also from the file and its WAL, and new ones
+// work.
+func TestOpenAddsColumns(t *testing.T) {
+	p := oldDatabase(t)
 	for i := range 2 { // and again, once they are there
 		s, err := Open(p, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if i == 0 {
-			for _, ext := range []string{"", "-wal"} {
-				b, err := os.ReadFile(p + ext) //nolint:gosec // in the test's directory
-				if err != nil && !errors.Is(err, os.ErrNotExist) {
-					t.Fatal(err)
-				}
-				if bytes.Contains(b, []byte(marker)) {
-					t.Errorf("the %q file still holds an old session", ext)
-				}
-			}
+			noOldSessions(t, p)
 		}
 		for _, old := range []string{"file", "wal"} {
 			if _, err := s.Session(t.Context(), old, time.Hour, time.Hour); !errors.Is(err, ErrNotFound) {
@@ -129,6 +147,56 @@ func TestOpenAddsColumns(t *testing.T) {
 		}
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// copyDatabase copies a database's file and WAL, as a crash would leave them.
+func copyDatabase(t *testing.T, from, to string) {
+	t.Helper()
+	for _, ext := range []string{"", "-wal"} {
+		b, err := os.ReadFile(from + ext) //nolint:gosec // in the test's directory
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(to+ext, b, 0o600); err != nil { //nolint:gosec // in the test's directory
+			t.Fatal(err)
+		}
+	}
+}
+
+// A wipe that is cut short after the drop, by an error or a crash, is done
+// at the next start.
+func TestWipeRetried(t *testing.T) {
+	for _, failAt := range []string{"vacuum", "checkpoint"} {
+		p := oldDatabase(t)
+		crashed := filepath.Join(t.TempDir(), "crashed.db")
+		wipeHook = func(step string) error {
+			if step != failAt {
+				return nil
+			}
+			copyDatabase(t, p, crashed)
+			return errors.New("cut short")
+		}
+		s, err := Open(p, nil)
+		wipeHook = nil
+		if err == nil {
+			_ = s.Close()
+			t.Fatalf("%s: the first start did not fail", failAt)
+		}
+		for _, db := range []string{p, crashed} {
+			s, err := Open(db, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			noOldSessions(t, db)
+			var n int
+			if err := s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pending_wipe`).Scan(&n); err != nil || n != 0 {
+				t.Errorf("%s: the wipe is still pending: %d %v", failAt, n, err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

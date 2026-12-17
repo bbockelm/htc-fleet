@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -24,6 +26,7 @@ import (
 	libjwt "authelia.com/provider/oauth2/token/jwt"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secfile"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
@@ -149,6 +152,12 @@ const (
 // is kept in a file in data_dir.
 func (s *Server) oauthKey(ctx context.Context) ([]byte, error) {
 	file := filepath.Join(s.cfg.DataDir, oauthKeyFile)
+	// Left by a write or a removal that was cut short.
+	for _, left := range []string{file + ".new", file + ".dead"} {
+		if err := os.Remove(left); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
 	key, err := s.store.Secret(ctx, oauthKeyName, oauthKeySize, func() ([]byte, error) {
 		key, err := readOAuthKeyFile(file)
 		if key != nil {
@@ -166,16 +175,38 @@ func (s *Server) oauthKey(ctx context.Context) ([]byte, error) {
 	return key, removeOAuthKeyFile(file)
 }
 
-// readOAuthKeyFile returns the key in a file, or nil if there is none.
+// readOAuthKeyFile returns the key in a file, or nil if there is none. The
+// file must be a file, not a link, and the service's own, as secfile checks.
 func readOAuthKeyFile(name string) ([]byte, error) {
-	key, err := os.ReadFile(name) //nolint:gosec // in the configured data directory
+	li, err := os.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	if err == nil && len(key) != oauthKeySize {
+	if err != nil {
+		return nil, err
+	}
+	if !li.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file; remove it", name)
+	}
+	f, err := os.Open(name) //nolint:gosec // in the configured data directory
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err != nil || !os.SameFile(li, fi) {
+		return nil, errors.Join(fmt.Errorf("%s changed while it was read", name), err)
+	}
+	if err := secfile.Check(f, "the OAuth key file"); err != nil {
+		return nil, err
+	}
+	key, err := io.ReadAll(io.LimitReader(f, oauthKeySize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(key) != oauthKeySize || subtle.ConstantTimeCompare(key, make([]byte, oauthKeySize)) == 1 {
 		return nil, fmt.Errorf("%s is damaged; remove it to have it made again", name)
 	}
-	return key, err
+	return key, nil
 }
 
 // oauthKeyInFile reads the key from a file, or makes the file.
@@ -194,24 +225,18 @@ func oauthKeyInFile(name string) ([]byte, error) {
 	return key, os.Rename(tmp, name)
 }
 
-// removeOAuthKeyFile overwrites the file of a key that the database now holds,
-// and removes it.
+// removeOAuthKeyFile removes the file of a key that the database now holds.
+// It is renamed first, so that no part of it is ever read as a key; a link is
+// removed, not what it names.
 func removeOAuthKeyFile(name string) error {
-	f, err := os.OpenFile(name, os.O_WRONLY, 0) //nolint:gosec // in the configured data directory
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	dead := name + ".dead"
+	if err := os.Rename(name, dead); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
-	_, err = f.Write(make([]byte, oauthKeySize))
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return fmt.Errorf("clearing %s: %w", name, err)
-	}
-	return os.Remove(name)
+	return os.Remove(dead)
 }
 
 // refusal is an answer other than the library's.

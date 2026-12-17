@@ -567,31 +567,36 @@ func TestKeysWrongFileRefused(t *testing.T) {
 	k.recalls()
 }
 
-// A database from before the key check takes a KEK that opens one of its
-// rows, and is given a check; one that opens none is refused.
-func TestKeysCheckAdded(t *testing.T) {
-	k := newKeyed(t)
-	path, _ := kekFile(t)
-	k.start(path)
-	k.remember()
-	if _, err := k.s.db.ExecContext(t.Context(), `DELETE FROM kek_check`); err != nil {
-		t.Fatal(err)
+// A database with a KEK and no key check, or with a wrapping of a version
+// before there were versions, was made by a version that was never released,
+// and is refused, with the right key too, until it is reset.
+func TestKeysEarlierFormatRefused(t *testing.T) {
+	for name, change := range map[string]string{
+		"no check, file":         `DELETE FROM kek_check`,
+		"no check, signing keys": `DELETE FROM kek_check`,
+		"unversioned wrapping":   `UPDATE db_kek_wraps SET version = 0`,
+	} {
+		k := newKeyed(t)
+		path, _ := kekFile(t)
+		pool := signingKey(t, "pool")
+		file := ""
+		if name == "no check, file" {
+			file = path
+		}
+		k.start(file, pool)
+		k.remember()
+		if _, err := k.s.db.ExecContext(t.Context(), change); err != nil {
+			t.Fatal(err)
+		}
+		err := k.refused(file, pool)
+		if !strings.Contains(err.Error(), "refusing to start") || !strings.Contains(err.Error(), resetSQL) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := k.s.db.ExecContext(t.Context(), resetSQL); err != nil {
+			t.Fatal(err)
+		}
+		k.start(file, pool)
 	}
-	other, _ := kekFile(t)
-	if err := k.refused(other); !strings.Contains(err.Error(), "opens none of the 1 encrypted rows") {
-		t.Errorf("%v", err)
-	}
-	k.start(path)
-	if k.count("kek_check") != 1 {
-		t.Error("no check was made")
-	}
-	k.recalls()
-	// Without rows there is nothing to tell by.
-	if _, err := k.s.db.ExecContext(t.Context(), `DELETE FROM kek_check; DELETE FROM sessions`); err != nil {
-		t.Fatal(err)
-	}
-	k.start(other)
-	k.refuse(path)
 }
 
 // Rows that are not encrypted are deleted at a start that does not make the
@@ -629,7 +634,7 @@ func TestKeysTwoKEKsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.s.db.ExecContext(t.Context(), `INSERT INTO db_kek_wraps (key_id, salt, nonce, wrapped, created_at) VALUES (?,?,?,?,0)`,
+	if _, err := k.s.db.ExecContext(t.Context(), `INSERT INTO db_kek_wraps (key_id, version, salt, nonce, wrapped, created_at) VALUES (?,1,?,?,?,0)`,
 		w.KeyID, w.Salt, w.Nonce, w.Wrapped); err != nil {
 		t.Fatal(err)
 	}

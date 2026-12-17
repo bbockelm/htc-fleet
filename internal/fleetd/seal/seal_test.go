@@ -87,9 +87,6 @@ func TestOpenRefuses(t *testing.T) {
 			t.Errorf("%s: opened, to %q", name, got)
 		}
 	}
-	if !s.Holds(dek) || other.Holds(dek) || s.Holds(data) {
-		t.Error("Holds")
-	}
 	if _, err := New(random(t, 16)); err == nil {
 		t.Error("a 16-byte KEK was taken")
 	}

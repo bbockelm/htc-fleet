@@ -228,7 +228,7 @@ func TestTwoKEKsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(t.Context(), `INSERT INTO db_kek_wraps (key_id, salt, nonce, wrapped, created_at) VALUES (?,?,?,?,0)`,
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO db_kek_wraps (key_id, version, salt, nonce, wrapped, created_at) VALUES (?,1,?,?,?,0)`,
 		w.KeyID, w.Salt, w.Nonce, w.Wrapped); err != nil {
 		t.Fatal(err)
 	}
@@ -305,4 +305,81 @@ func (f *fleet) finishSignIn(c *http.Client, atProvider *url.URL, user string) *
 	}
 	_ = resp.Body.Close()
 	return resp.Request.URL
+}
+
+// An OAuth key file that is all zeros, or a link, is not taken for the key,
+// and a link is removed without touching what it names.
+func TestOAuthKeyFileRefused(t *testing.T) {
+	f := newFleet(t, withPoolTokens)
+	f.stop()
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	good := bytes.Repeat([]byte{0x5a}, oauthKeySize)
+	if err := os.WriteFile(target, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		place func(file string) error
+		want  string
+	}{
+		"zeros": {func(file string) error { return os.WriteFile(file, make([]byte, oauthKeySize), 0o600) }, "damaged"},
+		"link":  {func(file string) error { return os.Symlink(target, file) }, "not a regular file"},
+		"open":  {func(file string) error { return os.WriteFile(file, good, 0o644) }, "accessible by others"}, //nolint:gosec // too open, to be refused
+	} {
+		for _, noKeys := range []bool{false, true} {
+			err := f.tryNew(func(c *config.Config) {
+				c.DataDir = t.TempDir()
+				if noKeys {
+					c.PoolTokens = config.PoolTokens{}
+				}
+				if err := tc.place(filepath.Join(c.DataDir, oauthKeyFile)); err != nil {
+					t.Fatal(err)
+				}
+			}, false)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s (no keys %v): %v", name, noKeys, err)
+			}
+		}
+	}
+	// With the key in the database, a link is removed, and only it.
+	file := filepath.Join(f.cfg.DataDir, oauthKeyFile)
+	if err := os.Symlink(target, file); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tryNew(func(*config.Config) {}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(file); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the link is still there: %v", err)
+	}
+	if b, err := os.ReadFile(target); err != nil || !bytes.Equal(b, good) { //nolint:gosec // in the test's directory
+		t.Errorf("what the link named changed: %v", err)
+	}
+}
+
+// What a write or a removal of the OAuth key file that was cut short left
+// is removed at the start.
+func TestOAuthKeyLeftovers(t *testing.T) {
+	for _, keys := range []bool{true, false} {
+		var leftovers []string
+		place := func(f *fleet) {
+			for _, ext := range []string{".new", ".dead"} {
+				p := filepath.Join(f.cfg.DataDir, oauthKeyFile+ext)
+				if err := os.WriteFile(p, make([]byte, oauthKeySize), 0o600); err != nil {
+					f.t.Fatal(err)
+				}
+				leftovers = append(leftovers, p)
+			}
+		}
+		change := []func(*fleet){place}
+		if keys {
+			change = append(change, withPoolTokens)
+		}
+		f := newFleet(t, change...)
+		for _, p := range leftovers {
+			if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("keys %v: %s is still there: %v", keys, p, err)
+			}
+		}
+		f.stop()
+	}
 }

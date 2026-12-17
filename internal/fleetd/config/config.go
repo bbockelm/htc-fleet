@@ -457,6 +457,10 @@ func (c *Config) checkRest() error {
 		}
 	}
 	for _, f := range c.Database.SigningKeyFiles {
+		if f == "" {
+			errs = append(errs, errors.New("database.signing_key_files: an entry is empty"))
+			continue
+		}
 		key, err := mint.ReadKey(f)
 		clear(key)
 		if err != nil {

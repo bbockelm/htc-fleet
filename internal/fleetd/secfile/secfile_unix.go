@@ -17,7 +17,7 @@ func Check(f *os.File, what string) error {
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
-		return fmt.Errorf("%s %s is not a regular file", what, f.Name())
+		return fmt.Errorf("cannot tell who owns %s %s", what, f.Name())
 	}
 	groups, _ := os.Getgroups()
 	return check(what, f.Name(), fi.Mode(), int(st.Uid), int(st.Gid), process{uid: os.Geteuid(), gid: os.Getegid(), groups: groups})
