@@ -134,8 +134,11 @@ htc-fleetd convert-config /etc/htc-fleetd/htc-fleetd.json > htc-fleetd.conf
 
 It prints the same configuration, with absolute file names. With the audit
 reader on, `audit.condor_config` comes first: copied in, or included if it
-reads other files. Then htc-fleetd's settings that are also HTCondor's are
-written as `FLEETD.NAME`, so that the files read after it do not change them.
+reads other files. Where it is included, each of HTCondor's settings that
+htc-fleetd reads is written as `FLEETD.NAME`, with its default if the JSON
+file has none. The files that it reads after the converted file, such as those
+in its `LOCAL_CONFIG_DIR`, change these only by setting `FLEETD.NAME`; they
+can change any setting named `FLEETD_`.
 A conversion that would change a setting of the audit reader, or one of
 htc-fleetd's, is an error, and so is a signing key in a directory with other
 files of htc-fleetd's.

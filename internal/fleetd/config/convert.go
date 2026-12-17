@@ -83,8 +83,8 @@ func (w *confWriter) write(c *Config) {
 	w.blank()
 	w.str(knobURL, c.PublicURL)
 	w.str(knobListen, c.Listen)
-	w.str(knobCertFile, c.TLSCertFile)
-	w.str(knobKeyFile, c.TLSKeyFile)
+	w.fileOrNone(knobCertFile, c.TLSCertFile)
+	w.fileOrNone(knobKeyFile, c.TLSKeyFile)
 	w.boolean(knobBehindTLSProxy, c.BehindTLSProxy)
 	w.list(knobTrustedProxies.Name(), c.TrustedProxies, ", \t")
 	w.str(knobSpool, c.DataDir)
@@ -154,6 +154,8 @@ func (w *confWriter) poolTokens(c *Config) {
 		dir = filepath.Dir(f)
 		w.str(knobPasswordDirectory, dir)
 		w.literalAs(knobIssuerKey.Name(), issuerKey, filepath.Base(f))
+	} else if w.scope {
+		w.lineAs(knobIssuerKey.Name(), issuerKey, "", "")
 	}
 	if p.Enabled {
 		w.str(knobTrustDomain, p.TrustDomain)
@@ -166,6 +168,9 @@ func (w *confWriter) poolTokens(c *Config) {
 		}
 	}
 	w.list(knobPoolTokenAuthz.Name(), p.Scopes, ", \t")
+	if p.Lifetime == 0 && w.scope {
+		p.Lifetime = Duration(knobTokenLifetime.Default())
+	}
 	w.seconds(knobTokenLifetime, p.Lifetime)
 
 	d := c.Database
@@ -185,16 +190,18 @@ func (w *confWriter) poolTokens(c *Config) {
 
 // reader writes the configuration of the audit reader, which comes first so
 // that htc-fleetd's settings take the place of any of the same name. A file
-// that reads no other is copied in, and any other is included; then
-// HTCondor's own knobs are written as FLEETD.NAME, so that the files that it
-// reads after this one, in LOCAL_CONFIG_DIR, do not change them.
+// that reads no other is copied in, and any other is included. HTCondor reads
+// the files of an included LOCAL_CONFIG_DIR or LOCAL_CONFIG_FILE after the
+// whole of this one, so each of HTCondor's own knobs that htc-fleetd reads
+// is then written as FLEETD.NAME, with its default where the JSON form has
+// none: those files change it only by setting FLEETD.NAME.
 func (w *confWriter) reader(old *condorconfig.Config, file string) error {
 	w.blank()
 	if len(old.Files()) != 1 || len(old.Commands()) != 0 || configured(old, "LOCAL_CONFIG_DIR") || configured(old, "LOCAL_CONFIG_FILE") {
 		w.scope = true
 		w.commentText(fmt.Sprintf("The audit reader's security settings (audit.condor_config). They come first, so that the "+
-			"settings below take the place of any of the same name; those that are also HTCondor's are written as FLEETD.NAME, "+
-			"which files that %s reads later do not change.", file))
+			"settings below take the place of any of the same name. Those that are also HTCondor's are written as FLEETD.NAME: "+
+			"the files that %s reads after this file change them only by setting FLEETD.NAME.", file))
 		fmt.Fprintf(&w.b, "include : %s\n", file)
 		return nil
 	}
@@ -242,8 +249,8 @@ func (w *confWriter) keyDirectory(c *Config, configDir string, reader bool) {
 // check reads the result as htc-fleetd and its audit reader will. Every
 // setting of htc-fleetd's must be the value written, and every one that was
 // left out must not be set, but for those of pool tokens while they are off.
-// The audit reader's settings must be those of old, but for the ones that
-// were HTCondor's defaults there, which are warnings.
+// The audit reader's settings must be those of old, whether old set them or
+// left them to HTCondor's defaults.
 func (w *confWriter) check(old *condorconfig.Config, oldFile string, tokens bool) {
 	tmp, err := os.MkdirTemp("", "htc-fleetd-convert-")
 	if err != nil {
@@ -291,14 +298,16 @@ func (w *confWriter) check(old *condorconfig.Config, oldFile string, tokens bool
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		was, _ := old.Get(name)
 		now, _ := res.Get(name)
-		switch {
-		case sameValue(was, now):
-		case configured(old, name):
-			w.errs = append(w.errs, fmt.Errorf("%s is %q in %s, and would be %q for the audit reader; convert by hand",
-				name, was, oldFile, now))
-		default:
-			w.warnings = append(w.warnings, fmt.Sprintf("%s = %s applies to the audit reader as well, for which it was %q",
-				name, now, was))
+		if sameValue(was, now) {
+			continue
+		}
+		msg := fmt.Sprintf("%s is %q for the audit reader with %s, and would be %q", name, was, oldFile, now)
+		if _, ok := w.set[name]; ok {
+			line := strings.TrimSpace(fmt.Sprintf("%s.%s = %s", Subsystem, name, now))
+			w.errs = append(w.errs, fmt.Errorf("%s: if the audit reader is to have %q as well, add the line %q to %s and "+
+				"convert again; otherwise convert by hand", msg, now, line, oldFile))
+		} else {
+			w.errs = append(w.errs, fmt.Errorf("%s, from the settings written; convert by hand", msg))
 		}
 	}
 	c, err := fromCondor(res)
@@ -408,7 +417,7 @@ func (w *confWriter) line(knob, text, value string) {
 // lineAs writes knob as name.
 func (w *confWriter) lineAs(knob, name, text, value string) {
 	w.set[knob] = value
-	fmt.Fprintf(&w.b, "%s = %s\n", name, text)
+	fmt.Fprintln(&w.b, strings.TrimSpace(name+" = "+text))
 }
 
 // literal writes a value that HTCondor must read as written.
@@ -438,6 +447,16 @@ func (w *confWriter) str(k condorconfig.StringKnob, v string) {
 	if v != "" {
 		w.literal(k.Name(), v)
 	}
+}
+
+// fileOrNone writes a file name or, with the reader's configuration included,
+// that there is none, so that no file read later names one.
+func (w *confWriter) fileOrNone(k condorconfig.StringKnob, v string) {
+	if v == "" && w.scope {
+		w.line(k.Name(), "", "")
+		return
+	}
+	w.str(k, v)
 }
 
 func (w *confWriter) boolean(k condorconfig.BoolKnob, v bool) {

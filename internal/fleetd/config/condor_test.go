@@ -482,9 +482,52 @@ func TestConvert(t *testing.T) {
 	}
 }
 
-// The audit reader's configuration comes first, and what htc-fleetd needs
-// stays as it was converted when that configuration changes later.
+// The audit reader's configuration comes first: a file that reads no other is
+// copied in, and any other is included.
 func TestConvertReaderFirst(t *testing.T) {
+	dir := t.TempDir()
+	local := filepath.Join(dir, "condor.d")
+	if err := os.Mkdir(local, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, include := range []bool{false, true} {
+		old := filepath.Join(dir, "condor_config")
+		text := "ALLOW_AUDIT = auditd@cm.example.org\n"
+		if include {
+			text += "LOCAL_CONFIG_DIR = " + local + "\nFLEETD.AUTH_SSL_SERVER_CERTFILE =\nFLEETD.AUTH_SSL_SERVER_KEYFILE =\n"
+		}
+		if err := os.WriteFile(old, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m := good()
+		m["data_dir"] = "/var/lib/fleet"
+		m["audit"] = map[string]any{"read_address": ":9618", "condor_config": old}
+		_, _, conf, _ := roundTrip(t, fmt.Sprint("include ", include), writeJSON(t, dir, m))
+		if i, j := strings.Index(conf, "ALLOW_AUDIT"), strings.Index(conf, "SPOOL"); include && !strings.Contains(conf, "include : "+old) ||
+			!include && strings.Contains(conf, "include :") || i < 0 && !include || j < 0 || i > j {
+			t.Errorf("include %v:\n%s", include, conf)
+		}
+	}
+}
+
+// laterValue is a value of k's type that differs from any that the tests
+// convert.
+func laterValue(t *testing.T, k knob) string {
+	t.Helper()
+	switch k.(type) {
+	case condorconfig.StringKnob:
+		return "elsewhere"
+	case condorconfig.SecondsKnob:
+		return "600"
+	}
+	t.Fatalf("%s: no value for a knob of type %T", k.Name(), k)
+	return ""
+}
+
+// With the audit reader's configuration included, the files that it reads
+// later, before or after htc-fleetd's own settings, change none of those
+// that are HTCondor's, whether the JSON form set them or not.
+func TestConvertIncludedLater(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "pool"), 0o700); err != nil {
 		t.Fatal(err)
@@ -497,41 +540,62 @@ func TestConvertReaderFirst(t *testing.T) {
 	if err := os.Mkdir(local, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, include := range []bool{false, true} {
-		old := filepath.Join(dir, "condor_config")
-		text := "ALLOW_AUDIT = auditd@cm.example.org\nSEC_PASSWORD_DIRECTORY = " + filepath.Dir(poolKey) + "\n"
-		if include {
-			text += "LOCAL_CONFIG_DIR = " + local + "\n"
+	// Each of htc-fleetd's settings that is HTCondor's, in the reader's
+	// file, which comes first, and in its LOCAL_CONFIG_DIR, which HTCondor
+	// reads last.
+	var toOld, toLocal strings.Builder
+	n := 0
+	for _, k := range knobs {
+		name := k.Name()
+		if strings.HasPrefix(name, "FLEETD_") || strings.HasPrefix(name, "FLEET_") {
+			continue
 		}
+		n++
+		v := laterValue(t, k)
+		fmt.Fprintf(&toOld, "%s = %s\n%s.%s = %s\n", name, v, Subsystem, name, v)
+		fmt.Fprintf(&toLocal, "%s = %s\n", name, v)
+	}
+	if n < 7 {
+		t.Fatalf("%d of HTCondor's knobs", n)
+	}
+	for name, tc := range map[string]struct {
+		tokens map[string]any
+		old    string
+	}{
+		"pool tokens": {
+			tokens: map[string]any{"enabled": true, "signing_key_file": poolKey, "trust_domain": "cm.example.org"},
+			old:    "SEC_PASSWORD_DIRECTORY = " + filepath.Dir(poolKey) + "\nTRUST_DOMAIN = cm.example.org\n",
+		},
+		"no pool tokens": {},
+	} {
+		old := filepath.Join(dir, "condor_config")
+		text := "ALLOW_AUDIT = auditd@cm.example.org\nLOCAL_CONFIG_DIR = " + local + "\n" +
+			"FLEETD.AUTH_SSL_SERVER_CERTFILE =\nFLEETD.AUTH_SSL_SERVER_KEYFILE =\n" + tc.old
 		if err := os.WriteFile(old, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		m := good()
 		m["data_dir"] = "/var/lib/fleet"
+		m["listen"], m["behind_tls_proxy"] = "0.0.0.0:8080", true
 		m["audit"] = map[string]any{"read_address": ":9618", "condor_config": old}
-		m["pool_tokens"] = map[string]any{"signing_key_file": poolKey}
-		_, _, conf, _ := roundTrip(t, fmt.Sprint("include ", include), writeJSON(t, dir, m))
-		if i, j := strings.Index(conf, "ALLOW_AUDIT"), strings.Index(conf, "SPOOL"); include && !strings.Contains(conf, "include : "+old) ||
-			!include && strings.Contains(conf, "include :") || i < 0 && !include || j < 0 || i > j {
-			t.Errorf("include %v:\n%s", include, conf)
+		if tc.tokens != nil {
+			m["pool_tokens"] = tc.tokens
 		}
-		// Later, the reader's configuration and its LOCAL_CONFIG_DIR set
-		// what htc-fleetd's has.
-		later := "SPOOL = /elsewhere\nFLEETD.SPOOL = /elsewhere\nSEC_PASSWORD_DIRECTORY = /elsewhere\nFLEETD.SEC_TOKEN_ISSUER_KEY = other\n"
-		if err := os.WriteFile(old, []byte(text+later), 0o600); err != nil {
+		_, b, conf, _ := roundTrip(t, name, writeJSON(t, dir, m))
+		if err := os.WriteFile(old, []byte(text+toOld.String()), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(local, "10-later"), []byte("SPOOL = /elsewhere\nSEC_PASSWORD_DIRECTORY = /elsewhere\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(local, "50-later"), []byte(toLocal.String()), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		c, err := Load(filepath.Join(dir, "htc-fleetd.conf"))
-		if err != nil {
-			t.Fatal(err)
+		switch {
+		case err != nil:
+			t.Errorf("%s: %v\n%s", name, err, conf)
+		case !reflect.DeepEqual(sameForms(b), sameForms(c)):
+			t.Errorf("%s: later files change htc-fleetd's settings:\n%s\n%s", name, differ(sameForms(b), sameForms(c)), conf)
 		}
-		if c.DataDir != "/var/lib/fleet" || c.PoolTokens.SigningKeyFile != poolKey {
-			t.Errorf("include %v: %s %s", include, c.DataDir, c.PoolTokens.SigningKeyFile)
-		}
-		if err := os.Remove(filepath.Join(local, "10-later")); err != nil {
+		if err := os.Remove(filepath.Join(local, "50-later")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -627,7 +691,7 @@ func TestConvertRefuses(t *testing.T) {
 		"a new key directory": {change: func(m map[string]any, _ string) {
 			reader(m)
 			m["pool_tokens"] = map[string]any{"signing_key_file": "/k/key"}
-		}, condor: "ALLOW_AUDIT = a@b\n", wantW: "SEC_PASSWORD_DIRECTORY = /k applies to the audit reader as well"},
+		}, condor: "ALLOW_AUDIT = a@b\n", want: `SEC_PASSWORD_DIRECTORY is "/passwords.d" for the audit reader`},
 		"a shared key directory": {change: func(m map[string]any, dir string) {
 			reader(m)
 			m["pool_tokens"] = map[string]any{"signing_key_file": filepath.Join(dir, "pool-key")}
@@ -657,6 +721,44 @@ func TestConvertRefuses(t *testing.T) {
 			t.Errorf("%s: %v %q", name, err, warnings)
 		}
 	}
+}
+
+// A setting of the audit reader that its configuration leaves to HTCondor's
+// default is kept as well, and the error says how to give it htc-fleetd's.
+func TestConvertReaderDefaults(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "pool"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	poolKey := filepath.Join(dir, "pool", "fleet-key")
+	if err := mint.CreateKey(poolKey); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(dir, "condor_config")
+	text := "ETC = " + filepath.Join(dir, "etc") + "\nALLOW_AUDIT = auditd@cm.example.org\n"
+	if err := os.WriteFile(old, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := good()
+	m["audit"] = map[string]any{"read_address": ":9618", "condor_config": old}
+	m["pool_tokens"] = map[string]any{"enabled": true, "signing_key_file": poolKey, "trust_domain": "cm.example.org"}
+	path := writeJSON(t, dir, m)
+	_, _, err := Convert(path)
+	lines := []string{"FLEETD.SEC_PASSWORD_DIRECTORY = " + filepath.Dir(poolKey), "FLEETD.TRUST_DOMAIN = cm.example.org"}
+	for _, want := range []string{
+		fmt.Sprintf("SEC_PASSWORD_DIRECTORY is %q for the audit reader", filepath.Join(dir, "etc", "passwords.d")),
+		fmt.Sprintf("add the line %q to %s", lines[0], old),
+		"TRUST_DOMAIN is ", fmt.Sprintf("add the line %q to %s", lines[1], old),
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v, want %q", err, want)
+		}
+	}
+	// What the error says to do converts.
+	if err := os.WriteFile(old, []byte(text+strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roundTrip(t, "as advised", path)
 }
 
 // The configuration that packages install is right but for the files that an

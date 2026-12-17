@@ -200,9 +200,13 @@ func (r *reader) poolTokens(c *Config) {
 	dir := knobPasswordDirectory.Get(cc)
 	// The key signs tokens. If it is set, it also keeps the database's key,
 	// as pool_tokens.signing_key_file did with pool tokens off.
-	own, pools := scoped(cc, knobIssuerKey.Name()), configured(cc, knobIssuerKey.Name())
-	switch name := knobIssuerKey.Get(cc); {
-	case own && (name == "" || strings.Contains(name, "/")):
+	// FLEETD.SEC_TOKEN_ISSUER_KEY set empty is no key, whatever the pool's.
+	name := knobIssuerKey.Get(cc)
+	own := scoped(cc, knobIssuerKey.Name())
+	pools := configured(cc, knobIssuerKey.Name()) && !own
+	switch {
+	case own && name == "":
+	case own && strings.Contains(name, "/"):
 		r.errs = append(r.errs, fmt.Errorf("%s must name a file in %s, not %q", issuerKey, knobPasswordDirectory.Name(), name))
 	case own && strings.EqualFold(name, "POOL"):
 		r.errs = append(r.errs, fmt.Errorf("%s = %s would be the pool's signing key, SEC_TOKEN_POOL_SIGNING_KEY_FILE: "+
