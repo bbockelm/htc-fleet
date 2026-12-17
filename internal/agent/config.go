@@ -19,6 +19,17 @@ import (
 // DefaultConfigPath is where the administrator's settings are.
 const DefaultConfigPath = "/etc/htc-zygote/config.json"
 
+// DockerSocket is where Docker is reached.
+const DockerSocket = "/run/docker.sock"
+
+// Where the agent keeps its files, and the start of its containers' names.
+// They are fixed; the end-to-end tests change them with -ldflags -X.
+var (
+	stateDir        = "/var/lib/htc-zygote"
+	runDir          = "/run/htc-zygote"
+	containerPrefix = "htc-"
+)
+
 // Config belongs to the machine's administrator. The service can neither read
 // nor change it.
 type Config struct {
@@ -37,14 +48,30 @@ type Config struct {
 	SendLogs    *bool `json:"send_logs,omitempty"`
 	LogBufferMB int   `json:"log_buffer_mb,omitempty"`
 
-	// These have defaults and are seldom set.
-	DockerSocket    string `json:"docker_socket_path,omitempty"`
-	StateDir        string `json:"state_dir,omitempty"`
-	RunDir          string `json:"run_dir,omitempty"`
-	ContainerPrefix string `json:"container_prefix,omitempty"`
-
 	keys []*mldsa.PublicKey // ReleaseKeys
+	// Tests set these to directories of their own.
+	stateDir, runDir, containerPrefix string
+	warnings                          []string
 }
+
+// withRemoved is the file with the settings that are no longer read. A file
+// that has them is still accepted, with a warning for each.
+type withRemoved struct {
+	Config
+	DockerSocket    json.RawMessage `json:"docker_socket_path"`
+	StateDir        json.RawMessage `json:"state_dir"`
+	RunDir          json.RawMessage `json:"run_dir"`
+	ContainerPrefix json.RawMessage `json:"container_prefix"`
+}
+
+// StateDir is where the agent keeps what it knows.
+func (c *Config) StateDir() string { return c.stateDir }
+
+// RunDir is where the agent keeps what lasts until the machine starts again.
+func (c *Config) RunDir() string { return c.runDir }
+
+// Warnings are about settings in the file that are no longer read.
+func (c *Config) Warnings() []string { return c.warnings }
 
 func (c *Config) sendsLogs() bool { return c.SendLogs == nil || *c.SendLogs }
 
@@ -71,9 +98,24 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var c Config
-	if err := dec.Decode(&c); err != nil {
+	var file withRemoved
+	if err := dec.Decode(&file); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	c := file.Config
+	for _, r := range []struct {
+		name, fixed string
+		given       json.RawMessage
+	}{
+		{"docker_socket_path", DockerSocket, file.DockerSocket},
+		{"state_dir", stateDir, file.StateDir},
+		{"run_dir", runDir, file.RunDir},
+		{"container_prefix", containerPrefix, file.ContainerPrefix},
+	} {
+		if r.given != nil {
+			c.warnings = append(c.warnings, fmt.Sprintf("%s in %s is no longer a setting and is ignored (it is always %s); remove it",
+				r.name, path, r.fixed))
+		}
 	}
 	if err := c.complete(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -81,12 +123,9 @@ func LoadConfig(path string) (*Config, error) {
 	return &c, nil
 }
 
-// DefaultPaths are the settings that say where things are.
+// DefaultPaths are settings that say only where things are.
 func DefaultPaths() *Config {
-	return &Config{
-		DockerSocket: "/run/docker.sock", StateDir: "/var/lib/htc-zygote", RunDir: "/run/htc-zygote",
-		ContainerPrefix: "htc-",
-	}
+	return &Config{stateDir: stateDir, runDir: runDir, containerPrefix: containerPrefix}
 }
 
 // complete checks the settings and fills in defaults.
@@ -107,15 +146,13 @@ func (c *Config) complete() error {
 		}
 		c.keys = append(c.keys, key)
 	}
-	def := DefaultPaths()
-	c.DockerSocket = cmp.Or(c.DockerSocket, def.DockerSocket)
-	c.StateDir = cmp.Or(c.StateDir, def.StateDir)
-	c.RunDir = cmp.Or(c.RunDir, def.RunDir)
-	c.ContainerPrefix = cmp.Or(c.ContainerPrefix, def.ContainerPrefix)
+	c.stateDir = cmp.Or(c.stateDir, stateDir)
+	c.runDir = cmp.Or(c.runDir, runDir)
+	c.containerPrefix = cmp.Or(c.containerPrefix, containerPrefix)
 	if c.LogBufferMB = cmp.Or(c.LogBufferMB, 64); c.LogBufferMB < 4 || c.LogBufferMB > 64<<10 {
 		return fmt.Errorf("log_buffer_mb is %d; it must be at least 4 and at most 65536", c.LogBufferMB)
 	}
-	for _, p := range []string{c.DockerSocket, c.StateDir, c.RunDir} {
+	for _, p := range []string{c.stateDir, c.runDir} {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 			return fmt.Errorf("%q is not a clean absolute path", p)
 		}

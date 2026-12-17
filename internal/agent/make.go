@@ -30,7 +30,7 @@ import (
 type shared struct{ run, state string }
 
 func openShared(cfg *Config) (*shared, error) {
-	r := &shared{run: cfg.RunDir, state: cfg.StateDir}
+	r := &shared{run: cfg.runDir, state: cfg.stateDir}
 	return r, errors.Join(
 		makeDir(r.run, 0o755),
 		makeDir(filepath.Join(r.run, "host"), 0o755),
@@ -154,9 +154,9 @@ func (m *maker) start(ctx context.Context, old *box) (id string, err error) {
 	if err := m.writeFiles(false); err != nil {
 		return "", err
 	}
-	id, err = m.docker.Create(ctx, m.cfg.ContainerPrefix+c.Name, m.config(mounts, profile))
+	id, err = m.docker.Create(ctx, m.cfg.containerPrefix+c.Name, m.config(mounts, profile))
 	if docker.IsConflict(err) {
-		return "", fmt.Errorf("another container in Docker is named %s, and was not made by htc-zygote", m.cfg.ContainerPrefix+c.Name)
+		return "", fmt.Errorf("another container in Docker is named %s, and was not made by htc-zygote", m.cfg.containerPrefix+c.Name)
 	}
 	if err != nil {
 		return "", err
@@ -218,7 +218,7 @@ func (m *maker) mounts(ctx context.Context) ([]docker.Mount, error) {
 		bind(filepath.Join(dir, "token"), path.Dir(c.TokenFile), true)
 	}
 	if c.DockerSocket {
-		bind(m.cfg.DockerSocket, "/var/run/docker.sock", false)
+		bind(DockerSocket, "/var/run/docker.sock", false)
 	}
 	return out, nil
 }

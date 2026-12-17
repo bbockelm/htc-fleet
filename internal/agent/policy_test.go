@@ -186,9 +186,25 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Service != "https://fleet.test" || c.StateDir != "/var/lib/htc-zygote" || !c.Allow.DockerSocket ||
-		!c.sendsLogs() || c.LogBufferMB != 64 {
+	if c.Service != "https://fleet.test" || c.StateDir() != "/var/lib/htc-zygote" || c.RunDir() != "/run/htc-zygote" ||
+		c.containerPrefix != "htc-" || !c.Allow.DockerSocket || !c.sendsLogs() || c.LogBufferMB != 64 || len(c.Warnings()) != 0 {
 		t.Errorf("%+v", c)
+	}
+	// Settings that were removed are accepted, with a warning, and change
+	// nothing.
+	for _, name := range []string{"docker_socket_path", "state_dir", "run_dir", "container_prefix"} {
+		write(strings.Replace(good, "{", fmt.Sprintf(`{%q: "/elsewhere", `, name), 1), 0o644)
+		c, err := LoadConfig(path)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if w := c.Warnings(); len(w) != 1 || !strings.HasPrefix(w[0], name+" in ") || !strings.Contains(w[0], "no longer a setting") {
+			t.Errorf("%s: %q", name, w)
+		}
+		if c.StateDir() != "/var/lib/htc-zygote" || c.RunDir() != "/run/htc-zygote" || c.containerPrefix != "htc-" {
+			t.Errorf("%s: %+v", name, c)
+		}
 	}
 	write(fmt.Sprintf(`{"service": "https://fleet.test", "release_keys": [%q], "allow": {"images": []}}`, key), 0o644)
 	if c, err = LoadConfig(path); err != nil || c.Allow.DockerSocket {

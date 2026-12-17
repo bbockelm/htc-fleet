@@ -15,7 +15,7 @@ import (
 )
 
 // ControlSocket is where the owner's commands go. Only root can open it.
-func (c *Config) ControlSocket() string { return filepath.Join(c.RunDir, "control.sock") }
+func (c *Config) ControlSocket() string { return filepath.Join(c.runDir, "control.sock") }
 
 // Overview is what "htc-zygote status" shows.
 type Overview struct {

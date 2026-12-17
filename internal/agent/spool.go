@@ -74,7 +74,7 @@ type storedLine struct {
 	Text      string    `json:"x"`
 }
 
-func logsDir(cfg *Config) string { return filepath.Join(cfg.StateDir, "logs") }
+func logsDir(cfg *Config) string { return filepath.Join(cfg.stateDir, "logs") }
 
 func openSpool(cfg *Config, dropped func(string, int64)) (*spool, error) {
 	s := &spool{dir: logsDir(cfg), limit: int64(cfg.LogBufferMB) << 20, dropped: dropped, sources: map[string]*source{}}

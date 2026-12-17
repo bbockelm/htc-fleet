@@ -96,7 +96,7 @@ func inWorld(t *testing.T, f func(*testing.T, *world)) {
 		w := &world{t: t, docker: newFakeDocker(), signer: key, boot: time.Now(), fleet: fleettest.New("https://fleet.test")}
 		w.cfg = &Config{
 			Service: "https://fleet.test", ReleaseKeys: []string{release.FormatPublicKey(key.PublicKey())},
-			StateDir: filepath.Join(dir, "state"), RunDir: filepath.Join(dir, "run"),
+			stateDir: filepath.Join(dir, "state"), runDir: filepath.Join(dir, "run"),
 			Allow: &Policy{Images: []string{"reg.test/"}, DockerSocket: true, HostNetwork: true,
 				Binds: []Bind{{Path: filepath.Join(dir, "run", "host")}}},
 		}
@@ -176,7 +176,7 @@ func (w *world) reboot() {
 		}
 	}
 	w.docker.mu.Unlock()
-	if err := os.RemoveAll(w.cfg.RunDir); err != nil {
+	if err := os.RemoveAll(w.cfg.runDir); err != nil {
 		w.t.Fatal(err)
 	}
 }

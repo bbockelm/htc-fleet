@@ -64,10 +64,10 @@ var ErrRunning = errors.New("htc-zygote is already running")
 // New opens the state. The caller calls Run next, and the returned function at
 // the end.
 func New(cfg *Config, opts Options) (*Agent, func(), error) {
-	if err := makeDir(cfg.StateDir, 0o700); err != nil {
+	if err := makeDir(cfg.stateDir, 0o700); err != nil {
 		return nil, nil, err
 	}
-	unlock, err := lock(cfg.StateDir)
+	unlock, err := lock(cfg.stateDir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -85,7 +85,7 @@ func New(cfg *Config, opts Options) (*Agent, func(), error) {
 
 func open(cfg *Config, opts Options) (*Agent, error) {
 	if opts.Docker == nil {
-		opts.Docker = docker.New(cfg.DockerSocket)
+		opts.Docker = docker.New(DockerSocket)
 	}
 	if opts.Clock == nil {
 		opts.Clock = sinceBoot
@@ -93,7 +93,7 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	key, err := loadHostKey(cfg.StateDir)
+	key, err := loadHostKey(cfg.stateDir)
 	if err != nil {
 		return nil, err
 	}
@@ -103,10 +103,10 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), updated: make(chan struct{}),
 	}
 	a.fleet = newFleet(cfg.Service, opts.Transport, key, hidden, func() bool { return a.store.get().HostID != "" })
-	if a.store, err = openStore(cfg.StateDir); err != nil {
+	if a.store, err = openStore(cfg.stateDir); err != nil {
 		return nil, err
 	}
-	if a.offline, err = openOffline(cfg.StateDir, opts.Clock); err != nil {
+	if a.offline, err = openOffline(cfg.stateDir, opts.Clock); err != nil {
 		return nil, err
 	}
 	if a.files, err = openShared(cfg); err != nil {
@@ -153,7 +153,7 @@ func (a *Agent) build(opts Options) error {
 	if t := a.engine.tokens.current; t != nil {
 		a.secrets.add(t.Token)
 	}
-	a.engine.loadProfile = appArmor(filepath.Join(cfg.StateDir, "apparmor"))
+	a.engine.loadProfile = appArmor(filepath.Join(cfg.stateDir, "apparmor"))
 	a.engine.publish = a.publish
 	if opts.Program != nil {
 		a.engine.program = opts.Program
@@ -575,10 +575,10 @@ func (a *Agent) reportLoop(ctx context.Context) {
 
 // PublicKey returns this host's public key, making the key if there is none.
 func PublicKey(cfg *Config) (*mldsa.PublicKey, error) {
-	if err := makeDir(cfg.StateDir, 0o700); err != nil {
+	if err := makeDir(cfg.stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	key, err := loadHostKey(cfg.StateDir)
+	key, err := loadHostKey(cfg.stateDir)
 	if err != nil {
 		return nil, err
 	}
@@ -589,7 +589,7 @@ func PublicKey(cfg *Config) (*mldsa.PublicKey, error) {
 // and profile that this program has made, without an agent running. It also
 // removes what components left behind.
 func StopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool) error {
-	st, err := openStore(cfg.StateDir)
+	st, err := openStore(cfg.stateDir)
 	if err != nil {
 		return err
 	}
@@ -603,7 +603,7 @@ func StopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool) error {
 		}
 		err := d.Remove(ctx, c.ID)
 		if err == nil { // or the next agent would think that somebody else did it
-			err = os.RemoveAll((&shared{state: cfg.StateDir}).component(c.Labels[labelComponent]))
+			err = os.RemoveAll((&shared{state: cfg.stateDir}).component(c.Labels[labelComponent]))
 		}
 		errs = append(errs, err)
 	}
@@ -630,7 +630,7 @@ func StopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool) error {
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, unloadProfiles(ctx, filepath.Join(cfg.StateDir, "apparmor")))
+	errs = append(errs, unloadProfiles(ctx, filepath.Join(cfg.stateDir, "apparmor")))
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
@@ -656,12 +656,12 @@ func unloadProfiles(ctx context.Context, dir string) error {
 
 // PauseStopped does what pause does when no agent is running.
 func PauseStopped(ctx context.Context, cfg *Config, who string) error {
-	unlock, err := lock(cfg.StateDir)
+	unlock, err := lock(cfg.stateDir)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	st, err := openStore(cfg.StateDir)
+	st, err := openStore(cfg.stateDir)
 	if err != nil {
 		return err
 	}
@@ -675,16 +675,16 @@ func PauseStopped(ctx context.Context, cfg *Config, who string) error {
 		t.owner(true, who)
 		t.close()
 	}
-	return StopAll(ctx, cfg, docker.New(cfg.DockerSocket), false)
+	return StopAll(ctx, cfg, docker.New(DockerSocket), false)
 }
 
 // WaitForLock waits until no agent is running, and keeps it so.
 func WaitForLock(ctx context.Context, cfg *Config, limit time.Duration) (func(), error) {
-	if err := makeDir(cfg.StateDir, 0o700); err != nil {
+	if err := makeDir(cfg.stateDir, 0o700); err != nil {
 		return nil, err
 	}
 	for end := time.Now().Add(limit); ; {
-		unlock, err := lock(cfg.StateDir)
+		unlock, err := lock(cfg.stateDir)
 		if !errors.Is(err, ErrRunning) || time.Now().After(end) {
 			return unlock, err
 		}

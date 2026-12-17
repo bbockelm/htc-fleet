@@ -70,12 +70,13 @@ func newAgentHost(t *testing.T) *agentHost {
 			t.Fatalf("docker cp %s: %v", path, err)
 		}
 	}
-	copyIn(build(t, "v1", goarch), "htc-zygote")
+	// Directories and names of this test's own, which are fixed in a real build.
+	const agent = "github.com/bbockelm/htc-fleet/internal/agent."
+	copyIn(build(t, "v1", goarch, agent+"stateDir="+h.dir+"/state", agent+"runDir="+h.runDir, agent+"containerPrefix="+run+"-"), "htc-zygote")
 	copyIn(h.s.ca, "ca.pem")
 	address, _, _ := strings.Cut(h.reg.ref["1"], "/")
-	config := fmt.Sprintf(`{"service": %q, "release_keys": [%q], "state_dir": "%[3]s/state", "run_dir": "%[6]s",
-		"container_prefix": "%[4]s-", "allow": {"images": ["%[5]s/%[4]s/"], "docker_socket": true,
-		"capabilities": ["CHOWN"], "binds": [{"path": "%[6]s/host"}]}}`, h.s.URL, h.s.pub, h.dir, run, address, h.runDir)
+	config := fmt.Sprintf(`{"service": %q, "release_keys": [%q], "allow": {"images": ["%[3]s/%[4]s/"], "docker_socket": true,
+		"capabilities": ["CHOWN"], "binds": [{"path": "%[5]s/host"}]}}`, h.s.URL, h.s.pub, address, run, h.runDir)
 	out, err := runDocker(t, commandLimit, config, "run", "--rm", "-i", "--name", run+"-setup", "-v", h.dir+":"+h.dir, "busybox:1.37",
 		"sh", "-c", "mkdir -p "+h.dir+"/etc && cat > "+h.dir+"/etc/config.json")
 	if err != nil {

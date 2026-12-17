@@ -110,12 +110,17 @@ func run(args []string) error {
 		case "run":
 			// Containers of an earlier run must not go on under settings that
 			// cannot be read.
-			return errors.Join(err, agent.RefuseConfig(ctx, agent.DefaultPaths(), docker.New(agent.DefaultPaths().DockerSocket), err))
+			return errors.Join(err, agent.RefuseConfig(ctx, agent.DefaultPaths(), docker.New(agent.DockerSocket), err))
 		case "pause", "status", "logs", "remove":
 			fmt.Fprintln(os.Stderr, "htc-zygote:", err)
 			cfg = agent.DefaultPaths()
 		default:
 			return err
+		}
+	}
+	if args[0] != "run" { // the agent logs them
+		for _, w := range cfg.Warnings() {
+			fmt.Fprintln(os.Stderr, "htc-zygote: warning:", w)
 		}
 	}
 	return command(ctx, cfg, f, fs.Args())
@@ -150,6 +155,9 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		return err
 	}
 	defer unlock()
+	for _, w := range cfg.Warnings() {
+		a.Log().Warn(w)
+	}
 	if a.OnTrial() {
 		// Until this is done a signal ends the program and nothing else.
 		if err := a.Prove(ctx); err != nil {
@@ -219,7 +227,7 @@ func install(ctx context.Context, f flags) error {
 			return errors.New("want -service and -release-keys")
 		}
 	}
-	if _, err := docker.New("/run/docker.sock").Info(ctx); err != nil {
+	if _, err := docker.New(agent.DockerSocket).Info(ctx); err != nil {
 		return fmt.Errorf("%w. Install Docker 25 or later, or start it, and try again", err)
 	}
 	return setup.Install(ctx, cfg)
@@ -513,7 +521,7 @@ func policy(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
 	return enc.Encode(cfg.Allow)
 }
 
-func logs(ctx context.Context, cfg *agent.Config, f flags, args []string) error {
+func logs(ctx context.Context, _ *agent.Config, f flags, args []string) error {
 	if len(args) == 0 {
 		argv := []string{"--unit", "htc-zygote", "--lines", "200", "--no-pager"}
 		if f.follow {
@@ -523,7 +531,7 @@ func logs(ctx context.Context, cfg *agent.Config, f flags, args []string) error 
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		return cmd.Run()
 	}
-	d := docker.New(cfg.DockerSocket)
+	d := docker.New(agent.DockerSocket)
 	names, id, err := agent.FindComponent(ctx, d, args[0])
 	if err != nil {
 		return err
@@ -556,7 +564,7 @@ func remove(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
 		return err
 	}
 	defer unlock()
-	if err := agent.StopAll(ctx, cfg, docker.New(cfg.DockerSocket), true); err != nil {
+	if err := agent.StopAll(ctx, cfg, docker.New(agent.DockerSocket), true); err != nil {
 		return fmt.Errorf("some things are left, so the settings were kept; try again once this is solved: %w", err)
 	}
 	if f.keepSettings {

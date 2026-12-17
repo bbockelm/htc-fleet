@@ -244,7 +244,7 @@ func RemoveFiles(ctx context.Context, cfg *agent.Config) error {
 			errs = append(errs, systemctl(ctx, "daemon-reload"))
 		}
 	}
-	for _, d := range []string{cfg.StateDir, cfg.RunDir, filepath.Dir(agent.DefaultConfigPath)} {
+	for _, d := range []string{cfg.StateDir(), cfg.RunDir(), filepath.Dir(agent.DefaultConfigPath)} {
 		errs = append(errs, os.RemoveAll(d))
 	}
 	return errors.Join(errs...)

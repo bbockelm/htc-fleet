@@ -74,8 +74,11 @@ only what it lists is allowed.
 - The network driver `bridge`, and drivers that a component of the release
   provides, are always allowed. Others need an entry in `network_drivers`.
 
-`docker_socket_path`, `state_dir`, `run_dir` and `container_prefix` change where
-things are. The systemd unit expects the defaults.
+Docker is reached at `/run/docker.sock`, and the agent's containers are named
+`htc-...`. The directories are under [Files](#files).
+`docker_socket_path`, `state_dir`, `run_dir` and `container_prefix` are no
+longer settings: a file that has them is accepted with a warning until the next
+release, and they are ignored.
 
 ## What the service is told
 
