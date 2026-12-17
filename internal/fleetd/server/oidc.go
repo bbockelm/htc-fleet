@@ -3,6 +3,7 @@ package server
 import (
 	"container/list"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +39,8 @@ type oidcEndpoints struct {
 }
 
 // oidcProvider signs people in with the authorization-code flow and PKCE, and
-// reads who they are from the userinfo endpoint.
+// reads who they are from the userinfo endpoint. Groups that userinfo lacks are
+// taken from the ID token, where some providers put them.
 type oidcProvider struct {
 	cfg       config.OIDC
 	client    *http.Client
@@ -172,7 +174,55 @@ func (p *oidcProvider) finish(ctx context.Context, ep *oidcEndpoints, redirect, 
 	if err := p.getJSON(ctx, ep.UserInfoURL, tok.AccessToken, &claims); err != nil {
 		return nil, fmt.Errorf("userinfo: %w", err)
 	}
+	if _, ok := claims[p.cfg.GroupsClaim]; !ok {
+		raw, _ := tok.Extra("id_token").(string)
+		if g, ok := p.idTokenClaims(ep, raw, claims, time.Now())[p.cfg.GroupsClaim]; ok {
+			claims[p.cfg.GroupsClaim] = g
+		}
+	}
 	return p.read(ep, claims)
+}
+
+// idTokenClaims returns the claims of an ID token from the token endpoint, or
+// nil if it is not for this client and the person userinfo describes. It came
+// straight from the token endpoint over TLS, so its signature need not be
+// checked (OpenID Connect Core 1.0, section 3.1.3.7).
+func (p *oidcProvider) idTokenClaims(ep *oidcEndpoints, raw string, userinfo map[string]any, now time.Time) map[string]any {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 || len(parts[1]) > 1<<20 {
+		return nil
+	}
+	body, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil
+	}
+	claims := map[string]any{}
+	if json.Unmarshal(body, &claims) != nil {
+		return nil
+	}
+	iss, _ := claims["iss"].(string)
+	sub, _ := claims["sub"].(string)
+	want, _ := userinfo["sub"].(string)
+	exp, _ := claims["exp"].(float64)
+	if iss != ep.Issuer || sub == "" || sub != want || now.After(time.Unix(int64(exp), 0)) {
+		return nil
+	}
+	switch aud := claims["aud"].(type) {
+	case string:
+		if aud != p.cfg.ClientID {
+			return nil
+		}
+	case []any:
+		for _, a := range aud {
+			if a == p.cfg.ClientID {
+				return claims
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
+	return claims
 }
 
 func (p *oidcProvider) read(ep *oidcEndpoints, claims map[string]any) (*person, error) {
