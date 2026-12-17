@@ -116,6 +116,8 @@ func TestRefuses(t *testing.T) {
 		"a setting for tests": {set("AllowPlainHTTP", true), "unknown field"},
 		"the same, in JSON":   {set("allow_plain_http", true), "unknown field"},
 		"pool key missing":    {set("pool_tokens", map[string]any{"enabled": true, "signing_key_file": "nope", "trust_domain": "x"}), "pool_tokens"},
+		"KEK file missing":    {set("database.kek_file", "no-kek"), "database.kek_file"},
+		"empty key file":      {set("database.signing_key_files", []string{""}), "an entry is empty"},
 	} {
 		m := good()
 		tc.change(m)

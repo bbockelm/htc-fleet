@@ -24,6 +24,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secfile"
 )
 
 // notBeforeLeeway back-dates nbf to absorb clock skew between this service
@@ -114,13 +116,17 @@ func scramble(in []byte) []byte {
 }
 
 // key is read for each token, so a replaced file takes effect at once.
-func (m *Minter) key() ([]byte, error) {
-	f, err := os.Open(m.KeyFile)
+func (m *Minter) key() ([]byte, error) { return ReadKey(m.KeyFile) }
+
+// ReadKey reads a signing key file and returns the key, unscrambled. The file
+// must belong to this user or to root, and nobody else may read it.
+func ReadKey(path string) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // the operator names the file
 	if err != nil {
 		return nil, fmt.Errorf("reading the signing key: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	if err := checkSecure(f); err != nil {
+	if err := secfile.Check(f, "signing key"); err != nil {
 		return nil, err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxKeyFile+1))
@@ -128,7 +134,7 @@ func (m *Minter) key() ([]byte, error) {
 		return nil, fmt.Errorf("reading the signing key: %w", err)
 	}
 	if len(data) < 32 || len(data) > maxKeyFile {
-		return nil, fmt.Errorf("signing key %s is %d bytes; want at least 32", m.KeyFile, len(data))
+		return nil, fmt.Errorf("signing key %s is %d bytes; want at least 32", path, len(data))
 	}
 	return scramble(data), nil
 }

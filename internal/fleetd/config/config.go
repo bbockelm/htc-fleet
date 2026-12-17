@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/seal"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -54,6 +55,7 @@ type Config struct {
 	// in the repository's fleet.json, and this is used only while that has none.
 	DefaultProfile string     `json:"default_profile"`
 	PoolTokens     PoolTokens `json:"pool_tokens"`
+	Database       Database   `json:"database"`
 	Enrollment     Enrollment `json:"enrollment"`
 	Audit          Audit      `json:"audit"`
 	Logs           Logs       `json:"logs"`
@@ -109,6 +111,20 @@ type PoolTokens struct {
 	Identity       string   `json:"identity"`
 	Scopes         []string `json:"scopes"`
 	Lifetime       Duration `json:"lifetime"`
+}
+
+// Database is the keys that sessions and sign-ins in flight are encrypted
+// with in the database. pool_tokens.signing_key_file is one of them if it is
+// set.
+type Database struct {
+	Comment
+	// KEKFile is a key of 32 bytes, or 64 hexadecimal digits, that the
+	// operator makes. It is never created.
+	KEKFile string `json:"kek_file"`
+	// SigningKeyFiles are other HTCondor signing keys, such as the one that
+	// pool_tokens.signing_key_file named before, under which the database's
+	// key is also kept. They sign nothing.
+	SigningKeyFiles []string `json:"signing_key_files"`
 }
 
 // Enrollment is about machines nobody has authorized yet.
@@ -197,9 +213,15 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	for _, f := range []*string{&c.TLSCertFile, &c.TLSKeyFile, &c.DataDir, &c.OIDC.ClientSecretFile, &c.Git.TokenFile,
-		&c.Git.SSHKeyFile, &c.Git.SSHKnownHostsFile, &c.Git.WebhookSecretFile, &c.PoolTokens.SigningKeyFile, &c.ZygoteDir, &c.Audit.CondorConfig} {
+		&c.Git.SSHKeyFile, &c.Git.SSHKnownHostsFile, &c.Git.WebhookSecretFile, &c.PoolTokens.SigningKeyFile, &c.ZygoteDir, &c.Audit.CondorConfig,
+		&c.Database.KEKFile} {
 		if *f != "" && !filepath.IsAbs(*f) {
 			*f = filepath.Join(dir, *f)
+		}
+	}
+	for i, f := range c.Database.SigningKeyFiles {
+		if f != "" && !filepath.IsAbs(f) {
+			c.Database.SigningKeyFiles[i] = filepath.Join(dir, f)
 		}
 	}
 	for i, k := range c.ReleaseKeys {
@@ -425,6 +447,24 @@ func (c *Config) checkRest() error {
 	if c.PoolTokens.Enabled {
 		if err := c.Minter().Check(); err != nil {
 			errs = append(errs, fmt.Errorf("pool_tokens: %w", err))
+		}
+	}
+	if c.Database.KEKFile != "" {
+		key, err := seal.LoadKEKFile(c.Database.KEKFile)
+		clear(key)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("database.kek_file: %w", err))
+		}
+	}
+	for _, f := range c.Database.SigningKeyFiles {
+		if f == "" {
+			errs = append(errs, errors.New("database.signing_key_files: an entry is empty"))
+			continue
+		}
+		key, err := mint.ReadKey(f)
+		clear(key)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("database.signing_key_files: %w", err))
 		}
 	}
 	if c.Enrollment.ApprovalLifetime <= 0 {

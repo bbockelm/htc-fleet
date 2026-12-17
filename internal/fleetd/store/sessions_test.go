@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -44,40 +46,187 @@ func TestSessionKeepsWhatWasSent(t *testing.T) {
 	}
 }
 
-// A database of an earlier version gains the new columns, and its sessions
-// go on.
-func TestOpenAddsColumns(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "old.db")
-	db, err := connect(p, 1)
+// oldSessionsMarker is in every session of oldDatabase.
+const oldSessionsMarker = "olive-was-here"
+
+// oldDatabase makes a database of an earlier version, with sessions in plain
+// columns: one in the file, and one only in its WAL, as after a crash.
+func oldDatabase(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.db")
+	db, err := connect(src, 1, "", "journal_mode(WAL)", "wal_autocheckpoint(0)")
 	if err != nil {
 		t.Fatal(err)
 	}
+	marker := oldSessionsMarker
 	now := time.Now().UnixMilli()
 	if _, err := db.ExecContext(t.Context(), `CREATE TABLE sessions (id_hash TEXT PRIMARY KEY, principal TEXT NOT NULL, name TEXT NOT NULL,
-		groups TEXT NOT NULL, csrf TEXT NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL);
-		INSERT INTO sessions VALUES (?, 'p', 'n', '["staff"]', 'c', ?, ?);
+		groups TEXT NOT NULL, csrf TEXT NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL,
+		sent_groups TEXT NOT NULL DEFAULT '', claims TEXT NOT NULL DEFAULT '', id_token TEXT NOT NULL DEFAULT '', groups_from TEXT NOT NULL DEFAULT '');
 		CREATE TABLE host_values (host_id TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, by_staff INTEGER NOT NULL,
-		set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (host_id, name))`, secret.Hash("old"), now, now); err != nil {
+		set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (host_id, name));
+		PRAGMA wal_checkpoint(FULL)`); err != nil {
 		t.Fatal(err)
+	}
+	// One session in the file, and one only in the WAL.
+	for i, where := range []string{"file", "wal"} {
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at)
+			VALUES (?, ?, 'n', '["staff"]', ?, ?, ?)`, secret.Hash(where), marker+where, marker+"csrf", now, now); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if _, err := db.ExecContext(t.Context(), `PRAGMA wal_checkpoint(FULL)`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A copy as it is while the old version runs, as after a crash.
+	p := filepath.Join(dir, "old.db")
+	for _, ext := range []string{"", "-wal"} {
+		b, err := os.ReadFile(src + ext) //nolint:gosec // in the test's directory
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(b, []byte(marker)) {
+			t.Fatalf("the test's %q file has no session", ext)
+		}
+		if err := os.WriteFile(p+ext, b, 0o600); err != nil { //nolint:gosec // in the test's directory
+			t.Fatal(err)
+		}
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 { // and again, once they are there
+	return p
+}
+
+// noOldSessions fails unless the database's file and WAL are clear of the
+// sessions of oldDatabase.
+func noOldSessions(t *testing.T, p string) {
+	t.Helper()
+	for _, ext := range []string{"", "-wal"} {
+		b, err := os.ReadFile(p + ext) //nolint:gosec // in the test's directory
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if bytes.Contains(b, []byte(oldSessionsMarker)) {
+			t.Errorf("the %q file still holds an old session", ext)
+		}
+	}
+}
+
+// A database of an earlier version gains the new columns. Its sessions, kept
+// in plain columns, are dropped, also from the file and its WAL, and new ones
+// work.
+func TestOpenAddsColumns(t *testing.T) {
+	p := oldDatabase(t)
+	for i := range 2 { // and again, once they are there
 		s, err := Open(p, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sess, err := s.Session(t.Context(), "old", time.Hour, time.Hour)
-		if err != nil || !slices.Equal(sess.Groups, []string{"staff"}) {
+		if i == 0 {
+			noOldSessions(t, p)
+		}
+		for _, old := range []string{"file", "wal"} {
+			if _, err := s.Session(t.Context(), old, time.Hour, time.Hour); !errors.Is(err, ErrNotFound) {
+				t.Errorf("the old session: %v", err)
+			}
+		}
+		id, err := s.CreateSession(t.Context(), Actor{Principal: "p", Name: "n"}, []string{"staff"}, Sent{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sess, err := s.Session(t.Context(), id, time.Hour, time.Hour); err != nil || !slices.Equal(sess.Groups, []string{"staff"}) {
 			t.Errorf("%+v %v", sess, err)
 		}
-		if sent, err := s.SessionSent(t.Context(), "old"); err != nil || sent != nil {
-			t.Errorf("%+v %v", sent, err)
+		var n int
+		if err := s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pragma_table_info('host_values') WHERE name = 'set_by_principal'`).Scan(&n); err != nil || n != 1 {
+			t.Errorf("host_values.set_by_principal: %d %v", n, err)
 		}
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// copyDatabase copies a database's file and WAL, as a crash would leave them.
+func copyDatabase(t *testing.T, from, to string) {
+	t.Helper()
+	for _, ext := range []string{"", "-wal"} {
+		b, err := os.ReadFile(from + ext) //nolint:gosec // in the test's directory
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(to+ext, b, 0o600); err != nil { //nolint:gosec // in the test's directory
+			t.Fatal(err)
+		}
+	}
+}
+
+// A wipe that is cut short after the drop, by an error or a crash, is done
+// at the next start.
+func TestWipeRetried(t *testing.T) {
+	for _, failAt := range []string{"vacuum", "checkpoint"} {
+		p := oldDatabase(t)
+		crashed := filepath.Join(t.TempDir(), "crashed.db")
+		wipeHook = func(step string) error {
+			if step != failAt {
+				return nil
+			}
+			copyDatabase(t, p, crashed)
+			return errors.New("cut short")
+		}
+		s, err := Open(p, nil)
+		wipeHook = nil
+		if err == nil {
+			_ = s.Close()
+			t.Fatalf("%s: the first start did not fail", failAt)
+		}
+		for _, db := range []string{p, crashed} {
+			s, err := Open(db, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			noOldSessions(t, db)
+			var n int
+			if err := s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pending_wipe`).Scan(&n); err != nil || n != 0 {
+				t.Errorf("%s: the wipe is still pending: %d %v", failAt, n, err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// What is deleted does not stay in the file.
+func TestSecureDelete(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.db")
+	s, err := Open(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "gone-after-delete"
+	if err := s.SaveLogin(t.Context(), "state", Login{Verifier: marker, Next: "/"}, time.Hour, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TakeLogin(t.Context(), "state", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(t.Context(), `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p) //nolint:gosec // in the test's directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte(marker)) {
+		t.Error("a deleted row is in the file")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -141,14 +290,20 @@ func TestPrunePeople(t *testing.T) {
 	if err != nil || len(got) != 4 || got["gone"] != nil {
 		t.Errorf("%+v %v", got, err)
 	}
-	// The one with a session stays while it lasts.
+	// One with a session stays while it may last, also when names are kept
+	// for less.
 	x.at = x.at.Add(48 * time.Hour)
 	_, err = x.CreateSession(ctx, Actor{Principal: "again", Name: "again"}, nil, Sent{})
 	noErr(t, err)
-	_, err = x.db.ExecContext(ctx, `UPDATE people SET last_at = 0 WHERE principal = 'again'`)
-	noErr(t, err)
+	keep.People, keep.Session = time.Hour, 8*time.Hour
+	x.at = x.at.Add(7 * time.Hour)
 	noErr(t, x.Prune(ctx, keep))
 	if got, err := x.People(ctx, []string{"again", "recent"}); err != nil || len(got) != 1 || got["again"] == nil {
 		t.Errorf("%+v %v", got, err)
+	}
+	x.at = x.at.Add(2 * time.Hour)
+	noErr(t, x.Prune(ctx, keep))
+	if got, err := x.People(ctx, []string{"again"}); err != nil || len(got) != 0 {
+		t.Errorf("after the session: %+v %v", got, err)
 	}
 }

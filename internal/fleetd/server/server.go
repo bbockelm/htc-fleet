@@ -88,7 +88,6 @@ type Server struct {
 	minter    *mint.Minter // nil if the service issues no pool tokens
 	oauth     *authServer
 	oidc      *oidcProvider
-	logins    *logins
 	hub       *hub
 	builds    *builds.Set
 	installer func(InstallerParams) ([]byte, error)
@@ -161,7 +160,6 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		cfg: cfg, log: opts.Logger, installer: opts.Installer,
 		repo:     &fleetrepo.Repo{Config: cfg.Git, TempDir: filepath.Join(cfg.DataDir, "tmp")},
 		oidc:     &oidcProvider{cfg: cfg.OIDC, client: &http.Client{Timeout: 30 * time.Second}},
-		logins:   newLogins(),
 		hub:      newHub(),
 		https:    strings.HasPrefix(cfg.PublicURL, "https://"),
 		poll:     cmp.Or(opts.PollInterval, repoPollInterval),
@@ -223,15 +221,10 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	if err != nil {
 		return nil, err
 	}
-	key, err := oauthSecret(cfg.DataDir)
-	if err != nil {
-		return nil, err
-	}
 	s.handler = s.logged(withHeaders(s.https, mux))
 	if s.store, err = store.Open(filepath.Join(cfg.DataDir, store.FileName), nil); err != nil {
 		return nil, err
 	}
-	s.oauth = newAuthServer(s, key)
 	if err := s.open(ctx); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
@@ -240,8 +233,15 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 
 // open reads what is stored, and opens the files beside the database.
 func (s *Server) open(ctx context.Context) error {
+	if err := s.useKeys(ctx); err != nil {
+		return err
+	}
+	key, err := s.oauthKey(ctx)
+	if err != nil {
+		return err
+	}
+	s.oauth = newAuthServer(s, key)
 	lim := s.cfg.Logs
-	var err error
 	if s.logs, err = logstore.Open(filepath.Join(s.cfg.DataDir, "logs"), logstore.Limits{PerHost: int64(lim.PerMachineMB) << 20,
 		Total: int64(lim.TotalMB) << 20, Keep: lim.Keep.D()}, nil); err != nil {
 		return err
@@ -352,7 +352,7 @@ func (s *Server) pruneOnce(ctx context.Context) error {
 		s.noteOmitted(ctx),
 		s.store.Prune(ctx, store.Lifetimes{SessionIdle: o.SessionIdle.D(), Session: o.SessionLifetime.D(),
 			Approval: s.cfg.Enrollment.ApprovalLifetime.D(), RoutineAudit: a.KeepRoutine.D(), Trail: a.KeepMachines.D(),
-			People: a.KeepPeople.D()}),
+			People: a.KeepPeople.D(), Login: loginLife}),
 		s.logs.Prune())
 }
 

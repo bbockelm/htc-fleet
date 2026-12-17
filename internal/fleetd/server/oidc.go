@@ -1,7 +1,6 @@
 package server
 
 import (
-	"container/list"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -314,53 +313,6 @@ func (p *oidcProvider) read(ep *oidcEndpoints, claims map[string]any) (*person, 
 	return who, nil
 }
 
-// logins holds the sign-ins in flight, in memory. When it is full the oldest
-// is dropped; whoever it belonged to starts again.
-type logins struct {
-	mu      sync.Mutex
-	byState map[string]*list.Element
-	order   *list.List // of *login, oldest first
-}
-
-type login struct {
-	state, verifier, next string
-	created               time.Time
-}
-
-func newLogins() *logins {
-	return &logins{byState: map[string]*list.Element{}, order: list.New()}
-}
-
-func (l *logins) save(state, verifier, next string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for e := l.order.Front(); e != nil; e = l.order.Front() {
-		old := e.Value.(*login)
-		if l.order.Len() < maxLogins && time.Since(old.created) <= loginLife {
-			break
-		}
-		l.order.Remove(e)
-		delete(l.byState, old.state)
-	}
-	l.byState[state] = l.order.PushBack(&login{state: state, verifier: verifier, next: next, created: time.Now()})
-}
-
-// take returns and forgets a sign-in, so each is finished at most once.
-func (l *logins) take(state string) *login {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	e := l.byState[state]
-	if e == nil {
-		return nil
-	}
-	l.order.Remove(e)
-	delete(l.byState, state)
-	if in := e.Value.(*login); time.Since(in.created) <= loginLife {
-		return in
-	}
-	return nil
-}
-
 func (s *Server) redirectURL() string { return s.cfg.PublicURL + "/login/callback" }
 
 // onPublicHost reports whether r was sent to the public URL's host.
@@ -399,7 +351,11 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, _ *request) 
 		return
 	}
 	state, verifier := secret.New(), oauth2.GenerateVerifier()
-	s.logins.save(state, verifier, next)
+	if err := s.store.SaveLogin(r.Context(), state, store.Login{Verifier: verifier, Next: next}, loginLife, maxLogins); err != nil {
+		s.log.Error("saving a sign-in", "err", err)
+		s.loginFailed(w, r, "unavailable", next)
+		return
+	}
 	// The callback must bring the state both in the URL and in this cookie,
 	// so it finishes only in the browser that began.
 	s.setCookie(w, loginCookie, state, int(loginLife/time.Second))
@@ -431,13 +387,24 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, req *reques
 	state, code := q.Get("state"), q.Get("code")
 	bound := s.cookie(r, loginCookie)
 	s.setCookie(w, loginCookie, "", -1)
-	var in *login
+	var in *store.Login
 	if state != "" && secret.Equal(state, bound) {
-		in = s.logins.take(state)
+		var err error
+		if in, err = s.store.TakeLogin(r.Context(), state, loginLife); err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.log.Error("reading a sign-in", "err", err)
+			s.loginFailed(w, r, "unavailable", "")
+			return
+		}
 	}
 	if in == nil {
 		s.signInRefused(w, r, "expired", "", "The sign-in had expired, or began in another browser.")
 		return
+	}
+	// It was checked when the sign-in began, and is read back from the
+	// database.
+	next := "/"
+	if safeNext(in.Next) {
+		next = in.Next
 	}
 	if e := q.Get("error"); e != "" || code == "" {
 		s.log.Warn("the identity provider refused a sign-in", "error", cleanText(e, maxField),
@@ -446,18 +413,18 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, req *reques
 		if e == "access_denied" {
 			reason = "cancelled"
 		}
-		s.signInRefused(w, r, reason, in.next, detail)
+		s.signInRefused(w, r, reason, next, detail)
 		return
 	}
 	ep, err := s.oidc.endpoints(r.Context())
 	if err != nil {
-		s.loginFailed(w, r, "unavailable", in.next)
+		s.loginFailed(w, r, "unavailable", next)
 		return
 	}
-	who, err := s.oidc.finish(r.Context(), ep, s.redirectURL(), code, in.verifier)
+	who, err := s.oidc.finish(r.Context(), ep, s.redirectURL(), code, in.Verifier)
 	if err != nil {
 		s.log.Warn("a sign-in failed", "err", err)
-		s.signInRefused(w, r, "refused", in.next, "The identity provider did not say who it is.")
+		s.signInRefused(w, r, "refused", next, "The identity provider did not say who it is.")
 		return
 	}
 	if req.sessionID != "" {
@@ -471,13 +438,13 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, req *reques
 	id, err := s.store.CreateSession(r.Context(), store.Actor{Principal: who.Principal, Name: who.Name, Peer: s.clientIP(r)}, s.relevant(who.Groups), sent)
 	if err != nil {
 		s.log.Error("creating a session", "err", err)
-		s.loginFailed(w, r, "unavailable", in.next)
+		s.loginFailed(w, r, "unavailable", next)
 		return
 	}
 	s.setCookie(w, sessionCookie, id, 0)
 	s.log.Info("signed in", "who", who.Principal, "client", s.clientIP(r), "groups", len(who.Groups), "groups_from", who.GroupsFrom,
 		"claims", who.Claims, "id_token", who.IDToken, "id_token_claims", who.IDTokenClaims)
-	http.Redirect(w, r, in.next, http.StatusSeeOther)
+	http.Redirect(w, r, next, http.StatusSeeOther) //nolint:gosec // a path on this host: safeNext checked it
 }
 
 // Cookies. With an https URL they are Secure and have the __Host- prefix,
