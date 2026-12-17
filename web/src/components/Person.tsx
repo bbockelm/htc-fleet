@@ -6,13 +6,15 @@ import { personText, shortPrincipal } from '@/lib/format';
 
 // PersonName shows somebody by name, with their address and
 // eduPersonPrincipalName, and the end of the principal that identifies them.
-// That copies the whole principal, which it shows on hover.
+// That copies the whole principal, which it shows on hover. Somebody whose
+// names are no longer kept is shown by that alone.
 export function PersonName({ person, fallback = '' }: { person?: Person; fallback?: string }) {
   if (!person) return <>{fallback}</>;
   const labels = [person.email, person.eppn !== person.email ? person.eppn : ''].filter(Boolean);
+  const name = person.name || fallback || (person.principal ? '' : 'somebody');
   return (
     <span className="inline-flex max-w-full flex-col">
-      <span className="wrap-anywhere">{person.name || fallback || (person.principal ? shortPrincipal(person.principal) : 'somebody')}</span>
+      {name && <span className="wrap-anywhere">{name}</span>}
       {labels.length > 0 && <span className="text-xs break-all text-muted">{labels.join(' · ')}</span>}
       {person.principal && <Principal principal={person.principal} />}
     </span>

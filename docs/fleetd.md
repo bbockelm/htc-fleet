@@ -207,6 +207,7 @@ machine's page lists the identifiers of its tokens, for use in
 | Setting | Default | |
 |---|---|---|
 | `keep_routine` | `90d` | Sign-ins, refusals, tokens and offers. Entries about changes are kept for good |
+| `keep_people` | `400d` | Name, `email` and `eppn` of a person who has not signed in since, unless they own a machine or have or gave a grant. The audit log keeps the principal |
 | `journal_file_mb`, `journal_files` | `10`, `20` | Size of a journal file, and how many full ones are kept |
 | `keep_machines` | `400d` | Machines' audit trails |
 | `per_machine_mb` | `20` | Trail of one machine |

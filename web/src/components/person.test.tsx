@@ -42,6 +42,11 @@ describe('PersonName', () => {
     await waitFor(() => expect(id).toHaveTextContent('copied'));
     expect(writeText).toHaveBeenCalledWith(olive(12345, '').principal);
   });
+  it('shows only the end of the principal when the names are gone', () => {
+    const { container } = render(<PersonName person={{ principal: olive(12345, '').principal }} />);
+    expect(screen.getByRole('button', { name: 'id 12345' })).toBeVisible();
+    expect(container).toHaveTextContent(/^id 12345$/);
+  });
   it('shows only a name when that is all there is', () => {
     render(<PersonName person={{ name: 'Stan' }} />);
     expect(screen.getByText('Stan')).toBeVisible();

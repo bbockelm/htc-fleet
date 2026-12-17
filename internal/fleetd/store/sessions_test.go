@@ -109,4 +109,46 @@ func TestPeople(t *testing.T) {
 	if found, err := s.FindPeople(t.Context(), "%", 10); err != nil || len(found) != 0 {
 		t.Errorf("%%: %+v %v", found, err)
 	}
+	// An underscore is itself, not any letter: "e o" and "e.o" are not "e_o".
+	sign("i,3", "Lee_Otto", "lee@example.org")
+	if found, err := s.FindPeople(t.Context(), "e_o", 10); err != nil || len(found) != 1 || found[0].Principal != "i,3" {
+		t.Errorf("_: %+v %v", found, err)
+	}
+}
+
+// Names go after a while, unless something is about the person.
+func TestPrunePeople(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	for _, p := range []string{"stan", "owner", "granted", "gone"} {
+		_, err := x.CreateSession(ctx, Actor{Principal: p, Name: p}, nil, Sent{})
+		noErr(t, err)
+	}
+	x.host("h") // owned by stan
+	noErr(t, x.GrantEnroll(ctx, Actor{Principal: "owner", Name: "owner"}, "granted", time.Time{}))
+	keep := Lifetimes{SessionIdle: time.Hour, Session: time.Hour, Approval: time.Hour, RoutineAudit: time.Hour, Trail: time.Hour, People: 48 * time.Hour}
+
+	x.at = x.at.Add(47 * time.Hour)
+	_, err := x.CreateSession(ctx, Actor{Principal: "recent", Name: "recent"}, nil, Sent{})
+	noErr(t, err)
+	noErr(t, x.Prune(ctx, keep))
+	if got, err := x.People(ctx, []string{"gone"}); err != nil || len(got) != 1 {
+		t.Errorf("too soon: %+v %v", got, err)
+	}
+	x.at = x.at.Add(2 * time.Hour)
+	noErr(t, x.Prune(ctx, keep))
+	got, err := x.People(ctx, []string{"stan", "owner", "granted", "gone", "recent"})
+	if err != nil || len(got) != 4 || got["gone"] != nil {
+		t.Errorf("%+v %v", got, err)
+	}
+	// The one with a session stays while it lasts.
+	x.at = x.at.Add(48 * time.Hour)
+	_, err = x.CreateSession(ctx, Actor{Principal: "again", Name: "again"}, nil, Sent{})
+	noErr(t, err)
+	_, err = x.db.ExecContext(ctx, `UPDATE people SET last_at = 0 WHERE principal = 'again'`)
+	noErr(t, err)
+	noErr(t, x.Prune(ctx, keep))
+	if got, err := x.People(ctx, []string{"again", "recent"}); err != nil || len(got) != 1 || got["again"] == nil {
+		t.Errorf("%+v %v", got, err)
+	}
 }

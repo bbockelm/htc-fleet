@@ -30,6 +30,8 @@ describe('format', () => {
     expect(personText({ principal: 'i,http://x/users/7', name: 'Olive', email: 'o@x.org', eppn: 'o@x.org' })).toBe('Olive (o@x.org, identifier 7)');
     expect(personText({ name: 'Stan' })).toBe('Stan');
     expect(personText({}, 'someone')).toBe('someone');
+    expect(personText({})).toBe('somebody');
+    expect(personText({ principal: 'i,http://x/users/7' })).toBe('identifier 7');
   });
 });
 

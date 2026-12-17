@@ -36,7 +36,7 @@ func TestGrants(t *testing.T) {
 	if _, err := x.GrantOf(ctx, "i,otto"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("expired: %v", err)
 	}
-	keep := Lifetimes{SessionIdle: time.Hour, Session: time.Hour, Approval: time.Hour, RoutineAudit: time.Hour, Trail: time.Hour}
+	keep := Lifetimes{SessionIdle: time.Hour, Session: time.Hour, Approval: time.Hour, RoutineAudit: time.Hour, Trail: time.Hour, People: 1000 * time.Hour}
 	noErr(t, x.Prune(ctx, keep))
 	if all, err := x.Grants(ctx); err != nil || len(all) != 1 {
 		t.Errorf("%+v %v", all, err)

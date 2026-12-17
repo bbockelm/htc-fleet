@@ -188,6 +188,7 @@ CREATE TABLE IF NOT EXISTS people (
 	first_at  INTEGER NOT NULL,
 	last_at   INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS people_last ON people(last_at);
 CREATE TABLE IF NOT EXISTS enroll_grants (
 	principal  TEXT PRIMARY KEY,
 	by         TEXT NOT NULL,
@@ -404,6 +405,9 @@ func isUnique(err error) bool {
 type Lifetimes struct {
 	SessionIdle, Session, Approval time.Duration
 	RoutineAudit, Trail            time.Duration
+	// People is how long the names of a person who has not signed in are
+	// kept, unless a host, a session or a grant is about them.
+	People time.Duration
 }
 
 // keepRequests is how long a request is kept after it expired, and a client
@@ -438,6 +442,10 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			{`DELETE FROM sessions WHERE seen_at < ?`, now.Add(-keep.SessionIdle)},
 			{`DELETE FROM enroll_grants WHERE expires_at != 0 AND expires_at < ?`, now.Add(-keepGrants)},
 			{`DELETE FROM sessions WHERE created_at < ?`, now.Add(-keep.Session)},
+			// After what is about them. The audit log keeps the principal.
+			{`DELETE FROM people WHERE last_at < ? AND principal NOT IN (SELECT owner FROM hosts)
+				AND principal NOT IN (SELECT principal FROM sessions) AND principal NOT IN (SELECT principal FROM enroll_grants)
+				AND principal NOT IN (SELECT by FROM enroll_grants)`, now.Add(-keep.People)},
 			// What the journal does not have yet stays.
 			{`DELETE FROM audit WHERE routine = 1 AND at < ? AND id <= (SELECT COALESCE(MAX(entry), 0) FROM journaled)`, now.Add(-keep.RoutineAudit)},
 		} {
