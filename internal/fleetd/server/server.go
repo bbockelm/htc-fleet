@@ -5,6 +5,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -40,7 +41,30 @@ type Options struct {
 	// Installer renders the script that installs the agent. If it is nil the
 	// service offers no installation.
 	Installer func(InstallerParams) ([]byte, error)
+	// PollInterval is how often the repository is checked, if not every
+	// minute. The demo checks more often.
+	PollInterval time.Duration
+
+	// enrollment replaces the fixed limits of enrollment in tests.
+	enrollment *enrollmentLimits
 }
+
+// These are fixed.
+const (
+	repoPollInterval   = time.Minute
+	deviceCodeLifetime = 15 * time.Minute // how long a code that a host shows is good
+	journalFileMB      = 10
+	journalFiles       = 20 // full ones that are kept
+)
+
+// enrollmentLimits bound requests from hosts that nobody has authorized yet.
+type enrollmentLimits struct {
+	perMinute    int // new requests from one network
+	maxPerSource int // open requests from one network
+	maxTotal     int // open requests in all
+}
+
+var defaultEnrollLimits = enrollmentLimits{perMinute: 20, maxPerSource: 50, maxTotal: 2000}
 
 // InstallerParams is what the install script is made from.
 type InstallerParams struct {
@@ -71,6 +95,8 @@ type Server struct {
 	pages     http.Handler
 	handler   http.Handler
 	https     bool
+	poll      time.Duration // between checks of the repository
+	enroll    enrollmentLimits
 
 	snap atomic.Pointer[fleetrepo.Snapshot]
 	told sync.Map // the generation last saved for each host
@@ -121,6 +147,13 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	for _, w := range cfg.Warnings() {
+		opts.Logger.Warn("configuration: " + w)
+	}
+	enroll := defaultEnrollLimits
+	if opts.enrollment != nil {
+		enroll = *opts.enrollment
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -131,6 +164,8 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		logins:   newLogins(),
 		hub:      newHub(),
 		https:    strings.HasPrefix(cfg.PublicURL, "https://"),
+		poll:     cmp.Or(opts.PollInterval, repoPollInterval),
+		enroll:   enroll,
 		prompt:   make(chan struct{}, 1),
 		stopping: make(chan struct{}),
 
@@ -139,8 +174,8 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 
 		promptUpdate: make(chan struct{}, 1),
 
-		enrollLimit:   newLimiter(cfg.Enrollment.PerMinute, cfg.Enrollment.PerMinute),
-		registerLimit: newLimiter(cfg.Enrollment.PerMinute, cfg.Enrollment.PerMinute),
+		enrollLimit:   newLimiter(enroll.perMinute, enroll.perMinute),
+		registerLimit: newLimiter(enroll.perMinute, enroll.perMinute),
 		networkLimit:  newLimiter(1200, 1200),
 		failLimit:     newLimiter(60, 60),
 		webhookLimit:  newLimiter(60, 60),

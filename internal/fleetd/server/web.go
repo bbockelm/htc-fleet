@@ -479,7 +479,7 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 		label = "unnamed machine"
 	}
 	h, err := s.answer(r.Context(), q.actor(), info.Code, e, func(ctx context.Context) (*store.Host, error) {
-		return s.store.Claim(ctx, q.actor(), e, label, s.cfg.DefaultProfile, basis)
+		return s.store.Claim(ctx, q.actor(), e, label, s.defaultProfile(s.snapshot()), basis)
 	})
 	switch {
 	case notOpen(err):
@@ -674,10 +674,10 @@ func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *req
 	out := map[string]any{
 		"repository": s.repositoryName(), "branch": s.cfg.Git.Branch, "checked_at": timeOrNil(info.Checked),
 		"check_error": info.Failed, "refused_commit": info.BadCommit, "refused_reason": info.BadReason,
-		"keys": keys, "default_profile": s.cfg.DefaultProfile,
+		"keys": keys, "default_profile": s.defaultProfile(s.snapshot()),
 	}
 	if snap := s.snapshot(); snap != nil {
-		releases, profiles := webSnapshot(snap, hosts, s.cfg.DefaultProfile)
+		releases, profiles := webSnapshot(snap, hosts, s.defaultProfile(snap))
 		held := []webImpact{}
 		for _, h := range hosts {
 			if h.State != store.StateActive {
@@ -742,7 +742,7 @@ func (s *Server) webPreviewBranch(w http.ResponseWriter, r *http.Request, _ *req
 			changed = append(changed, v)
 		}
 	}
-	releases, profiles := webSnapshot(snap, hosts, s.cfg.DefaultProfile)
+	releases, profiles := webSnapshot(snap, hosts, s.defaultProfile(snap))
 	writeJSON(w, http.StatusOK, map[string]any{"commit": commit, "changed": changed, "held": held,
 		"releases": releases, "profiles": profiles})
 }

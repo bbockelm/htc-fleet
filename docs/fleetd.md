@@ -101,8 +101,18 @@ may be relative to the configuration file. Durations are written like `90s`,
 | `trusted_proxies` | loopback | Addresses or prefixes of proxies |
 | `data_dir` | required | Where the database is |
 | `release_keys` | required | Public keys that may sign: file names, or the keys themselves |
-| `default_profile` | none | Profile of a new machine |
 | `zygote_dir` | see [Installing htc-zygote](#installing-htc-zygote) | Builds of `htc-zygote` to offer |
+
+### Removed settings
+
+These are no longer read. A file that has them is accepted, with a warning,
+until the next release:
+
+- `git.poll_interval`, `enrollment.code_lifetime`, `enrollment.per_minute`,
+  `enrollment.max_per_source`, `enrollment.max_total`,
+  `audit.journal_file_mb`, `audit.journal_files`: fixed at the values above.
+- `default_profile`: now in [`fleet.json`](#fleetjson). While `fleet.json` has
+  none, the configuration file's is used.
 
 ### `oidc`
 
@@ -161,8 +171,9 @@ only the names of others.
 | `branch` | `main` | |
 | `token_file`, `token_user` | , `x-access-token` | For a private https repository |
 | `ssh_key_file`, `ssh_known_hosts_file` | | Both are required for ssh |
-| `poll_interval` | `1m` | |
 | `webhook_secret_file` | off | Accept webhooks of GitHub or GitLab at `/webhook/git` |
+
+The repository is checked every minute, and at once on a webhook.
 
 ### `pool_tokens`
 
@@ -196,11 +207,10 @@ machine's page lists the identifiers of its tokens, for use in
 
 | Setting | Default | |
 |---|---|---|
-| `code_lifetime` | `15m` | How long a code that a machine shows is good |
 | `approval_lifetime` | `336h` | How long a machine waits for staff |
-| `per_minute` | `20` | New requests from one network |
-| `max_per_source` | `50` | Open requests from one network |
-| `max_total` | `2000` | Open requests in all |
+
+A code that a machine shows is good for 15 minutes. One network may make 20
+new requests a minute and have 50 open; all together may have 2000 open.
 
 ### `audit`
 
@@ -208,7 +218,6 @@ machine's page lists the identifiers of its tokens, for use in
 |---|---|---|
 | `keep_routine` | `90d` | Sign-ins, refusals, tokens and offers. Entries about changes are kept for good |
 | `keep_people` | `400d` | Name, `email` and `eppn` of a person who has not signed in since, unless they own a machine or have or gave a grant. The audit log keeps the principal |
-| `journal_file_mb`, `journal_files` | `10`, `20` | Size of a journal file, and how many full ones are kept |
 | `keep_machines` | `400d` | Machines' audit trails |
 | `per_machine_mb` | `20` | Trail of one machine |
 | `machines_mb` | `10000` | Trails of all machines |
@@ -294,7 +303,8 @@ start with `app.`, as in `app.fleet.machine.authorized`.
 The database comes first. If the service stops before an entry is in the journal,
 it adds the entry when it starts again, once. If the journal cannot be written,
 the service goes on, the Audit log page says how many entries the journal lacks,
-and they are added when it can be written again. A journal that was replaced or
+and they are added when it can be written again. A journal file holds up to
+10 MB, and 20 full ones are kept. A journal that was replaced or
 cut short is reported as `fleet.audit.journal_cut`.
 
 With `read_address`, `condor_auditd` can collect the journal over the network with
@@ -368,11 +378,16 @@ configuration until somebody changes them.
 
 ### `fleet.json`
 
-How machines get newer builds of `htc-zygote`. These are the defaults, except
-`only_profiles`, which is for every machine if left out:
+Settings for the whole fleet. `default_profile` is the profile of a new
+machine; it must be a profile of the same commit. Without it, a new machine
+has no profile until staff choose one.
+
+The rest is how machines get newer builds of `htc-zygote`. These are the
+defaults, except `only_profiles`, which is for every machine if left out:
 
 ```json
 {
+  "default_profile": "default",
   "updates": {
     "offer": true,
     "only_profiles": ["canary"],

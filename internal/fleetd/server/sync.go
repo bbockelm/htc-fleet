@@ -34,6 +34,15 @@ func (s *Server) setSync(fn func(*syncState)) {
 
 func (s *Server) snapshot() *fleetrepo.Snapshot { return s.snap.Load() }
 
+// defaultProfile is the profile of a new host under snap: that of its
+// fleet.json, or else the configuration file's.
+func (s *Server) defaultProfile(snap *fleetrepo.Snapshot) string {
+	if snap != nil && snap.Fleet.DefaultProfile != "" {
+		return snap.Fleet.DefaultProfile
+	}
+	return s.cfg.DefaultProfile
+}
+
 // loadConfiguration puts the stored commit back in force. It is checked again
 // because the trusted keys may have changed.
 func (s *Server) loadConfiguration(ctx context.Context) error {
@@ -57,7 +66,7 @@ func (s *Server) loadConfiguration(ctx context.Context) error {
 
 // follow checks the repository at once, then at each interval or prompt.
 func (s *Server) follow(ctx context.Context) {
-	t := time.NewTicker(s.cfg.Git.PollInterval.D())
+	t := time.NewTicker(s.poll)
 	defer t.Stop()
 	for {
 		s.Sync(ctx)
@@ -172,6 +181,10 @@ func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
 	s.snap.Store(snap)
 	s.setSync(func(i *syncState) { i.BadCommit, i.BadReason, i.Since = "", "", time.Now() })
 	s.log.Info("accepted a commit", "commit", snap.Commit, "changed", changed, "held", held)
+	if snap.Fleet.DefaultProfile == "" && s.cfg.DefaultProfile != "" {
+		s.log.Warn("fleet.json in the repository has no default_profile, so the one in the configuration file is used; "+
+			"move it to fleet.json", "default_profile", s.cfg.DefaultProfile)
+	}
 	s.hub.allChanged()
 	s.updateSoon()
 	return nil

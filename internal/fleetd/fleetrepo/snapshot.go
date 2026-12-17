@@ -35,7 +35,10 @@ type Profile struct {
 
 // Fleet holds the settings that are for the whole fleet.
 type Fleet struct {
-	Updates Updates `json:"updates"`
+	// DefaultProfile is the profile of a new host. It must be a profile of
+	// the same commit.
+	DefaultProfile string  `json:"default_profile,omitempty"`
+	Updates        Updates `json:"updates"`
 }
 
 // Updates says how hosts are offered newer builds of htc-zygote.
@@ -59,7 +62,7 @@ const (
 )
 
 func defaultFleet() Fleet {
-	return Fleet{Updates{Offer: true, Spread: config.Duration(defaultSpread), StopAfter: defaultStopAfter}}
+	return Fleet{Updates: Updates{Offer: true, Spread: config.Duration(defaultSpread), StopAfter: defaultStopAfter}}
 }
 
 // For reports whether hosts with a profile are offered updates.
@@ -69,6 +72,9 @@ func (u *Updates) For(profile string) bool {
 
 func (f *Fleet) check(profiles map[string]*Profile) error {
 	var errs []error
+	if f.DefaultProfile != "" && profiles[f.DefaultProfile] == nil {
+		errs = append(errs, fmt.Errorf("default_profile names %q, which is not a good profile of this commit", f.DefaultProfile))
+	}
 	u := f.Updates
 	if u.OnlyProfiles != nil && len(u.OnlyProfiles) == 0 {
 		errs = append(errs, errors.New("updates.only_profiles is empty; leave it out to offer updates to every machine, or set updates.offer to false"))

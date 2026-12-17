@@ -85,6 +85,8 @@ func TestRefuses(t *testing.T) {
 		want   string
 	}{
 		"unknown field":       {set("pubic_url", "x"), "unknown field"},
+		"unknown in git":      {set("git.poll_intervals", "1m"), "unknown field"},
+		"unknown in audit":    {set("audit.journal_file", 1), "unknown field"},
 		"plain http":          {set("public_url", "http://fleet.example.org"), "must be https"},
 		"a path":              {set("public_url", "https://example.org/fleet"), "scheme and host only"},
 		"open port":           {set("listen", ":8080"), "behind_tls_proxy"},
@@ -104,7 +106,7 @@ func TestRefuses(t *testing.T) {
 		"bad key":             {set("release_keys", []string{"rsa:x"}), "starts with ml-dsa-87:"},
 		"no key file":         {set("release_keys", []string{"x.pub"}), "x.pub"},
 		"no key":              {set("release_keys", []string{}), "release_keys is required"},
-		"number as time":      {set("git.poll_interval", 5), "a duration is a string"},
+		"number as time":      {set("oidc.session_idle", 5), "a duration is a string"},
 		"bad days":            {set("logs.keep", "xd"), "not a number of days"},
 		"a short time":        {set("audit.keep_routine", "5m"), "at least 1h"},
 		"people for no time":  {set("audit.keep_people", "5m"), "at least 1h"},
@@ -120,6 +122,49 @@ func TestRefuses(t *testing.T) {
 		if _, err := load(t, m); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}
+	}
+}
+
+// Settings that were removed are accepted for a release, with a warning.
+func TestRemovedSettings(t *testing.T) {
+	c, err := load(t, good())
+	if err != nil || len(c.Warnings()) != 0 {
+		t.Fatalf("%v %v", err, c.Warnings())
+	}
+	for path, v := range map[string]any{
+		"git.poll_interval": "5m", "enrollment.code_lifetime": "1h", "enrollment.per_minute": 5,
+		"enrollment.max_per_source": 5, "enrollment.max_total": 5, "audit.journal_file_mb": 1, "audit.journal_files": 1,
+	} {
+		m := good()
+		section, name, _ := strings.Cut(path, ".")
+		if m[section] == nil {
+			m[section] = map[string]any{}
+		}
+		m[section].(map[string]any)[name] = v
+		c, err := load(t, m)
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		if w := c.Warnings(); len(w) != 1 || !strings.HasPrefix(w[0], path+" is no longer a setting") {
+			t.Errorf("%s: %q", path, w)
+		}
+	}
+	// The other settings of a section are still read.
+	m := good()
+	m["enrollment"] = map[string]any{"code_lifetime": "1h", "approval_lifetime": "2h"}
+	m["audit"] = map[string]any{"journal_files": 3, "keep_routine": "2h"}
+	m["git"].(map[string]any)["poll_interval"] = "5m"
+	c, err = load(t, m)
+	if err != nil || c.Enrollment.ApprovalLifetime.D() != 2*time.Hour || c.Audit.KeepRoutine.D() != 2*time.Hour ||
+		c.Git.Repository != "https://git.example.org/fleet.git" || !filepath.IsAbs(c.Git.TokenFile) || len(c.Warnings()) != 3 {
+		t.Errorf("%v %+v %q", err, c, c.Warnings())
+	}
+	m = good()
+	m["default_profile"] = "default"
+	c, err = load(t, m)
+	if err != nil || c.DefaultProfile != "default" || len(c.Warnings()) != 1 || !strings.Contains(c.Warnings()[0], "moved to fleet.json") {
+		t.Errorf("%v %+v %q", err, c, c.Warnings())
 	}
 }
 

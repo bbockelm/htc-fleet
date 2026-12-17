@@ -120,11 +120,10 @@ func Run(ctx context.Context, o Options) error {
 		PublicURL: o.PublicURL, Listen: o.Listen, DataDir: filepath.Join(dir, "data"), AllowPlainHTTP: true,
 		OIDC: config.OIDC{Issuer: issuer, ClientID: "htc-fleetd-demo", ClientSecretFile: secretFile,
 			StaffGroups: []string{"fleet-staff"}, EnrollGroups: []string{"fleet-members"}},
-		Git:            config.Git{Repository: repo, PollInterval: config.Duration(2 * time.Second)},
-		ReleaseKeys:    []string{pub},
-		DefaultProfile: "default",
-		PoolTokens:     config.PoolTokens{Enabled: true, SigningKeyFile: poolKey, TrustDomain: "fleet-demo.test"},
-		ZygoteDir:      o.ZygoteDir,
+		Git:         config.Git{Repository: repo},
+		ReleaseKeys: []string{pub},
+		PoolTokens:  config.PoolTokens{Enabled: true, SigningKeyFile: poolKey, TrustDomain: "fleet-demo.test"},
+		ZygoteDir:   o.ZygoteDir,
 	}
 	if err := cfg.Finish(); err != nil {
 		return err
@@ -134,7 +133,7 @@ func Run(ctx context.Context, o Options) error {
 		return err
 	}
 	defer stopFleet()
-	srv, err := server.New(ctx, cfg, server.Options{Logger: o.Logger, Installer: o.Installer})
+	srv, err := server.New(ctx, cfg, server.Options{Logger: o.Logger, Installer: o.Installer, PollInterval: 2 * time.Second})
 	if err != nil {
 		return err
 	}
@@ -236,6 +235,7 @@ func sampleRepository(ctx context.Context, dir string, key *mldsa.PrivateKey) er
 		return nil
 	}
 	files := map[string]any{
+		"fleet.json": map[string]any{"default_profile": "default"},
 		"profiles/default.json": map[string]any{
 			"description": "The sample release, for any machine.", "release": "sample/1.0",
 			"values": map[string]string{"greeting": "hello"}, "owner_may_set": []string{"greeting", "workers", "accept_work"},

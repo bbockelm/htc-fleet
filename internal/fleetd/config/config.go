@@ -50,7 +50,8 @@ type Config struct {
 	// ReleaseKeys are the public keys that may sign a release or an update:
 	// each is the written form, "ml-dsa-87:...", or the name of its file.
 	ReleaseKeys []string `json:"release_keys"`
-	// DefaultProfile is given to each new host.
+	// DefaultProfile was the profile of a new host. It is now default_profile
+	// in the repository's fleet.json, and this is used only while that has none.
 	DefaultProfile string     `json:"default_profile"`
 	PoolTokens     PoolTokens `json:"pool_tokens"`
 	Enrollment     Enrollment `json:"enrollment"`
@@ -65,6 +66,7 @@ type Config struct {
 
 	releaseKeys []*mldsa.PublicKey
 	proxies     []netip.Prefix
+	warnings    []string
 }
 
 // OIDC is how people sign in and who may do what.
@@ -88,13 +90,12 @@ type OIDC struct {
 // Git is the repository of releases and profiles.
 type Git struct {
 	Comment
-	Repository        string   `json:"repository"` // an absolute path, or an https or ssh URL
-	Branch            string   `json:"branch"`
-	TokenFile         string   `json:"token_file"` // for https
-	TokenUser         string   `json:"token_user"`
-	SSHKeyFile        string   `json:"ssh_key_file"`
-	SSHKnownHostsFile string   `json:"ssh_known_hosts_file"`
-	PollInterval      Duration `json:"poll_interval"`
+	Repository        string `json:"repository"` // an absolute path, or an https or ssh URL
+	Branch            string `json:"branch"`
+	TokenFile         string `json:"token_file"` // for https
+	TokenUser         string `json:"token_user"`
+	SSHKeyFile        string `json:"ssh_key_file"`
+	SSHKnownHostsFile string `json:"ssh_known_hosts_file"`
 	// WebhookSecretFile turns on the webhook, which prompts a poll.
 	WebhookSecretFile string `json:"webhook_secret_file"`
 }
@@ -110,14 +111,10 @@ type PoolTokens struct {
 	Lifetime       Duration `json:"lifetime"`
 }
 
-// Enrollment bounds requests from machines nobody has authorized yet.
+// Enrollment is about machines nobody has authorized yet.
 type Enrollment struct {
 	Comment
-	CodeLifetime     Duration `json:"code_lifetime"`
 	ApprovalLifetime Duration `json:"approval_lifetime"` // how long a claim waits for staff
-	PerMinute        int      `json:"per_minute"`        // new requests from one network
-	MaxPerSource     int      `json:"max_per_source"`    // open requests from one network
-	MaxTotal         int      `json:"max_total"`         // open requests in all
 }
 
 // Audit is how much is kept of the audit log and of machines' audit trails.
@@ -129,9 +126,6 @@ type Audit struct {
 	// KeepPeople is how long the name, email and ePPN of a person who has
 	// not signed in are kept, unless they own a machine or have a grant.
 	KeepPeople Duration `json:"keep_people"`
-	// The journal is the audit log once more, in files for other programs.
-	JournalFileMB int `json:"journal_file_mb"`
-	JournalFiles  int `json:"journal_files"` // full ones that are kept
 	// What machines send.
 	KeepMachines Duration `json:"keep_machines"`
 	PerMachineMB int      `json:"per_machine_mb"`
@@ -190,13 +184,14 @@ func Load(path string) (*Config, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var c Config
-	if err := dec.Decode(&c); err != nil {
+	var file withRemoved
+	if err := dec.Decode(&file); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: trailing data", path)
 	}
+	c := file.config()
 	dir, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
 		return nil, err
@@ -216,7 +211,7 @@ func Load(path string) (*Config, error) {
 	if err := c.Finish(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return &c, nil
+	return c, nil
 }
 
 func setDefault[T comparable](p *T, v T) {
@@ -235,19 +230,12 @@ func (c *Config) Finish() error {
 	setDefault(&c.OIDC.SessionLifetime, Duration(8*time.Hour))
 	setDefault(&c.Git.Branch, "main")
 	setDefault(&c.Git.TokenUser, "x-access-token")
-	setDefault(&c.Git.PollInterval, Duration(time.Minute))
 	setDefault(&c.PoolTokens.Identity, "{host}@"+c.PoolTokens.TrustDomain)
 	setDefault(&c.PoolTokens.Lifetime, Duration(24*time.Hour))
-	setDefault(&c.Enrollment.CodeLifetime, Duration(15*time.Minute))
 	setDefault(&c.Enrollment.ApprovalLifetime, Duration(14*24*time.Hour))
-	setDefault(&c.Enrollment.PerMinute, 20)
-	setDefault(&c.Enrollment.MaxPerSource, 50)
-	setDefault(&c.Enrollment.MaxTotal, 2000)
 	const day = 24 * time.Hour
 	setDefault(&c.Audit.KeepRoutine, Duration(90*day))
 	setDefault(&c.Audit.KeepPeople, Duration(400*day))
-	setDefault(&c.Audit.JournalFileMB, 10)
-	setDefault(&c.Audit.JournalFiles, 20)
 	setDefault(&c.Audit.KeepMachines, Duration(400*day))
 	setDefault(&c.Audit.PerMachineMB, 20)
 	setDefault(&c.Audit.MachinesMB, 10_000)
@@ -396,9 +384,6 @@ func (c *Config) checkGit() error {
 	if !ValidBranch(g.Branch) {
 		errs = append(errs, fmt.Errorf("git.branch %q", g.Branch))
 	}
-	if g.PollInterval.D() < time.Second {
-		errs = append(errs, errors.New("git.poll_interval must be at least 1s"))
-	}
 	return errors.Join(errs...)
 }
 
@@ -416,7 +401,6 @@ func ValidBranch(s string) bool {
 func (c *Config) FinishRepository() error {
 	setDefault(&c.Git.Branch, "main")
 	setDefault(&c.Git.TokenUser, "x-access-token")
-	setDefault(&c.Git.PollInterval, Duration(time.Minute))
 	return errors.Join(c.checkGit(), c.checkKeys())
 }
 
@@ -443,18 +427,14 @@ func (c *Config) checkRest() error {
 			errs = append(errs, fmt.Errorf("pool_tokens: %w", err))
 		}
 	}
-	e := c.Enrollment
-	if e.CodeLifetime.D() < time.Minute || e.CodeLifetime.D() > 24*time.Hour || e.ApprovalLifetime <= 0 {
-		errs = append(errs, errors.New("enrollment.code_lifetime must be between a minute and a day, and approval_lifetime positive"))
-	}
-	if e.PerMinute < 1 || e.MaxPerSource < 1 || e.MaxTotal < 1 {
-		errs = append(errs, errors.New("enrollment limits must be positive"))
+	if c.Enrollment.ApprovalLifetime <= 0 {
+		errs = append(errs, errors.New("enrollment.approval_lifetime must be positive"))
 	}
 	a, l := c.Audit, c.Logs
 	if a.KeepRoutine.D() < time.Hour || a.KeepPeople.D() < time.Hour || a.KeepMachines.D() < time.Hour || l.Keep.D() < time.Hour {
 		errs = append(errs, errors.New("audit.keep_routine, audit.keep_people, audit.keep_machines and logs.keep must be at least 1h"))
 	}
-	if a.JournalFileMB < 1 || a.JournalFiles < 1 || a.PerMachineMB < 1 || l.PerMachineMB < 1 {
+	if a.PerMachineMB < 1 || l.PerMachineMB < 1 {
 		errs = append(errs, errors.New("the sizes in audit and logs must be positive"))
 	}
 	if a.MachinesMB < a.PerMachineMB || l.TotalMB < l.PerMachineMB {
@@ -492,6 +472,9 @@ func releaseKey(s string) (*mldsa.PublicKey, error) {
 	}
 	return pub, nil
 }
+
+// Warnings are about settings in the file that are no longer read.
+func (c *Config) Warnings() []string { return c.warnings }
 
 // Keys are the parsed release keys.
 func (c *Config) Keys() []*mldsa.PublicKey { return c.releaseKeys }

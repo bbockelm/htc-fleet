@@ -116,7 +116,7 @@ func newAuthServer(s *Server, key []byte) *authServer {
 		JWKSFetcherStrategy:                  noFetch{},
 		ScopeStrategy:                        oauth2.ExactScopeStrategy,
 		AccessTokenLifespan:                  accessLife,
-		RFC8628CodeLifespan:                  s.cfg.Enrollment.CodeLifetime.D(),
+		RFC8628CodeLifespan:                  deviceCodeLifetime,
 		RFC8628TokenPollingInterval:          pollInterval,
 		RFC8628UserVerificationURL:           issuer + "/authorize",
 		RFC8628EnableVerificationURIComplete: true,
@@ -302,8 +302,7 @@ func (s *Server) source(r *http.Request) store.Source {
 }
 
 func (s *Server) enrollLimits() store.EnrollLimits {
-	e := s.cfg.Enrollment
-	return store.EnrollLimits{MaxPerSource: e.MaxPerSource, MaxTotal: e.MaxTotal}
+	return store.EnrollLimits{MaxPerSource: s.enroll.maxPerSource, MaxTotal: s.enroll.maxTotal}
 }
 
 // oauthRegister records a host's public key as a client (RFC 7591). The

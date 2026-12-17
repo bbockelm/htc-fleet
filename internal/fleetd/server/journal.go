@@ -64,7 +64,7 @@ func openJournal(ctx context.Context, cfg *config.Config, st *store.Store, log *
 	if err != nil {
 		return nil, err
 	}
-	j, err := audit.Open(audit.Options{Path: path, MaxSize: int64(cfg.Audit.JournalFileMB) << 20, MaxNum: cfg.Audit.JournalFiles,
+	j, err := audit.Open(audit.Options{Path: path, MaxSize: journalFileMB << 20, MaxNum: journalFiles,
 		FlushInterval: time.Second, Host: host, Subsys: "FLEETD", DaemonName: cfg.PublicURL, Logger: log})
 	if err != nil {
 		return nil, fmt.Errorf("the audit journal: %w", err)
