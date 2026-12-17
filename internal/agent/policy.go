@@ -33,6 +33,8 @@ type Policy struct {
 	// NetworkDrivers lists drivers besides "bridge" and those that a component
 	// of the release provides.
 	NetworkDrivers []string `json:"network_drivers,omitempty"`
+	// Isolation is what a release must do about isolated networks.
+	Isolation IsolationPolicy `json:"isolation,omitzero"`
 }
 
 // Bind is a host path that containers may see, with everything below it.
@@ -52,7 +54,7 @@ func (p *Policy) validate() error {
 			return fmt.Errorf("allow.binds has %q, which is not a clean absolute path", b.Path)
 		}
 	}
-	return nil
+	return p.Isolation.validate()
 }
 
 // builtinDrivers are Docker's own. All but "bridge" join the host's networks.
@@ -73,6 +75,7 @@ func (p *Policy) check(r *release.Release) error {
 			errs = append(errs, fmt.Errorf("%s: %w", c.Name, err))
 		}
 	}
+	errs = append(errs, p.Isolation.check(r)...)
 	if len(errs) == 0 {
 		return nil
 	}

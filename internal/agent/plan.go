@@ -94,6 +94,9 @@ func makePlan(d *api.Desired, keys []*mldsa.PublicKey, policy *Policy, maxEpoch 
 	if err := policy.check(r); err != nil {
 		return nil, fmt.Errorf("release %s %s: %w", r.Name, r.Version, err)
 	}
+	if r.Isolation != nil {
+		return nil, fmt.Errorf("release %s %s has isolation, which this version of htc-zygote does not support yet", r.Name, r.Version)
+	}
 	p := &plan{
 		key: planKey(d), digest: d.Release.Digest(), rel: r,
 		networks: map[string]string{}, parts: map[string]*part{}, needs: map[string][]string{},
