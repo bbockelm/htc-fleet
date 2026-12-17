@@ -40,6 +40,9 @@ type Release struct {
 	Variables  map[string]Variable `json:"variables,omitempty"`
 	Networks   []Network           `json:"networks,omitempty"`
 	Components []Component         `json:"components"`
+
+	// Isolation is optional. Hosts from before it refuse a release that has it.
+	Isolation *Isolation `json:"isolation,omitempty"`
 }
 
 // Variable declares a per-host value. Values travel as strings.
@@ -204,6 +207,11 @@ func (r *Release) Validate() error {
 	for _, c := range r.Components {
 		if !networks[c.Network] {
 			bad("component %s: unknown network %q", c.Name, c.Network)
+		}
+	}
+	if r.Isolation != nil {
+		for _, err := range r.validateIsolation() {
+			bad("isolation: %w", err)
 		}
 	}
 	return errors.Join(errs...)
@@ -384,6 +392,13 @@ func (r *Release) Render(values map[string]string) (*Release, error) {
 			env[name] = fill(value)
 		}
 		c.Env = env
+	}
+	if r.Isolation != nil {
+		iso, err := renderIsolation(r.Isolation, fill)
+		if err != nil {
+			return nil, err
+		}
+		out.Isolation = iso
 	}
 	return &out, nil
 }

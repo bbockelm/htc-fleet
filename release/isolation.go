@@ -1,0 +1,262 @@
+package release
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Isolation keeps the containers on some of the release's networks, its zones,
+// away from the host and its local networks. The host makes the rules itself.
+//
+// From a zone's bridge, nothing reaches the host, the IPv4 ranges 10/8,
+// 172.16/12, 192.168/16, 100.64/10, 169.254/16, 127/8 and 224/4, any network
+// the host is directly on, or anything over IPv6, and nothing outside opens a
+// connection into the bridge. A release cannot change that. Reach makes
+// exceptions, within what the host's policy allows; Block adds to it.
+//
+// htc-zygote refuses releases with isolation for now.
+type Isolation struct {
+	Zones []Zone `json:"zones"`
+	Block *Block `json:"block,omitempty"`
+	// Supersedes names nftables tables, as "inet NAME", that earlier releases
+	// loaded for the same purpose and that the host deletes once nothing of
+	// those releases runs. NAME starts with "htc_" or "chtc_".
+	Supersedes []string `json:"supersedes,omitempty"`
+}
+
+// Zone is one network whose containers are isolated. The network must be one of
+// the release's, with driver "bridge" and the option
+// com.docker.network.bridge.name set.
+type Zone struct {
+	Name    string  `json:"name"`
+	Network string  `json:"network"`
+	Reach   []Reach `json:"reach,omitempty"`
+}
+
+// Reach is an exception: something containers in the zone may connect to.
+// Exactly one of Resolvers, Host and Nets is set.
+type Reach struct {
+	// Resolvers allows DNS, TCP and UDP port 53, to the host's IPv4 resolvers.
+	Resolvers bool `json:"resolvers,omitempty"`
+	// Host is a name the host looks up (IPv4). Ports is then required.
+	Host string `json:"host,omitempty"`
+	// Nets is a comma-separated list of IPv4 networks. Without Ports, every
+	// port is allowed. The host's policy may limit which networks can be named.
+	Nets string `json:"nets,omitempty"`
+	// Ports are "N/tcp" or "N/udp".
+	Ports []string `json:"ports,omitempty"`
+}
+
+// Block adds to what is never reached from a zone.
+type Block struct {
+	Nets  string   `json:"nets,omitempty"`  // as Reach.Nets
+	Ports []string `json:"ports,omitempty"` // refused to every destination
+}
+
+// bridgeOption is the Docker network option that names the bridge.
+const bridgeOption = "com.docker.network.bridge.name"
+
+var (
+	bridgeRE    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
+	hostRE      = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+	supersedeRE = regexp.MustCompile(`^inet (htc|chtc)_[A-Za-z0-9_]{1,58}$`)
+)
+
+// Bridge is the name of the bridge of a zone's network, or "" if the release
+// has no such network.
+func (r *Release) Bridge(zone *Zone) string {
+	for _, n := range r.Networks {
+		if n.Name == zone.Network {
+			return n.Options[bridgeOption]
+		}
+	}
+	return ""
+}
+
+func (r *Release) validateIsolation() (errs []error) {
+	iso := r.Isolation
+	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	names, networks, bridges := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for i := range iso.Zones {
+		z := &iso.Zones[i]
+		if !nameRE.MatchString(z.Name) || names[z.Name] {
+			bad("zone name %q is malformed or repeated", z.Name)
+		}
+		names[z.Name] = true
+		if networks[z.Network] {
+			bad("zone %s: network %q is in another zone", z.Name, z.Network)
+		}
+		networks[z.Network] = true
+		var n *Network
+		for j := range r.Networks {
+			if r.Networks[j].Name == z.Network {
+				n = &r.Networks[j]
+			}
+		}
+		switch bridge := r.Bridge(z); {
+		case n == nil:
+			bad("zone %s: network %q is not one of the release's", z.Name, z.Network)
+		case n.Driver != "bridge":
+			bad("zone %s: network %s has driver %s, not bridge", z.Name, n.Name, n.Driver)
+		case !bridgeRE.MatchString(bridge):
+			bad("zone %s: network %s needs %s, of at most 15 letters, digits, '_', '.' or '-'", z.Name, n.Name, bridgeOption)
+		case bridges[bridge]:
+			bad("zone %s: bridge %s is in another zone", z.Name, bridge)
+		default:
+			bridges[bridge] = true
+		}
+		for j, x := range z.Reach {
+			for _, err := range r.validateReach(x) {
+				bad("zone %s: reach %d: %w", z.Name, j+1, err)
+			}
+		}
+	}
+	if b := iso.Block; b != nil {
+		for _, err := range r.validateNets(b.Nets) {
+			bad("block: %w", err)
+		}
+		for _, err := range checkPorts(b.Ports) {
+			bad("block: %w", err)
+		}
+	}
+	for _, s := range iso.Supersedes {
+		if !supersedeRE.MatchString(s) {
+			bad("supersedes %q: not \"inet htc_...\" or \"inet chtc_...\"", s)
+		}
+	}
+	return errs
+}
+
+func (r *Release) validateReach(x Reach) (errs []error) {
+	kinds := 0
+	for _, set := range []bool{x.Resolvers, x.Host != "", x.Nets != ""} {
+		if set {
+			kinds++
+		}
+	}
+	if kinds != 1 {
+		return []error{errors.New("needs exactly one of resolvers, host and nets")}
+	}
+	switch {
+	case x.Resolvers:
+		if len(x.Ports) > 0 {
+			errs = append(errs, errors.New("resolvers takes no ports"))
+		}
+	case x.Host != "":
+		if len(x.Ports) == 0 {
+			errs = append(errs, fmt.Errorf("host %s has no ports", x.Host))
+		}
+		errs = append(errs, r.checkTemplate(x.Host)...)
+		if !varRE.MatchString(x.Host) {
+			if err := checkHost(x.Host); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	default:
+		errs = append(errs, r.validateNets(x.Nets)...)
+	}
+	return append(errs, checkPorts(x.Ports)...)
+}
+
+// validateNets checks the variables of a template, or the networks of text
+// without variables.
+func (r *Release) validateNets(text string) []error {
+	if varRE.MatchString(text) {
+		return r.checkTemplate(text)
+	}
+	if _, err := ParseNets(text); err != nil {
+		return []error{err}
+	}
+	return nil
+}
+
+func checkHost(host string) error {
+	if !hostRE.MatchString(host) {
+		return fmt.Errorf("host %q is not a host name", host)
+	}
+	return nil
+}
+
+func checkPorts(ports []string) (errs []error) {
+	for _, p := range ports {
+		n, proto, _ := strings.Cut(p, "/")
+		port, err := strconv.Atoi(n)
+		if err != nil || strconv.Itoa(port) != n || port < 1 || port > 65535 || proto != "tcp" && proto != "udp" {
+			errs = append(errs, fmt.Errorf("port %q is not N/tcp or N/udp with N from 1 to 65535", p))
+		}
+	}
+	return errs
+}
+
+// ParseNets reads a comma-separated list of IPv4 networks, skipping empty
+// items. An address without a length is a network of one address. Bits beyond
+// the length are cleared.
+func ParseNets(text string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for item := range strings.SplitSeq(text, ",") {
+		if item == "" {
+			continue
+		}
+		var p netip.Prefix
+		var err error
+		if strings.Contains(item, "/") {
+			p, err = netip.ParsePrefix(item)
+		} else {
+			var a netip.Addr
+			if a, err = netip.ParseAddr(item); err == nil {
+				p = netip.PrefixFrom(a, a.BitLen())
+			}
+		}
+		if err != nil || !p.Addr().Is4() {
+			return nil, fmt.Errorf("%q is not an IPv4 network", item)
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
+// renderIsolation returns a copy with the templates filled in, and checks what
+// they became.
+func renderIsolation(iso *Isolation, fill func(string) string) (*Isolation, error) {
+	var errs []error
+	out := *iso
+	out.Supersedes = append([]string(nil), iso.Supersedes...)
+	out.Zones = make([]Zone, len(iso.Zones))
+	for i, z := range iso.Zones {
+		z.Reach = append([]Reach(nil), z.Reach...)
+		for j := range z.Reach {
+			x := &z.Reach[j]
+			x.Ports = append([]string(nil), x.Ports...)
+			switch {
+			case x.Host != "":
+				x.Host = fill(x.Host)
+				if err := checkHost(x.Host); err != nil {
+					errs = append(errs, fmt.Errorf("zone %s: reach %d: %w", z.Name, j+1, err))
+				}
+			case x.Nets != "":
+				x.Nets = fill(x.Nets)
+				if _, err := ParseNets(x.Nets); err != nil {
+					errs = append(errs, fmt.Errorf("zone %s: reach %d: %w", z.Name, j+1, err))
+				}
+			}
+		}
+		out.Zones[i] = z
+	}
+	if iso.Block != nil {
+		b := *iso.Block
+		b.Ports = append([]string(nil), b.Ports...)
+		b.Nets = fill(b.Nets)
+		if _, err := ParseNets(b.Nets); err != nil {
+			errs = append(errs, fmt.Errorf("block: %w", err))
+		}
+		out.Block = &b
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, fmt.Errorf("isolation: %w", err)
+	}
+	return &out, nil
+}
