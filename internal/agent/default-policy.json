@@ -1,5 +1,6 @@
 {
   "images": [
+    "ghcr.io/bbockelm/htc-ep",
     "ghcr.io/bbockelm/chtc-spark"
   ],
   "docker_socket": true,
