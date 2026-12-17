@@ -60,6 +60,12 @@ var rules = map[string]access{
 	"GET /web/v1/approvals":                   staffOnly,
 	"POST /web/v1/approvals/{id}":             staffOnly,
 	"POST /web/v1/keys/check":                 staffOnly,
+	"GET /web/v1/lists":                       staffOnly,
+	"POST /web/v1/lists":                      staffOnly,
+	"POST /web/v1/lists/check":                staffOnly,
+	"GET /web/v1/lists/{list}":                staffOnly,
+	"POST /web/v1/lists/{list}/withdraw":      staffOnly,
+	"POST /web/v1/lists/{list}/withdraw-key":  staffOnly,
 	"POST /web/v1/keys":                       staffOnly,
 	"GET /web/v1/configuration":               staffOnly,
 	"POST /web/v1/configuration/check":        staffOnly,
@@ -110,7 +116,7 @@ func TestAccess(t *testing.T) {
 		if method == "" {
 			method = "GET"
 		}
-		path := strings.NewReplacer("{id}", h.Token.HostID, "{code}", "BCDF-GHJK", "{file}", "x").Replace(rt.path)
+		path := strings.NewReplacer("{id}", h.Token.HostID, "{code}", "BCDF-GHJK", "{file}", "x", "{list}", "x").Replace(rt.path)
 		var body any
 		if method == "POST" {
 			body = map[string]any{"not a field": 1} // reaches the handler, changes nothing

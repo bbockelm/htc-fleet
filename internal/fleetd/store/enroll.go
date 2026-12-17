@@ -113,7 +113,8 @@ func (s *Store) addClient(ctx context.Context, t *sql.Tx, pub *mldsa.PublicKey, 
 
 // Ask records a client's request to be authorized, which add stores, and
 // closes those it made before. If the client has a host already, the request
-// needs no answer. It returns the host, if there is one.
+// needs no answer, and a list may have approved it. It returns the host, if
+// there is one.
 func (s *Store) Ask(ctx context.Context, clientID string, m api.Machine, src Source, lim EnrollLimits,
 	add func(context.Context) (signature string, err error)) (*Host, error) {
 	var h *Host
@@ -125,6 +126,14 @@ func (s *Store) Ask(ctx context.Context, clientID string, m api.Machine, src Sou
 		var err error
 		if h, err = hostBy(ctx, t, `client_id = ?`, clientID); err != nil && !errors.Is(err, ErrNotFound) {
 			return err
+		}
+		if err := s.recordContact(ctx, t, clientID, m, src); err != nil {
+			return err
+		}
+		if h == nil {
+			if h, err = s.admitListed(ctx, t, clientID, m, src.Address); err != nil {
+				return err
+			}
 		}
 		if h == nil {
 			open := undecided + " AND expires_at > ? AND client_id " + withoutHost
@@ -155,8 +164,14 @@ func (s *Store) Ask(ctx context.Context, clientID string, m api.Machine, src Sou
 
 // answerOpen approves the open request of a client that has a host.
 func (s *Store) answerOpen(ctx context.Context, h *Host, approvalLifetime time.Duration) error {
+	return s.decideOpen(ctx, h.Thumbprint, func(r oauth2.DeviceAuthorizeRequester) { ApproveRequest(r, h.ApprovalEnds(approvalLifetime)) })
+}
+
+// decideOpen records an answer to the open request of a client, if there is
+// one.
+func (s *Store) decideOpen(ctx context.Context, clientID string, answer func(oauth2.DeviceAuthorizeRequester)) error {
 	var signature string
-	err := s.conn(ctx).QueryRowContext(ctx, `SELECT signature FROM device_codes WHERE client_id = ? AND `+undecided, h.Thumbprint).Scan(&signature)
+	err := s.conn(ctx).QueryRowContext(ctx, `SELECT signature FROM device_codes WHERE client_id = ? AND `+undecided, clientID).Scan(&signature)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -168,7 +183,7 @@ func (s *Store) answerOpen(ctx context.Context, h *Host, approvalLifetime time.D
 	if err != nil {
 		return err
 	}
-	ApproveRequest(r, h.ApprovalEnds(approvalLifetime))
+	answer(r)
 	return o.DecideDeviceCodeSession(ctx, signature, r)
 }
 
@@ -223,9 +238,9 @@ const maxAwaitingPerOwner = 20
 func (s *Store) Claim(ctx context.Context, a Actor, e *Enrollment, label, profile string, approved bool) (*Host, error) {
 	var h *Host
 	err := s.tx(ctx, func(t *sql.Tx) error {
-		state, event := StateActive, MachineAuthorized
+		state, event, basis := StateActive, MachineAuthorized, BasisCode
 		if !approved {
-			state, event = StateAwaiting, MachineRequested
+			state, event, basis = StateAwaiting, MachineRequested, ""
 			var n int
 			if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts WHERE state = 'awaiting' AND owner = ?`, a.Principal).Scan(&n); err != nil {
 				return err
@@ -239,7 +254,7 @@ func (s *Store) Claim(ctx context.Context, a Actor, e *Enrollment, label, profil
 			return err
 		}
 		if err := s.audit(ctx, t, a, event, id, "It called itself "+quote(e.Machine.Hostname)+", from "+e.SourceIP+".",
-			Fields{"Name": label, "Hostname": e.Machine.Hostname, "Address": e.SourceIP, "Key": e.ClientID, "Profile": profile}); err != nil {
+			Fields{"Name": label, "Hostname": e.Machine.Hostname, "Address": e.SourceIP, "Key": e.ClientID, "Profile": profile, "Basis": basis}); err != nil {
 			return err
 		}
 		h, err = hostBy(ctx, t, `id = ?`, id)
@@ -252,6 +267,9 @@ func (s *Store) Claim(ctx context.Context, a Actor, e *Enrollment, label, profil
 // the answer to the request in the same transaction.
 func (s *Store) RefuseEnrollment(ctx context.Context, a Actor, e *Enrollment) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
+		if err := s.turnedDown(ctx, t, e.ClientID); err != nil {
+			return err
+		}
 		return s.audit(ctx, t, a, MachineRefused, "", "It called itself "+quote(e.Machine.Hostname)+", from "+e.SourceIP+".",
 			Fields{"Hostname": e.Machine.Hostname, "Address": e.SourceIP, "Key": e.ClientID})
 	})

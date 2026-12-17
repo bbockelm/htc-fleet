@@ -1,6 +1,7 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import Link from 'next/link';
 import { DataTable } from '@/components/DataTable';
 import { MachineFactsList } from '@/components/MachineFactsList';
 import { Ago, Card, ErrorText, Loaded, Page } from '@/components/ui';
@@ -18,6 +19,9 @@ const columns: Column<Approval>[] = [
       <>
         <p className="text-base font-semibold text-strong wrap-anywhere md:text-sm">{a.label}</p>
         {a.machine.hostname !== a.label && <p className="break-all text-muted">{a.machine.hostname}</p>}
+        <p className="font-mono text-xs break-all text-muted" title="Key thumbprint">
+          {a.thumbprint}
+        </p>
         <details className="mt-1">
           <summary className="min-h-8 cursor-pointer text-muted">What the machine says about itself</summary>
           <MachineFactsList machine={a.machine} />
@@ -37,6 +41,13 @@ const columns: Column<Approval>[] = [
     ),
   },
   { key: 'address', head: 'Address', sort: (a) => a.source_ip, cell: (a) => a.source_ip },
+  {
+    key: 'first',
+    head: 'Key first asked',
+    kind: 'time',
+    sort: (a) => a.first_seen,
+    cell: (a) => <Ago at={a.first_seen} />,
+  },
   { key: 'added', head: 'Added', kind: 'time', down: true, sort: (a) => a.created_at, cell: (a) => <Ago at={a.created_at} /> },
   { key: 'decide', head: 'Decision', cell: (a) => <Decide approval={a} /> },
 ];
@@ -51,7 +62,14 @@ export default function Approvals() {
   const view = useView();
   return (
     <Page title="Approvals">
-      <p>These machines were added by people who are in no group that may add machines.</p>
+      <p>
+        These machines were added by people who are in no group that may add machines. Machines whose keys you know from elsewhere can join by
+        themselves from a{' '}
+        <Link href="/lists" prefetch={false} className="link">
+          machine list
+        </Link>
+        .
+      </p>
       <Loaded query={waiting}>
         {(list) =>
           list.length > 0 ? (
@@ -63,7 +81,7 @@ export default function Approvals() {
               view={view}
               columns={columns}
               filters={filters}
-              words={(a) => [a.id, a.label, a.owner, a.principal, a.source_ip, a.machine.hostname, a.machine.product, a.machine.os]}
+              words={(a) => [a.id, a.thumbprint, a.label, a.owner, a.principal, a.source_ip, a.machine.hostname, a.machine.product, a.machine.os]}
               placeholder="Name, person or address"
               sort="added"
             />

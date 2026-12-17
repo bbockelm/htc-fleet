@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -80,7 +79,12 @@ func (f *fleet) populate(ctx context.Context, dbPath, repo string, n int) error 
 		return err
 	}
 	start := clock
-	for i := maxLive; i < n; i++ {
+	// Of the n, the last ones joined from the example list.
+	listed := 0
+	if n-maxLive >= knownJoined {
+		listed = knownJoined
+	}
+	for i := maxLive; i < n-listed; i++ {
 		p := pretend(i)
 		clock = start.Add(-p.age)
 		id, err := f.add(ctx, p, db, f.actors[i%len(f.actors)], releases, start, &clock)
@@ -88,7 +92,11 @@ func (f *fleet) populate(ctx context.Context, dbPath, repo string, n int) error 
 			return fmt.Errorf("machine %s: %w", id, err)
 		}
 	}
-	return nil
+	clock = start
+	if listed == 0 {
+		return nil
+	}
+	return f.knownMachines(ctx, db, &clock)
 }
 
 func (f *fleet) liveHost(i int) (*testhost.Host, error) {
@@ -179,7 +187,7 @@ func (f *fleet) add(ctx context.Context, p *pretender, db *store.Store, owner st
 	if p.next {
 		profile, version, values = "next", "1.1", map[string]string{"log_level": "debug", "site": fmt.Sprintf("building-%d", p.n%9)}
 	}
-	staff := store.Actor{Principal: strings.TrimSuffix(f.actors[0].Principal, people[0].Sub) + people[1].Sub, Name: people[1].Name}
+	staff := f.staff()
 	key, err := release.GenerateKey()
 	if err != nil {
 		return p.name, err

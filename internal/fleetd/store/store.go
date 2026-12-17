@@ -33,6 +33,8 @@ type Store struct {
 	read    *sql.DB
 	now     func() time.Time
 	audited chan struct{}
+
+	maxContacts int
 }
 
 // Times are milliseconds since the epoch; 0 is no time.
@@ -83,6 +85,47 @@ CREATE TABLE IF NOT EXISTS hosts (
 	revoked_at  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS hosts_owner ON hosts(owner);
+CREATE TABLE IF NOT EXISTS contacts (
+	id         TEXT PRIMARY KEY,
+	client_id  TEXT NOT NULL UNIQUE,
+	machine    TEXT NOT NULL,
+	first_at   INTEGER NOT NULL,
+	first_ip   TEXT NOT NULL,
+	last_at    INTEGER NOT NULL,
+	last_ip    TEXT NOT NULL,
+	requests   INTEGER NOT NULL,
+	networks   TEXT NOT NULL,
+	source_net TEXT NOT NULL,
+	changed_at INTEGER NOT NULL DEFAULT 0,
+	before     TEXT NOT NULL DEFAULT '',
+	refused_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS contacts_last ON contacts(last_at);
+CREATE TABLE IF NOT EXISTS approval_lists (
+	id         TEXT PRIMARY KEY,
+	name       TEXT NOT NULL,
+	source     TEXT NOT NULL,
+	profile    TEXT NOT NULL,
+	digest     TEXT NOT NULL,
+	by         TEXT NOT NULL,
+	by_name    TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS approved_keys (
+	list_id      TEXT NOT NULL REFERENCES approval_lists(id) ON DELETE CASCADE,
+	client_id    TEXT NOT NULL,
+	serial       TEXT NOT NULL,
+	hostname     TEXT NOT NULL,
+	label        TEXT NOT NULL,
+	used_at      INTEGER NOT NULL DEFAULT 0,
+	host_id      TEXT NOT NULL DEFAULT '',
+	withdrawn_at INTEGER NOT NULL DEFAULT 0,
+	moved_to     TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (list_id, client_id)
+);
+DROP INDEX IF EXISTS approved_keys_unused;
+CREATE INDEX IF NOT EXISTS approved_keys_client ON approved_keys(client_id);
 CREATE TABLE IF NOT EXISTS host_values (
 	host_id  TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
 	name     TEXT NOT NULL,
@@ -244,7 +287,7 @@ func Open(path string, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
-	return &Store{db: db, read: read, now: now, audited: make(chan struct{}, 1)}, nil
+	return &Store{db: db, read: read, now: now, audited: make(chan struct{}, 1), maxContacts: maxContacts}, nil
 }
 
 func connect(path string, conns int, pragmas ...string) (*sql.DB, error) {
@@ -340,6 +383,8 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			{`DELETE FROM used_assertions WHERE expires_at < ?`, now},
 			{`DELETE FROM clients WHERE created_at < ? AND id NOT IN (SELECT client_id FROM hosts) AND id NOT IN (SELECT client_id FROM device_codes)`,
 				now.Add(-keepRequests)},
+			{`DELETE FROM approval_lists WHERE expires_at < ?`, now.Add(-keepContacts)},
+			{`DELETE FROM contacts WHERE last_at < ? AND ` + unneeded, now.Add(-keepContacts)},
 			{`DELETE FROM pool_tokens WHERE expires_at < ?`, now.Add(-90 * 24 * time.Hour)},
 			{`DELETE FROM sessions WHERE seen_at < ?`, now.Add(-keep.SessionIdle)},
 			{`DELETE FROM sessions WHERE created_at < ?`, now.Add(-keep.Session)},
