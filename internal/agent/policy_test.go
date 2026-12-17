@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -165,7 +166,9 @@ func TestBindSources(t *testing.T) {
 }
 
 func TestLoadConfig(t *testing.T) {
-	path := filepath.Join(trustedDir(t), "config.json")
+	dir := trustedDir(t)
+	path, none := filepath.Join(dir, "config.json"), filepath.Join(dir, "nothing-installed.json")
+	LoadConfig := func(path string) (*Config, error) { return loadConfig(path, none) }
 	signer, err := release.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -229,11 +232,107 @@ func TestLoadConfig(t *testing.T) {
 		}
 	}
 	write(good, 0o644)
-	if err := os.Chmod(filepath.Dir(path), 0o777); err != nil { //nolint:gosec // that is the test
+	if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // that is the test
 		t.Fatal(err)
 	}
 	if _, err := LoadConfig(path); err == nil {
 		t.Error("took settings from a directory that anybody can change")
+	}
+}
+
+// installedWorld is a settings file that is not there yet, and what install
+// kept, with two keys.
+type installedWorld struct {
+	t            *testing.T
+	path, kept   string
+	mine, theirs string
+}
+
+func newInstalledWorld(t *testing.T) *installedWorld {
+	dir := trustedDir(t)
+	w := &installedWorld{t: t, path: filepath.Join(dir, "config.json"), kept: filepath.Join(dir, "state", "settings.json")}
+	for _, k := range []*string{&w.mine, &w.theirs} {
+		signer, err := release.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		*k = release.FormatPublicKey(signer.PublicKey())
+	}
+	return w
+}
+
+func (w *installedWorld) write(text string) {
+	w.t.Helper()
+	if err := os.WriteFile(w.path, []byte(text), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *installedWorld) load() (*Config, error) { return loadConfig(w.path, w.kept) }
+
+// The settings file is optional: what install kept is used for what it does
+// not say.
+func TestSettingsFromInstall(t *testing.T) {
+	w := newInstalledWorld(t)
+	if _, err := w.load(); err == nil || !strings.Contains(err.Error(), "not set up") {
+		t.Errorf("with nothing: %v", err)
+	}
+	for _, bad := range []struct {
+		service string
+		keys    []string
+	}{{"http://fleet.test", []string{w.mine}}, {"https://fleet.test", nil}, {"https://fleet.test", []string{"ml-dsa-87:AAAA"}}} {
+		if err := saveInstalled(w.kept, bad.service, bad.keys); err == nil {
+			t.Errorf("kept %+v", bad)
+		}
+	}
+	if err := saveInstalled(w.kept, "https://fleet.test/", []string{w.mine}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := w.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Service != "https://fleet.test" || !slices.Equal(c.ReleaseKeys, []string{w.mine}) || c.File() != "" || !c.Allow.DockerSocket ||
+		c.Origins()["service"] != FromState || c.Origins()["release_keys"] != FromState || c.Origins()["allow"] != FromDefault {
+		t.Errorf("from install only: %+v %v", c, c.Origins())
+	}
+	if err := os.Chmod(w.kept, 0o666); err != nil { //nolint:gosec // that is the test
+		t.Fatal(err)
+	}
+	if _, err := w.load(); err == nil {
+		t.Error("took what install kept from a file that anybody can change")
+	}
+}
+
+// Each setting that the file has wins over what install kept.
+func TestSettingsFileWins(t *testing.T) {
+	w := newInstalledWorld(t)
+	if err := saveInstalled(w.kept, "https://fleet.test", []string{w.mine}); err != nil {
+		t.Fatal(err)
+	}
+	w.write(`{"service": "https://other.test", "allow": {"images": []}}`)
+	c, err := w.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Service != "https://other.test" || !slices.Equal(c.ReleaseKeys, []string{w.mine}) || c.File() != w.path || c.Allow.DockerSocket ||
+		c.Origins()["service"] != FromFile || c.Origins()["release_keys"] != FromState || c.Origins()["allow"] != FromFile ||
+		c.Origins()["send_logs"] != FromDefault {
+		t.Errorf("with a file: %+v %v", c, c.Origins())
+	}
+	w.write(fmt.Sprintf(`{"release_keys": [%q]}`, w.theirs))
+	if c, err = w.load(); err != nil || !slices.Equal(c.ReleaseKeys, []string{w.theirs}) || c.Service != "https://fleet.test" {
+		t.Errorf("keys of the file: %+v %v", c, err)
+	}
+	for name, text := range map[string]string{
+		"empty list of keys": `{"release_keys": []}`, // the file's, so refused
+		"damaged file":       `{"service": "https://other.test",}`,
+		"unknown setting":    `{"servce": "https://other.test"}`,
+	} {
+		w.write(text)
+		if _, err := w.load(); err == nil {
+			t.Errorf("took a %s", name)
+		}
 	}
 }
 

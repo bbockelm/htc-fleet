@@ -57,6 +57,18 @@ func TestShowEnrollment(t *testing.T) {
 	}
 }
 
+func TestDescribeSettings(t *testing.T) {
+	var out bytes.Buffer
+	describe(&out, &agent.Overview{Service: "https://fleet.test", Enrolled: true, SettingsFile: "/etc/htc-zygote/config.json",
+		Settings: map[string]string{"service": agent.FromState, "release_keys": agent.FromState, "allow": agent.FromFile, "send_logs": agent.FromDefault}})
+	for _, want := range []string{"service       htc-zygote install", "release_keys  htc-zygote install",
+		"allow         /etc/htc-zygote/config.json", "send_logs     default"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
+	}
+}
+
 func TestDescribeAwaiting(t *testing.T) {
 	until := time.Date(2026, 12, 30, 9, 30, 0, 0, time.Local)
 	for _, c := range []struct {

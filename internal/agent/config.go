@@ -8,16 +8,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bbockelm/htc-fleet/release"
 )
 
-// DefaultConfigPath is where the administrator's settings are.
+// DefaultConfigPath is where the administrator's settings are, if they have
+// any. The file is optional, for configuration management: each setting that
+// it has wins over what `htc-zygote install` kept.
 const DefaultConfigPath = "/etc/htc-zygote/config.json"
+
+// installedFile, in the state directory, holds what `htc-zygote install` was
+// given. Only install writes it; the agent only reads it, so nothing that the
+// service sends can change it.
+const installedFile = "settings.json"
 
 // DockerSocket is where Docker is reached.
 const DockerSocket = "/run/docker.sock"
@@ -31,7 +41,8 @@ var (
 )
 
 // Config belongs to the machine's administrator. The service can neither read
-// nor change it.
+// nor change it. It comes from the settings file, from what install kept, and
+// from defaults, in that order.
 type Config struct {
 	Service     string   `json:"service"`      // base URL, https
 	ReleaseKeys []string `json:"release_keys"` // as release.FormatPublicKey writes them
@@ -52,6 +63,25 @@ type Config struct {
 	// Tests set these to directories of their own.
 	stateDir, runDir, containerPrefix string
 	warnings                          []string
+	file                              string            // the settings file, if there is one
+	origins                           map[string]string // by setting
+}
+
+// Where a setting came from.
+const (
+	FromFile    = "file"    // the settings file
+	FromState   = "state"   // what htc-zygote install kept
+	FromDefault = "default" // neither has it
+)
+
+// Settings are the names of the settings, in order.
+var Settings = []string{"service", "release_keys", "allow", "self_update", "send_logs", "log_buffer_mb"}
+
+// installed is what install keeps. Fields are only ever added, since an older
+// version may read it after an update was taken back.
+type installed struct {
+	Service     string   `json:"service,omitempty"`
+	ReleaseKeys []string `json:"release_keys,omitempty"`
 }
 
 // withRemoved is the file with the settings that are no longer read. A file
@@ -73,6 +103,13 @@ func (c *Config) RunDir() string { return c.runDir }
 // Warnings are about settings in the file that are no longer read.
 func (c *Config) Warnings() []string { return c.warnings }
 
+// File is the settings file that was read, or empty if there was none.
+func (c *Config) File() string { return c.file }
+
+// Origins say where each setting came from: FromFile, FromState or
+// FromDefault.
+func (c *Config) Origins() map[string]string { return maps.Clone(c.origins) }
+
 func (c *Config) sendsLogs() bool { return c.SendLogs == nil || *c.SendLogs }
 
 //go:embed default-policy.json
@@ -86,23 +123,81 @@ func DefaultPolicy() (*Policy, error) {
 	return &p, dec.Decode(&p)
 }
 
-// LoadConfig reads the settings, and refuses a file that anyone but root could
-// have written.
+// LoadConfig reads the settings file at path, if there is one, and what
+// install kept. It refuses a file that anyone but root could have written.
 func LoadConfig(path string) (*Config, error) {
-	if err := checkOwnedByRoot(path, true); err != nil {
-		return nil, fmt.Errorf("refusing the settings in %s: %w", path, err)
+	return loadConfig(path, filepath.Join(stateDir, installedFile))
+}
+
+func loadConfig(path, installedPath string) (*Config, error) {
+	c, given, err := readSettingsFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var inst installed
+	switch err := checkOwnedByRoot(installedPath, true); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return nil, fmt.Errorf("refusing the settings in %s: %w", installedPath, err)
+	default:
+		if err := readJSON(installedPath, &inst); err != nil {
+			return nil, err
+		}
+	}
+	c.origins = map[string]string{}
+	for _, name := range Settings {
+		c.origins[name] = FromDefault
+		if given[name] {
+			c.origins[name] = FromFile
+		}
+	}
+	if !given["service"] && inst.Service != "" {
+		c.Service, c.origins["service"] = inst.Service, FromState
+	}
+	if !given["release_keys"] && len(inst.ReleaseKeys) > 0 {
+		c.ReleaseKeys, c.origins["release_keys"] = slices.Clone(inst.ReleaseKeys), FromState
+	}
+	if c.Service == "" && len(c.ReleaseKeys) == 0 {
+		return nil, fmt.Errorf("this machine is not set up: neither %s nor %s names a service. "+
+			"Run: htc-zygote install -service URL -release-keys FILE", path, installedPath)
+	}
+	if err := c.complete(); err != nil {
+		if c.file != "" {
+			return nil, fmt.Errorf("%s: %w", c.file, err)
+		}
+		return nil, err
+	}
+	return c, nil
+}
+
+// readSettingsFile reads the settings file, and says which settings it has. A
+// file that is not there has none.
+func readSettingsFile(path string) (*Config, map[string]bool, error) {
+	if err := checkOwnedByRoot(path, true); errors.Is(err, fs.ErrNotExist) {
+		return &Config{}, nil, nil
+	} else if err != nil {
+		return nil, nil, fmt.Errorf("refusing the settings in %s: %w", path, err)
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // checked above
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var file withRemoved
 	if err := dec.Decode(&file); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	given := map[string]bool{}
+	for name, v := range members {
+		given[name] = string(v) != "null"
 	}
 	c := file.Config
+	c.file = path
 	for _, r := range []struct {
 		name, fixed string
 		given       json.RawMessage
@@ -117,10 +212,24 @@ func LoadConfig(path string) (*Config, error) {
 				r.name, path, r.fixed))
 		}
 	}
+	return &c, given, nil
+}
+
+// SaveInstalled keeps the service and release keys that install was given. A
+// settings file that names them wins over these.
+func SaveInstalled(service string, keys []string) error {
+	return saveInstalled(filepath.Join(stateDir, installedFile), service, keys)
+}
+
+func saveInstalled(path, service string, keys []string) error {
+	c := Config{Service: service, ReleaseKeys: keys, stateDir: stateDir, runDir: runDir}
 	if err := c.complete(); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return err
 	}
-	return &c, nil
+	if err := makeDir(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeJSON(path, &installed{Service: c.Service, ReleaseKeys: keys})
 }
 
 // DefaultPaths are settings that say only where things are.

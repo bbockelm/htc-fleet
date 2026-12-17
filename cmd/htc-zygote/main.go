@@ -214,23 +214,26 @@ func started() error {
 }
 
 func install(ctx context.Context, f flags) error {
-	cfg := agent.Config{Service: f.service}
+	var keys []string
 	switch {
 	case f.service != "" && f.keys != "":
 		var err error
-		if cfg.ReleaseKeys, err = readKeys(f.keys); err != nil {
+		if keys, err = readKeys(f.keys); err != nil {
 			return err
 		}
+	case f.service != "" || f.keys != "":
+		return errors.New("want both -service and -release-keys")
 	default:
-		// The settings may have come with a package.
-		if _, err := os.Stat(agent.DefaultConfigPath); err != nil {
-			return errors.New("want -service and -release-keys")
+		// The settings may be there already, from an earlier install or from
+		// the file.
+		if _, err := agent.LoadConfig(f.config); err != nil {
+			return fmt.Errorf("want -service and -release-keys: %w", err)
 		}
 	}
 	if _, err := docker.New(agent.DockerSocket).Info(ctx); err != nil {
 		return fmt.Errorf("%w. Install Docker 25 or later, or start it, and try again", err)
 	}
-	return setup.Install(ctx, cfg)
+	return setup.Install(ctx, f.service, keys)
 }
 
 // readKeys reads release keys, one on each line.
@@ -386,6 +389,17 @@ func describe(w io.Writer, o *agent.Overview) {
 	if o.SendProblem != "" && o.Enrolled {
 		say("Sending them does not work at the moment: %s", o.SendProblem)
 	}
+	if len(o.Settings) > 0 {
+		say("")
+		t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintln(t, "SETTING\tFROM")
+		for _, name := range agent.Settings {
+			if from, ok := o.Settings[name]; ok {
+				_, _ = fmt.Fprintf(t, "%s\t%s\n", name, origin(from, o.SettingsFile))
+			}
+		}
+		_ = t.Flush()
+	}
 	if len(o.Status.Components) > 0 {
 		say("")
 		t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
@@ -395,6 +409,17 @@ func describe(w io.Writer, o *agent.Overview) {
 		}
 		_ = t.Flush()
 	}
+}
+
+// origin says where a setting came from.
+func origin(from, file string) string {
+	switch from {
+	case agent.FromFile:
+		return file
+	case agent.FromState:
+		return "htc-zygote install"
+	}
+	return from
 }
 
 // awaiting says where a machine stands that its owner accepted and staff have
@@ -516,6 +541,11 @@ func key(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
 }
 
 func policy(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	if cfg.Origins()["allow"] == agent.FromFile {
+		fmt.Fprintf(os.Stderr, "From allow in %s:\n", cfg.File())
+	} else {
+		fmt.Fprintf(os.Stderr, "The default; allow in %s would replace it:\n", agent.DefaultConfigPath)
+	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(cfg.Allow)

@@ -395,6 +395,10 @@ func TestPackage(t *testing.T) {
 	m.sh("/pkg/usr/sbin/htc-zygote package-files /pkg && dpkg-deb --build /pkg /pkg.deb && dpkg -i /pkg.deb")
 	putFile(t, m.name, "/keys", []byte(s.pub+"\n"), "644")
 	m.sh("htc-zygote install -service " + s.URL + " -release-keys /keys")
+	// The settings are kept with the state, not in a file.
+	if out, err := m.try("test ! -e " + machineConf); err != nil {
+		t.Errorf("install wrote %s: %v %s", machineConf, err, out)
+	}
 	if out, err := m.try("ls /usr/local/lib/htc-zygote /usr/local/sbin/htc-zygote /etc/systemd/system/htc*"); err == nil {
 		t.Errorf("files beside the package's: %s", out)
 	}

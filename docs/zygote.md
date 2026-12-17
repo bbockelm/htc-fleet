@@ -32,8 +32,17 @@ agent again, with its settings read anew, and leaves containers running.
 
 ## Settings
 
-`/etc/htc-zygote/config.json` belongs to the machine's administrator. The agent
-refuses to run, and stops all components, if anybody but root can change it.
+The installer runs `htc-zygote install -service URL -release-keys FILE`, which
+keeps the service and the release keys in `/var/lib/htc-zygote/settings.json`.
+Only `install` writes that file; nothing the service sends changes it. Running
+`install` again with other values replaces them.
+
+`/etc/htc-zygote/config.json` is optional, for configuration management such as
+Puppet. Every setting in it is optional, and each one it has wins over what
+`install` kept and over the default. A file that is not there is not an error.
+The agent refuses to run, and stops all components, if the file cannot be read
+or anybody but root can change it. `sudo htc-zygote status` lists where each
+setting in effect came from: the file, `htc-zygote install`, or the default.
 
 ```json
 {
@@ -58,8 +67,8 @@ refuses to run, and stops all components, if anybody but root can change it.
 }
 ```
 
-Only `service` and `release_keys` are required. The values above of the three
-settings after them are the defaults. Without `allow`, the default in
+`service` and `release_keys` must come from the file or from `install`. The
+values above of the three settings after them are the defaults. Without `allow`, the default in
 [`default-policy.json`](../internal/agent/default-policy.json) applies; with it,
 only what it lists is allowed.
 
@@ -177,8 +186,8 @@ An agent from a package is left to the package manager.
 
 | | |
 |---|---|
-| `/etc/htc-zygote/` | Settings |
-| `/var/lib/htc-zygote/` | Host key, state, pool token, audit trail, logs that wait to be sent, and the files made for containers |
+| `/etc/htc-zygote/config.json` | Settings, if the administrator has any |
+| `/var/lib/htc-zygote/` | Service and release keys from `install`, host key, state, pool token, audit trail, logs that wait to be sent, and the files made for containers |
 | `/run/htc-zygote/` | Control socket, and what containers may know about the machine |
 | `/usr/local/lib/htc-zygote/` | Program, previous version and guard |
 | `/usr/local/sbin/htc-zygote` | Link to the program |
