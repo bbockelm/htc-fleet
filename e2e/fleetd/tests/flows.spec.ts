@@ -74,7 +74,7 @@ test('an owner changes a value, and the machine gets it', async ({ page, demo })
   await workers.fill('4');
   await page.getByLabel('greeting', { exact: true }).fill('good day');
   await page.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByText('Set for this machine by Olive Owner.').first()).toBeVisible();
+  await expect(page.getByText('Set for this machine by Olive Owner (olive@example.org, identifier olive).').first()).toBeVisible();
   await lab.said('applied', (d) => d.values.workers === '4' && d.values.greeting === 'good day');
 
   // Staff did not leave this one to owners.
@@ -101,6 +101,8 @@ test('a machine of an outsider waits for staff', async ({ page, demo, browser })
   await staff.getByRole('link', { name: /Approvals/ }).click();
   const row = staff.getByRole('row', { name: /garage/ });
   await expect(row).toContainText('Otto Outsider');
+  await expect(row).toContainText('otto@example.org');
+  await expect(row.getByRole('button', { name: 'id otto' })).toHaveAttribute('title', `${demo.ready.issuer},otto (copies it)`);
   await row.getByRole('button', { name: 'Approve' }).click();
   await expect(staff.getByText('No machine is waiting.')).toBeVisible();
   await context.close();
@@ -242,4 +244,70 @@ test('a machine can be turned down', async ({ page, demo }) => {
   await authorize(page, host, 'This is not my machine');
   await expect(page.getByText('This machine was turned down.')).toBeVisible();
   expect((await host.said('ended')).code).toBe('access_denied');
+});
+
+test('a person sees who the service takes them to be, and why', async ({ page, demo, browser }) => {
+  // Otto's provider sends his groups as isMemberOf, which the service does not read.
+  await signIn(page, demo, 'otto');
+  await page.getByRole('link', { name: 'Otto Outsider' }).click();
+  await expect(page).toHaveURL(demo.url + '/info');
+  const main = page.getByRole('main');
+  await expect(main.getByText(`${demo.ready.issuer},otto`)).toBeVisible();
+  await expect(main.getByText('No, you are not staff.')).toBeVisible();
+  await expect(main.getByText('The identity provider sent no “groups” claim.')).toBeVisible();
+  await expect(main.getByRole('list', { name: 'Claims in the userinfo response' })).toContainText('isMemberOf');
+  await expect(main.getByRole('list', { name: 'Claims in the ID token' })).toContainText('aud');
+  await expect(main.getByText('It sent no claim “groups”.')).toBeVisible();
+
+  const context = await browser.newContext();
+  const owner = await context.newPage();
+  await signIn(owner, demo, 'olive', '/info');
+  const table = owner.getByRole('table', { name: 'Groups the identity provider sent' });
+  await expect(table.getByRole('row', { name: /fleet-members/ })).toContainText('Adding machines');
+  await expect(table.getByRole('row', { name: /olive-lab/ })).toContainText('Nothing');
+  await expect(owner.getByText('Yes, as a member of “fleet-members”.')).toBeVisible();
+  await owner.getByLabel('Counts for').selectOption('Nothing');
+  await expect(table.getByRole('row')).toHaveCount(2);
+  await context.close();
+
+  // Ida's groups come only in the ID token.
+  const other = await browser.newContext();
+  const ida = await other.newPage();
+  await signIn(ida, demo, 'ida', '/info');
+  await expect(ida.getByText(/^They came in the ID token, because the userinfo response had none\./)).toBeVisible();
+  await expect(ida.getByText('Yes, as a member of “fleet-members”.')).toBeVisible();
+  await expect(ida.getByRole('list', { name: 'Claims in the ID token' })).toContainText('groups');
+  await expect(ida.getByRole('list', { name: 'Claims in the userinfo response' })).not.toContainText('groups');
+  await other.close();
+});
+
+test('staff let one person add machines without approval, and withdraw it', async ({ page, demo, browser }) => {
+  await signIn(page, demo, 'otto', '/add');
+  await expect(page.getByText('You can ask to add a machine. Staff then approve it.')).toBeVisible();
+
+  const context = await browser.newContext();
+  const staff = await context.newPage();
+  await signIn(staff, demo, 'stan');
+  await staff.getByRole('link', { name: 'Grants' }).click();
+  await staff.getByLabel('Find a person who has signed in').fill('outsider');
+  await staff.getByRole('radio', { name: /Otto Outsider/ }).check();
+  await staff.getByRole('button', { name: /^Let Otto Outsider \(otto@example\.org, identifier otto\) add machines$/ }).click();
+  const row = staff.getByRole('row', { name: /Otto Outsider/ });
+  await expect(row).toContainText('Never');
+  await expect(row).toContainText('Stan Staff');
+
+  // At the next step, without signing in again.
+  const host = demo.host('workbench');
+  await authorize(page, host, 'Authorize');
+  await host.said('applied');
+  await page.goto(demo.url + '/info');
+  await expect(page.getByText(/^Yes, granted by Stan Staff on /)).toBeVisible();
+  await expect(page.getByText('No, you are not staff.')).toBeVisible();
+
+  await row.getByRole('button', { name: 'Withdraw' }).click();
+  await staff.getByRole('dialog').getByRole('button', { name: 'Withdraw' }).click();
+  await expect(staff.getByText('Nobody has a grant.')).toBeVisible();
+  await context.close();
+  await page.goto(demo.url + '/add');
+  await expect(page.getByText('You can ask to add a machine. Staff then approve it.')).toBeVisible();
 });

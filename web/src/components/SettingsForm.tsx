@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { ApiError, type Setting } from '@/lib/api';
+import { personText } from '@/lib/format';
 import { ErrorText } from './ui';
 
 export type Changes = Record<string, string | null>;
@@ -59,7 +60,7 @@ export function SettingsForm({
           own !== null
             ? s.name in draft
               ? 'Changed, not saved yet.'
-              : `Set for this machine${s.set_by ? ` by ${s.set_by}` : ''}.`
+              : `Set for this machine${s.set_by_person ? ` by ${personText(s.set_by_person, s.set_by)}` : s.set_by ? ` by ${s.set_by}` : ''}.`
             : s.from
               ? `From the ${s.from}.`
               : 'It has no value yet.';

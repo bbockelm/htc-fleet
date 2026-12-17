@@ -31,6 +31,7 @@ type webSetting struct {
 	// Own is the host's own value, if it has one.
 	Own      *string    `json:"own"`
 	SetBy    string     `json:"set_by,omitempty"`
+	SetByWho *webPerson `json:"set_by_person,omitempty"`
 	SetAt    *time.Time `json:"set_at,omitempty"`
 	Editable bool       `json:"editable"`
 	// OwnerMaySet says that the profile leaves this to the owner.
@@ -41,7 +42,8 @@ type webSetting struct {
 	Unused string `json:"unused,omitempty"`
 }
 
-func settings(a *assignment, own map[string]store.Value, staff bool) []webSetting {
+func settings(a *assignment, own map[string]store.Value, who people, q *request) []webSetting {
+	staff := q.staff
 	out := []webSetting{}
 	problems := map[string]string{}
 	for _, p := range a.Problems {
@@ -50,6 +52,10 @@ func settings(a *assignment, own map[string]store.Value, staff bool) []webSettin
 	withOwn := func(v webSetting) webSetting {
 		if o, ok := own[v.Name]; ok {
 			v.Own, v.SetBy, v.SetAt = &o.Value, o.SetBy, timeOrNil(o.SetAt)
+			if o.SetByPrincipal != "" {
+				p := who.show(q, o.SetByPrincipal, o.SetBy)
+				v.SetByWho = &p
+			}
 		}
 		return v
 	}
@@ -205,7 +211,15 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 	if err != nil {
 		return nil, err
 	}
-	out := &webMachineInfo{webHost: s.summary(h, names), Principal: h.Owner, Key: h.Thumbprint, Fingerprint: release.Fingerprint(pub), SourceIP: h.SourceIP,
+	principals := []string{h.Owner}
+	for _, v := range h.Values {
+		principals = append(principals, v.SetByPrincipal)
+	}
+	who, err := s.people(ctx, principals...)
+	if err != nil {
+		return nil, err
+	}
+	out := &webMachineInfo{webHost: s.summary(h, names, who, q), Principal: h.Owner, Key: h.Thumbprint, Fingerprint: release.Fingerprint(pub), SourceIP: h.SourceIP,
 		Suspended: h.Suspended, RevokedAt: timeOrNil(h.RevokedAt), Machine: h.Machine, Components: []api.ComponentStatus{},
 		Settings: []webSetting{}, Rendered: []webRendered{}, PoolTokens: []webPoolToken{}, Events: []webEvent{}, Staff: q.staff}
 	if h.Status != nil {
@@ -216,7 +230,7 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 		}
 	}
 	if a := s.assignment(h); a != nil && h.State != store.StateRevoked {
-		out.Settings = settings(a, h.Values, q.staff)
+		out.Settings = settings(a, h.Values, who, q)
 		if a.Profile != nil {
 			out.ProfileText = a.Profile.Description
 		}

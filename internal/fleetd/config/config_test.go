@@ -62,7 +62,7 @@ func TestLimitsOfWhatIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Logs.Keep.D() != 72*time.Hour || c.Logs.PerMachineMB != 50 || c.Logs.TotalMB != 20_000 || c.Audit.ReadAddress != "" ||
-		c.Audit.KeepRoutine.D() != 90*24*time.Hour {
+		c.Audit.KeepRoutine.D() != 90*24*time.Hour || c.Audit.KeepPeople.D() != 400*24*time.Hour {
 		t.Errorf("%+v %+v", c.Logs, c.Audit)
 	}
 }
@@ -107,6 +107,7 @@ func TestRefuses(t *testing.T) {
 		"number as time":      {set("git.poll_interval", 5), "a duration is a string"},
 		"bad days":            {set("logs.keep", "xd"), "not a number of days"},
 		"a short time":        {set("audit.keep_routine", "5m"), "at least 1h"},
+		"people for no time":  {set("audit.keep_people", "5m"), "at least 1h"},
 		"negative size":       {set("logs.per_machine_mb", -1), "must be positive"},
 		"less than for one":   {set("logs.total_mb", 10), "at least as much as one machine"},
 		"bad read address":    {set("audit.read_address", "9700"), "audit.read_address"},

@@ -16,6 +16,7 @@ const staff: [string, string][] = [
   ['/fleet', 'Fleet'],
   ['/approvals', 'Approvals'],
   ['/lists', 'Machine lists'],
+  ['/grants', 'Grants'],
   ['/register', 'Register a key'],
   ['/configuration', 'Configuration'],
   ['/audit', 'Audit log'],
@@ -103,7 +104,16 @@ function Frame({ session, path, children }: { session: Session; path: string; ch
           </>
         )}
         <div className="mt-6 space-y-2 border-t border-ink-700 px-3 pt-3 md:mt-auto">
-          <p className="break-words">{session.name || session.principal}</p>
+          <Link
+            href="/info"
+            prefetch={false}
+            onClick={() => setOpen(false)}
+            aria-current={path === '/info' ? 'page' : undefined}
+            title="Who the service takes you to be"
+            className="block break-words text-ink-100 underline hover:text-white aria-[current=page]:font-semibold aria-[current=page]:text-white"
+          >
+            {session.name || session.principal}
+          </Link>
           <SignOut />
           <p className="text-xs break-all text-ink-300">Version {session.version}</p>
         </div>

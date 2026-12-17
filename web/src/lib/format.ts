@@ -9,6 +9,25 @@ export function ago(at: string | null | undefined, now = Date.now()): string {
   return '1 minute ago';
 }
 
+// shortPrincipal is the end of a principal, enough to tell people with one
+// name apart: the last part of the subject, as 12345 of
+// https://cilogon.org,http://cilogon.org/serverA/users/12345.
+export function shortPrincipal(principal: string): string {
+  const subject = principal.slice(principal.lastIndexOf(',') + 1);
+  const last = subject.split('/').filter(Boolean).pop() ?? subject;
+  return last.length > 16 ? '…' + last.slice(-12) : last;
+}
+
+// personText is somebody in a line of text.
+// Somebody whose names are no longer kept is only their identifier.
+export function personText(p: { principal?: string; name?: string; email?: string; eppn?: string }, fallback = ''): string {
+  const id = p.principal ? `identifier ${shortPrincipal(p.principal)}` : '';
+  const name = p.name || fallback;
+  const labels = [p.email, p.eppn !== p.email ? p.eppn : '', name ? id : ''].filter(Boolean);
+  const shown = name || id || 'somebody';
+  return labels.length > 0 ? `${shown} (${labels.join(', ')})` : shown;
+}
+
 export function count(n: number, what: string): string {
   return `${n} ${what}${n === 1 ? '' : 's'}`;
 }

@@ -60,9 +60,15 @@ type Ready struct {
 // The people who can sign in. Any other name may be typed, and is an
 // outsider.
 var people = []idp.User{
-	{Sub: "olive", Name: "Olive Owner", Note: "may add machines", Groups: []string{"fleet-members"}},
+	{Sub: "olive", Name: "Olive Owner", Note: "may add machines", Groups: []string{"fleet-members", "olive-lab"}},
 	{Sub: "stan", Name: "Stan Staff", Note: "runs the fleet", Groups: []string{"fleet-staff"}},
-	{Sub: "otto", Name: "Otto Outsider", Note: "is in no group, so staff must approve his machines"},
+	// The provider sends Otto's groups under a name that the service does
+	// not read, as some do.
+	{Sub: "otto", Name: "Otto Outsider", Note: "is in no group, so staff must approve his machines",
+		Claims: map[string]any{"isMemberOf": []string{"fleet-members"}}},
+	// Ida's provider puts her groups only in the ID token, as some do.
+	{Sub: "ida", Name: "Ida Idtoken", Note: "may add machines; her groups come in the ID token",
+		IDTokenClaims: map[string]any{"groups": []string{"fleet-members"}}},
 }
 
 // Run runs the demo until ctx ends.
@@ -176,7 +182,8 @@ func banner(w io.Writer, r *Ready) {
 htc-fleetd demo
 
   Open       %[1]s
-  Sign in as olive (may add machines), stan (staff) or otto (an outsider).
+  Sign in as olive (may add machines), stan (staff), otto (an outsider) or
+  ida (may add machines, with her groups only in the ID token).
 
   Settings for a test host
     service URL          %[1]s

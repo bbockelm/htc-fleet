@@ -133,6 +133,7 @@ CREATE TABLE IF NOT EXISTS host_values (
 	by_staff INTEGER NOT NULL,
 	set_by   TEXT NOT NULL,
 	set_at   INTEGER NOT NULL,
+	set_by_principal TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (host_id, name)
 );
 CREATE TABLE IF NOT EXISTS host_desired (
@@ -173,7 +174,27 @@ CREATE TABLE IF NOT EXISTS sessions (
 	groups     TEXT NOT NULL,
 	csrf       TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
-	seen_at    INTEGER NOT NULL
+	seen_at    INTEGER NOT NULL,
+	sent_groups TEXT NOT NULL DEFAULT '',
+	claims     TEXT NOT NULL DEFAULT '',
+	id_token   TEXT NOT NULL DEFAULT '',
+	groups_from TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS people (
+	principal TEXT PRIMARY KEY,
+	name      TEXT NOT NULL,
+	email     TEXT NOT NULL,
+	eppn      TEXT NOT NULL,
+	first_at  INTEGER NOT NULL,
+	last_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS people_last ON people(last_at);
+CREATE TABLE IF NOT EXISTS enroll_grants (
+	principal  TEXT PRIMARY KEY,
+	by         TEXT NOT NULL,
+	by_name    TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS configuration (
 	id      INTEGER PRIMARY KEY CHECK (id = 1),
@@ -260,6 +281,35 @@ CREATE TRIGGER IF NOT EXISTS audit_keep BEFORE DELETE ON audit WHEN OLD.routine 
 	BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 `
 
+// addedColumns are those that tables of an earlier version lack.
+var addedColumns = []struct{ table, column string }{
+	{"sessions", "sent_groups TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "claims TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "id_token TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "groups_from TEXT NOT NULL DEFAULT ''"},
+	{"host_values", "set_by_principal TEXT NOT NULL DEFAULT ''"},
+}
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		return err
+	}
+	for _, c := range addedColumns {
+		name, _, _ := strings.Cut(c.column, " ")
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, name).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, "ALTER TABLE "+c.table+" ADD COLUMN "+c.column); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // FileName is what the database is called in the data directory.
 const FileName = "fleet.db"
 
@@ -280,7 +330,7 @@ func Open(path string, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.ExecContext(context.Background(), schema); err != nil {
+	if err := migrate(context.Background(), db); err != nil {
 		return nil, errors.Join(fmt.Errorf("creating the tables in %s: %w", path, err), db.Close())
 	}
 	read, err := connect(path, 4, "busy_timeout(10000)", "query_only(1)")
@@ -355,6 +405,9 @@ func isUnique(err error) bool {
 type Lifetimes struct {
 	SessionIdle, Session, Approval time.Duration
 	RoutineAudit, Trail            time.Duration
+	// People is how long the names of a person who has not signed in are
+	// kept, unless a host, a session or a grant is about them.
+	People time.Duration
 }
 
 // keepRequests is how long a request is kept after it expired, and a client
@@ -387,7 +440,12 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			{`DELETE FROM contacts WHERE last_at < ? AND ` + unneeded, now.Add(-keepContacts)},
 			{`DELETE FROM pool_tokens WHERE expires_at < ?`, now.Add(-90 * 24 * time.Hour)},
 			{`DELETE FROM sessions WHERE seen_at < ?`, now.Add(-keep.SessionIdle)},
+			{`DELETE FROM enroll_grants WHERE expires_at != 0 AND expires_at < ?`, now.Add(-keepGrants)},
 			{`DELETE FROM sessions WHERE created_at < ?`, now.Add(-keep.Session)},
+			// After what is about them. The audit log keeps the principal.
+			{`DELETE FROM people WHERE last_at < ? AND principal NOT IN (SELECT owner FROM hosts)
+				AND principal NOT IN (SELECT principal FROM sessions) AND principal NOT IN (SELECT principal FROM enroll_grants)
+				AND principal NOT IN (SELECT by FROM enroll_grants)`, now.Add(-keep.People)},
 			// What the journal does not have yet stays.
 			{`DELETE FROM audit WHERE routine = 1 AND at < ? AND id <= (SELECT COALESCE(MAX(entry), 0) FROM journaled)`, now.Add(-keep.RoutineAudit)},
 		} {

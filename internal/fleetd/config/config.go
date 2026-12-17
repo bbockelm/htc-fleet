@@ -126,6 +126,9 @@ type Audit struct {
 	// KeepRoutine is for sign-ins, refusals, tokens and the like. Entries
 	// about changes are kept for good.
 	KeepRoutine Duration `json:"keep_routine"`
+	// KeepPeople is how long the name, email and ePPN of a person who has
+	// not signed in are kept, unless they own a machine or have a grant.
+	KeepPeople Duration `json:"keep_people"`
 	// The journal is the audit log once more, in files for other programs.
 	JournalFileMB int `json:"journal_file_mb"`
 	JournalFiles  int `json:"journal_files"` // full ones that are kept
@@ -242,6 +245,7 @@ func (c *Config) Finish() error {
 	setDefault(&c.Enrollment.MaxTotal, 2000)
 	const day = 24 * time.Hour
 	setDefault(&c.Audit.KeepRoutine, Duration(90*day))
+	setDefault(&c.Audit.KeepPeople, Duration(400*day))
 	setDefault(&c.Audit.JournalFileMB, 10)
 	setDefault(&c.Audit.JournalFiles, 20)
 	setDefault(&c.Audit.KeepMachines, Duration(400*day))
@@ -447,8 +451,8 @@ func (c *Config) checkRest() error {
 		errs = append(errs, errors.New("enrollment limits must be positive"))
 	}
 	a, l := c.Audit, c.Logs
-	if a.KeepRoutine.D() < time.Hour || a.KeepMachines.D() < time.Hour || l.Keep.D() < time.Hour {
-		errs = append(errs, errors.New("audit.keep_routine, audit.keep_machines and logs.keep must be at least 1h"))
+	if a.KeepRoutine.D() < time.Hour || a.KeepPeople.D() < time.Hour || a.KeepMachines.D() < time.Hour || l.Keep.D() < time.Hour {
+		errs = append(errs, errors.New("audit.keep_routine, audit.keep_people, audit.keep_machines and logs.keep must be at least 1h"))
 	}
 	if a.JournalFileMB < 1 || a.JournalFiles < 1 || a.PerMachineMB < 1 || l.PerMachineMB < 1 {
 		errs = append(errs, errors.New("the sizes in audit and logs must be positive"))

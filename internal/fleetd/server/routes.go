@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -43,7 +44,8 @@ type request struct {
 	sessionID string
 	staff     bool
 	mayEnroll bool
-	peer      string // the address it came from
+	grant     *store.Grant // if that is why the person may enroll
+	peer      string       // the address it came from
 }
 
 func (q *request) actor() store.Actor {
@@ -73,6 +75,7 @@ func (s *Server) routes() []route {
 		{"", "/api/", anyone, s.apiNotFound},
 
 		{"GET", webPrefix + "/session", anyone, s.webSession},
+		{"GET", webPrefix + "/me", signedIn, s.webMe},
 		{"POST", webPrefix + "/logout", signedIn, s.webLogout},
 		{"GET", webPrefix + "/machines", signedIn, s.webMyMachines},
 		{"GET", webPrefix + "/enrollments/{code}", signedIn, s.webEnrollment},
@@ -91,6 +94,10 @@ func (s *Server) routes() []route {
 		{"GET", webPrefix + "/fleet", staffOnly, s.webFleet},
 		{"GET", webPrefix + "/approvals", staffOnly, s.webApprovals},
 		{"POST", webPrefix + "/approvals/{id}", staffOnly, s.webDecideApproval},
+		{"GET", webPrefix + "/grants", staffOnly, s.webGrants},
+		{"POST", webPrefix + "/grants", staffOnly, s.webGrant},
+		{"POST", webPrefix + "/grants/withdraw", staffOnly, s.webWithdrawGrant},
+		{"GET", webPrefix + "/people", staffOnly, s.webPeople},
 		{"GET", webPrefix + "/lists", staffOnly, s.webLists},
 		{"POST", webPrefix + "/lists", staffOnly, s.webApproveList},
 		{"POST", webPrefix + "/lists/check", staffOnly, s.webCheckList},
@@ -221,6 +228,25 @@ func (s *Server) identify(r *http.Request, q *request) error {
 	}
 	q.staff = in(o.StaffGroups)
 	q.mayEnroll = q.staff || in(o.EnrollGroups)
+	return nil
+}
+
+// readGrant adds a grant from staff to what the groups allow. Only the
+// handlers that decide or show whether a person may add machines without
+// approval call it, so a grant, and its withdrawal, take effect at the next
+// such request. A grant never makes anybody staff.
+func (s *Server) readGrant(ctx context.Context, q *request) error {
+	if q.session == nil || q.mayEnroll {
+		return nil
+	}
+	g, err := s.store.GrantOf(ctx, q.session.Principal)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	q.grant, q.mayEnroll = g, true
 	return nil
 }
 

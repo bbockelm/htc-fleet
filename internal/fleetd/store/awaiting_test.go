@@ -47,7 +47,7 @@ func TestAwaitingHost(t *testing.T) {
 			id := client(t, x.Store)
 			_, sig := x.ask(id, api.Machine{Hostname: "garage"})
 			h, err := x.Claim(ctx, Actor{Principal: "otto", Name: "Otto"}, &Enrollment{ClientID: id, Signature: sig, Machine: api.Machine{Hostname: "garage"}},
-				"garage", "p", false)
+				"garage", "p", "")
 			noErr(t, err)
 			if h.State != StateAwaiting {
 				t.Fatalf("state %s", h.State)
@@ -137,7 +137,7 @@ func (x *timed) claimAwaiting(hostname string) *Host {
 	id := client(x.t, x.Store)
 	_, sig := x.ask(id, api.Machine{Hostname: hostname})
 	h, err := x.Claim(x.t.Context(), Actor{Principal: "otto", Name: "Otto"}, &Enrollment{ClientID: id, Signature: sig, Machine: api.Machine{Hostname: hostname}},
-		hostname, "p", false)
+		hostname, "p", "")
 	noErr(x.t, err)
 	if h.State != StateAwaiting {
 		x.t.Fatalf("state %s", h.State)

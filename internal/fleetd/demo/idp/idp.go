@@ -1,11 +1,13 @@
 // Package idp is a small OpenID Connect provider for the laptop demo:
 // discovery, an authorization endpoint whose login page lets the user pick
 // (or type) an identity, a token endpoint that authenticates the client and
-// enforces PKCE (S256, RFC 7636), and a userinfo endpoint. It holds no
+// enforces PKCE (S256, RFC 7636) and returns an ID token signed with the
+// client secret (HS256), and a userinfo endpoint. It holds no
 // passwords: anyone who reaches the login page may sign in as anyone.
 package idp
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -14,6 +16,7 @@ import (
 	"encoding/json"
 	"html/template"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -32,6 +35,12 @@ type User struct {
 	Note string
 	// Groups is the groups claim.
 	Groups []string
+	// Claims are more claims of the userinfo response, such as groups under
+	// another name. They do not replace the claims above.
+	Claims map[string]any
+	// IDTokenClaims are claims of the ID token only, such as groups that
+	// some providers leave out of userinfo.
+	IDTokenClaims map[string]any
 }
 
 // Config configures the provider.
@@ -314,7 +323,7 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	p.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": access, "token_type": "Bearer", "expires_in": int(accessTTL / time.Second),
-		"scope": "openid email profile",
+		"scope": "openid email profile", "id_token": p.idToken(g.sub, now),
 	})
 }
 
@@ -333,15 +342,41 @@ func (p *Provider) userinfo(w http.ResponseWriter, r *http.Request) {
 		if u.Sub != g.sub {
 			continue
 		}
+		for k, v := range u.Claims {
+			claims[k] = v
+		}
 		if u.Name != "" {
 			claims["name"] = u.Name
 		}
-		claims["groups"] = u.Groups
+		if u.Groups != nil {
+			claims["groups"] = u.Groups
+		}
 	}
 	if p.cfg.EmailDomain != "" {
 		claims["email"] = g.sub + "@" + p.cfg.EmailDomain
 	}
 	writeJSON(w, http.StatusOK, claims)
+}
+
+// idToken is an ID token for sub, signed with the client secret (OpenID
+// Connect Core 1.0, section 10.1).
+func (p *Provider) idToken(sub string, now time.Time) string {
+	claims := map[string]any{}
+	for _, u := range p.cfg.Users {
+		if u.Sub == sub {
+			maps.Copy(claims, u.IDTokenClaims)
+		}
+	}
+	maps.Copy(claims, map[string]any{"iss": p.cfg.Issuer, "sub": sub, "aud": p.cfg.ClientID,
+		"iat": now.Unix(), "exp": now.Add(accessTTL).Unix()})
+	enc := func(v any) string {
+		b, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	signed := enc(map[string]string{"alg": "HS256", "typ": "JWT"}) + "." + enc(claims)
+	mac := hmac.New(sha256.New, []byte(p.cfg.ClientSecret))
+	mac.Write([]byte(signed))
+	return signed + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

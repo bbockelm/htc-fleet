@@ -5,6 +5,7 @@ import type { MachineSummary } from '@/lib/api';
 import type { Column, Filter } from '@/lib/table';
 import { useView } from '@/lib/useView';
 import { DataTable } from './DataTable';
+import { PersonName, personKey, personNames, personWords } from './Person';
 import { AgentVersion, Ago, StateBadge, stateName } from './ui';
 
 const columns: Column<MachineSummary>[] = [
@@ -22,7 +23,12 @@ const columns: Column<MachineSummary>[] = [
     ),
   },
   { key: 'state', head: 'State', sort: (m) => stateName(m.state.key), cell: (m) => <StateBadge state={m.state} /> },
-  { key: 'owner', head: 'Owner', sort: (m) => m.owner, cell: (m) => m.owner },
+  {
+    key: 'owner',
+    head: 'Owner',
+    sort: (m) => `${m.owner}\n${m.owner_person?.principal ?? ''}`,
+    cell: (m) => <PersonName person={m.owner_person} fallback={m.owner} />,
+  },
   { key: 'profile', head: 'Profile', sort: (m) => m.profile, cell: (m) => m.profile || 'none' },
   {
     key: 'release',
@@ -62,7 +68,8 @@ const updates: Record<string, string> = {
 
 const filters: Filter<MachineSummary>[] = [
   { key: 'state', head: 'State', values: (m) => m.state.key, name: stateName },
-  { key: 'owner', head: 'Owner', values: (m) => m.owner },
+  // Its choices are named by the list.
+  { key: 'owner', head: 'Owner', values: (m) => personKey(m.owner_person, m.owner) },
   { key: 'profile', head: 'Profile', values: (m) => m.profile || 'none' },
   { key: 'release', head: 'Release', kind: 'version', values: (m) => m.running || 'none' },
   { key: 'zygote', head: 'htc-zygote', kind: 'version', values: (m) => m.agent.version || 'unknown' },
@@ -77,6 +84,8 @@ const filters: Filter<MachineSummary>[] = [
 export function MachineList({ machines, owners = false }: { machines: MachineSummary[]; owners?: boolean }) {
   const view = useView();
   const keep = (c: { key: string }) => owners || c.key !== 'owner';
+  const owner = personNames(machines, (m) => [m.owner_person, m.owner]);
+  const named = filters.filter(keep).map((f) => (f.key === 'owner' ? { ...f, name: owner } : f));
   return (
     <DataTable
       label="Machines"
@@ -85,8 +94,8 @@ export function MachineList({ machines, owners = false }: { machines: MachineSum
       rowKey={(m) => m.id}
       view={view}
       columns={columns.filter(keep)}
-      filters={filters.filter(keep)}
-      words={(m) => [m.id, m.label, m.hostname, m.product, m.arch, owners ? m.owner : '', m.profile, m.release, m.running, m.agent.version]}
+      filters={named}
+      words={(m) => [m.id, m.label, m.hostname, m.product, m.arch, ...(owners ? [m.owner, ...personWords(m.owner_person)] : []), m.profile, m.release, m.running, m.agent.version]}
       placeholder={owners ? 'Name, owner, profile or release' : 'Name, profile or release'}
       sort="name"
     />

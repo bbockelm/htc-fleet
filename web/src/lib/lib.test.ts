@@ -1,7 +1,7 @@
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from './api';
-import { ago, count, fromLocal, memory, shortImage, shortKey, size, toLocal } from './format';
+import { ago, count, fromLocal, memory, personText, shortImage, shortKey, shortPrincipal, size, toLocal } from './format';
 import { useResolvedParams } from './useResolvedParams';
 
 const nav = vi.hoisted(() => ({ params: {} as Record<string, string>, path: '/' }));
@@ -22,6 +22,16 @@ describe('format', () => {
     expect(memory(131072)).toBe('128 GB');
     expect(shortKey('0123456789abcdef0123')).toBe('0123 4567 89ab cdef');
     expect(shortImage('docker.io/a/b@sha256:00')).toBe('docker.io/a/b');
+  });
+  it('shortens a principal to the end of its subject', () => {
+    expect(shortPrincipal('https://cilogon.org,http://cilogon.org/serverA/users/12345')).toBe('12345');
+    expect(shortPrincipal('http://localhost:1,olive')).toBe('olive');
+    expect(shortPrincipal('f81d4fae-7dec-11d0-a765-00a0c91e6bf6')).toBe('…00a0c91e6bf6');
+    expect(personText({ principal: 'i,http://x/users/7', name: 'Olive', email: 'o@x.org', eppn: 'o@x.org' })).toBe('Olive (o@x.org, identifier 7)');
+    expect(personText({ name: 'Stan' })).toBe('Stan');
+    expect(personText({}, 'someone')).toBe('someone');
+    expect(personText({})).toBe('somebody');
+    expect(personText({ principal: 'i,http://x/users/7' })).toBe('identifier 7');
   });
 });
 

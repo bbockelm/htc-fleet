@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DataTable } from '@/components/DataTable';
 import { ListedMachine, Said } from '@/components/ListedMachine';
+import { PersonName } from '@/components/Person';
 import { Ago, Badge, Card, Facts, Loaded, Page } from '@/components/ui';
 import { api, type ApprovedList, type ListEntry, type State } from '@/lib/api';
 import { count, dateTime } from '@/lib/format';
@@ -96,7 +97,13 @@ export function ListPage() {
                 rows={[
                   ['Keys from', l.source],
                   ['Profile', l.profile],
-                  ['Approved by', `${l.by}, ${dateTime(l.created_at)}`],
+                  [
+                    'Approved by',
+                    <span key="by">
+                      <PersonName person={l.by_person} fallback={l.by} />
+                      <span className="block">{dateTime(l.created_at)}</span>
+                    </span>,
+                  ],
                   [Date.parse(l.expires) <= now ? 'Ended' : 'Ends', dateTime(l.expires)],
                   ['Machines', `${l.used} joined, ${l.unused} not yet, ${l.expired} expired, ${l.withdrawn} withdrawn`],
                 ]}

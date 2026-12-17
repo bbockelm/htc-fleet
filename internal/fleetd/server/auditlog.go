@@ -18,7 +18,9 @@ type webAuditEntry struct {
 	At     time.Time `json:"at"`
 	Who    string    `json:"who"`
 	// Principal identifies who it was, if that is more than Who.
-	Principal string          `json:"principal,omitempty"`
+	Principal string `json:"principal,omitempty"`
+	// WhoPerson is the person, for an entry of the service's own.
+	WhoPerson *webPerson      `json:"who_person,omitempty"`
 	Address   string          `json:"address,omitempty"`
 	Event     string          `json:"event"`
 	Action    string          `json:"action,omitempty"`
@@ -150,7 +152,7 @@ func (s *Server) webAudit(w http.ResponseWriter, r *http.Request, q *request) {
 		badFilter(w)
 		return
 	}
-	out, err := s.auditPage(r.Context(), f, q.staff)
+	out, err := s.auditPage(r.Context(), f, q)
 	if err != nil {
 		s.webFail(w, r, err)
 		return
@@ -159,14 +161,14 @@ func (s *Server) webAudit(w http.ResponseWriter, r *http.Request, q *request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) auditPage(ctx context.Context, f store.AuditFilter, staff bool) (*webAuditPage, error) {
+func (s *Server) auditPage(ctx context.Context, f store.AuditFilter, q *request) (*webAuditPage, error) {
 	out := &webAuditPage{Size: auditPage, Most: store.MaxAuditCount, MachineEvents: []string{}}
 	for _, e := range store.Events {
 		out.Events = append(out.Events, webAuditKind{e.Name, e.Text})
 	}
 	log, err := s.store.AuditLog(ctx, f)
 	if err == nil {
-		out.Entries, err = s.webEntries(ctx, log, staff)
+		out.Entries, err = s.webEntries(ctx, log, q)
 	}
 	if err == nil {
 		out.Total, err = s.store.CountAudit(ctx, f)
@@ -187,23 +189,41 @@ func (s *Server) auditPage(ctx context.Context, f store.AuditFilter, staff bool)
 
 // webEntries is the log as a person may see it, with the machines' names.
 // Only staff see where others were and what identifies them.
-func (s *Server) webEntries(ctx context.Context, log []store.AuditEntry, staff bool) ([]webAuditEntry, error) {
+func (s *Server) webEntries(ctx context.Context, log []store.AuditEntry, q *request) ([]webAuditEntry, error) {
 	out := make([]webAuditEntry, len(log))
-	var ids []string
+	var ids, principals []string
 	for i := range log {
 		if log[i].HostID != "" {
 			ids = append(ids, log[i].HostID)
 		}
+		if !log[i].FromMachine {
+			principals = append(principals, log[i].Actor.Principal)
+		}
 	}
 	labels, err := s.store.Labels(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	who, err := s.people(ctx, principals...)
+	if err != nil {
+		return nil, err
+	}
 	for i := range log {
 		out[i] = webEntry(&log[i])
 		out[i].Label = labels[log[i].HostID]
-		if !staff && !log[i].FromMachine {
+		if log[i].FromMachine {
+			continue
+		}
+		// Those who signed in, not the service or a machine.
+		if a := log[i].Actor; who[a.Principal] != nil {
+			p := who.show(q, a.Principal, a.Name)
+			out[i].WhoPerson = &p
+		}
+		if !q.staff {
 			out[i].Principal, out[i].Address = "", ""
 		}
 	}
-	return out, err
+	return out, nil
 }
 
 const (
@@ -234,7 +254,7 @@ func (s *Server) webAuditExport(w http.ResponseWriter, r *http.Request, q *reque
 		log, err := s.store.AuditLog(ctx, f)
 		var lines []webAuditEntry
 		if err == nil {
-			lines, err = s.webEntries(ctx, log, q.staff)
+			lines, err = s.webEntries(ctx, log, q)
 		}
 		if err != nil {
 			if !started {

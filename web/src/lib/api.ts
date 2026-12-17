@@ -15,6 +15,66 @@ export interface Session {
   awaiting?: number;
 }
 
+// Person is somebody who signed in. Only the principal identifies them: the
+// name, the address and the eduPersonPrincipalName are labels, which repeat or
+// pass to somebody else. Others than staff see only the names of others.
+export interface Person {
+  principal?: string;
+  name?: string;
+  email?: string;
+  eppn?: string;
+}
+
+// Me is who the service takes the person to be, and why.
+export interface Me {
+  principal: string;
+  name: string;
+  email?: string;
+  eppn?: string;
+  provider: string;
+  issuer: string;
+  identity_claim: string;
+  groups_claim: string;
+  staff: boolean;
+  may_enroll: boolean;
+  // Only staff are told these.
+  staff_groups?: string[];
+  enroll_groups?: string[];
+  matched_staff: string[];
+  matched_enroll: string[];
+  // staff's leave to add machines without approval, if that is why they may
+  grant?: { by: Person; created_at: string; expires_at: string | null };
+  // What the identity provider sent at sign-in, unless the session is older
+  // than the service's record of it.
+  recorded: boolean;
+  groups: { name: string; staff: boolean; enroll: boolean; altered?: boolean }[];
+  claims: string[]; // of the userinfo response
+  // Whether the ID token was absent, refused or read; empty if not recorded.
+  id_token: 'absent' | 'refused' | 'read' | '';
+  id_token_claims: string[];
+  // Where the groups came from; empty if neither had the groups claim.
+  groups_from: 'userinfo' | 'id_token' | '';
+  signed_in_at: string;
+  idle_ends_at: string;
+  ends_at: string;
+  version: string;
+}
+
+// Grant lets one person add machines without approval. It is keyed by the
+// principal, and never makes anybody staff.
+export interface Grant {
+  person: Person;
+  by: Person;
+  created_at: string;
+  expires_at: string | null;
+  live: boolean;
+}
+
+export interface FoundPerson extends Person {
+  principal: string;
+  last_at: string;
+}
+
 export interface State {
   key: string;
   tone: 'good' | 'busy' | 'idle' | 'bad';
@@ -33,6 +93,7 @@ export interface MachineSummary {
   id: string;
   label: string;
   owner: string;
+  owner_person: Person;
   state: State;
   hostname: string;
   product: string;
@@ -69,6 +130,7 @@ export interface Setting {
   from: 'profile' | 'release' | '';
   own: string | null;
   set_by?: string;
+  set_by_person?: Person;
   set_at?: string | null;
   editable: boolean;
   owner_may_set: boolean;
@@ -94,6 +156,7 @@ export interface AuditEntry {
   at: string;
   who: string;
   principal?: string;
+  who_person?: Person;
   address?: string;
   event: string;
   action?: string;
@@ -179,6 +242,7 @@ export interface Approval {
   label: string;
   owner: string;
   principal: string;
+  owner_person: Person;
   machine: MachineFacts;
   source_ip: string;
   created_at: string;
@@ -250,6 +314,7 @@ export interface ApprovedList {
   profile: string;
   by: string;
   principal: string;
+  by_person: Person;
   created_at: string;
   expires: string;
   used: number;
@@ -406,6 +471,7 @@ export const api = {
     return s;
   },
   logout: () => call('POST', '/logout'),
+  me: () => call<Me>('GET', '/me'),
   myMachines: () => call<{ machines: MachineSummary[] }>('GET', '/machines').then((r) => r.machines),
   fleet: () => call<{ machines: MachineSummary[] }>('GET', '/fleet').then((r) => r.machines),
   machine: (m: string) => call<Machine>('GET', `/machines/${id(m)}`),
@@ -420,6 +486,10 @@ export const api = {
     call<{ state: string; machine_id?: string }>('POST', `/enrollments/${id(code)}`, { accept, label }),
   approvals: () => call<{ machines: Approval[] }>('GET', '/approvals').then((r) => r.machines),
   decideApproval: (m: string, approve: boolean) => call('POST', `/approvals/${id(m)}`, { approve }),
+  grants: () => call<{ grants: Grant[] }>('GET', '/grants').then((r) => r.grants),
+  grant: (principal: string, expires: string | null) => call('POST', '/grants', { principal, expires }),
+  withdrawGrant: (principal: string) => call('POST', '/grants/withdraw', { principal }),
+  people: (q: string, signal?: AbortSignal) => call<{ people: FoundPerson[]; more: boolean }>('GET', `/people?q=${id(q)}`, undefined, signal),
   lists: () => call<{ lists: ApprovedList[] }>('GET', '/lists').then((r) => r.lists),
   list: (l: string) => call<{ list: ApprovedList; keys: ListEntry[] }>('GET', `/lists/${id(l)}`),
   checkList: (l: ListInput) => call<ListCheck>('POST', '/lists/check', l),

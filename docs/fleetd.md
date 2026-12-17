@@ -15,9 +15,10 @@ htc-fleetd demo
 
 This runs the service on <http://localhost:8380> with an identity provider that
 asks for no password, and a sample repository signed with a key made on the
-spot. Sign in as `olive` (may add machines), `stan` (staff) or `otto` (in no
-group). It prints the settings that a test host needs: the service URL, the
-public key file, and what the host's settings must allow. Everything is kept in
+spot. Sign in as `olive` (may add machines), `stan` (staff), `otto` (in no
+group) or `ida` (may add machines, with her groups only in the ID token). It
+prints the settings that a test host needs: the service URL, the public key
+file, and what the host's settings must allow. Everything is kept in
 `./fleetd-demo`; `htc-fleetd demo -h` lists the options.
 
 The demo starts with 5 pretend machines, of which 3 send audit trails and logs.
@@ -127,6 +128,31 @@ page. If they turn it down, or do not decide within `approval_lifetime`, the
 service forgets the machine; its owner can ask again with
 `sudo htc-zygote enroll`. Meanwhile its owner can withdraw it on its page.
 
+Staff can also let one person add machines without approval on the Grants
+page, for good or until a time, and withdraw it there. A grant names the person
+by principal, so they must have signed in once. It takes effect at their next
+request, without a new sign-in, and never makes anybody staff. Their machines
+that already wait for staff go on waiting. The audit log records each grant (`fleet.grant.created`), each new end of one with the end
+before (`fleet.grant.changed`, `Previous`), each withdrawal
+(`fleet.grant.withdrawn`), and each machine that joined because of one
+(`fleet.machine.authorized`, with `Basis` `grant`).
+
+The page `/info`, linked from the signed-in person's name, shows them their
+principal, whether they are staff or may add machines and which configured groups
+decided it, every group the identity provider sent at sign-in, and the names (not
+the values) of the claims in the userinfo response and in the ID token, and which
+of the two the groups came from. Only that person sees their groups. Only staff
+see the names of the configured groups; others see which of their own groups
+counted. The log
+records the number of groups, where they came from and the claim names at each
+sign-in.
+
+Only the principal identifies a person. Pages show people by name with the
+`email` and `eppn` claims of their last sign-in, which can repeat or pass to
+somebody else, and the end of the principal, such as `id 12345`; it shows the
+whole principal on hover and copies it on a click. People other than staff see
+only the names of others.
+
 ### `git`
 
 | Setting | Default | |
@@ -181,6 +207,7 @@ machine's page lists the identifiers of its tokens, for use in
 | Setting | Default | |
 |---|---|---|
 | `keep_routine` | `90d` | Sign-ins, refusals, tokens and offers. Entries about changes are kept for good |
+| `keep_people` | `400d` | Name, `email` and `eppn` of a person who has not signed in since, unless they own a machine or have or gave a grant. The audit log keeps the principal |
 | `journal_file_mb`, `journal_files` | `10`, `20` | Size of a journal file, and how many full ones are kept |
 | `keep_machines` | `400d` | Machines' audit trails |
 | `per_machine_mb` | `20` | Trail of one machine |

@@ -127,6 +127,12 @@ describe('AppShell', () => {
     expect(screen.queryByText('the page')).toBeNull();
     expect(screen.queryByRole('link', { name: 'Fleet' })).toBeNull();
   });
+  it('links the name to who the service takes the person to be', async () => {
+    show({ ...out, signed_in: true, name: 'Olive', principal: 'https://id.example.org,olive' }, '/info');
+    const link = await screen.findByRole('link', { name: 'Olive' });
+    expect(link).toHaveAttribute('href', '/info');
+    expect(link).toHaveAttribute('aria-current', 'page');
+  });
   it('shows staff how many machines wait', async () => {
     show({ ...out, signed_in: true, staff: true, awaiting: 2 }, '/fleet');
     expect(await screen.findByText('the page')).toBeInTheDocument();

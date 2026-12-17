@@ -7,6 +7,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DataTable } from '@/components/DataTable';
 import { LogViewer } from '@/components/LogViewer';
 import { MachineFactsList } from '@/components/MachineFactsList';
+import { PersonName } from '@/components/Person';
 import { ProfileForm } from '@/components/ProfileForm';
 import { SettingsForm, type Changes as NewValues } from '@/components/SettingsForm';
 import { AgentVersion, Ago, Badge, Card, ErrorText, Facts, Loaded, Notice, Page, SignedElsewhere, StateBadge } from '@/components/ui';
@@ -83,7 +84,7 @@ function Details({ machine: m }: { machine: Machine }) {
         <MachineFactsList
           machine={m.machine}
           more={[
-            ['Owner', m.owner === m.principal ? m.owner : `${m.owner} (${m.principal})`],
+            ['Owner', <PersonName key="owner" person={m.owner_person} fallback={m.owner} />],
             ['Last in touch', <Ago key="seen" at={m.seen_at} />],
             ['Network address', m.source_ip],
             ['Added', dateTime(m.created_at)],

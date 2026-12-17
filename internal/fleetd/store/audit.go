@@ -58,6 +58,10 @@ var (
 	ApprovalWithdrawn    = Event{"fleet.approval.withdrawn", "withdrew a list of machines", false, Success}
 	ApprovalKeyWithdrawn = Event{"fleet.approval.key_withdrawn", "took a machine off a list", false, Success}
 
+	EnrollGranted        = Event{"fleet.grant.created", "let a person add machines without approval", false, Success}
+	EnrollGrantChanged   = Event{"fleet.grant.changed", "changed when a person's leave to add machines without approval ends", false, Success}
+	EnrollGrantWithdrawn = Event{"fleet.grant.withdrawn", "withdrew a person's leave to add machines without approval", false, Success}
+
 	EnrollmentStarted  = Event{"fleet.enrollment.started", "asked to join", true, Success}
 	EnrollmentFinished = Event{"fleet.enrollment.finished", "joined", true, Success}
 	EnrollmentAwaiting = Event{"fleet.enrollment.awaiting", "got its credentials, and waits for staff to approve it", false, Success}
@@ -90,7 +94,7 @@ var (
 var Events = []Event{
 	MachineRequested, MachineAuthorized, MachineRefused, MachineRegistered, MachineApproved, MachineDenied, MachineLapsed, MachineRevoked,
 	MachineRenamed, MachineSuspended, MachineResumed, MachineProfile, MachineValues,
-	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn,
+	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn, EnrollGranted, EnrollGrantChanged, EnrollGrantWithdrawn,
 	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused, AccessRefused, AssertionRefused, RefusalsOmitted,
 	TokenMinted, UpdateFound, UpdateOffered, UpdateStopped, UpdateResumed, CommitAccepted, CommitRefused, JournalCut, TrailBroken, TrailTrimmed,
 }
