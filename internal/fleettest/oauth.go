@@ -115,6 +115,16 @@ func (s *Server) Move(prefix string) {
 	clear(s.oauth.store.AccessTokens)
 }
 
+// Unknown has the service act for a while as if it knew no key, though it
+// keeps them: it refuses every token request as from an unknown client, and
+// every access token it gave out until then.
+func (s *Server) Unknown(yes bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unknown = yes
+	clear(s.oauth.store.AccessTokens)
+}
+
 // Amnesia is LoseHosts now and after every registration.
 func (s *Server) Amnesia() {
 	s.LoseHosts(true)
@@ -280,6 +290,10 @@ func (s *Server) authorizeDevice(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	s.requests["token"]++
+	if s.unknown {
+		fail(w, http.StatusUnauthorized, "invalid_client")
+		return
+	}
 	ctx := r.Context()
 	req, err := s.oauth.NewAccessRequest(ctx, r, &oauth2.DefaultSession{})
 	if _, bad := claimed(r); err == nil && bad != nil {

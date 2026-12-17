@@ -25,6 +25,7 @@ type Server struct {
 	requests map[string]int       // to the OAuth endpoints
 	enrolled map[string]bool      // by thumbprint
 	amnesia  bool
+	unknown  bool // every key, for now
 	revoked  bool
 	count    int
 	slowed   int
@@ -46,6 +47,9 @@ type Server struct {
 	Interval int
 	// ApprovalLife is how long staff have to approve a host.
 	ApprovalLife time.Duration
+	// Owner is the name of who accepted the hosts that wait for staff;
+	// Olive Owner if empty.
+	Owner string
 }
 
 // New returns a service that knows no hosts.
@@ -283,7 +287,11 @@ func (s *Server) standing(client string) api.HostState {
 		return api.HostState{State: how, HostID: hostID(client)}
 	}
 	if until, ok := s.waiting[client]; ok {
-		return api.HostState{State: api.HostAwaiting, HostID: hostID(client), Owner: "Olive Owner",
+		owner := s.Owner
+		if owner == "" {
+			owner = "Olive Owner"
+		}
+		return api.HostState{State: api.HostAwaiting, HostID: hostID(client), Owner: owner,
 			ApprovalExpiresIn: max(int64(time.Until(until)/time.Second), 1)}
 	}
 	return api.HostState{State: api.HostActive, HostID: hostID(client)}

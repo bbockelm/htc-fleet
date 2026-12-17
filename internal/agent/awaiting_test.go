@@ -9,6 +9,9 @@ import (
 	"github.com/bbockelm/htc-fleet/api"
 )
 
+// lapsedNote is what the owner is told if staff's time ran out.
+const lapsedNote = "staff did not approve this machine in time. To ask again: sudo htc-zygote enroll"
+
 // approvalLife is how long staff have in these tests.
 const approvalLife = 6 * time.Hour
 
@@ -46,13 +49,14 @@ func TestEnrollAwaitsStaff(t *testing.T) {
 		{"turned down", 3 * time.Hour, false, func(w *world) { w.fleet.Deny() },
 			EnrollEvent{Fail: "staff turned this machine down"}, api.HostRefused},
 		{"lapsed", approvalLife, false, func(w *world) { w.fleet.Lapse() },
-			EnrollEvent{Fail: "staff did not approve this machine in time. To ask again: sudo htc-zygote enroll"}, api.HostLapsed},
-		// The machine cannot ask at the moment, and learns it later, when
-		// the service has forgotten it.
+			EnrollEvent{Fail: lapsedNote}, api.HostLapsed},
+		// The machine cannot ask at the moment, and finds later that the
+		// service has forgotten it, which may be passing trouble. Only the
+		// end of staff's time tells.
 		{"turned down while out of reach", 3 * time.Hour, true, func(w *world) { w.fleet.Deny() },
-			EnrollEvent{Fail: "staff turned this machine down"}, api.HostRefused},
+			EnrollEvent{Fail: lapsedNote}, api.HostLapsed},
 		{"lapsed while out of reach", approvalLife, true, func(w *world) { w.fleet.Lapse() },
-			EnrollEvent{Fail: "staff did not approve this machine in time. To ask again: sudo htc-zygote enroll"}, api.HostLapsed},
+			EnrollEvent{Fail: lapsedNote}, api.HostLapsed},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			awaitingWorld(t, func(t *testing.T, w *world) {
@@ -215,5 +219,160 @@ func TestAcceptedWhileOutOfReach(t *testing.T) {
 			t.Errorf("%d codes", n)
 		}
 		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+	})
+}
+
+// The service has lost a machine that it knew, and its owner enrolls it again,
+// now as somebody whose machines staff must approve. The service's answer
+// wins over what the machine remembers: it waits for staff, runs nothing
+// meanwhile, and asks no more than any machine that waits.
+func TestEnrolledAgainAwaitsStaff(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.want(sample("1"))
+		w.start(0)
+		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+		w.fleet.LoseHosts(true)
+		w.fleet.StaffDecide(true)
+		var events []EnrollEvent
+		var meanwhile Overview
+		var state, tokens int
+		w.enrollFor(func(ev EnrollEvent) {
+			events = append(events, ev)
+			switch {
+			case ev.Code != nil:
+				if err := w.fleet.Decide(ev.Code.UserCode, true); err != nil {
+					t.Error(err)
+				}
+			case ev.Awaiting != nil:
+				state, tokens = w.fleet.Requests("state"), w.fleet.Requests("token")
+				time.AfterFunc(time.Hour, func() {
+					meanwhile = w.agent.overview()
+					state, tokens = w.fleet.Requests("state")-state, w.fleet.Requests("token")-tokens
+					w.fleet.Approve()
+				})
+			}
+		})
+		if len(events) != 3 || events[0].Code == nil || events[1].Awaiting == nil || !events[2].Done {
+			t.Fatalf("%+v", events)
+		}
+		if meanwhile.Enrolled || meanwhile.Awaiting == nil || meanwhile.Awaiting.Owner != "Olive Owner" || meanwhile.Idle == "" {
+			t.Errorf("while it waited: %+v", meanwhile)
+		}
+		if state < 50 || state > 70 || tokens > 8 { // tokens last ten minutes here
+			t.Errorf("%d long polls and %d tokens in an hour", state, tokens)
+		}
+		if n := w.fleet.Requests("held back"); n != 0 {
+			t.Errorf("asked %d times for what it may not have", n)
+		}
+		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+	})
+}
+
+// The service acts for a while as if it did not know the machine. That is not
+// staff's answer, so the machine goes on waiting.
+func TestAwaitingThroughTrouble(t *testing.T) {
+	awaitingWorld(t, func(t *testing.T, w *world) {
+		w.start(0)
+		var events []EnrollEvent
+		w.enrollFor(func(ev EnrollEvent) {
+			events = append(events, ev)
+			switch {
+			case ev.Code != nil:
+				_ = w.fleet.Decide(ev.Code.UserCode, true)
+			case ev.Awaiting != nil:
+				w.fleet.Unknown(true)
+				time.AfterFunc(2*time.Hour, func() {
+					if o := w.agent.overview(); o.Awaiting == nil || o.Awaiting.Ended != "" || o.ServiceProblem == "" {
+						t.Errorf("%+v", o)
+					}
+					w.fleet.Unknown(false)
+					time.AfterFunc(time.Hour, w.fleet.Approve)
+				})
+			}
+		})
+		if len(events) != 3 || !events[2].Done {
+			t.Fatalf("%+v", events)
+		}
+		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+	})
+}
+
+// Once a machine knows that staff did not approve it, it asks nothing more, so
+// it cannot start to run without its owner knowing; also after a restart.
+// Enrolling it again starts over.
+func TestNotApprovedStaysOut(t *testing.T) {
+	awaitingWorld(t, func(t *testing.T, w *world) {
+		pub, err := PublicKey(w.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.start(0)
+		var last EnrollEvent
+		w.enrollFor(func(ev EnrollEvent) {
+			last = ev
+			switch {
+			case ev.Code != nil:
+				_ = w.fleet.Decide(ev.Code.UserCode, true)
+			case ev.Awaiting != nil:
+				time.AfterFunc(time.Hour, w.fleet.Lapse)
+			}
+		})
+		if last.Fail != lapsedNote {
+			t.Fatalf("%+v", last)
+		}
+		// An old service would let it in all the same.
+		w.fleet.Register(pub)
+		tokens := w.fleet.Requests("token")
+		time.Sleep(2 * time.Hour)
+		w.end()
+		w.start(0)
+		time.Sleep(2 * time.Hour)
+		if n := w.fleet.Requests("token") - tokens; n != 0 {
+			t.Errorf("%d token requests", n)
+		}
+		if o := w.agent.overview(); o.Enrolled || o.Awaiting == nil || o.Awaiting.Ended != api.HostLapsed {
+			t.Errorf("%+v", o)
+		}
+		w.docker.mu.Lock()
+		ran := w.runs("ep", "1")
+		w.docker.mu.Unlock()
+		if ran || w.fleet.Status() != nil {
+			t.Error("it ran or reported")
+		}
+
+		// Its owner asks again, and the service lets it in.
+		var events []EnrollEvent
+		w.enrollFor(func(ev EnrollEvent) { events = append(events, ev) })
+		if len(events) != 1 || !events[0].Done {
+			t.Fatalf("%+v", events)
+		}
+		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+	})
+}
+
+// The name of the owner comes from the service, and is shown in a terminal:
+// what would control the terminal is left out.
+func TestAwaitingOwnerPrintable(t *testing.T) {
+	awaitingWorld(t, func(t *testing.T, w *world) {
+		w.fleet.Owner = "Olive\x1b]0;pwned\x07 Owner\r\n"
+		w.start(0)
+		var owner string
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		w.agent.enroll(ctx, func(ev EnrollEvent) {
+			switch {
+			case ev.Code != nil:
+				_ = w.fleet.Decide(ev.Code.UserCode, true)
+			case ev.Awaiting != nil:
+				owner = ev.Awaiting.Owner
+				cancel()
+			}
+		})
+		if want := "Olive ]0;pwned  Owner  "; owner != want {
+			t.Errorf("%q, want %q", owner, want)
+		}
+		if o := w.agent.overview(); o.Awaiting == nil || o.Awaiting.Owner != owner {
+			t.Errorf("%+v", o.Awaiting)
+		}
 	})
 }

@@ -258,13 +258,20 @@ func (a *Agent) sync(ctx context.Context) {
 	generation := "" // the first answer comes at once
 	for ctx.Err() == nil {
 		s := a.store.get()
-		if waits, id := a.fleet.waitsForStaff(); waits && s.HostID == "" && !s.waiting() {
-			a.startWaiting(id) // an enrollment got a token just now
-			continue
+		if waits, id := a.fleet.waitsForStaff(); waits && !s.waitingAs(id) && a.startWaiting(id) {
+			continue // an enrollment got a token just now
 		}
 		if s.waiting() {
 			a.awaitStaff(ctx)
 			generation = ""
+			continue
+		}
+		if s.notApproved() {
+			// Until somebody enrolls this machine again.
+			select {
+			case <-ctx.Done():
+			case <-a.kick:
+			}
 			continue
 		}
 		began := time.Now()
@@ -272,9 +279,8 @@ func (a *Agent) sync(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if waits, id := a.fleet.waitsForStaff(); waits && errorCode(err) == api.ErrHostAwaiting {
-			a.startWaiting(id) // its owner accepted it, and nobody here knew
-			continue
+		if waits, id := a.fleet.waitsForStaff(); waits && errorCode(err) == api.ErrHostAwaiting && a.startWaiting(id) {
+			continue // its owner accepted it, and nobody here knew
 		}
 		a.note(err)
 		if err != nil {
@@ -313,17 +319,26 @@ func (a *Agent) sync(ctx context.Context) {
 }
 
 // startWaiting notes that the owner has accepted this machine, and that staff
-// have yet to approve it.
-func (a *Agent) startWaiting(id string) {
+// have yet to approve it. The service says so, so whatever this machine was
+// before is over, and nothing runs meanwhile. It reports whether the machine
+// now waits.
+func (a *Agent) startWaiting(id string) bool {
 	a.update(func(s *State) {
-		if s.HostID != "" || s.waiting() && s.Awaiting.HostID == id {
+		if s.waitingAs(id) {
 			return
+		}
+		if s.HostID != "" {
+			a.log.Warn("the service no longer knows this machine as it was", "was", s.HostID)
 		}
 		a.log.Info("accepted by its owner; waiting for staff to approve this machine", "host", id)
 		a.trail.record(auditAwaiting, audit.AppEvent{Subject: id})
-		s.Awaiting, s.Revoked = &Awaiting{HostID: id}, false
+		s.HostID, s.Revoked, s.Applied = "", false, ""
+		s.Desired, s.Good, s.Trial, s.Failed = nil, nil, nil, nil
+		s.Awaiting = &Awaiting{HostID: id}
 	})
 	notify(a.kick)
+	s := a.store.get()
+	return s.waitingAs(id)
 }
 
 // awaitStaff follows where this machine stands with the service while it
@@ -347,11 +362,17 @@ func (a *Agent) awaitStaff(ctx context.Context) {
 		case isRevoked(err):
 			a.refusedBy(err)
 			return
-		case code == errInvalidClient || code == errUnauthorized:
-			// The service has neither the host nor its token any more.
-			a.notApproved("")
+		case s.Awaiting.lapsed():
+			// Staff's time ran out while nobody heard the answer.
+			a.notApproved(api.HostLapsed)
 			return
 		default:
+			// Neither the host nor its key may be known any more, which only
+			// says that staff did not approve it; or the service has trouble.
+			// Only the service's answer or the time tells.
+			if code == errInvalidClient || code == errUnauthorized {
+				b.max = time.Hour
+			}
 			a.log.Warn("could not ask the service", "error", err)
 			wait := time.NewTimer(b.next())
 			select {
@@ -395,8 +416,8 @@ func (a *Agent) standing(st *api.HostState) {
 }
 
 // notApproved notes that staff did not approve this machine: how is
-// api.HostRefused or api.HostLapsed, or empty if that is not known. The
-// service forgets such a machine, so only the time tells.
+// api.HostRefused or api.HostLapsed. It asks no more until it is enrolled
+// again.
 func (a *Agent) notApproved(how string) {
 	a.fleet.signOut()
 	a.update(func(s *State) {
@@ -404,12 +425,7 @@ func (a *Agent) notApproved(how string) {
 			return
 		}
 		w := *s.Awaiting
-		if w.Ended = how; how == "" {
-			w.Ended = api.HostRefused
-			if !w.Until.IsZero() && !time.Now().Before(w.Until) {
-				w.Ended = api.HostLapsed
-			}
-		}
+		w.Ended = how
 		s.Awaiting = &w
 		a.log.Warn("staff did not approve this machine", "how", w.Ended)
 		a.trail.record(auditNotApproved, audit.AppEvent{Subject: w.HostID, Reason: w.Ended})

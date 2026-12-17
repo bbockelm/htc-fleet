@@ -144,8 +144,9 @@ func (a *Agent) watchStaff(ctx context.Context, show func(EnrollEvent)) {
 		updated := a.whenUpdated()
 		s := a.store.get()
 		w := s.Awaiting
+		waits, _ := a.fleet.waitsForStaff()
 		switch {
-		case s.HostID != "" && !s.Revoked:
+		case s.HostID != "" && !s.Revoked && !waits:
 			show(EnrollEvent{Done: true})
 			return
 		case s.Revoked:
