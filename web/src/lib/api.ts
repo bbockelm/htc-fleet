@@ -37,8 +37,9 @@ export interface Me {
   groups_claim: string;
   staff: boolean;
   may_enroll: boolean;
-  staff_groups: string[];
-  enroll_groups: string[];
+  // Only staff are told these.
+  staff_groups?: string[];
+  enroll_groups?: string[];
   matched_staff: string[];
   matched_enroll: string[];
   // staff's leave to add machines without approval, if that is why they may

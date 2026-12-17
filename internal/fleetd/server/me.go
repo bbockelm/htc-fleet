@@ -39,9 +39,9 @@ type webMeInfo struct {
 	GroupsClaim   string `json:"groups_claim"`
 	Staff         bool   `json:"staff"`
 	MayEnroll     bool   `json:"may_enroll"`
-	// As configured.
-	StaffGroups  []string `json:"staff_groups"`
-	EnrollGroups []string `json:"enroll_groups"`
+	// As configured; only staff see them.
+	StaffGroups  []string `json:"staff_groups,omitempty"`
+	EnrollGroups []string `json:"enroll_groups,omitempty"`
 	// Those of the configured groups that this session is in.
 	MatchedStaff  []string `json:"matched_staff"`
 	MatchedEnroll []string `json:"matched_enroll"`
@@ -82,11 +82,13 @@ func (s *Server) webMe(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	out := webMeInfo{Principal: sess.Principal, Name: sess.Name, Issuer: o.Issuer, IdentityClaim: o.IdentityClaim,
 		GroupsClaim: o.GroupsClaim, Staff: q.staff, MayEnroll: q.mayEnroll,
-		StaffGroups: nonNil(o.StaffGroups), EnrollGroups: nonNil(o.EnrollGroups),
 		MatchedStaff: []string{}, MatchedEnroll: []string{}, Groups: []webMeGroup{}, Claims: []string{}, IDTokenClaims: []string{},
 		SignedInAt: sess.CreatedAt, EndsAt: sess.CreatedAt.Add(o.SessionLifetime.D()), Version: version.Version}
 	if out.IdleEndsAt = sess.SeenAt.Add(o.SessionIdle.D()); out.IdleEndsAt.After(out.EndsAt) {
 		out.IdleEndsAt = out.EndsAt
+	}
+	if q.staff {
+		out.StaffGroups, out.EnrollGroups = nonNil(o.StaffGroups), nonNil(o.EnrollGroups)
 	}
 	if g := q.grant; g != nil {
 		out.Grant = &webMeGrant{By: who.show(q, g.By.Principal, g.By.Name), CreatedAt: g.CreatedAt, ExpiresAt: timeOrNil(g.ExpiresAt)}

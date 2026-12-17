@@ -56,7 +56,7 @@ func TestMe(t *testing.T) {
 	// In an enroll group and in one that does not matter.
 	m := f.signInVia("olive").me()
 	if m.Principal != "http://"+idpAddr+",olive" || m.Name != "Olive" || m.Staff || !m.MayEnroll || m.Provider == "" || m.IdentityClaim != "sub" ||
-		m.GroupsClaim != "groups" || !m.Recorded || !slices.Equal(m.StaffGroups, []string{"staff"}) || !slices.Equal(m.EnrollGroups, []string{"members"}) ||
+		m.GroupsClaim != "groups" || !m.Recorded || m.StaffGroups != nil || m.EnrollGroups != nil ||
 		len(m.MatchedStaff) != 0 || !slices.Equal(m.MatchedEnroll, []string{"members"}) {
 		t.Errorf("olive: %+v", m)
 	}
@@ -85,6 +85,7 @@ func TestMeStaff(t *testing.T) {
 	// With the groups sent twice, under two names.
 	m := f.signInVia("stan").me()
 	if !m.Staff || !m.MayEnroll || !slices.Equal(m.MatchedStaff, []string{"staff"}) || !slices.Contains(m.Claims, "isMemberOf") ||
+		!slices.Equal(m.StaffGroups, []string{"staff"}) || !slices.Equal(m.EnrollGroups, []string{"members"}) ||
 		!slices.Equal(groupNames(m.Groups, func(g webMeGroup) bool { return g.Staff }), []string{"staff"}) {
 		t.Errorf("stan: %+v", m)
 	}

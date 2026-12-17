@@ -44,15 +44,13 @@ function Code({ children }: { children: React.ReactNode }) {
 function Why({ me }: { me: Me }) {
   const staff = me.staff
     ? `Yes, as a member of ${names(me.matched_staff)}.`
-    : `No. Staff are the members of ${names(me.staff_groups)}, and the identity provider did not say that you are in one.`;
+    : 'No, you are not staff.';
   let enroll: string;
   if (me.staff) enroll = 'Yes, as staff.';
   else if (me.grant)
     enroll = `Yes, granted by ${personText(me.grant.by)} on ${day(me.grant.created_at)}${me.grant.expires_at ? `, until ${dateTime(me.grant.expires_at)}` : ''}.`;
   else if (me.may_enroll) enroll = `Yes, as a member of ${names(me.matched_enroll)}.`;
-  else if (me.enroll_groups.length > 0)
-    enroll = `No. The members of ${names(me.enroll_groups)} may, and the identity provider did not say that you are in one. Staff approve the machines you add.`;
-  else enroll = 'No. Only staff may. Staff approve the machines you add.';
+  else enroll = 'No. Staff approve the machines you add.';
   return (
     <Facts
       rows={[
@@ -127,8 +125,8 @@ export function WhoAmI({ me }: { me: Me }) {
           <Why me={me} />
           <Missing me={me} />
           <p className="text-sm text-muted">
-            Groups are read when you sign in. If yours changed since, sign out and in again. Staff groups: {names(me.staff_groups)}. Groups that may add
-            machines: {names(me.enroll_groups)}.
+            Groups are read when you sign in. If yours changed since, sign out and in again.
+            {me.staff && ` Staff groups: ${names(me.staff_groups ?? [])}. Groups that may add machines: ${names(me.enroll_groups ?? [])}.`}
           </p>
         </div>
       </Card>

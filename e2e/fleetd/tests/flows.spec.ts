@@ -253,7 +253,7 @@ test('a person sees who the service takes them to be, and why', async ({ page, d
   await expect(page).toHaveURL(demo.url + '/info');
   const main = page.getByRole('main');
   await expect(main.getByText(`${demo.ready.issuer},otto`)).toBeVisible();
-  await expect(main.getByText(/^No\. Staff are the members of “fleet-staff”/)).toBeVisible();
+  await expect(main.getByText('No, you are not staff.')).toBeVisible();
   await expect(main.getByText('The identity provider sent no “groups” claim.')).toBeVisible();
   await expect(main.getByRole('list', { name: 'Claims in the userinfo response' })).toContainText('isMemberOf');
   await expect(main.getByRole('list', { name: 'Claims in the ID token' })).toContainText('aud');
@@ -302,7 +302,7 @@ test('staff let one person add machines without approval, and withdraw it', asyn
   await host.said('applied');
   await page.goto(demo.url + '/info');
   await expect(page.getByText(/^Yes, granted by Stan Staff on /)).toBeVisible();
-  await expect(page.getByText(/^No\. Staff are the members of/)).toBeVisible();
+  await expect(page.getByText('No, you are not staff.')).toBeVisible();
 
   await row.getByRole('button', { name: 'Withdraw' }).click();
   await staff.getByRole('dialog').getByRole('button', { name: 'Withdraw' }).click();

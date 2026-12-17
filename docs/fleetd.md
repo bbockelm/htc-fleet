@@ -138,7 +138,9 @@ The page `/info`, linked from the signed-in person's name, shows them their
 principal, whether they are staff or may add machines and which configured groups
 decided it, every group the identity provider sent at sign-in, and the names (not
 the values) of the claims in the userinfo response and in the ID token, and which
-of the two the groups came from. Only that person sees their groups. The log
+of the two the groups came from. Only that person sees their groups. Only staff
+see the names of the configured groups; others see which of their own groups
+counted. The log
 records the number of groups, where they came from and the claim names at each
 sign-in.
 

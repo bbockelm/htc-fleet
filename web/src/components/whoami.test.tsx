@@ -30,8 +30,6 @@ const olive: Me = {
   groups_claim: 'groups',
   staff: false,
   may_enroll: true,
-  staff_groups: ['CHTC-Staff'],
-  enroll_groups: ['members'],
   matched_staff: [],
   matched_enroll: ['members'],
   recorded: true,
@@ -61,7 +59,8 @@ describe('WhoAmI', () => {
     render(<WhoAmI me={olive} />);
     expect(screen.getByText(olive.principal)).toBeVisible();
     expect(screen.getByText('cilogon.org')).toHaveAttribute('title', 'https://cilogon.org');
-    expect(screen.getByText(/^No\. Staff are the members of “CHTC-Staff”/)).toBeVisible();
+    expect(screen.getByText('No, you are not staff.')).toBeVisible();
+    expect(screen.queryByText(/Staff groups:/)).toBeNull();
     expect(screen.getByText('Yes, as a member of “members”.')).toBeVisible();
     expect(rows()).toEqual(['members', 'lab', 'odd']);
     expect(screen.getByText('Shown changed')).toBeVisible();
@@ -85,7 +84,8 @@ describe('WhoAmI', () => {
     const otto: Me = { ...olive, may_enroll: false, matched_enroll: [], groups: [], claims: ['isMemberOf', 'name', 'sub'], groups_from: '', id_token: 'absent' };
     render(<WhoAmI me={otto} />);
     expect(screen.getByText('The identity provider sent no “groups” claim.')).toBeVisible();
-    expect(screen.getByText(/^No\. The members of “members” may/)).toBeVisible();
+    expect(screen.getByText('No. Staff approve the machines you add.')).toBeVisible();
+    expect(screen.queryByText(/“members”/)).toBeNull();
     expect(screen.getByText('It sent no claim “groups”.')).toBeVisible();
     expect(screen.getByText('The identity provider sent no ID token.')).toBeVisible();
     expect(screen.queryByRole('table')).toBeNull();
@@ -105,8 +105,20 @@ describe('WhoAmI', () => {
     expect(screen.getByText(/^The ID token was not for this service/)).toBeVisible();
   });
   it('names the staff groups that count', () => {
-    render(<WhoAmI me={{ ...olive, staff: true, matched_staff: ['CHTC-Staff'], groups: [{ name: 'CHTC-Staff', staff: true, enroll: false }] }} />);
+    render(
+      <WhoAmI
+        me={{
+          ...olive,
+          staff: true,
+          matched_staff: ['CHTC-Staff'],
+          staff_groups: ['CHTC-Staff'],
+          enroll_groups: ['members'],
+          groups: [{ name: 'CHTC-Staff', staff: true, enroll: false }],
+        }}
+      />,
+    );
     expect(screen.getByText('Yes, as a member of “CHTC-Staff”.')).toBeVisible();
+    expect(screen.getByText(/Staff groups: “CHTC-Staff”\. Groups that may add machines: “members”\./)).toBeVisible();
     expect(screen.getByText('Yes, as staff.')).toBeVisible();
     expect(within(screen.getByRole('table')).getByText('Staff')).toBeVisible();
   });
