@@ -112,16 +112,17 @@ pre- and post-commands.
 ## Build and release
 
 ```sh
+. ./ccb.env
 docker buildx build --platform linux/arm64,linux/amd64 --push -t ghcr.io/OWNER/htc-ep:1.2 \
-    --build-arg CCB_VERSION=v1.0.0 \
-    --build-arg CCB_SHA256_ARM64=... --build-arg CCB_SHA256_AMD64=... .
+    --build-arg CCB_VERSION=$CCB_VERSION \
+    --build-arg CCB_SHA256_ARM64=$CCB_SHA256_ARM64 --build-arg CCB_SHA256_AMD64=$CCB_SHA256_AMD64 .
 tools/release       --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark
 tools/release --vpn --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark-vpn
 htc-release check out/chtc-spark
 ```
 
 The `CCB_` arguments name a [golang-ccb](https://github.com/bbockelm/golang-ccb)
-release and the SHA-256 of its `linux` archives. Without them the image builds
+release and the SHA-256 of its `linux` archives, from [`ccb.env`](ccb.env). Without them the image builds
 but has no VPN, and only `chtc-spark` can be used. `tools/release` writes a
 finished directory; nothing in it is edited by hand.
 

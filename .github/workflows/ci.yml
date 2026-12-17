@@ -213,12 +213,15 @@ jobs:
         working-directory: spark
       - run: tests/firewall.sh
         working-directory: spark
+      - name: Get htc-ccb and htc-ccb-vpn
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: .github/scripts/get-ccb.sh "$ARCH" "$RUNNER_TEMP/ccb"
       - run: tests/e2e.sh
         working-directory: spark
         env:
           STRICT: '1'
-          # htc-ccb with the VPN is not released yet.
-          MAY_SKIP: 'the VPN, because CCB does not say where'
+          CCB: ${{ runner.temp }}/ccb
 
   # The one check that a branch rule needs to require.
   ok:
