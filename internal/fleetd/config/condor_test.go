@@ -263,6 +263,7 @@ func TestKnobsRefused(t *testing.T) {
 		"FLEETD_DATABASE_SIGNING_KEYS = /k/a, POOL":                               "FLEETD_DATABASE_SIGNING_KEYS: POOL would be the pool's signing key",
 		"AUTH_SSL_SERVER_CERTFILE = a.pem,b.pem\nAUTH_SSL_SERVER_KEYFILE = k.pem": "AUTH_SSL_SERVER_CERTFILE lists more than one file",
 		"FLEETD_DATABASE_KEK_FILE = /none":                                        "FLEETD_DATABASE_KEK_FILE",
+		"FLEETD_DATABASE_KEK_FILE = /srv/data_dir/oidc.issuer":                    "FLEETD_DATABASE_KEK_FILE: the KEK file /srv/data_dir/oidc.issuer does not",
 		"FLEETD_AUDIT_MACHINE_MB = many":                                          "FLEETD_AUDIT_MACHINE_MB = many",
 		"FLEETD_AUDIT_MACHINE_MB = -1":                                            "FLEETD_AUDIT_MACHINE_MB and FLEETD_MACHINE_LOGS_MACHINE_MB must be positive",
 		"FLEETD_MACHINE_LOGS_TOTAL_MB = 1":                                        "FLEETD_MACHINE_LOGS_TOTAL_MB must be at least",

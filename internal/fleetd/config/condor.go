@@ -3,11 +3,9 @@ package config
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -69,7 +67,7 @@ func loadCondor(path string) (*Config, error) {
 		return nil, err
 	}
 	if err := c.Finish(); err != nil {
-		return nil, fmt.Errorf("%s: %s", path, condorNames.Replace(err.Error()))
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return c, nil
 }
@@ -314,30 +312,6 @@ func (c *Config) Setting(name string) string {
 	}
 	return name
 }
-
-// condorNames turns the names of JSON settings in Finish's errors into the
-// names of knobs. At each place the first that matches wins, so the phrases
-// come first and then the names, longest first. "listen" alone is also part
-// of other words.
-var condorNames = func() *strings.Replacer {
-	pairs := []string{
-		"the sizes in audit and logs must be positive",
-		knobAuditMachineMB.Name() + " and " + knobLogsMachineMB.Name() + " must be positive",
-		"git: an ssh repository needs ssh_key_file and ssh_known_hosts_file",
-		"an ssh repository needs " + knobSSHKeyFile.Name() + " and " + knobSSHKnownHostsFile.Name(),
-		"oidc: a group has no name", knobStaffGroups.Name() + " or " + knobEnrollGroups.Name() + ": a group has no name",
-		"pool_tokens: ", "pool tokens: ",
-		"listen: ", knobListen.Name() + ": ",
-	}
-	names := slices.Collect(maps.Keys(knobNames))
-	slices.SortFunc(names, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
-	for _, n := range names {
-		if n != "listen" {
-			pairs = append(pairs, n, knobNames[n])
-		}
-	}
-	return strings.NewReplacer(pairs...)
-}()
 
 // HTCondor is the configuration with which the audit reader serves: the
 // configuration itself, or for the JSON form the file audit.condor_config,

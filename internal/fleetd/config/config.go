@@ -309,32 +309,33 @@ func isLoopback(host string) bool {
 
 func (c *Config) checkWeb() error {
 	var errs []error
+	n := c.Setting
 	origin, err := Origin(c.PublicURL)
 	if err != nil {
-		errs = append(errs, fmt.Errorf("public_url: %w", err))
+		errs = append(errs, fmt.Errorf("%s: %w", n("public_url"), err))
 	} else {
 		u, _ := url.Parse(origin)
 		if u.Scheme != "https" && !isLoopback(u.Hostname()) && !c.AllowPlainHTTP {
-			errs = append(errs, errors.New("public_url must be https"))
+			errs = append(errs, errors.New(n("public_url")+" must be https"))
 		}
 		c.PublicURL = origin
 	}
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
-		errs = append(errs, errors.New("tls_cert_file and tls_key_file go together"))
+		errs = append(errs, fmt.Errorf("%s and %s go together", n("tls_cert_file"), n("tls_key_file")))
 	}
 	host, _, err := net.SplitHostPort(c.Listen)
 	switch {
 	case err != nil:
-		errs = append(errs, fmt.Errorf("listen: %w", err))
+		errs = append(errs, fmt.Errorf("%s: %w", n("listen"), err))
 	case c.TLSCertFile == "" && !isLoopback(host) && !c.BehindTLSProxy && !c.AllowPlainHTTP:
-		errs = append(errs, errors.New("listen: give tls_cert_file and tls_key_file, a loopback address, or behind_tls_proxy"))
+		errs = append(errs, fmt.Errorf("%s: give %s and %s, a loopback address, or %s", n("listen"), n("tls_cert_file"), n("tls_key_file"), n("behind_tls_proxy")))
 	}
 	for _, v := range c.TrustedProxies {
 		p, err := netip.ParsePrefix(v)
 		if err != nil {
 			a, aerr := netip.ParseAddr(v)
 			if aerr != nil {
-				errs = append(errs, fmt.Errorf("trusted_proxies: %q is not an address or prefix", v))
+				errs = append(errs, fmt.Errorf("%s: %q is not an address or prefix", n("trusted_proxies"), v))
 				continue
 			}
 			a = a.Unmap()
@@ -343,7 +344,7 @@ func (c *Config) checkWeb() error {
 		c.proxies = append(c.proxies, p.Masked())
 	}
 	if c.DataDir == "" {
-		errs = append(errs, errors.New("data_dir is required"))
+		errs = append(errs, errors.New(n("data_dir")+" is required"))
 	}
 	return errors.Join(errs...)
 }
@@ -372,31 +373,32 @@ func Origin(raw string) (string, error) {
 
 func (c *Config) checkOIDC() error {
 	var errs []error
+	n := c.Setting
 	o := &c.OIDC
 	if u, err := url.Parse(o.Issuer); err != nil || u.Host == "" || (u.Scheme != "https" && !isLoopback(u.Hostname())) {
-		errs = append(errs, fmt.Errorf("oidc.issuer must be an https URL, not %q", o.Issuer))
+		errs = append(errs, fmt.Errorf("%s must be an https URL, not %q", n("oidc.issuer"), o.Issuer))
 	}
 	if o.ClientID == "" {
-		errs = append(errs, errors.New("oidc.client_id is required"))
+		errs = append(errs, errors.New(n("oidc.client_id")+" is required"))
 	}
 	// An address can be reassigned, and a provider may not have verified it.
 	if strings.EqualFold(strings.TrimSpace(o.IdentityClaim), "email") {
-		errs = append(errs, errors.New("oidc.identity_claim must not be email: use sub, or another identifier that is never reassigned"))
+		errs = append(errs, errors.New(n("oidc.identity_claim")+" must not be email: use sub, or another identifier that is never reassigned"))
 	}
 	if len(o.StaffGroups) == 0 {
-		errs = append(errs, errors.New("oidc.staff_groups is required"))
+		errs = append(errs, errors.New(n("oidc.staff_groups")+" is required"))
 	}
 	for _, g := range append(append([]string{}, o.StaffGroups...), o.EnrollGroups...) {
 		if strings.TrimSpace(g) == "" {
-			errs = append(errs, errors.New("oidc: a group has no name"))
+			errs = append(errs, fmt.Errorf("%s or %s: a group has no name", n("oidc.staff_groups"), n("oidc.enroll_groups")))
 		}
 	}
 	if o.SessionLifetime.D() < time.Minute || o.SessionLifetime.D() > maxSessionLifetime {
-		errs = append(errs, errors.New("oidc.session_lifetime must be between a minute and 30d: "+
+		errs = append(errs, errors.New(n("oidc.session_lifetime")+" must be between a minute and 30d: "+
 			"a person's groups, and so staff rights, are re-read only when they sign in again"))
 	}
 	if o.SessionIdle <= 0 {
-		errs = append(errs, errors.New("oidc.session_idle must be positive"))
+		errs = append(errs, errors.New(n("oidc.session_idle")+" must be positive"))
 	}
 	return errors.Join(errs...)
 }
@@ -408,26 +410,27 @@ func (g *Git) SSH() bool { return sshURL.MatchString(g.Repository) }
 
 func (c *Config) checkGit() error {
 	var errs []error
+	n := c.Setting
 	g := &c.Git
 	u, err := url.Parse(g.Repository)
 	https := err == nil && u.Host != "" && (u.Scheme == "https" || (u.Scheme == "http" && isLoopback(u.Hostname())))
 	switch {
 	case https:
 		if u.User != nil {
-			errs = append(errs, errors.New("git.repository must not carry a name or password: use git.token_file"))
+			errs = append(errs, fmt.Errorf("%s must not carry a name or password: use %s", n("git.repository"), n("git.token_file")))
 		}
 	case g.SSH():
 		if g.SSHKeyFile == "" || g.SSHKnownHostsFile == "" {
-			errs = append(errs, errors.New("git: an ssh repository needs ssh_key_file and ssh_known_hosts_file"))
+			errs = append(errs, fmt.Errorf("%s: an ssh repository needs %s and %s", n("git.repository"), n("git.ssh_key_file"), n("git.ssh_known_hosts_file")))
 		}
 	case !filepath.IsAbs(g.Repository):
-		errs = append(errs, fmt.Errorf("git.repository must be an absolute path, or an https or ssh URL, not %q", g.Repository))
+		errs = append(errs, fmt.Errorf("%s must be an absolute path, or an https or ssh URL, not %q", n("git.repository"), g.Repository))
 	}
 	if g.TokenFile != "" && !https {
-		errs = append(errs, errors.New("git.token_file is only for an https repository"))
+		errs = append(errs, errors.New(n("git.token_file")+" is only for an https repository"))
 	}
 	if !ValidBranch(g.Branch) {
-		errs = append(errs, fmt.Errorf("git.branch %q", g.Branch))
+		errs = append(errs, fmt.Errorf("%s %q", n("git.branch"), g.Branch))
 	}
 	return errors.Join(errs...)
 }
@@ -452,12 +455,12 @@ func (c *Config) FinishRepository() error {
 func (c *Config) checkKeys() error {
 	var errs []error
 	if len(c.ReleaseKeys) == 0 {
-		errs = append(errs, errors.New("release_keys is required"))
+		errs = append(errs, errors.New(c.Setting("release_keys")+" is required"))
 	}
 	for _, k := range c.ReleaseKeys {
 		pub, err := releaseKey(k)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("release_keys: want the file that htc-release keygen names KEYFILE.pub, or its content: %w", err))
+			errs = append(errs, fmt.Errorf("%s: want the file that htc-release keygen names KEYFILE.pub, or its content: %w", c.Setting("release_keys"), err))
 			continue
 		}
 		c.releaseKeys = append(c.releaseKeys, pub)
@@ -467,45 +470,50 @@ func (c *Config) checkKeys() error {
 
 func (c *Config) checkRest() error {
 	var errs []error
+	n := c.Setting
 	if c.PoolTokens.Enabled {
+		section := "pool_tokens"
+		if c.condor != nil {
+			section = knobPoolTokens.Name()
+		}
 		if err := c.Minter().Check(); err != nil {
-			errs = append(errs, fmt.Errorf("pool_tokens: %w", err))
+			errs = append(errs, fmt.Errorf("%s: %w", section, err))
 		}
 	}
 	if c.Database.KEKFile != "" {
 		key, err := seal.LoadKEKFile(c.Database.KEKFile)
 		clear(key)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("database.kek_file: %w", err))
+			errs = append(errs, fmt.Errorf("%s: %w", n("database.kek_file"), err))
 		}
 	}
 	for _, f := range c.Database.SigningKeyFiles {
 		if f == "" {
-			errs = append(errs, errors.New("database.signing_key_files: an entry is empty"))
+			errs = append(errs, errors.New(n("database.signing_key_files")+": an entry is empty"))
 			continue
 		}
 		key, err := mint.ReadKey(f)
 		clear(key)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("database.signing_key_files: %w", err))
+			errs = append(errs, fmt.Errorf("%s: %w", n("database.signing_key_files"), err))
 		}
 	}
 	if c.Enrollment.ApprovalLifetime <= 0 {
-		errs = append(errs, errors.New("enrollment.approval_lifetime must be positive"))
+		errs = append(errs, errors.New(n("enrollment.approval_lifetime")+" must be positive"))
 	}
 	a, l := c.Audit, c.Logs
 	if a.KeepRoutine.D() < time.Hour || a.KeepPeople.D() < time.Hour || a.KeepMachines.D() < time.Hour || l.Keep.D() < time.Hour {
-		errs = append(errs, errors.New("audit.keep_routine, audit.keep_people, audit.keep_machines and logs.keep must be at least 1h"))
+		errs = append(errs, fmt.Errorf("%s, %s, %s and %s must be at least 1h", n("audit.keep_routine"), n("audit.keep_people"), n("audit.keep_machines"), n("logs.keep")))
 	}
 	if a.PerMachineMB < 1 || l.PerMachineMB < 1 {
-		errs = append(errs, errors.New("the sizes in audit and logs must be positive"))
+		errs = append(errs, fmt.Errorf("%s and %s must be positive", n("audit.per_machine_mb"), n("logs.per_machine_mb")))
 	}
 	if a.MachinesMB < a.PerMachineMB || l.TotalMB < l.PerMachineMB {
-		errs = append(errs, errors.New("audit.machines_mb and logs.total_mb must be at least as much as one machine may have"))
+		errs = append(errs, fmt.Errorf("%s and %s must be at least as much as one machine may have", n("audit.machines_mb"), n("logs.total_mb")))
 	}
 	if a.ReadAddress != "" {
 		if _, _, err := net.SplitHostPort(a.ReadAddress); err != nil {
-			errs = append(errs, fmt.Errorf("audit.read_address: %w", err))
+			errs = append(errs, fmt.Errorf("%s: %w", n("audit.read_address"), err))
 		}
 	}
 	return errors.Join(errs...)
