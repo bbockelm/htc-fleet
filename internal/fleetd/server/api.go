@@ -189,7 +189,8 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request, q *request) {
 	defer s.hub.leave(wake)
 	for {
 		st, err := s.hostState(r.Context(), q.host)
-		if _, ok := errors.AsType[revokedError](err); ok {
+		if e, ok := errors.AsType[revokedError](err); ok {
+			s.refusedRevoked(r, e.host)
 			revoked(w)
 			return
 		}

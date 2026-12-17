@@ -422,19 +422,20 @@ func (s *Store) withdraw(ctx context.Context, a Actor, id, thumbprint string) (n
 }
 
 // ApproveHost lets in a host that waits for staff: one that a person claimed
-// who may not add machines.
-func (s *Store) ApproveHost(ctx context.Context, a Actor, id string) error {
+// who may not add machines. Staff have lifetime from the claim to do so.
+func (s *Store) ApproveHost(ctx context.Context, a Actor, id string, lifetime time.Duration) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		h, err := hostBy(ctx, t, `id = ?`, id)
 		if err != nil {
 			return err
 		}
-		return s.approveAwaiting(ctx, t, a, h)
+		return s.approveAwaiting(ctx, t, a, h, lifetime)
 	})
 }
 
-func (s *Store) approveAwaiting(ctx context.Context, t *sql.Tx, a Actor, h *Host) error {
-	if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'active' WHERE id = ? AND state = 'awaiting'`, h.ID); err != nil {
+func (s *Store) approveAwaiting(ctx context.Context, t *sql.Tx, a Actor, h *Host, lifetime time.Duration) error {
+	if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'active' WHERE id = ? AND state = 'awaiting' AND created_at > ?`,
+		h.ID, millis(s.now().Add(-lifetime))); err != nil {
 		return err
 	}
 	return s.audit(ctx, t, a, MachineApproved, h.ID, name(h.OwnerName, h.Owner)+" had confirmed its code.",

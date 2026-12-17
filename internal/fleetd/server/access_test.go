@@ -492,7 +492,7 @@ func testOutsiderLimit(t *testing.T) {
 		pass(3 * time.Second)
 		otto.expect(want, "POST", "/enrollments/"+c, map[string]any{"accept": true}, nil)
 	}
-	if hosts, err := f.srv.store.HostsAwaiting(t.Context()); err != nil || len(hosts) != 20 {
+	if hosts, err := f.srv.store.HostsAwaiting(t.Context(), time.Hour); err != nil || len(hosts) != 20 {
 		t.Errorf("%d %v", len(hosts), err)
 	}
 	// Guessing codes is limited.

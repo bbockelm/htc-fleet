@@ -137,7 +137,7 @@ func TestApprovalNeedsHost(t *testing.T) {
 	h, err := s.Claim(ctx, Actor{Principal: "p"}, &Enrollment{ClientID: id}, "l", "p", false)
 	noErr(t, err)
 	status(oauth2.DeviceAuthorizeStatusApproved)
-	noErr(t, s.ApproveHost(ctx, Actor{Principal: "stan"}, h.ID))
+	noErr(t, s.ApproveHost(ctx, Actor{Principal: "stan"}, h.ID, time.Hour))
 	status(oauth2.DeviceAuthorizeStatusApproved)
 	noErr(t, s.Revoke(ctx, Actor{Principal: "stan"}, h.ID))
 	status(oauth2.DeviceAuthorizeStatusDenied)

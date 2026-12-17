@@ -130,9 +130,8 @@ func testAwaitingHostMay(t *testing.T) {
 	if h.Token.HostState != api.HostAwaiting {
 		t.Errorf("%+v", h.Token)
 	}
-	// The code that was used once is refused.
-	if got := f.events(m.ID); !slices.Equal(got, []string{"fleet.machine.requested", "fleet.enrollment.awaiting", "fleet.assertion.refused",
-		"fleet.enrollment.awaiting"}) {
+	// The code that was used once is refused. That it waits is recorded once.
+	if got := f.events(m.ID); !slices.Equal(got, []string{"fleet.machine.requested", "fleet.enrollment.awaiting", "fleet.assertion.refused"}) {
 		t.Errorf("%q", got)
 	}
 }
@@ -290,4 +289,82 @@ func testAwaitingHostMissedItsCode(t *testing.T) {
 	if m.Owner != otto.who.Principal {
 		t.Errorf("owned by %s", m.Owner)
 	}
+}
+
+// Staff cannot approve a host once their time has run out, also before the
+// service removes it, and the host is no longer listed for them.
+func TestApprovedTooLate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFleet(t, withApprovalLifetime)
+		h := f.awaiting("garage")
+		id := h.Token.HostID
+		stan := f.staff()
+		listed := func() int {
+			var out struct{ Machines []struct{ ID string } }
+			stan.get("/approvals", &out)
+			var info webSessionInfo
+			stan.get("/session", &info)
+			if info.Awaiting != len(out.Machines) {
+				t.Errorf("%d waiting, and %d listed", info.Awaiting, len(out.Machines))
+			}
+			return len(out.Machines)
+		}
+		pass(approvalLifetime - time.Minute)
+		if n := listed(); n != 1 {
+			t.Fatalf("%d listed", n)
+		}
+		time.Sleep(time.Minute)
+		if m, err := f.srv.store.Host(t.Context(), id); err != nil || m.State != store.StateAwaiting {
+			t.Fatalf("%+v %v", m, err)
+		}
+		if n := listed(); n != 0 {
+			t.Errorf("%d listed", n)
+		}
+		stan.expect(409, "POST", "/approvals/"+id, map[string]any{"approve": true}, nil)
+		wantCode(t, h.Login(t.Context()), 400, errUnauthorizedClient)
+		if got := f.events(id); slices.Contains(got, "fleet.machine.approved") {
+			t.Errorf("%q", got)
+		}
+	})
+}
+
+// The owner withdraws a machine that waits for staff. It learns at once that
+// it was removed, and staff can no longer approve it.
+func TestOwnerWithdrawsAwaitingHost(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFleet(t, withApprovalLifetime)
+		h := f.awaiting("garage")
+		id := h.Token.HostID
+		waiting := f.waitForState(h, api.HostAwaiting)
+		otto := f.signIn("otto")
+		otto.post("/machines/"+id+"/revoke", map[string]any{})
+		a := getState(t, waiting)
+		wantCode(t, a.err, 403, api.ErrHostRevoked)
+		_, err := h.State(t.Context(), "", 0)
+		wantCode(t, err, 403, api.ErrHostRevoked)
+		wantCode(t, h.Login(t.Context()), 403, api.ErrHostRevoked)
+		f.staff().expect(409, "POST", "/approvals/"+id, map[string]any{"approve": true}, nil)
+		got := f.events(id)
+		if want := []string{"fleet.machine.requested", "fleet.enrollment.awaiting", "fleet.machine.revoked", "fleet.access.refused"}; !slices.Equal(got, want) {
+			t.Errorf("%q, want %q", got, want)
+		}
+		if m := otto.machine(id); m.State.Key != "revoked" {
+			t.Errorf("%+v", m.State)
+		}
+	})
+}
+
+// A host that waits may not ask where it stands without limit.
+func TestAwaitingStateLimited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFleet(t, withApprovalLifetime)
+		h := f.awaiting("garage")
+		var err error
+		for range 130 {
+			if _, err = h.State(t.Context(), "", 0); err != nil {
+				break
+			}
+		}
+		wantCode(t, err, 429, errSlowDown)
+	})
 }

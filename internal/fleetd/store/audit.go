@@ -60,7 +60,7 @@ var (
 
 	EnrollmentStarted  = Event{"fleet.enrollment.started", "asked to join", true, Success}
 	EnrollmentFinished = Event{"fleet.enrollment.finished", "joined", true, Success}
-	EnrollmentAwaiting = Event{"fleet.enrollment.awaiting", "got its credentials, and waits for staff to approve it", true, Success}
+	EnrollmentAwaiting = Event{"fleet.enrollment.awaiting", "got its credentials, and waits for staff to approve it", false, Success}
 	EnrollmentLapsed   = Event{"fleet.enrollment.lapsed", "let go of a request that nobody answered", true, Success}
 
 	SignedIn      = Event{"fleet.session.started", "signed in", true, Success}

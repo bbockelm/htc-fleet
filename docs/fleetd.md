@@ -125,7 +125,7 @@ they are in neither kind of group, the machine waits for staff. It is connected
 then, and says so, but gets nothing until staff approve it on the Approvals
 page. If they turn it down, or do not decide within `approval_lifetime`, the
 service forgets the machine; its owner can ask again with
-`sudo htc-zygote enroll`.
+`sudo htc-zygote enroll`. Meanwhile its owner can withdraw it on its page.
 
 ### `git`
 

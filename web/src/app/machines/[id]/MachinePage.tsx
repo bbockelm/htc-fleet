@@ -162,7 +162,7 @@ function Details({ machine: m }: { machine: Machine }) {
         <AuditLog machine={m.id} prefix="audit" />
       </Card>
 
-      {!revoked && m.state.key !== 'awaiting' && <Revoke machine={m} />}
+      {!revoked && <Revoke machine={m} />}
     </>
   );
 }
@@ -212,16 +212,22 @@ function Suspend({ machine: m }: { machine: Machine }) {
 function Revoke({ machine: m }: { machine: Machine }) {
   const [asking, setAsking] = useState(false);
   const revoke = useChange(() => api.revoke(m.id), () => setAsking(false));
+  const awaiting = m.state.key === 'awaiting';
+  const verb = awaiting ? 'Withdraw' : 'Revoke';
   return (
     <Card title="Remove the machine">
-      <p className="mb-3 text-sm">A revoked machine loses its access at once and cannot join again with the same key.</p>
+      <p className="mb-3 text-sm">
+        {awaiting
+          ? 'Withdraw the machine if you no longer want it to join. Staff can then no longer approve it, and it cannot join again with the same key.'
+          : 'A revoked machine loses its access at once and cannot join again with the same key.'}
+      </p>
       <button type="button" className="btn" onClick={() => setAsking(true)}>
-        Revoke
+        {verb}
       </button>
       {asking && (
         <ConfirmDialog
-          title={`Revoke ${m.label}?`}
-          confirmLabel="Revoke the machine"
+          title={`${verb} ${m.label}?`}
+          confirmLabel={`${verb} the machine`}
           pending={revoke.isPending}
           error={revoke.error}
           onConfirm={() => revoke.mutate(undefined)}

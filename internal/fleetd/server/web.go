@@ -124,7 +124,7 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 		out.Staff, out.MayEnroll, out.CSRF = q.staff, q.mayEnroll, q.session.CSRF
 	}
 	if q.staff {
-		waiting, err := s.store.HostsAwaiting(r.Context())
+		waiting, err := s.store.HostsAwaiting(r.Context(), s.cfg.Enrollment.ApprovalLifetime.D())
 		if err != nil {
 			s.webFail(w, r, err)
 			return
@@ -282,7 +282,7 @@ func (s *Server) webFleet(w http.ResponseWriter, r *http.Request, _ *request) {
 }
 
 func (s *Server) webApprovals(w http.ResponseWriter, r *http.Request, _ *request) {
-	hosts, err := s.store.HostsAwaiting(r.Context())
+	hosts, err := s.store.HostsAwaiting(r.Context(), s.cfg.Enrollment.ApprovalLifetime.D())
 	if err != nil {
 		s.webFail(w, r, err)
 		return
@@ -321,11 +321,17 @@ func (s *Server) webDecideApproval(w http.ResponseWriter, r *http.Request, q *re
 	if !webRead(w, r, &in) {
 		return
 	}
-	decide := s.store.Deny
-	if in.Approve {
-		decide = s.store.ApproveHost
+	var err error
+	switch {
+	case !in.Approve:
+		err = s.store.Deny(r.Context(), q.actor(), q.host.ID)
+	case s.lapsed(q.host):
+		webError(w, http.StatusConflict, "lapsed", "The time to approve this machine has run out.")
+		return
+	default:
+		err = s.store.ApproveHost(r.Context(), q.actor(), q.host.ID, s.cfg.Enrollment.ApprovalLifetime.D())
 	}
-	if err := decide(r.Context(), q.actor(), q.host.ID); err != nil {
+	if err != nil {
 		s.webFail(w, r, err)
 		return
 	}

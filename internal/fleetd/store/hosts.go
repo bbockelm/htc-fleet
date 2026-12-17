@@ -139,9 +139,10 @@ func (s *Store) HostsOwnedBy(ctx context.Context, principal string) ([]*Host, er
 	return hostsWhere(ctx, s.db, `owner = ?`, principal)
 }
 
-// HostsAwaiting returns the hosts that wait for staff.
-func (s *Store) HostsAwaiting(ctx context.Context) ([]*Host, error) {
-	return hostsWhere(ctx, s.db, `state = 'awaiting'`)
+// HostsAwaiting returns the hosts that wait for staff, who have lifetime from
+// the claim to approve them.
+func (s *Store) HostsAwaiting(ctx context.Context, lifetime time.Duration) ([]*Host, error) {
+	return hostsWhere(ctx, s.db, `state = 'awaiting' AND created_at > ?`, millis(s.now().Add(-lifetime)))
 }
 
 // Labels returns the names of the hosts with some ids.
@@ -190,11 +191,19 @@ func (s *Store) Deny(ctx context.Context, a Actor, id string) error {
 // Revoke ends a host for good: its key is never accepted again.
 func (s *Store) Revoke(ctx context.Context, a Actor, id string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
-		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'revoked', revoked_at = ? WHERE id = ? AND state = 'active'`,
+		state, _, err := stateOf(ctx, t, id)
+		if err != nil {
+			return err
+		}
+		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'revoked', revoked_at = ? WHERE id = ? AND state IN ('active', 'awaiting')`,
 			millis(s.now()), id); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, MachineRevoked, id, "", nil)
+		detail := ""
+		if state == StateAwaiting {
+			detail = "It had yet to be approved."
+		}
+		return s.audit(ctx, t, a, MachineRevoked, id, detail, nil)
 	})
 }
 
@@ -329,11 +338,16 @@ func (s *Store) Joined(ctx context.Context, h *Host, ip string) error {
 	})
 }
 
-// Waiting records that a host that waits for staff redeemed its device code.
+// Waiting records that a host that waits for staff has got its credentials.
 func (s *Store) Waiting(ctx context.Context, h *Host, ip string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		if state, _, err := stateOf(ctx, t, h.ID); err != nil || state != StateAwaiting {
 			return errors.Join(err, ErrState)
+		}
+		// Once, however often it redeems a code meanwhile.
+		var n int
+		if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE host_id = ? AND event = ?`, h.ID, EnrollmentAwaiting.Name).Scan(&n); err != nil || n > 0 {
+			return err
 		}
 		return s.audit(ctx, t, HostActor(h, ip), EnrollmentAwaiting, h.ID, "Its owner is "+name(h.OwnerName, h.Owner)+".",
 			Fields{"Owner": h.Owner})

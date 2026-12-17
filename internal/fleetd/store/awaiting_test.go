@@ -34,7 +34,7 @@ func TestAwaitingHost(t *testing.T) {
 		event             Event
 		refused           bool
 	}{
-		{"approved", func(x *timed, h *Host) { noErr(x.t, x.ApproveHost(x.t.Context(), stan, h.ID)) }, true, true, true, MachineApproved, false},
+		{"approved", func(x *timed, h *Host) { noErr(x.t, x.ApproveHost(x.t.Context(), stan, h.ID, lifetime)) }, true, true, true, MachineApproved, false},
 		{"denied", func(x *timed, h *Host) { noErr(x.t, x.Deny(x.t.Context(), stan, h.ID)) }, false, false, false, MachineDenied, true},
 		{"lapsed", func(x *timed, _ *Host) {
 			x.at = x.at.Add(lifetime + time.Minute)
@@ -65,6 +65,8 @@ func TestAwaitingHost(t *testing.T) {
 			}
 			accessToken(t, x.Store, id, "token")
 			noErr(t, x.Joined(ctx, h, "192.0.2.7"))
+			// It is recorded once, however often it gets credentials.
+			noErr(t, x.Waiting(ctx, h, "192.0.2.7"))
 			noErr(t, x.Waiting(ctx, h, "192.0.2.7"))
 			x.at = x.at.Add(time.Minute)
 			noErr(t, x.Seen(ctx, h, "192.0.2.7"))
@@ -125,5 +127,81 @@ func TestWaitingNeedsAwaitingHost(t *testing.T) {
 	noErr(t, err)
 	if err := x.Waiting(t.Context(), h, ""); !errors.Is(err, ErrState) {
 		t.Errorf("%v", err)
+	}
+}
+
+// claimAwaiting has a person who may not add machines claim one, which then
+// waits for staff.
+func (x *timed) claimAwaiting(hostname string) *Host {
+	x.t.Helper()
+	id := client(x.t, x.Store)
+	_, sig := x.ask(id, api.Machine{Hostname: hostname})
+	h, err := x.Claim(x.t.Context(), Actor{Principal: "otto", Name: "Otto"}, &Enrollment{ClientID: id, Signature: sig, Machine: api.Machine{Hostname: hostname}},
+		hostname, "p", false)
+	noErr(x.t, err)
+	if h.State != StateAwaiting {
+		x.t.Fatalf("state %s", h.State)
+	}
+	return h
+}
+
+// Staff may approve a host only while their time lasts, and its owner may
+// withdraw it meanwhile. A host whose time has run out is no longer listed,
+// also before the service removes it.
+func TestAwaitingHostDecisions(t *testing.T) {
+	const lifetime = 24 * time.Hour
+	approve := func(x *timed, h *Host) error { return x.ApproveHost(x.t.Context(), stan, h.ID, lifetime) }
+	withdraw := func(x *timed, h *Host) error {
+		return x.Revoke(x.t.Context(), Actor{Principal: "otto", Name: "Otto"}, h.ID)
+	}
+	deny := func(x *timed, h *Host) error { return x.Deny(x.t.Context(), stan, h.ID) }
+	for _, c := range []struct {
+		name   string
+		after  time.Duration
+		decide func(*timed, *Host) error
+		listed bool   // before the decision
+		err    error  // of the decision
+		state  string // afterwards; empty if the host is gone
+		event  Event
+		detail string
+	}{
+		{"approved in time", lifetime - time.Minute, approve, true, nil, StateActive, MachineApproved, "Otto had confirmed its code."},
+		{"approved as time runs out", lifetime, approve, false, ErrState, StateAwaiting, Event{}, ""},
+		{"approved too late", lifetime + time.Minute, approve, false, ErrState, StateAwaiting, Event{}, ""},
+		{"withdrawn by its owner", time.Hour, withdraw, true, nil, StateRevoked, MachineRevoked, "It had yet to be approved."},
+		{"withdrawn after the time ran out", lifetime + time.Minute, withdraw, false, nil, StateRevoked, MachineRevoked, "It had yet to be approved."},
+		{"denied after the time ran out", lifetime + time.Minute, deny, false, nil, "", MachineDenied, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := openTimed(t)
+			ctx := t.Context()
+			h := x.claimAwaiting("garage")
+			x.at = x.at.Add(c.after)
+			hosts, err := x.HostsAwaiting(ctx, lifetime)
+			noErr(t, err)
+			if listed := len(hosts) == 1 && hosts[0].ID == h.ID; listed != c.listed || len(hosts) > 1 {
+				t.Errorf("listed: %v", hosts)
+			}
+			if err := c.decide(x, h); !errors.Is(err, c.err) {
+				t.Fatalf("%v, want %v", err, c.err)
+			}
+			got, err := x.Host(ctx, h.ID)
+			switch {
+			case c.state == "" && !errors.Is(err, ErrNotFound):
+				t.Errorf("still there: %v", err)
+			case c.state != "" && (err != nil || got.State != c.state):
+				t.Errorf("state %+v: %v", got, err)
+			}
+			if hosts, err = x.HostsAwaiting(ctx, lifetime); err != nil || len(hosts) != 0 {
+				t.Errorf("listed afterwards: %v %v", hosts, err)
+			}
+			if c.event.Name == "" {
+				return
+			}
+			entries := x.audited(c.event)
+			if len(entries) != 1 || c.detail != "" && entries[0].Detail != c.detail {
+				t.Errorf("%+v", entries)
+			}
+		})
 	}
 }
