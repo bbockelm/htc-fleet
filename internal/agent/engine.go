@@ -758,11 +758,18 @@ func (e *engine) retire(ctx context.Context, v *view) {
 
 // driverComing reports whether the component that provides a network's driver
 // is not running but the goal will start it. The network waits for it: Docker
-// needs the driver to remove the network.
+// needs the driver to remove the network. It waits only if the goal's network
+// of that name, if any, comes after the same component: a component that
+// needed the new network would otherwise wait for the old one to go.
 func (e *engine) driverComing(n docker.Network, v *view) bool {
 	a := n.Labels[labelAfter]
 	if a == "" || e.goal.plan == nil || e.goal.plan.parts[a] == nil {
 		return false
+	}
+	for _, g := range e.goal.plan.rel.Networks {
+		if g.Name == n.Name && g.After != a {
+			return false
+		}
 	}
 	b := v.box(a)
 	return b == nil || !b.Running()
