@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -276,11 +277,43 @@ func TestDefaultProfile(t *testing.T) {
 	if p := mustHost(f, f.joined(stan, "two")).Profile; p != "other" || c.Default != "other" || c.Bad != "" {
 		t.Errorf("from the configuration file: %q, page %+v", p, c)
 	}
+	// The configuration file's must be a profile of the commit in force.
 	f.stop()
-	f.cfg.DefaultProfile = ""
+	f.cfg.DefaultProfile = "gone"
 	f.start()
-	if p := mustHost(f, f.joined(stan, "three")).Profile; p != "" {
-		t.Errorf("with none: %q", p)
+	stan.get("/configuration", &c)
+	if p := mustHost(f, f.joined(stan, "three")).Profile; p != "" || c.Default != "" {
+		t.Errorf("with one that is not there: %q, page %q", p, c.Default)
+	}
+}
+
+// The preview of a branch marks the default profile of that branch.
+func TestPreviewDefaultProfile(t *testing.T) {
+	f := newFleet(t)
+	stan := f.staff()
+	f.git("checkout", "-q", "-b", "try")
+	f.commit(map[string]any{"fleet.json": profile{"default_profile": "other"}})
+	f.git("checkout", "-q", "main")
+	var out struct {
+		Profiles []webProfile
+		Refused  string `json:"refused_reason"`
+	}
+	stan.expect(200, "POST", "/configuration/preview", map[string]any{"branch": "try"}, &out)
+	defaults := []string{}
+	for _, p := range out.Profiles {
+		if p.Default {
+			defaults = append(defaults, p.Name)
+		}
+	}
+	if out.Refused != "" || !slices.Equal(defaults, []string{"other"}) {
+		t.Errorf("preview: %+v", out)
+	}
+	var c struct {
+		Default string `json:"default_profile"`
+	}
+	stan.get("/configuration", &c)
+	if c.Default != "default" {
+		t.Errorf("the preview changed the default: %q", c.Default)
 	}
 }
 
