@@ -189,6 +189,9 @@ func TestDependencyStopsDuringDrain(t *testing.T) {
 		w.until("draining", 5*time.Minute, func() bool { c := w.docker.running("ep"); return c != nil && c.drained })
 		w.docker.mu.Lock()
 		w.docker.exit(w.docker.running("vpn"))
+		// Making the new driver's container takes a while, during which the old
+		// network must not be removed: there is no driver to remove it.
+		w.docker.createTime = time.Minute
 		w.docker.mu.Unlock()
 		under := false
 		w.until("version 2", 2*time.Hour, func() bool {

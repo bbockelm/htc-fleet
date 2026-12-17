@@ -718,7 +718,7 @@ func (e *engine) retire(ctx context.Context, v *view) {
 		about := "network " + n.Name
 		used := e.abandoning() || slices.ContainsFunc(v.boxes, func(b *box) bool { return slices.Contains(b.meta.Networks, n.Name) })
 		t := e.troubles["removing "+about]
-		if used || e.busy[about] != nil || t != nil && time.Now().Before(t.next) {
+		if used || e.busy[about] != nil || t != nil && time.Now().Before(t.next) || e.driverComing(n, v) {
 			continue
 		}
 		e.log.Info("removing network", "network", n.Name)
@@ -754,6 +754,18 @@ func (e *engine) retire(ctx context.Context, v *view) {
 		v.set(b.name, "draining", "")
 		e.drain(ctx, b, v)
 	}
+}
+
+// driverComing reports whether the component that provides a network's driver
+// is not running but the goal will start it. The network waits for it: Docker
+// needs the driver to remove the network.
+func (e *engine) driverComing(n docker.Network, v *view) bool {
+	a := n.Labels[labelAfter]
+	if a == "" || e.goal.plan == nil || e.goal.plan.parts[a] == nil {
+		return false
+	}
+	b := v.box(a)
+	return b == nil || !b.Running()
 }
 
 // abandoning reports whether a start that the goal no longer wants has yet to
