@@ -195,6 +195,7 @@ func (s *Server) oauthFail(w http.ResponseWriter, r *http.Request, client string
 		e = refuse(known.StatusCode(), known.ErrorField, s.explain(err, known))
 	}
 	code := e.ErrorResponse.Error
+	s.log.Debug("refused an OAuth request", "path", r.URL.Path, "key", client, "error", code, "description", e.Description)
 	switch code {
 	case errInvalidClient, errInvalidRequest:
 		s.failLimit.allow(s.clientIP(r))
@@ -302,7 +303,7 @@ func (s *Server) source(r *http.Request) store.Source {
 
 func (s *Server) enrollLimits() store.EnrollLimits {
 	e := s.cfg.Enrollment
-	return store.EnrollLimits{ApprovalLifetime: e.ApprovalLifetime.D(), MaxPerSource: e.MaxPerSource, MaxTotal: e.MaxTotal}
+	return store.EnrollLimits{MaxPerSource: e.MaxPerSource, MaxTotal: e.MaxTotal}
 }
 
 // oauthRegister records a host's public key as a client (RFC 7591). The
@@ -406,12 +407,7 @@ func (s *Server) oauthDevice(w http.ResponseWriter, r *http.Request, _ *request)
 		s.oauthFail(w, r, client, err)
 		return
 	}
-	if h != nil {
-		if until := h.ApprovalEnds(s.cfg.Enrollment.ApprovalLifetime.D()); !until.IsZero() {
-			resp.SetExpiresIn(max(int64(time.Until(until).Seconds()), 0))
-		}
-	}
-	s.log.Info("a machine asks to be authorized", "client", s.clientIP(r), "key", client)
+	s.log.Info("a machine asks to be authorized", "client", s.clientIP(r), "key", client, "known", h != nil)
 	s.oauth.WriteRFC862DeviceAuthorizeResponse(ctx, w, req, resp)
 }
 
@@ -440,8 +436,10 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request, _ *request) 
 			return err
 		case h.State == store.StateRevoked:
 			return revokedError{h}
-		case h.State != store.StateActive:
-			return refuse(http.StatusBadRequest, errUnauthorizedClient, "staff have yet to approve this machine")
+		case h.State == store.StateAwaiting && s.lapsed(h):
+			return refuse(http.StatusBadRequest, errUnauthorizedClient, "staff did not approve this machine in time")
+		case h.State != store.StateActive && h.State != store.StateAwaiting:
+			return refuse(http.StatusBadRequest, errUnauthorizedClient, "this machine may not have a token")
 		}
 		if req.GetGrantTypes().Has(api.GrantClientCredentials) {
 			req.GrantScope(api.ScopeHost)
@@ -450,6 +448,16 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request, _ *request) 
 			return err
 		}
 		resp.SetExtra("host_id", h.ID)
+		if h.State == store.StateAwaiting {
+			// The token gets it StatePath and nothing else until staff
+			// approve it.
+			resp.SetExtra("host_state", api.HostAwaiting)
+			if req.GetGrantTypes().Has(api.GrantDevice) {
+				return s.store.Waiting(ctx, h, ip)
+			}
+			return nil
+		}
+		resp.SetExtra("host_state", api.HostActive)
 		return s.store.Joined(ctx, h, ip)
 	})
 	if err != nil {
@@ -474,8 +482,7 @@ func (s *Server) hostFromToken(w http.ResponseWriter, r *http.Request) *store.Ho
 	}
 	known, isKnown := errors.AsType[*oauth2.RFC6749Error](err)
 	switch {
-	case errors.Is(err, store.ErrNotFound), isKnown && known.StatusCode() < http.StatusInternalServerError,
-		err == nil && h.State == store.StateAwaiting:
+	case errors.Is(err, store.ErrNotFound), isKnown && known.StatusCode() < http.StatusInternalServerError:
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		apiError(w, http.StatusUnauthorized, errInvalidToken, "get a new access token")
 		return nil
@@ -491,6 +498,12 @@ func (s *Server) hostFromToken(w http.ResponseWriter, r *http.Request) *store.Ho
 		return nil
 	}
 	return h
+}
+
+// lapsed reports whether staff have let the time to approve a host pass.
+func (s *Server) lapsed(h *store.Host) bool {
+	ends := h.ApprovalEnds(s.cfg.Enrollment.ApprovalLifetime.D())
+	return !ends.IsZero() && !time.Now().Before(ends)
 }
 
 // answer records a person's answer to the request that shows code, and makes
@@ -518,8 +531,9 @@ func (s *Server) answer(ctx context.Context, a store.Actor, code string, e *stor
 			err = s.store.RefuseEnrollment(ctx, a, e)
 		} else if h, err = accept(ctx); err == nil {
 			req.SetSession(answered)
-			// Staff may take days, and the host goes on asking meanwhile.
-			store.ApproveRequest(req, h.ApprovalEnds(s.cfg.Enrollment.ApprovalLifetime.D()))
+			// A host that waits for staff gets its tokens all the same, and
+			// signs in with them if it misses this answer.
+			store.ApproveRequest(req)
 		}
 		if err != nil {
 			return err

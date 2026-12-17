@@ -17,6 +17,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -34,6 +35,7 @@ var rules = map[string]access{
 	"POST /oauth/device":                      anyone,
 	"POST /oauth/token":                       anyone,
 	" /oauth/":                                anyone,
+	"GET /api/v1/host/state":                  anyMachine,
 	"GET /api/v1/host/desired":                machine,
 	"POST /api/v1/host/status":                machine,
 	"POST /api/v1/host/pool-token":            machine,
@@ -86,6 +88,7 @@ func TestAccess(t *testing.T) {
 	another := f.signIn("oscar", "members") // another owner
 	h := f.joined(olive, "one")
 	someone := f.joined(another, "two")
+	waiting := f.joined(otto, "three") // waits for staff
 	nobody := &browser{f: f}
 
 	// refused reports whether the access check, not the handler, answered.
@@ -130,7 +133,7 @@ func TestAccess(t *testing.T) {
 			{"the owner", olive, rule == anyone || rule == signedIn || rule == ownerOrStaff},
 			{"another owner", another, rule == anyone || rule == signedIn},
 			{"an outsider", otto, rule == anyone || rule == signedIn},
-			{"staff", stan, rule != machine},
+			{"staff", stan, rule != machine && rule != anyMachine},
 		} {
 			if strings.HasSuffix(path, "/logout") && who.may {
 				continue // TestSignIn signs out
@@ -143,10 +146,8 @@ func TestAccess(t *testing.T) {
 		if rule == anyone {
 			continue
 		}
-		if got := f.statusAsHost(method, path, someone.Token.AccessToken); (got != 401) != (rule == machine) {
-			t.Errorf("%s as a host: %d", name, got)
-		}
-		if method == "POST" && rule != machine {
+		forHosts := checkHosts(t, f, rule, method, path, someone, waiting)
+		if method == "POST" && !forHosts {
 			checkForgeries(t, f, path, stan, otto)
 		}
 	}
@@ -159,6 +160,22 @@ func TestAccess(t *testing.T) {
 	if m := stan.machine(h.Token.HostID); m.Label != "one" || m.State.Key == "revoked" {
 		t.Errorf("%+v", m)
 	}
+}
+
+// checkHosts requires that a host's token gets past the access check only of
+// a route for hosts, and a token of a host that waits for staff only of one
+// for anyMachine. It reports whether the route is for hosts.
+func checkHosts(t *testing.T, f *fleet, rule access, method, path string, active, waiting *testhost.Host) bool {
+	t.Helper()
+	forHosts := rule == machine || rule == anyMachine
+	if got := f.statusAsHost(method, path, active.Token.AccessToken); (got != 401) != forHosts {
+		t.Errorf("%s %s as a host: %d", method, path, got)
+	}
+	got := f.statusAsHost(method, path, waiting.Token.AccessToken)
+	if passed := got != 401 && got != 403; passed != (rule == anyMachine) {
+		t.Errorf("%s %s as a host that waits for staff: %d", method, path, got)
+	}
+	return forHosts
 }
 
 // statusAsHost sends a request with a host's token. It is good for the host
@@ -475,7 +492,7 @@ func testOutsiderLimit(t *testing.T) {
 		pass(3 * time.Second)
 		otto.expect(want, "POST", "/enrollments/"+c, map[string]any{"accept": true}, nil)
 	}
-	if hosts, err := f.srv.store.HostsAwaiting(t.Context()); err != nil || len(hosts) != 20 {
+	if hosts, err := f.srv.store.HostsAwaiting(t.Context(), time.Hour); err != nil || len(hosts) != 20 {
 		t.Errorf("%d %v", len(hosts), err)
 	}
 	// Guessing codes is limited.

@@ -29,6 +29,8 @@ import (
 const (
 	auditKeyCreated       = "zygote.key.created"
 	auditEnrolled         = "zygote.host.enrolled"
+	auditAwaiting         = "zygote.host.awaiting"
+	auditNotApproved      = "zygote.host.not_approved"
 	auditRevoked          = "zygote.host.revoked"
 	auditAgentStarted     = "zygote.agent.started"
 	auditAgentStopped     = "zygote.agent.stopped"

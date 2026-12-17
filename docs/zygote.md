@@ -12,7 +12,9 @@ curl -fsSL https://fleet.example.org/install.sh | sh
 
 This needs Linux with systemd and Docker 25 or later. It shows an address and a
 code: open the address on any device, sign in, and check that the code and the
-machine are yours. Run the same line again to upgrade.
+machine are yours. If staff have to approve machines that you add, it says so
+and waits for them; it starts by itself once they do, also if you close it.
+Run the same line again to upgrade.
 
 | `sudo htc-zygote ...` | |
 |---|---|
@@ -86,6 +88,7 @@ Always: this cannot be turned off. The events are:
 | `app.zygote.` ... | |
 |---|---|
 | `key.created`, `host.enrolled`, `host.revoked` | The machine's key, and its standing with the service |
+| `host.awaiting`, `host.not_approved` | Its owner accepted it and staff have yet to approve it, or did not (`refused` or `lapsed`) |
 | `agent.started`, `agent.stopped` | With the version |
 | `config.changed`, `config.refused` | The names of the settings that changed, not what they are |
 | `owner.paused`, `owner.resumed` | With the user ID of the person who signed in or called `sudo`, if known |

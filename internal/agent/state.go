@@ -39,7 +39,36 @@ type State struct {
 	BadUpdate   *Failed `json:"bad_update,omitempty"`
 	// Profiles are the AppArmor profiles loaded.
 	Profiles []string `json:"profiles,omitempty"`
+	// Awaiting is set while HostID is not: once the owner has accepted this
+	// machine, while staff have yet to approve it, and afterwards if they did
+	// not.
+	Awaiting *Awaiting `json:"awaiting,omitempty"`
 }
+
+// Awaiting is a machine that its owner accepted, and that waits for staff.
+type Awaiting struct {
+	HostID string    `json:"host_id"`
+	Owner  string    `json:"owner,omitempty"` // who accepted it, once the service has said
+	Until  time.Time `json:"until,omitzero"`  // when staff's time runs out, by this machine's clock
+	// Ended is api.HostRefused or api.HostLapsed if staff did not approve it.
+	Ended string `json:"ended,omitempty"`
+}
+
+// waiting reports whether the machine waits for staff.
+func (s *State) waiting() bool {
+	return s.HostID == "" && !s.Revoked && s.Awaiting != nil && s.Awaiting.Ended == ""
+}
+
+// waitingAs reports whether the machine waits for staff as host id.
+func (s *State) waitingAs(id string) bool { return s.waiting() && s.Awaiting.HostID == id }
+
+// notApproved reports whether staff did not approve the machine.
+func (s *State) notApproved() bool {
+	return s.HostID == "" && !s.Revoked && s.Awaiting != nil && s.Awaiting.Ended != ""
+}
+
+// lapsed reports whether staff's time to approve the machine has run out.
+func (w *Awaiting) lapsed() bool { return !w.Until.IsZero() && !time.Now().Before(w.Until) }
 
 // Trial is a switch to a new release that has begun and is not yet known to work.
 type Trial struct {

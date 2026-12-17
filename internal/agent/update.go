@@ -387,8 +387,8 @@ func (a *Agent) prove(ctx context.Context) error {
 	}
 	return check(func(ctx context.Context) error {
 		_, err := a.fleet.desired(ctx, "")
-		if isRevoked(err) {
-			return nil
+		if isRevoked(err) || errorCode(err) == api.ErrHostAwaiting {
+			return nil // it reached the service, which answered
 		}
 		return err
 	})

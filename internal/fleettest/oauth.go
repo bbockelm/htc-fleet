@@ -115,6 +115,16 @@ func (s *Server) Move(prefix string) {
 	clear(s.oauth.store.AccessTokens)
 }
 
+// Unknown has the service act for a while as if it knew no key, though it
+// keeps them: it refuses every token request as from an unknown client, and
+// every access token it gave out until then.
+func (s *Server) Unknown(yes bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unknown = yes
+	clear(s.oauth.store.AccessTokens)
+}
+
 // Amnesia is LoseHosts now and after every registration.
 func (s *Server) Amnesia() {
 	s.LoseHosts(true)
@@ -123,8 +133,9 @@ func (s *Server) Amnesia() {
 	s.amnesia = true
 }
 
-// Requests returns how often an endpoint was used: "register", "device" or
-// "token".
+// Requests returns how often an endpoint was used: "register", "device",
+// "token" or "state", or how often a host that waits for staff asked for
+// something else: "held back".
 func (s *Server) Requests(endpoint string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -160,6 +171,13 @@ func (s *Server) Decide(userCode string, approve bool) error {
 		req.SetStatus(oauth2.DeviceAuthorizeStatusApproved)
 		for _, scope := range req.GetRequestedScopes() {
 			req.GrantScope(scope)
+		}
+		// The service has a host for the key from now on, as a real one does.
+		id := req.GetClient().GetID()
+		s.enrolled[id] = true
+		delete(s.ended, id)
+		if s.staff {
+			s.waiting[id] = time.Now().Add(s.ApprovalLife)
 		}
 	}
 	session := &oauth2.DefaultSession{Subject: "owner", UserCodeBindingSubject: "owner", ExpiresAt: person.ExpiresAt}
@@ -272,6 +290,10 @@ func (s *Server) authorizeDevice(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	s.requests["token"]++
+	if s.unknown {
+		fail(w, http.StatusUnauthorized, "invalid_client")
+		return
+	}
 	ctx := r.Context()
 	req, err := s.oauth.NewAccessRequest(ctx, r, &oauth2.DefaultSession{})
 	if _, bad := claimed(r); err == nil && bad != nil {
@@ -286,7 +308,12 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, req, err)
 		return
 	}
-	resp.SetExtra("host_id", "host-"+req.GetClient().GetID()[:8])
+	id := req.GetClient().GetID()
+	resp.SetExtra("host_id", hostID(id))
+	resp.SetExtra("host_state", api.HostActive)
+	if _, ok := s.waiting[id]; ok {
+		resp.SetExtra("host_state", api.HostAwaiting)
+	}
 	s.oauth.WriteAccessResponse(ctx, w, req, resp)
 }
 
@@ -356,8 +383,13 @@ func claimed(r *http.Request) (string, error) {
 	return claims.Iss, nil
 }
 
-// admitted reports whether a request has an access token.
-func (s *Server) admitted(r *http.Request) bool {
-	_, _, err := s.oauth.IntrospectToken(r.Context(), oauth2.AccessTokenFromRequest(r), oauth2.AccessToken, &oauth2.DefaultSession{}, api.ScopeHost)
-	return err == nil
+// admitted returns the client whose access token a request has, if the
+// service has a host for it.
+func (s *Server) admitted(r *http.Request) (string, bool) {
+	_, req, err := s.oauth.IntrospectToken(r.Context(), oauth2.AccessTokenFromRequest(r), oauth2.AccessToken, &oauth2.DefaultSession{}, api.ScopeHost)
+	if err != nil {
+		return "", false
+	}
+	id := req.GetClient().GetID()
+	return id, s.enrolled[id]
 }

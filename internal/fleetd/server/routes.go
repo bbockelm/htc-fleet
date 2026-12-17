@@ -18,7 +18,8 @@ type access int
 const (
 	noRule       access = iota
 	anyone              // the handler makes its own checks, if it needs any
-	machine             // a host, with an access token
+	machine             // a host, with an access token, that staff have approved
+	anyMachine          // the same, or one that waits for staff
 	signedIn            // any person
 	ownerOrStaff        // the machine's owner, or staff; {id} names the machine
 	staffOnly
@@ -37,7 +38,7 @@ type route struct {
 
 // request is what the access check learned.
 type request struct {
-	host      *store.Host // for machine and ownerOrStaff
+	host      *store.Host // for machine, anyMachine and ownerOrStaff
 	session   *store.Session
 	sessionID string
 	staff     bool
@@ -63,6 +64,7 @@ func (s *Server) routes() []route {
 		{"POST", devicePath, anyone, s.oauthDevice},
 		{"POST", tokenPath, anyone, s.oauthToken},
 		{"", "/oauth/", anyone, s.apiNotFound},
+		{"GET", api.StatePath, anyMachine, s.apiState},
 		{"GET", api.DesiredPath, machine, s.apiDesired},
 		{"POST", api.StatusPath, machine, s.apiStatus},
 		{"POST", api.PoolTokenPath, machine, s.apiPoolToken},
@@ -125,10 +127,15 @@ func (s *Server) mux() (http.Handler, error) {
 func (s *Server) guard(rt route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := &request{peer: s.clientIP(r)}
-		if rt.access == machine {
-			if q.host = s.hostFromToken(w, r); q.host != nil {
-				rt.handler(w, r, q)
+		if rt.access == machine || rt.access == anyMachine {
+			if q.host = s.hostFromToken(w, r); q.host == nil {
+				return
 			}
+			if rt.access == machine && q.host.State == store.StateAwaiting {
+				apiError(w, http.StatusForbidden, api.ErrHostAwaiting, "staff have yet to approve this machine")
+				return
+			}
+			rt.handler(w, r, q)
 			return
 		}
 		if err := s.identify(r, q); err != nil {

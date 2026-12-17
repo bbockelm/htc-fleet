@@ -109,7 +109,7 @@ func (f *fleet) knownKey(ctx context.Context, db *store.Store, m *knownMachine, 
 func (f *fleet) ask(ctx context.Context, db *store.Store, m *knownMachine, at time.Time) error {
 	id := api.KeyThumbprint(m.key.PublicKey())
 	src := store.Source{Address: "192.0.2.80", Networks: []string{"192.0.2.0/24"}}
-	lim := store.EnrollLimits{ApprovalLifetime: 14 * 24 * time.Hour, MaxPerSource: 1000, MaxTotal: 10_000}
+	lim := store.EnrollLimits{MaxPerSource: 1000, MaxTotal: 10_000}
 	if _, err := db.RegisterClient(ctx, m.key.PublicKey(), src, lim); err != nil {
 		return err
 	}

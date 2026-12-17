@@ -139,9 +139,10 @@ func (s *Store) HostsOwnedBy(ctx context.Context, principal string) ([]*Host, er
 	return hostsWhere(ctx, s.db, `owner = ?`, principal)
 }
 
-// HostsAwaiting returns the hosts that wait for staff.
-func (s *Store) HostsAwaiting(ctx context.Context) ([]*Host, error) {
-	return hostsWhere(ctx, s.db, `state = 'awaiting'`)
+// HostsAwaiting returns the hosts that wait for staff, who have lifetime from
+// the claim to approve them.
+func (s *Store) HostsAwaiting(ctx context.Context, lifetime time.Duration) ([]*Host, error) {
+	return hostsWhere(ctx, s.db, `state = 'awaiting' AND created_at > ?`, millis(s.now().Add(-lifetime)))
 }
 
 // Labels returns the names of the hosts with some ids.
@@ -162,7 +163,8 @@ func (s *Store) Labels(ctx context.Context, ids []string) (map[string]string, er
 	return out, rows.Err()
 }
 
-// Deny turns an awaiting host down and forgets it.
+// Deny turns an awaiting host down and forgets it, and its key with its
+// tokens and requests.
 func (s *Store) Deny(ctx context.Context, a Actor, id string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		h, err := hostBy(ctx, t, `id = ? AND state = 'awaiting'`, id)
@@ -173,6 +175,9 @@ func (s *Store) Deny(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		if _, err := t.ExecContext(ctx, `DELETE FROM hosts WHERE id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := t.ExecContext(ctx, `DELETE FROM clients WHERE id = ?`, h.Thumbprint); err != nil {
 			return err
 		}
 		if err := s.turnedDown(ctx, t, h.Thumbprint); err != nil {
@@ -186,11 +191,19 @@ func (s *Store) Deny(ctx context.Context, a Actor, id string) error {
 // Revoke ends a host for good: its key is never accepted again.
 func (s *Store) Revoke(ctx context.Context, a Actor, id string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
-		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'revoked', revoked_at = ? WHERE id = ? AND state = 'active'`,
+		state, _, err := stateOf(ctx, t, id)
+		if err != nil {
+			return err
+		}
+		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'revoked', revoked_at = ? WHERE id = ? AND state IN ('active', 'awaiting')`,
 			millis(s.now()), id); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, MachineRevoked, id, "", nil)
+		detail := ""
+		if state == StateAwaiting {
+			detail = "It had yet to be approved."
+		}
+		return s.audit(ctx, t, a, MachineRevoked, id, detail, nil)
 	})
 }
 
@@ -299,18 +312,45 @@ func orNone(s string) string {
 	return s
 }
 
-// Joined records that a host got an access token from an address.
+// Joined records that a host got an access token from an address, or made
+// contact for the first time. Until staff approve a host it is not recorded as
+// seen, so that it joins once they have.
 func (s *Store) Joined(ctx context.Context, h *Host, ip string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
-		if err := mustBeActive(ctx, t, h.ID); err != nil {
+		state, seen, err := stateOf(ctx, t, h.ID)
+		switch {
+		case err != nil:
 			return err
+		case state == StateRevoked:
+			return ErrRevoked
+		case state == StateAwaiting:
+			return nil
+		case state != StateActive:
+			return ErrState
 		}
-		if h.SeenAt.IsZero() {
+		if seen == 0 {
 			if err := s.audit(ctx, t, HostActor(h, ip), EnrollmentFinished, h.ID, "", nil); err != nil {
 				return err
 			}
+			h.SeenAt = time.Time{} // so that it is written
 		}
 		return s.seen(ctx, t, h, ip)
+	})
+}
+
+// Waiting records that a host that waits for staff has got its credentials.
+func (s *Store) Waiting(ctx context.Context, h *Host, ip string) error {
+	return s.tx(ctx, func(t *sql.Tx) error {
+		if state, _, err := stateOf(ctx, t, h.ID); err != nil || state != StateAwaiting {
+			return errors.Join(err, ErrState)
+		}
+		// Once, however often it redeems a code meanwhile.
+		var n int
+		if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE host_id = ? AND event = ?`, h.ID, EnrollmentAwaiting.Name).Scan(&n); err != nil || n > 0 {
+			return err
+		}
+		return s.audit(ctx, t, HostActor(h, ip), EnrollmentAwaiting, h.ID, "Its owner is "+name(h.OwnerName, h.Owner)+".",
+			Fields{"Owner": h.Owner})
 	})
 }
 
@@ -319,12 +359,17 @@ func HostActor(h *Host, ip string) Actor {
 	return Actor{Principal: "machine:" + h.ID, Name: h.Label, Peer: ip}
 }
 
+func stateOf(ctx context.Context, t *sql.Tx, id string) (state string, seen int64, err error) {
+	err = t.QueryRowContext(ctx, `SELECT state, seen_at FROM hosts WHERE id = ?`, id).Scan(&state, &seen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, ErrNotFound
+	}
+	return state, seen, err
+}
+
 func mustBeActive(ctx context.Context, t *sql.Tx, id string) error {
-	var state string
-	err := t.QueryRowContext(ctx, `SELECT state FROM hosts WHERE id = ?`, id).Scan(&state)
+	state, _, err := stateOf(ctx, t, id)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return ErrNotFound
 	case err != nil:
 		return err
 	case state == StateRevoked:
@@ -338,8 +383,15 @@ func mustBeActive(ctx context.Context, t *sql.Tx, id string) error {
 // seenEvery limits how often a host's last contact is written.
 const seenEvery = 30 * time.Second
 
-// Seen records that a host made contact from an address.
+// Seen records that a host made contact from an address. The first contact of
+// a host is that it joined.
 func (s *Store) Seen(ctx context.Context, h *Host, ip string) error {
+	switch {
+	case h.State == StateAwaiting:
+		return nil
+	case h.SeenAt.IsZero():
+		return s.Joined(ctx, h, ip)
+	}
 	return s.seen(ctx, s.conn(ctx), h, ip)
 }
 

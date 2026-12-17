@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -72,20 +73,15 @@ func revoked(w http.ResponseWriter) {
 	apiError(w, http.StatusForbidden, api.ErrHostRevoked, "this machine was revoked")
 }
 
-// apiDesired answers with what the host should run, waiting for a change if
-// the host asks for that.
-func (s *Server) apiDesired(w http.ResponseWriter, r *http.Request, q *request) {
-	if !s.desiredLimit.allow(q.host.ID) {
-		tooFast(w, "too many requests")
-		return
-	}
-	have := r.URL.Query().Get("generation")
+// waitTime reads how long a host asks to wait for a change, and lets the
+// request take that long. It answers the request if it cannot.
+func (s *Server) waitTime(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
 	seconds := 0
 	if v := r.URL.Query().Get("wait"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
 			apiError(w, http.StatusBadRequest, errInvalidRequest, "wait must be a number of seconds")
-			return
+			return 0, false
 		}
 		seconds = min(n, api.MaxWaitSeconds)
 	}
@@ -94,9 +90,44 @@ func (s *Server) apiDesired(w http.ResponseWriter, r *http.Request, q *request) 
 	until := time.Now().Add(time.Duration(seconds)*time.Second + 30*time.Second)
 	if err := errors.Join(ctl.SetReadDeadline(until), ctl.SetWriteDeadline(until)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		s.apiFail(w, r, err)
+		return 0, false
+	}
+	return time.Duration(seconds) * time.Second, true
+}
+
+// waitForChange waits for a change of the host, or for the end of the
+// request's time. It reports whether to look again. A time on again is also a
+// reason to look again.
+func (s *Server) waitForChange(r *http.Request, wake *wait, t *time.Timer, again <-chan time.Time) bool {
+	if s.beforeWait != nil {
+		s.beforeWait()
+	}
+	select {
+	case <-wake.wake:
+		return true
+	case <-again:
+		return true
+	case <-wake.gone:
+	case <-s.stopping:
+	case <-t.C:
+	case <-r.Context().Done():
+	}
+	return false
+}
+
+// apiDesired answers with what the host should run, waiting for a change if
+// the host asks for that.
+func (s *Server) apiDesired(w http.ResponseWriter, r *http.Request, q *request) {
+	if !s.desiredLimit.allow(q.host.ID) {
+		tooFast(w, "too many requests")
 		return
 	}
-	t := time.NewTimer(time.Duration(seconds) * time.Second)
+	have := r.URL.Query().Get("generation")
+	wait, ok := s.waitTime(w, r)
+	if !ok {
+		return
+	}
+	t := time.NewTimer(wait)
 	defer t.Stop()
 	// Joining before reading means that no change falls between the two.
 	wake := s.hub.join(q.host.ID)
@@ -123,21 +154,91 @@ func (s *Server) apiDesired(w http.ResponseWriter, r *http.Request, q *request) 
 			writeJSON(w, http.StatusOK, d)
 			return
 		}
-		if s.beforeWait != nil {
-			s.beforeWait()
-		}
-		select {
-		case <-wake.wake:
-			continue
-		case <-wake.gone:
-		case <-s.stopping:
-		case <-t.C:
-		case <-r.Context().Done():
+		if !s.waitForChange(r, wake, t, nil) {
+			if r.Context().Err() == nil {
+				w.WriteHeader(http.StatusNotModified)
+			}
 			return
 		}
-		w.WriteHeader(http.StatusNotModified)
+	}
+}
+
+// apiState answers with where the host stands, waiting for a change if the
+// host asks for that. A host that waits for staff uses it to learn their
+// answer.
+func (s *Server) apiState(w http.ResponseWriter, r *http.Request, q *request) {
+	if !s.desiredLimit.allow(q.host.ID) {
+		tooFast(w, "too many requests")
 		return
 	}
+	have := r.URL.Query().Get("state")
+	wait, ok := s.waitTime(w, r)
+	if !ok {
+		return
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	// The time for staff may run out while it waits.
+	var lapse <-chan time.Time
+	if ends := q.host.ApprovalEnds(s.cfg.Enrollment.ApprovalLifetime.D()); !ends.IsZero() && time.Until(ends) < wait {
+		l := time.NewTimer(max(time.Until(ends), 0))
+		defer l.Stop()
+		lapse = l.C
+	}
+	wake := s.hub.join(q.host.ID)
+	defer s.hub.leave(wake)
+	for {
+		st, err := s.hostState(r.Context(), q.host)
+		if e, ok := errors.AsType[revokedError](err); ok {
+			s.refusedRevoked(r, e.host)
+			revoked(w)
+			return
+		}
+		if err != nil {
+			s.apiFail(w, r, err)
+			return
+		}
+		if st.State != have {
+			writeJSON(w, http.StatusOK, st)
+			return
+		}
+		if !s.waitForChange(r, wake, t, lapse) {
+			if r.Context().Err() == nil {
+				w.WriteHeader(http.StatusNotModified)
+			}
+			return
+		}
+	}
+}
+
+// hostState says where a host stands now. was is the host as it was when the
+// request began.
+func (s *Server) hostState(ctx context.Context, was *store.Host) (*api.HostState, error) {
+	h, err := s.store.Host(ctx, was.ID)
+	switch {
+	case errors.Is(err, store.ErrNotFound) && was.State == store.StateAwaiting:
+		// Staff turned it down, or nobody approved it in time.
+		out := &api.HostState{State: api.HostLapsed, HostID: was.ID}
+		c, err := s.store.ContactOf(ctx, was.Thumbprint)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		if c != nil && !c.Refused.Before(was.CreatedAt) {
+			out.State = api.HostRefused
+		}
+		return out, nil
+	case err != nil:
+		return nil, err
+	case h.State == store.StateRevoked:
+		return nil, revokedError{h}
+	case h.State == store.StateAwaiting && s.lapsed(h):
+		return &api.HostState{State: api.HostLapsed, HostID: h.ID}, nil
+	case h.State == store.StateAwaiting:
+		left := time.Until(h.ApprovalEnds(s.cfg.Enrollment.ApprovalLifetime.D()))
+		return &api.HostState{State: api.HostAwaiting, HostID: h.ID, Owner: display(h.OwnerName, h.Owner),
+			ApprovalExpiresIn: max(int64(left/time.Second), 1)}, nil
+	}
+	return &api.HostState{State: api.HostActive, HostID: h.ID}, nil
 }
 
 // remember records what a host is about to be told, once per generation.

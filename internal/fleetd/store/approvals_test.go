@@ -292,6 +292,7 @@ func TestRefusalWinsOverList(t *testing.T) {
 			h, err := x.Claim(x.t.Context(), Actor{Principal: "pat"}, &Enrollment{ClientID: id, Machine: api.Machine{Serial: "S2"}}, "l", "lab", false)
 			noErr(x.t, err)
 			noErr(x.t, x.Deny(x.t.Context(), stan, h.ID))
+			registerAgain(x.t, x.Store, id) // the denial forgot the key
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -1,0 +1,85 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent"
+)
+
+func TestShowEnrollment(t *testing.T) {
+	until := time.Date(2026, 12, 30, 9, 30, 0, 0, time.Local)
+	code := agent.EnrollEvent{Code: &agent.DeviceCode{UserCode: "BCDF-GHJK", VerificationURI: "https://fleet.test/authorize", ExpiresIn: 900}}
+	accepted := agent.EnrollEvent{Awaiting: &agent.Approval{Owner: "Olive Owner", Until: until}}
+	for _, c := range []struct {
+		name   string
+		events []agent.EnrollEvent
+		want   []string // in this order
+		fail   string
+	}{
+		{"by its owner alone", []agent.EnrollEvent{code, {Done: true}},
+			[]string{"BCDF-GHJK", "Waiting. The code is good for 15 minutes.", "This machine is enrolled."}, ""},
+		{"approved by staff", []agent.EnrollEvent{code, accepted, {Done: true}},
+			[]string{"Waiting. The code is good for 15 minutes.", "Accepted by Olive Owner. Waiting for staff to approve it.",
+				"They have until Dec 30 09:30.", "This machine is enrolled."}, ""},
+		{"turned down", []agent.EnrollEvent{code, accepted, {Fail: "staff turned this machine down"}},
+			[]string{"Accepted by Olive Owner."}, "staff turned this machine down"},
+		{"no longer watched", []agent.EnrollEvent{code, accepted},
+			[]string{"Accepted by Olive Owner.", "Stopped watching. The machine goes on waiting"}, ""},
+		{"the agent stops", []agent.EnrollEvent{code}, []string{"BCDF-GHJK"}, "the agent stopped"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var in, out bytes.Buffer
+			enc := json.NewEncoder(&in)
+			for _, ev := range c.events {
+				if err := enc.Encode(ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := showEnrollment(context.Background(), &out, json.NewDecoder(&in))
+			if c.fail == "" && err != nil || c.fail != "" && (err == nil || !strings.Contains(err.Error(), c.fail)) {
+				t.Errorf("got %v, want %q", err, c.fail)
+			}
+			text := out.String()
+			for _, w := range c.want {
+				i := strings.Index(text, w)
+				if i < 0 {
+					t.Fatalf("no %q in:\n%s", w, out.String())
+				}
+				text = text[i+len(w):]
+			}
+		})
+	}
+}
+
+func TestDescribeAwaiting(t *testing.T) {
+	until := time.Date(2026, 12, 30, 9, 30, 0, 0, time.Local)
+	for _, c := range []struct {
+		name string
+		w    *agent.Awaiting
+		want string
+	}{
+		{"before the service said more", &agent.Awaiting{HostID: "h"}, "Waiting for staff to approve this machine. Nothing runs until they do."},
+		{"waiting", &agent.Awaiting{HostID: "h", Owner: "Olive Owner", Until: until},
+			"Accepted by Olive Owner. Waiting for staff to approve this machine. Nothing runs until they do. They have until Dec 30 09:30."},
+		{"turned down", &agent.Awaiting{HostID: "h", Owner: "Olive Owner", Ended: api.HostRefused}, "Staff turned this machine down."},
+		{"lapsed", &agent.Awaiting{HostID: "h", Owner: "Olive Owner", Ended: api.HostLapsed}, "Staff did not approve this machine in time."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			describe(&out, &agent.Overview{Service: "https://fleet.test", Awaiting: c.w, ServiceProblem: "it is down"})
+			first, _, _ := strings.Cut(out.String(), "\n")
+			if !strings.HasPrefix(first, c.want) {
+				t.Errorf("%q", first)
+			}
+			if problem := strings.Contains(out.String(), "Service: it is down"); problem != (c.w.Ended == "") {
+				t.Errorf("the service's problem is shown: %v", problem)
+			}
+		})
+	}
+}

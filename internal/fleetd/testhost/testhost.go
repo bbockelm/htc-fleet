@@ -273,6 +273,17 @@ func (h *Host) Poll(ctx context.Context) error { return h.PostToken(ctx, h.Devic
 // Login gets an access token for an enrolled host.
 func (h *Host) Login(ctx context.Context) error { return h.PostToken(ctx, h.ClientForm()) }
 
+// State asks where the host stands. It returns nil if that is still state.
+func (h *Host) State(ctx context.Context, state string, wait int) (*api.HostState, error) {
+	var st api.HostState
+	q := url.Values{"state": {state}, "wait": {strconv.Itoa(wait)}}
+	status, err := h.do(ctx, http.MethodGet, api.StatePath+"?"+q.Encode(), "", nil, h.Token.AccessToken, &st)
+	if err != nil || status == http.StatusNotModified {
+		return nil, err
+	}
+	return &st, nil
+}
+
 // Desired asks what to run. It returns nil if nothing changed.
 func (h *Host) Desired(ctx context.Context, generation string, wait int) (*api.Desired, error) {
 	var d api.Desired
@@ -349,8 +360,45 @@ func (h *Host) Run(ctx context.Context, say func(event string, v any)) error {
 	if err := h.join(ctx, say); err != nil {
 		return err
 	}
+	if h.Token.HostState == api.HostAwaiting {
+		if err := h.awaitStaff(ctx, say); err != nil {
+			return err
+		}
+	}
 	say("joined", map[string]string{"host_id": h.Token.HostID})
 	return h.follow(ctx, say)
+}
+
+// ErrNotApproved is what Run returns for a host that staff turned down, or did
+// not approve in time.
+var ErrNotApproved = errors.New("staff did not approve the host")
+
+// awaitStaff waits until staff approve the host.
+func (h *Host) awaitStaff(ctx context.Context, say func(event string, v any)) error {
+	state := ""
+	for {
+		st, err := h.State(ctx, state, api.MaxWaitSeconds)
+		if Code(err) == "invalid_token" {
+			err = h.Login(ctx)
+		}
+		if strings.HasPrefix(Code(err), "temporarily") {
+			err = sleep(ctx, time.Second)
+		}
+		if err != nil {
+			return err
+		}
+		if st == nil {
+			continue
+		}
+		state = st.State
+		say(st.State, st)
+		switch st.State {
+		case api.HostActive:
+			return nil
+		case api.HostRefused, api.HostLapsed:
+			return ErrNotApproved
+		}
+	}
 }
 
 func (h *Host) join(ctx context.Context, say func(event string, v any)) error {

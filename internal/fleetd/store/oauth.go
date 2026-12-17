@@ -180,12 +180,13 @@ func (o *OAuth) RevokeAccessToken(ctx context.Context, requestID string) error {
 }
 
 // statusColumn is the status of a device code as the library sees it. A
-// person's approval counts once the host is active: until staff have agreed
-// the request is undecided, and if they have not the host is gone.
+// person's approval counts while the host is there and not revoked, also if it
+// waits for staff: such a host gets its tokens, and the API holds it back until
+// they approve it. If the host is gone, staff turned it down or nobody approved
+// it in time.
 var statusColumn = fmt.Sprintf(`CASE WHEN d.status != %d THEN d.status ELSE
-	CASE (SELECT state FROM hosts WHERE client_id = d.client_id) WHEN '%s' THEN %d WHEN '%s' THEN %d ELSE %d END END`,
-	oauth2.DeviceAuthorizeStatusApproved, StateActive, oauth2.DeviceAuthorizeStatusApproved,
-	StateAwaiting, oauth2.DeviceAuthorizeStatusClaimed, oauth2.DeviceAuthorizeStatusDenied)
+	CASE WHEN (SELECT state FROM hosts WHERE client_id = d.client_id) IN ('%s', '%s') THEN %d ELSE %d END END`,
+	oauth2.DeviceAuthorizeStatusApproved, StateActive, StateAwaiting, oauth2.DeviceAuthorizeStatusApproved, oauth2.DeviceAuthorizeStatusDenied)
 
 // undecided is the condition that nobody has answered a request.
 var undecided = fmt.Sprintf(`status IN (%d, %d) AND closed = 0`, oauth2.DeviceAuthorizeStatusNew, oauth2.DeviceAuthorizeStatusClaimed)

@@ -121,7 +121,11 @@ Groups are read when a person signs in. Somebody who leaves a group keeps its
 rights until the session ends, for at most `session_lifetime`.
 
 Anybody whom the identity provider lets sign in may ask to add a machine. If
-they are in neither kind of group, the machine waits for staff.
+they are in neither kind of group, the machine waits for staff. It is connected
+then, and says so, but gets nothing until staff approve it on the Approvals
+page. If they turn it down, or do not decide within `approval_lifetime`, the
+service forgets the machine; its owner can ask again with
+`sudo htc-zygote enroll`. Meanwhile its owner can withdraw it on its page.
 
 ### `git`
 

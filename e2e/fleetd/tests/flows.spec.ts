@@ -89,6 +89,10 @@ test('a machine of an outsider waits for staff', async ({ page, demo, browser })
   await expect(page.getByText('Staff have to approve this machine.')).toBeVisible();
   await page.getByRole('link', { name: 'See the machine' }).click();
   await expect(page.getByText('Awaiting approval')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Withdraw' })).toBeVisible();
+  // It has its credentials, and is told that it waits.
+  const waiting = await host.said('awaiting');
+  expect(waiting.owner).toBe('Otto Outsider');
   expect(host.events.some((e) => e.event === 'joined')).toBe(false);
 
   const context = await browser.newContext();
@@ -101,6 +105,7 @@ test('a machine of an outsider waits for staff', async ({ page, demo, browser })
   await expect(staff.getByText('No machine is waiting.')).toBeVisible();
   await context.close();
 
+  await host.said('active');
   await host.said('applied');
   await expect(page.getByText('Running', { exact: true }).first()).toBeVisible();
 });
