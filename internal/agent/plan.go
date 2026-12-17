@@ -27,13 +27,17 @@ const (
 // meta is kept on the container, so that it can be retired properly even when
 // the release it came from is no longer known.
 type meta struct {
-	After       []string `json:"after,omitempty"`
-	Networks    []string `json:"networks,omitempty"`
-	Drain       []string `json:"drain,omitempty"`
-	Idle        []string `json:"idle,omitempty"`
-	DrainLimit  int      `json:"drain_limit,omitempty"`
-	StopTimeout int      `json:"stop_timeout,omitempty"`
-	JobLabel    string   `json:"job_label,omitempty"`
+	After []string `json:"after,omitempty"`
+	// AfterSpecs are the specs of the components in After when it was made.
+	// Containers made by earlier versions of this program have none, which
+	// counts as different from every spec.
+	AfterSpecs  map[string]string `json:"after_specs,omitempty"`
+	Networks    []string          `json:"networks,omitempty"`
+	Drain       []string          `json:"drain,omitempty"`
+	Idle        []string          `json:"idle,omitempty"`
+	DrainLimit  int               `json:"drain_limit,omitempty"`
+	StopTimeout int               `json:"stop_timeout,omitempty"`
+	JobLabel    string            `json:"job_label,omitempty"`
 }
 
 func (m *meta) stopTimeout() time.Duration {
@@ -154,11 +158,15 @@ func (p *plan) hashAll() error {
 				own.Files[j].Template = ""
 			}
 		}
+		specs := map[string]string{}
+		for _, a := range after {
+			specs[a] = p.parts[a].hash
+		}
 		p.parts[c.Name] = &part{
 			c:    c,
 			hash: hash([]any{own, deps}),
 			meta: meta{
-				After: after, Networks: p.needs[c.Name], Drain: c.Drain, Idle: c.Idle,
+				After: after, AfterSpecs: specs, Networks: p.needs[c.Name], Drain: c.Drain, Idle: c.Idle,
 				DrainLimit: c.DrainLimitSeconds, StopTimeout: c.StopTimeoutSeconds, JobLabel: c.JobLabel,
 			},
 		}

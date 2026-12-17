@@ -166,11 +166,53 @@ func TestRenamedNetworkAndJobLabel(t *testing.T) {
 		if got := networks(); !slices.Equal(got, []string{"new"}) {
 			t.Errorf("networks %v", got)
 		}
+		w.until("the old label forgotten", time.Minute, func() bool {
+			return slices.Equal(w.agent.engine.store.get().JobLabels, []string{"job2"})
+		})
 		w.docker.mu.Lock()
 		defer w.docker.mu.Unlock()
 		if mode := w.docker.running("ep").cfg.HostConfig.NetworkMode; mode != "new" {
 			t.Errorf("ep is on %s", mode)
 		}
+	})
+}
+
+// A dependency that stops while the old component drains is not replaced by
+// the new release's while the old component still runs after it.
+func TestDependencyStopsDuringDrain(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.job()
+		r := sample("2")
+		r.Components[0].Image = image("vpn-2")
+		g := w.want(r)
+		w.until("draining", 5*time.Minute, func() bool { c := w.docker.running("ep"); return c != nil && c.drained })
+		w.docker.mu.Lock()
+		w.docker.exit(w.docker.running("vpn"))
+		w.docker.mu.Unlock()
+		under := false
+		w.until("version 2", 2*time.Hour, func() bool {
+			under = under || w.runs("vpn", "2") && w.runs("ep", "1")
+			return w.runs("vpn", "2") && w.runs("ep", "2") && w.settled(g)
+		})
+		if under {
+			t.Error("the new driver started under the old execution point")
+		}
+	})
+}
+
+// A dependency that the new release keeps as it is starts again at once, even
+// while what runs after it drains.
+func TestUnchangedDependencyRestartsDuringDrain(t *testing.T) {
+	inWorld(t, func(_ *testing.T, w *world) {
+		running(w)
+		w.job()
+		w.want(sample("2"))
+		w.until("draining", 5*time.Minute, func() bool { c := w.docker.running("ep"); return c != nil && c.drained })
+		w.docker.mu.Lock()
+		w.docker.exit(w.docker.running("vpn"))
+		w.docker.mu.Unlock()
+		w.until("the driver again", 5*time.Minute, func() bool { return w.runs("vpn", "1") && w.runs("ep", "1") })
 	})
 }
 

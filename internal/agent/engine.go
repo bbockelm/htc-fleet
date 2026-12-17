@@ -633,8 +633,31 @@ func (e *engine) removeOrphans(ctx context.Context, s *State, v *view) {
 			e.log.Error("could not remove containers left by jobs", "label", label, "error", err)
 			v.orphans[label] = err.Error()
 			v.again(5 * time.Second)
+			continue
+		}
+		// Nothing is left with a label that the goal does not use either. A
+		// component that uses it again records it before it starts.
+		if !e.plansLabel(label) {
+			if err := e.store.update(func(s *State) {
+				s.JobLabels = slices.DeleteFunc(s.JobLabels, func(l string) bool { return l == label })
+			}); err != nil {
+				e.log.Error("could not forget a job label", "label", label, "error", err)
+			}
 		}
 	}
+}
+
+// plansLabel reports whether a component of the goal uses a job label.
+func (e *engine) plansLabel(label string) bool {
+	if e.goal.plan == nil {
+		return false
+	}
+	for _, p := range e.goal.plan.parts {
+		if p.c.JobLabel == label {
+			return true
+		}
+	}
+	return false
 }
 
 // startingOwner reports whether the component that uses a job label is being
@@ -1102,6 +1125,14 @@ func (e *engine) waitsFor(p *part, v *view) string {
 	for _, a := range p.c.After {
 		if b := v.box(a); b == nil || !b.Running() || !e.keep(b) {
 			return "waiting for " + a
+		}
+	}
+	// A container on its way out runs after what it was made with. If one of
+	// those stops, a different one does not start under it until it has gone.
+	for _, other := range v.boxes {
+		if other.name != p.c.Name && other.Running() && !e.keep(other) &&
+			slices.Contains(other.meta.After, p.c.Name) && other.meta.AfterSpecs[p.c.Name] != p.hash {
+			return "waiting for the old " + other.name + " to stop"
 		}
 	}
 	for _, n := range e.goal.plan.needs[p.c.Name] {
