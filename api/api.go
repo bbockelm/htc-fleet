@@ -26,11 +26,17 @@
 //     and its first poll succeeds. The host does the same in both cases.
 //   - From then on, or at once if an administrator registered the key, it gets
 //     access tokens with GrantClientCredentials and scope ScopeHost. Every token
-//     response has the extra member host_id.
+//     response has the extra members host_id and host_state.
+//   - A person who may not add machines by themselves still completes the device
+//     grant, but the host is HostAwaiting until staff approve it. Such a host
+//     may use StatePath and nothing else; the rest answer ErrHostAwaiting.
 //
 // The rest is JSON, with the access token in "Authorization: Bearer" (RFC 6750).
 // Errors are ErrorResponse with a 4xx status.
 //
+//	GET  StatePath?state=S&wait=SECONDS -> HostState
+//	  Answers at once if the state is not S. Otherwise waits up to
+//	  MaxWaitSeconds for a change, then answers 304.
 //	GET  DesiredPath?generation=G&wait=SECONDS -> Desired
 //	  Answers at once if the generation is not G. Otherwise waits up to
 //	  MaxWaitSeconds for a change, then answers 304.
@@ -61,6 +67,7 @@ import (
 // Paths, relative to the service's base URL.
 const (
 	MetadataPath  = "/.well-known/oauth-authorization-server"
+	StatePath     = "/api/v1/host/state"
 	DesiredPath   = "/api/v1/host/desired"
 	StatusPath    = "/api/v1/host/status"
 	PoolTokenPath = "/api/v1/host/pool-token" //nolint:gosec // a path, not a credential
@@ -88,7 +95,32 @@ const (
 // /api/v1/host may answer with them.
 const (
 	ErrHostRevoked = "host_revoked"
+	// ErrHostAwaiting is the answer to a host that staff have yet to
+	// approve, from everything but StatePath. Its token is good.
+	ErrHostAwaiting = "host_awaiting_approval"
 )
+
+// States of a host, as StatePath and the token endpoint give them.
+const (
+	HostActive   = "active"
+	HostAwaiting = "awaiting" // its owner accepted it, and staff have yet to approve it
+	// The last two come only from StatePath, and are final: the service has
+	// forgotten the host and its key.
+	HostRefused = "refused" // staff turned it down
+	HostLapsed  = "lapsed"  // staff did not approve it in time
+)
+
+// HostState is where a host stands with the service.
+type HostState struct {
+	State  string `json:"state"`
+	HostID string `json:"host_id"`
+	// Owner is the name of the person who accepted the host, while it is
+	// HostAwaiting.
+	Owner string `json:"owner,omitempty"`
+	// ApprovalExpiresIn is how many seconds staff have left to approve a host
+	// that is HostAwaiting.
+	ApprovalExpiresIn int64 `json:"approval_expires_in,omitempty"`
+}
 
 // MaxWaitSeconds is the longest a DesiredPath request may wait.
 const MaxWaitSeconds = 60
@@ -126,6 +158,7 @@ type TokenResponse struct {
 	TokenType   string `json:"token_type"` // "Bearer"
 	ExpiresIn   int    `json:"expires_in"`
 	HostID      string `json:"host_id"`
+	HostState   string `json:"host_state,omitempty"` // HostActive or HostAwaiting
 }
 
 // ErrorResponse is the body of every 4xx answer.

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/mldsa"
 	"errors"
 	"strconv"
 	"sync"
@@ -26,10 +27,26 @@ func client(t *testing.T, s *Store) string {
 	t.Helper()
 	key, err := release.GenerateKey()
 	noErr(t, err)
-	_, err = s.RegisterClient(t.Context(), key.PublicKey(), Source{Address: "192.0.2.1", Networks: []string{"192.0.2.1"}},
+	id := api.KeyThumbprint(key.PublicKey())
+	testKeys.Store(id, key.PublicKey())
+	registerAgain(t, s, id)
+	return id
+}
+
+// testKeys are the public keys that client made, by thumbprint.
+var testKeys sync.Map
+
+// registerAgain registers a key that client made, as its host does when the
+// service has forgotten it.
+func registerAgain(t *testing.T, s *Store, id string) {
+	t.Helper()
+	pub, ok := testKeys.Load(id)
+	if !ok {
+		t.Fatalf("no key %s", id)
+	}
+	_, err := s.RegisterClient(t.Context(), pub.(*mldsa.PublicKey), Source{Address: "192.0.2.1", Networks: []string{"192.0.2.1"}},
 		EnrollLimits{MaxPerSource: 5, MaxTotal: 5})
 	noErr(t, err)
-	return api.KeyThumbprint(key.PublicKey())
 }
 
 // deviceCode stores a request of a client under a signature.
@@ -101,7 +118,8 @@ func TestDeviceCodeStates(t *testing.T) {
 	}
 }
 
-// An approval counts only while there is an active host.
+// An approval counts only while there is a host, also one that waits for
+// staff: that one gets its tokens, and the API holds it back.
 func TestApprovalNeedsHost(t *testing.T) {
 	s := open(t)
 	o, ctx := s.OAuth(), t.Context()
@@ -118,9 +136,11 @@ func TestApprovalNeedsHost(t *testing.T) {
 	status(oauth2.DeviceAuthorizeStatusDenied)
 	h, err := s.Claim(ctx, Actor{Principal: "p"}, &Enrollment{ClientID: id}, "l", "p", false)
 	noErr(t, err)
-	status(oauth2.DeviceAuthorizeStatusClaimed)
+	status(oauth2.DeviceAuthorizeStatusApproved)
 	noErr(t, s.ApproveHost(ctx, Actor{Principal: "stan"}, h.ID))
 	status(oauth2.DeviceAuthorizeStatusApproved)
+	noErr(t, s.Revoke(ctx, Actor{Principal: "stan"}, h.ID))
+	status(oauth2.DeviceAuthorizeStatusDenied)
 }
 
 func TestAssertionsAreUsedOnce(t *testing.T) {

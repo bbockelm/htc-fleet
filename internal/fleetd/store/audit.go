@@ -60,6 +60,7 @@ var (
 
 	EnrollmentStarted  = Event{"fleet.enrollment.started", "asked to join", true, Success}
 	EnrollmentFinished = Event{"fleet.enrollment.finished", "joined", true, Success}
+	EnrollmentAwaiting = Event{"fleet.enrollment.awaiting", "got its credentials, and waits for staff to approve it", true, Success}
 	EnrollmentLapsed   = Event{"fleet.enrollment.lapsed", "let go of a request that nobody answered", true, Success}
 
 	SignedIn      = Event{"fleet.session.started", "signed in", true, Success}
@@ -90,7 +91,7 @@ var Events = []Event{
 	MachineRequested, MachineAuthorized, MachineRefused, MachineRegistered, MachineApproved, MachineDenied, MachineLapsed, MachineRevoked,
 	MachineRenamed, MachineSuspended, MachineResumed, MachineProfile, MachineValues,
 	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn,
-	EnrollmentStarted, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused, AccessRefused, AssertionRefused, RefusalsOmitted,
+	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused, AccessRefused, AssertionRefused, RefusalsOmitted,
 	TokenMinted, UpdateFound, UpdateOffered, UpdateStopped, UpdateResumed, CommitAccepted, CommitRefused, JournalCut, TrailBroken, TrailTrimmed,
 }
 

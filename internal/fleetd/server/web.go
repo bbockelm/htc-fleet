@@ -329,6 +329,7 @@ func (s *Server) webDecideApproval(w http.ResponseWriter, r *http.Request, q *re
 		s.webFail(w, r, err)
 		return
 	}
+	s.hub.changed(q.host.ID) // the machine waits for the answer
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 

@@ -189,7 +189,7 @@ func TestOtherGrants(t *testing.T) {
 	if err := f.post(tokenPath, formType, h.ClientForm().Encode(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if got := slices.Sorted(maps.Keys(out)); !slices.Equal(got, []string{"access_token", "expires_in", "host_id", "scope", "token_type"}) {
+	if got := slices.Sorted(maps.Keys(out)); !slices.Equal(got, []string{"access_token", "expires_in", "host_id", "host_state", "scope", "token_type"}) {
 		t.Errorf("the answer has %v", got)
 	}
 	for _, p := range []string{"/oauth/authorize", "/oauth/introspect", "/oauth/revoke", "/oauth/par"} {
@@ -599,38 +599,37 @@ func (p *browser) claim(h *testhost.Host) string {
 
 func TestApprovedLater(t *testing.T) { synctest.Test(t, testApprovedLater) }
 
+// Staff take longer than the code lasts. The host that waits signs in as
+// usual, also after a restart, and nobody has to answer its code again.
 func testApprovedLater(t *testing.T) {
 	f := newFleet(t)
-	h := f.host("x")
-	id := f.signIn("otto").claim(h)
-	wantCode(t, h.Poll(t.Context()), 400, "authorization_pending")
-	wantCode(t, h.Login(t.Context()), 400, errUnauthorizedClient)
+	h := f.awaiting("x")
+	id := h.Token.HostID
 	f.owner().expect(409, "POST", "/enrollments/"+h.Enrolled.UserCode, map[string]any{"accept": true}, nil)
 	pass(30 * time.Hour) // longer than the code's own life
-	wantCode(t, h.Poll(t.Context()), 400, "authorization_pending")
-	// A host that restarts asks again, and nobody has to answer that.
-	must(t, h.Enroll(t.Context()))
-	if h.Enrolled.ExpiresIn < 24*3600 {
-		t.Errorf("the code lasts %d seconds", h.Enrolled.ExpiresIn)
+	must(t, h.Login(t.Context()))
+	if h.Token.HostState != api.HostAwaiting {
+		t.Errorf("%+v", h.Token)
 	}
-	wantCode(t, h.Poll(t.Context()), 400, "authorization_pending")
-	f.signIn("otto").expect(409, "POST", "/enrollments/"+h.Enrolled.UserCode, map[string]any{"accept": true}, nil)
 	stan := f.staff()
 	stan.post("/approvals/"+id, map[string]any{"approve": true})
-	pass(5 * time.Second)
-	must(t, h.Poll(t.Context()))
+	must(t, h.Login(t.Context()))
+	if h.Token.HostState != api.HostActive || h.Token.HostID != id {
+		t.Errorf("%+v", h.Token)
+	}
+	f.desired(h)
 	stan.expect(409, "POST", "/approvals/"+id, map[string]any{"approve": false}, nil)
 }
 
+// Staff turn a host down before it has redeemed its code. Its key is
+// forgotten with the host.
 func TestTurnedDownByStaff(t *testing.T) {
 	f := newFleet(t)
 	h, otto := f.host("x"), f.signIn("otto")
 	id := otto.claim(h)
 	f.staff().post("/approvals/"+id, map[string]any{"approve": false})
-	if err := h.Poll(t.Context()); testhost.Code(err) != "access_denied" {
-		t.Errorf("%v", err)
-	}
-	wantCode(t, h.Login(t.Context()), 400, errUnauthorizedClient)
+	wantCode(t, h.Poll(t.Context()), 401, errInvalidClient)
+	wantCode(t, h.Login(t.Context()), 401, errInvalidClient)
 	otto.expect(404, "GET", "/machines/"+id, nil, nil)
 }
 
