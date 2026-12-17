@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,8 +37,14 @@ func TestLoadDefault(t *testing.T) {
 		t.Fatalf("with the sample: %v %+v", err, c)
 	}
 	// Changed at all, it is the configuration.
-	writeJSON(t, dir, append(sample, '\n'))
-	if _, err = LoadDefault(old, conf); err == nil || !strings.Contains(err.Error(), old) {
-		t.Errorf("with a changed sample: %v", err)
+	keys, err := filepath.Abs("../../../keys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(t, dir, bytes.ReplaceAll(sample, []byte("/usr/share/htc-fleet/keys"), []byte(keys)))
+	c, err = LoadDefault(old, conf)
+	if err != nil || c.PublicURL != "https://fleet.example.org" || len(c.Warnings()) == 0 ||
+		!strings.HasPrefix(c.Warnings()[0], old+" is in the JSON form") {
+		t.Errorf("with a changed sample: %v %+v", err, c)
 	}
 }
