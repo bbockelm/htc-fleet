@@ -150,6 +150,13 @@ export interface RenderedComponent {
   token_file?: string;
 }
 
+// Isolation is a release's isolated networks: each zone's containers reach
+// neither the machine nor its local networks, except what it lists.
+export interface Isolation {
+  zones: { name: string; network: string; bridge: string; reaches: string[] }[];
+  blocks: string[];
+}
+
 export interface AuditEntry {
   id: string;
   source: 'service' | 'machine';
@@ -217,6 +224,7 @@ export interface Machine extends MachineSummary {
   profile_description: string;
   settings: Setting[];
   rendered: RenderedComponent[];
+  isolation: Isolation | null;
   pool_tokens: { id: string; subject: string; issued_at: string; expires: string }[];
   events: { at: string; text: string }[];
   sends_logs: boolean | null;

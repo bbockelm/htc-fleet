@@ -127,6 +127,23 @@ function Details({ machine: m }: { machine: Machine }) {
               </div>
             </details>
           ))}
+          {m.isolation && (
+            <details className="border-t border-line py-2 text-sm">
+              <summary className="min-h-8 cursor-pointer font-medium">Isolated networks</summary>
+              <div className="space-y-3 pt-2">
+                <p className="text-muted">Containers on these networks reach neither the machine nor its local networks, except what is listed.</p>
+                <Facts
+                  rows={[
+                    ...m.isolation.zones.map((z): [string, string] => [
+                      `Zone ${z.name}`,
+                      `Network ${z.network}, bridge ${z.bridge}. May reach ${z.reaches.length > 0 ? z.reaches.join('; ') : 'nothing more'}.`,
+                    ]),
+                    ['Also blocked', m.isolation.blocks.join('; ')],
+                  ]}
+                />
+              </div>
+            </details>
+          )}
         </Card>
       )}
 

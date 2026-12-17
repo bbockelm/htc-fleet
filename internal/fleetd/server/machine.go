@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -105,13 +106,13 @@ type webFile struct {
 }
 
 // rendered is the release as the host will run it.
-func rendered(a *assignment) ([]webRendered, error) {
+func rendered(a *assignment) ([]webRendered, *webIsolation, error) {
 	if a == nil || a.Release == nil || !a.ok() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	r, err := a.Release.Render(a.Values)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := []webRendered{}
 	for _, c := range r.Components {
@@ -129,7 +130,67 @@ func rendered(a *assignment) ([]webRendered, error) {
 		}
 		out = append(out, v)
 	}
-	return out, nil
+	return out, isolation(r), nil
+}
+
+// webIsolation lists the release's isolated networks, each with what its
+// containers may reach, and what is blocked beyond what always is.
+type webIsolation struct {
+	Zones  []webZone `json:"zones"`
+	Blocks []string  `json:"blocks"`
+}
+
+type webZone struct {
+	Name    string   `json:"name"`
+	Network string   `json:"network"`
+	Bridge  string   `json:"bridge"`
+	Reaches []string `json:"reaches"`
+}
+
+func isolation(r *release.Release) *webIsolation {
+	if r.Isolation == nil {
+		return nil
+	}
+	// Render has checked them.
+	nets := func(text string) []string {
+		list, _ := release.ParseNets(text)
+		out := make([]string, 0, len(list))
+		for _, n := range list {
+			out = append(out, n.String())
+		}
+		return out
+	}
+	on := func(ports []string) string {
+		if len(ports) == 0 {
+			return ""
+		}
+		return " on " + strings.Join(ports, ", ")
+	}
+	out := &webIsolation{Zones: []webZone{}, Blocks: []string{}}
+	for i := range r.Isolation.Zones {
+		z := &r.Isolation.Zones[i]
+		v := webZone{Name: z.Name, Network: z.Network, Bridge: r.Bridge(z), Reaches: []string{}}
+		for _, x := range z.Reach {
+			switch {
+			case x.Resolvers:
+				v.Reaches = append(v.Reaches, "the machine's DNS resolvers")
+			case x.Host != "":
+				v.Reaches = append(v.Reaches, x.Host+on(x.Ports))
+			default:
+				for _, n := range nets(x.Nets) {
+					v.Reaches = append(v.Reaches, n+on(x.Ports))
+				}
+			}
+		}
+		out.Zones = append(out.Zones, v)
+	}
+	if b := r.Isolation.Block; b != nil {
+		out.Blocks = append(out.Blocks, nets(b.Nets)...)
+		for _, p := range b.Ports {
+			out.Blocks = append(out.Blocks, "port "+p+" anywhere")
+		}
+	}
+	return out
 }
 
 func powers(c *release.Component) []string {
@@ -180,6 +241,7 @@ type webMachineInfo struct {
 	ProfileText string                `json:"profile_description"`
 	Settings    []webSetting          `json:"settings"`
 	Rendered    []webRendered         `json:"rendered"`
+	Isolation   *webIsolation         `json:"isolation"` // null if the release has none
 	PoolTokens  []webPoolToken        `json:"pool_tokens"`
 	// SendsLogs is nil until the machine has reported.
 	SendsLogs *bool          `json:"sends_logs"`
@@ -234,11 +296,12 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 		if a.Profile != nil {
 			out.ProfileText = a.Profile.Description
 		}
-		list, err := rendered(a)
+		list, iso, err := rendered(a)
 		if err != nil {
 			return nil, err
 		}
 		out.Rendered = append(out.Rendered, list...)
+		out.Isolation = iso
 	}
 	if q.staff {
 		if snap := s.snapshot(); snap != nil {
