@@ -307,3 +307,87 @@ func TestPrunePeople(t *testing.T) {
 		t.Errorf("after the session: %+v %v", got, err)
 	}
 }
+
+// A session lasts while it is used, up to its lifetime. Each use a minute or
+// more after the last moves its end.
+func TestSessionSlides(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	const idle, lifetime = 48 * time.Hour, 30 * 24 * time.Hour
+	keep := Lifetimes{SessionIdle: idle, Session: lifetime, Approval: time.Hour, RoutineAudit: time.Hour, Trail: time.Hour, People: time.Hour}
+	id, err := x.CreateSession(ctx, Actor{Principal: "olive", Name: "Olive"}, nil, Sent{})
+	noErr(t, err)
+	start := x.at
+	use := func(after time.Duration) *Session {
+		t.Helper()
+		x.at = x.at.Add(after)
+		noErr(t, x.Prune(ctx, keep))
+		sess, err := x.Session(ctx, id, idle, lifetime)
+		if err != nil {
+			t.Fatalf("at %v: %v", x.at.Sub(start), err)
+		}
+		return sess
+	}
+	if sess := use(30 * time.Second); !sess.SeenAt.Equal(start) {
+		t.Errorf("renewed within a minute: %+v", sess)
+	}
+	// Unused for nearly two days, twice: each use starts them again.
+	for range 2 {
+		if sess := use(idle - time.Minute); !sess.SeenAt.Equal(x.at) || !sess.CreatedAt.Equal(start) {
+			t.Errorf("not renewed: %+v", sess)
+		}
+	}
+	// Used every day, it ends at its lifetime.
+	for x.at.Add(24*time.Hour).Sub(start) <= lifetime {
+		use(24 * time.Hour)
+	}
+	x.at = start.Add(lifetime + time.Second)
+	if _, err := x.Session(ctx, id, idle, lifetime); !errors.Is(err, ErrNotFound) {
+		t.Errorf("past its lifetime: %v", err)
+	}
+
+	// Unused for longer than two days, it ends, and Prune deletes it.
+	id, err = x.CreateSession(ctx, Actor{Principal: "olive", Name: "Olive"}, nil, Sent{})
+	noErr(t, err)
+	x.at = x.at.Add(idle)
+	noErr(t, x.Prune(ctx, keep))
+	if _, err := x.Session(ctx, id, idle, lifetime); err != nil {
+		t.Errorf("at the end of idle: %v", err)
+	}
+	x.at = x.at.Add(idle + time.Millisecond)
+	noErr(t, x.Prune(ctx, keep))
+	var n int
+	noErr(t, x.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions`).Scan(&n))
+	if n != 0 {
+		t.Errorf("%d sessions after Prune", n)
+	}
+}
+
+// A session that ends while it is read, by signing out or Prune, is not
+// live: its use must not set its cookie again.
+func TestSessionEndedWhileRead(t *testing.T) {
+	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	var s *Store
+	var during func()
+	s, err := Open(filepath.Join(t.TempDir(), "x.db"), func() time.Time {
+		if f := during; f != nil {
+			during = nil
+			f()
+		}
+		return at
+	})
+	noErr(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	ctx := t.Context()
+	id, err := s.CreateSession(ctx, Actor{Principal: "olive", Name: "Olive"}, nil, Sent{})
+	noErr(t, err)
+	at = at.Add(time.Hour)
+	// Session reads the clock after it reads the row.
+	during = func() { noErr(t, s.EndSession(ctx, id)) }
+	if sess, err := s.Session(ctx, id, 48*time.Hour, 30*24*time.Hour); !errors.Is(err, ErrNotFound) {
+		t.Errorf("%+v %v", sess, err)
+	}
+	if during != nil {
+		t.Fatal("the session was not ended while it was read")
+	}
+}

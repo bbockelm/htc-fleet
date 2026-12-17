@@ -129,11 +129,15 @@ until the next release:
 | `groups_claim` | `groups` | Claim with the list of groups |
 | `staff_groups` | required | May do everything |
 | `enroll_groups` | none | May add machines without approval |
-| `session_idle` | `1h` | A session ends this long after its last use |
-| `session_lifetime` | `8h` | and at the latest this long after the sign-in; at most `24h` |
+| `session_idle` | `2d` | A session ends this long after its last use |
+| `session_lifetime` | `30d` | and at the latest this long after the sign-in; at most `30d` |
 
-Groups are read when a person signs in. Somebody who leaves a group keeps its
-rights until the session ends, for at most `session_lifetime`.
+Each use of a session moves its end. Its cookie ends with it, so a session
+outlasts a browser restart.
+
+A person's groups, and so staff rights, are re-read only when they sign in
+again. Somebody who leaves a group keeps its rights until the session ends, for
+at most `session_lifetime`.
 
 Anybody whom the identity provider lets sign in may ask to add a machine. If
 they are in neither kind of group, the machine waits for staff. It is connected

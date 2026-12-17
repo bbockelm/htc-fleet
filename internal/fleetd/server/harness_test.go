@@ -287,6 +287,13 @@ func (f *fleet) staff() *browser { return f.signIn("stan", "staff") }
 // request sends one request as the person and returns the status and body.
 func (p *browser) request(method, path string, body any) (int, string) {
 	p.f.t.Helper()
+	status, out, _ := p.do(method, path, body)
+	return status, out
+}
+
+// do is request that returns the headers of the response too.
+func (p *browser) do(method, path string, body any) (int, string, http.Header) {
+	p.f.t.Helper()
 	var in io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -316,7 +323,7 @@ func (p *browser) request(method, path string, body any) (int, string) {
 	if err != nil {
 		p.f.t.Fatal(err)
 	}
-	return resp.StatusCode, string(out)
+	return resp.StatusCode, string(out), resp.Header
 }
 
 func (p *browser) expect(status int, method, path string, body, out any) string {

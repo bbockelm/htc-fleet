@@ -48,9 +48,58 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.PublicURL != "https://fleet.example.org" || !filepath.IsAbs(c.DataDir) || !filepath.IsAbs(c.Git.TokenFile) ||
-		c.OIDC.IdentityClaim != "sub" || c.OIDC.SessionLifetime.D() != 8*time.Hour || c.Git.Branch != "main" || c.PoolTokens.Enabled ||
+		c.OIDC.IdentityClaim != "sub" || c.OIDC.SessionLifetime.D() != 30*24*time.Hour || c.Git.Branch != "main" || c.PoolTokens.Enabled ||
 		len(c.Keys()) != 1 || len(c.Proxies()) != 2 {
 		t.Errorf("%+v", c)
+	}
+}
+
+// A session lasts two days past its last use, and 30 days at most. A value
+// in the file wins, up to the limit.
+func TestSessionTimes(t *testing.T) {
+	c, err := load(t, good())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.OIDC.SessionIdle.D() != 48*time.Hour || c.OIDC.SessionLifetime.D() != 30*24*time.Hour {
+		t.Errorf("idle %v, lifetime %v", c.OIDC.SessionIdle.D(), c.OIDC.SessionLifetime.D())
+	}
+	const day = 24 * time.Hour
+	for _, tc := range []struct {
+		idle, lifetime         string
+		wantIdle, wantLifetime time.Duration // zero if refused
+	}{
+		{"1h", "8h", time.Hour, 8 * time.Hour},
+		{"", "30d", 2 * day, 30 * day},
+		{"", "720h", 2 * day, 30 * day},
+		{"", "1m", 2 * day, time.Minute},
+		{"90d", "", 90 * day, 30 * day}, // ends at the lifetime
+		{"0s", "", 2 * day, 30 * day},   // zero is not set
+		{"", "721h", 0, 0},
+		{"", "31d", 0, 0},
+		{"", "59s", 0, 0},
+		{"-1h", "", 0, 0},
+	} {
+		m := good()
+		o := m["oidc"].(map[string]any)
+		if tc.idle != "" {
+			o["session_idle"] = tc.idle
+		}
+		if tc.lifetime != "" {
+			o["session_lifetime"] = tc.lifetime
+		}
+		c, err := load(t, m)
+		switch {
+		case tc.wantLifetime == 0 && err == nil:
+			t.Errorf("%+v: accepted", tc)
+		case tc.wantLifetime == 0 && tc.lifetime != "" && !strings.Contains(err.Error(), "re-read only when they sign in again"):
+			t.Errorf("%+v: %v", tc, err)
+		case tc.wantLifetime == 0:
+		case err != nil:
+			t.Errorf("%+v: %v", tc, err)
+		case c.OIDC.SessionIdle.D() != tc.wantIdle || c.OIDC.SessionLifetime.D() != tc.wantLifetime:
+			t.Errorf("%+v: idle %v, lifetime %v", tc, c.OIDC.SessionIdle.D(), c.OIDC.SessionLifetime.D())
+		}
 	}
 }
 
@@ -95,7 +144,7 @@ func TestRefuses(t *testing.T) {
 		"email identity":      {set("oidc.identity_claim", "Email"), "must not be email"},
 		"no staff":            {set("oidc.staff_groups", []string{}), "staff_groups"},
 		"empty group":         {set("oidc.enroll_groups", []string{" "}), "no name"},
-		"long session":        {set("oidc.session_lifetime", "48h"), "session_lifetime"},
+		"long session":        {set("oidc.session_lifetime", "31d"), "session_lifetime"},
 		"plain http issuer":   {set("oidc.issuer", "http://idp.example.org"), "oidc.issuer"},
 		"token in the URL":    {set("git.repository", "https://u:p@git.example.org/x"), "must not carry"},
 		"relative path":       {set("git.repository", "fleet"), "absolute path"},

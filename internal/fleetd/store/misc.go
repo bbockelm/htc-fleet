@@ -113,7 +113,8 @@ func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Dura
 		return nil, errors.Join(ErrNotFound, s.EndSession(ctx, id))
 	}
 	if now.Sub(sess.SeenAt) >= time.Minute {
-		if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET seen_at = ? WHERE id_hash = ?`, millis(now), secret.Hash(id)); err != nil {
+		// Signing out or Prune may have ended it since it was read.
+		if err := execOne(ctx, s.db, ErrNotFound, `UPDATE sessions SET seen_at = ? WHERE id_hash = ?`, millis(now), secret.Hash(id)); err != nil {
 			return nil, err
 		}
 		sess.SeenAt = fromMillis(millis(now))

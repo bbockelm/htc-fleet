@@ -26,7 +26,7 @@ import (
 var rules = map[string]access{
 	"GET /healthz":                            anyone,
 	"GET /login":                              anyone,
-	"GET /login/callback":                     anyone,
+	"GET /login/callback":                     visitor,
 	"GET /install.sh":                         anyone,
 	"GET /download/{file}":                    anyone,
 	"POST /webhook/git":                       anyone,
@@ -42,7 +42,7 @@ var rules = map[string]access{
 	"POST /api/v1/host/audit":                 machine,
 	"POST /api/v1/host/logs":                  machine,
 	" /api/":                                  anyone,
-	"GET /web/v1/session":                     anyone,
+	"GET /web/v1/session":                     visitor,
 	"GET /web/v1/me":                          signedIn,
 	"POST /web/v1/logout":                     signedIn,
 	"GET /web/v1/machines":                    signedIn,
@@ -129,26 +129,28 @@ func TestAccess(t *testing.T) {
 		if method == "POST" {
 			body = map[string]any{"not a field": 1} // reaches the handler, changes nothing
 		}
+		open := rule == anyone || rule == visitor
 		for _, who := range []struct {
 			name string
 			b    *browser
 			may  bool
 		}{
-			{"nobody", nobody, rule == anyone},
-			{"the owner", olive, rule == anyone || rule == signedIn || rule == ownerOrStaff},
-			{"another owner", another, rule == anyone || rule == signedIn},
-			{"an outsider", otto, rule == anyone || rule == signedIn},
+			{"nobody", nobody, open},
+			{"the owner", olive, open || rule == signedIn || rule == ownerOrStaff},
+			{"another owner", another, open || rule == signedIn},
+			{"an outsider", otto, open || rule == signedIn},
 			{"staff", stan, rule != machine && rule != anyMachine},
 		} {
 			if strings.HasSuffix(path, "/logout") && who.may {
 				continue // TestSignIn signs out
 			}
-			status, text := who.b.request(method, path, body)
+			status, text, h := who.b.do(method, path, body)
 			if got := !refused(status, text); got != who.may {
 				t.Errorf("%s as %s: %d %s; allowed %v, want %v", name, who.name, status, text, got, who.may)
 			}
+			checkCookie(t, name+" as "+who.name, rule, h)
 		}
-		if rule == anyone {
+		if open {
 			continue
 		}
 		forHosts := checkHosts(t, f, rule, method, path, someone, waiting)
@@ -164,6 +166,15 @@ func TestAccess(t *testing.T) {
 	// None of it changed the machine.
 	if m := stan.machine(h.Token.HostID); m.Label != "one" || m.State.Key == "revoked" {
 		t.Errorf("%+v", m)
+	}
+}
+
+// checkCookie requires that only answers that no cache keeps set the
+// session's cookie, and at most once.
+func checkCookie(t *testing.T, what string, rule access, h http.Header) {
+	t.Helper()
+	if c := sessionCookies(h); len(c) > 1 || len(c) == 1 && (rule == anyone || h.Get("Cache-Control") != "no-store") {
+		t.Errorf("%s: %v, Cache-Control %q", what, c, h.Get("Cache-Control"))
 	}
 }
 
@@ -324,9 +335,15 @@ func TestSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &http.Client{Transport: f.web, Jar: jar}
+	rec := &recording{RoundTripper: f.web}
+	c := &http.Client{Transport: rec, Jar: jar}
 	if u := f.signInWith(c, "olive", "/machines/h-x?a=b"); u.RequestURI() != "/machines/h-x?a=b" {
 		t.Fatalf("ended at %s", u)
+	}
+	// The cookie lasts as long as the session would unused: past the end
+	// of the browser's session.
+	if len(rec.set) != 1 || rec.set[0].MaxAge != int(48*time.Hour/time.Second) {
+		t.Errorf("set at sign-in: %v", rec.set)
 	}
 	base, _ := url.Parse(f.url)
 	b := &browser{f: f}
@@ -405,24 +422,6 @@ func TestHTTPS(t *testing.T) {
 	if !slices.ContainsFunc(jar.Cookies(u), func(c *http.Cookie) bool { return c.Name == "__Host-"+sessionCookie }) {
 		t.Error("not signed in")
 	}
-}
-
-func TestSessionsEnd(t *testing.T) { synctest.Test(t, testSessionsEnd) }
-
-func testSessionsEnd(t *testing.T) {
-	f := newFleet(t)
-	b := f.staff()
-	pass(50 * time.Minute)
-	b.get("/fleet", nil)
-	pass(61 * time.Minute)
-	b.expect(401, "GET", "/fleet", nil, nil) // idle
-	b = f.staff()
-	for range 9 {
-		pass(50 * time.Minute)
-		b.get("/fleet", nil)
-	}
-	pass(40 * time.Minute)
-	b.expect(401, "GET", "/fleet", nil, nil) // 8 hours
 }
 
 func TestWebhook(t *testing.T) {

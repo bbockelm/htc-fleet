@@ -83,8 +83,9 @@ type OIDC struct {
 	StaffGroups      []string `json:"staff_groups"`
 	EnrollGroups     []string `json:"enroll_groups"`
 	// A session ends SessionIdle after its last use and SessionLifetime after
-	// the sign-in. Groups are read at sign-in, so someone who leaves a group
-	// keeps its rights for at most SessionLifetime.
+	// the sign-in. A person's groups are re-read only when they sign in
+	// again, so someone who leaves a group keeps its rights for at most
+	// SessionLifetime.
 	SessionIdle     Duration `json:"session_idle"`
 	SessionLifetime Duration `json:"session_lifetime"`
 }
@@ -243,13 +244,16 @@ func setDefault[T comparable](p *T, v T) {
 	}
 }
 
+// maxSessionLifetime is the longest oidc.session_lifetime, and its default.
+const maxSessionLifetime = 30 * 24 * time.Hour
+
 // Finish fills in defaults and checks the result.
 func (c *Config) Finish() error {
 	setDefault(&c.Listen, "127.0.0.1:8080")
 	setDefault(&c.OIDC.IdentityClaim, "sub")
 	setDefault(&c.OIDC.GroupsClaim, "groups")
-	setDefault(&c.OIDC.SessionIdle, Duration(time.Hour))
-	setDefault(&c.OIDC.SessionLifetime, Duration(8*time.Hour))
+	setDefault(&c.OIDC.SessionIdle, Duration(2*24*time.Hour))
+	setDefault(&c.OIDC.SessionLifetime, Duration(maxSessionLifetime))
 	setDefault(&c.Git.Branch, "main")
 	setDefault(&c.Git.TokenUser, "x-access-token")
 	setDefault(&c.PoolTokens.Identity, "{host}@"+c.PoolTokens.TrustDomain)
@@ -369,8 +373,9 @@ func (c *Config) checkOIDC() error {
 			errs = append(errs, errors.New("oidc: a group has no name"))
 		}
 	}
-	if o.SessionLifetime.D() < time.Minute || o.SessionLifetime.D() > 24*time.Hour {
-		errs = append(errs, errors.New("oidc.session_lifetime must be between a minute and 24h, because groups are read only at sign-in"))
+	if o.SessionLifetime.D() < time.Minute || o.SessionLifetime.D() > maxSessionLifetime {
+		errs = append(errs, errors.New("oidc.session_lifetime must be between a minute and 30d: "+
+			"a person's groups, and so staff rights, are re-read only when they sign in again"))
 	}
 	if o.SessionIdle <= 0 {
 		errs = append(errs, errors.New("oidc.session_idle must be positive"))

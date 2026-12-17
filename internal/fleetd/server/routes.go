@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
@@ -18,7 +19,8 @@ type access int
 
 const (
 	noRule       access = iota
-	anyone              // the handler makes its own checks, if it needs any
+	anyone              // the handler makes its own checks, if it needs any, and is not told who is signed in
+	visitor             // anyone, and the handler is told who is signed in, if anybody
 	machine             // a host, with an access token, that staff have approved
 	anyMachine          // the same, or one that waits for staff
 	signedIn            // any person
@@ -56,7 +58,7 @@ func (s *Server) routes() []route {
 	return []route{
 		{"GET", "/healthz", anyone, s.healthz},
 		{"GET", "/login", anyone, s.startLogin},
-		{"GET", "/login/callback", anyone, s.finishLogin},
+		{"GET", "/login/callback", visitor, s.finishLogin},
 		{"GET", "/install.sh", anyone, s.installScript},
 		{"GET", api.DownloadPath + "{file}", anyone, s.download},
 		{"POST", "/webhook/git", anyone, s.webhook},
@@ -74,7 +76,7 @@ func (s *Server) routes() []route {
 		{"POST", api.LogPath, machine, s.apiLogs},
 		{"", "/api/", anyone, s.apiNotFound},
 
-		{"GET", webPrefix + "/session", anyone, s.webSession},
+		{"GET", webPrefix + "/session", visitor, s.webSession},
 		{"GET", webPrefix + "/me", signedIn, s.webMe},
 		{"POST", webPrefix + "/logout", signedIn, s.webLogout},
 		{"GET", webPrefix + "/machines", signedIn, s.webMyMachines},
@@ -122,12 +124,25 @@ func (s *Server) routes() []route {
 func (s *Server) mux() (http.Handler, error) {
 	mux := http.NewServeMux()
 	for _, rt := range s.routes() {
-		if rt.access == noRule || rt.handler == nil {
-			return nil, fmt.Errorf("route %s %s has no access rule or handler", rt.method, rt.path)
+		if err := rt.check(); err != nil {
+			return nil, err
 		}
 		mux.HandleFunc(strings.TrimSpace(rt.method+" "+rt.path), s.guard(rt))
 	}
 	return mux, nil
+}
+
+// check refuses a route that the guard cannot keep safe.
+func (rt route) check() error {
+	switch {
+	case rt.access == noRule || rt.handler == nil:
+		return fmt.Errorf("route %s %s has no access rule or handler", rt.method, rt.path)
+	// The guard checks the origin of a change only for a person who is
+	// signed in.
+	case rt.access == visitor && rt.method != http.MethodGet && rt.method != http.MethodHead:
+		return fmt.Errorf("route %s %s is for visitors, which may only read", rt.method, rt.path)
+	}
+	return nil
 }
 
 // guard lets a request through to a route only if the route's rule allows it.
@@ -145,11 +160,17 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 			rt.handler(w, r, q)
 			return
 		}
-		if err := s.identify(r, q); err != nil {
+		// These routes do not read the session: caches may keep their
+		// answers, which must not set its cookie.
+		if rt.access == anyone {
+			rt.handler(w, r, q)
+			return
+		}
+		if err := s.identify(w, r, q); err != nil {
 			s.webFail(w, r, err)
 			return
 		}
-		if rt.access == anyone {
+		if rt.access == visitor {
 			rt.handler(w, r, q)
 			return
 		}
@@ -209,7 +230,10 @@ func (s *Server) loadMachine(w http.ResponseWriter, r *http.Request, q *request,
 }
 
 // identify reads the session, if there is one, and what its groups allow.
-func (s *Server) identify(r *http.Request, q *request) error {
+// The answer sets the cookie of a live session again, to end when the
+// session would. That of a session that ended is left alone: the answer may
+// arrive after a new sign-in has set the cookie, and must not remove it.
+func (s *Server) identify(w http.ResponseWriter, r *http.Request, q *request) error {
 	id := s.cookie(r, sessionCookie)
 	if id == "" {
 		return nil
@@ -222,6 +246,7 @@ func (s *Server) identify(r *http.Request, q *request) error {
 	if err != nil {
 		return err
 	}
+	s.setSessionCookie(w, id, time.Until(s.sessionEnd(sess.CreatedAt, sess.SeenAt)))
 	q.session, q.sessionID = sess, id
 	in := func(groups []string) bool {
 		return slices.ContainsFunc(sess.Groups, func(g string) bool { return slices.Contains(groups, g) })

@@ -487,7 +487,7 @@ func fromMillis(n int64) time.Time {
 
 // execOne runs a change that must touch one row, and returns otherwise if it
 // touched none.
-func execOne(ctx context.Context, t *sql.Tx, otherwise error, query string, args ...any) error {
+func execOne(ctx context.Context, t conn, otherwise error, query string, args ...any) error {
 	res, err := t.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err

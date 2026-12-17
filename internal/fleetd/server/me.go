@@ -96,10 +96,8 @@ func (s *Server) webMe(w http.ResponseWriter, r *http.Request, q *request) {
 	out := webMeInfo{Principal: sess.Principal, Name: sess.Name, Issuer: o.Issuer, IdentityClaim: o.IdentityClaim,
 		GroupsClaim: o.GroupsClaim, Staff: q.staff, MayEnroll: q.mayEnroll,
 		MatchedStaff: []string{}, MatchedEnroll: []string{}, Groups: []webMeGroup{}, Claims: []string{}, IDTokenClaims: []string{},
-		SignedInAt: sess.CreatedAt, EndsAt: sess.CreatedAt.Add(o.SessionLifetime.D()), Version: version.Version}
-	if out.IdleEndsAt = sess.SeenAt.Add(o.SessionIdle.D()); out.IdleEndsAt.After(out.EndsAt) {
-		out.IdleEndsAt = out.EndsAt
-	}
+		SignedInAt: sess.CreatedAt, IdleEndsAt: s.sessionEnd(sess.CreatedAt, sess.SeenAt), EndsAt: sess.CreatedAt.Add(o.SessionLifetime.D()),
+		Version: version.Version}
 	if q.staff {
 		out.StaffGroups, out.EnrollGroups = nonNil(o.StaffGroups), nonNil(o.EnrollGroups)
 	}
