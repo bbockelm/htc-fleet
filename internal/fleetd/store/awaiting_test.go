@@ -39,7 +39,7 @@ func TestAwaitingHost(t *testing.T) {
 		{"lapsed", func(x *timed, _ *Host) {
 			x.at = x.at.Add(lifetime + time.Minute)
 			noErr(x.t, x.Prune(x.t.Context(), Lifetimes{Approval: lifetime, Session: time.Hour, SessionIdle: time.Hour, RoutineAudit: 1000 * time.Hour}))
-		}, false, true, false, MachineLapsed, false},
+		}, false, false, false, MachineLapsed, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := openTimed(t)
@@ -57,7 +57,7 @@ func TestAwaitingHost(t *testing.T) {
 			noErr(t, o.DecideDeviceCodeSession(ctx, sig, func() oauth2.DeviceAuthorizeRequester {
 				r, err := o.GetDeviceCodeSession(ctx, sig, nil)
 				noErr(t, err)
-				ApproveRequest(r, h.ApprovalEnds(lifetime))
+				ApproveRequest(r)
 				return r
 			}()))
 			if r, err := o.GetDeviceCodeSession(ctx, sig, nil); err != nil || r.GetStatus() != oauth2.DeviceAuthorizeStatusApproved {

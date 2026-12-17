@@ -14,7 +14,9 @@ import (
 
 const approvalLifetime = time.Hour
 
-func withApprovalLifetime(f *fleet) { f.cfg.Enrollment.ApprovalLifetime = config.Duration(approvalLifetime) }
+func withApprovalLifetime(f *fleet) {
+	f.cfg.Enrollment.ApprovalLifetime = config.Duration(approvalLifetime)
+}
 
 // stateAnswer is the answer to a long poll of a host's state.
 type stateAnswer struct {
@@ -98,8 +100,14 @@ func testAwaitingHostMay(t *testing.T) {
 		{"desired", func() error { _, err := h.Desired(ctx, "", 0); return err }},
 		{"status", func() error { return h.Report(ctx, status) }},
 		{"pool token", func() error { _, err := h.PoolToken(ctx); return err }},
-		{"audit", func() error { _, err := h.SendAudit(ctx, api.AuditBatch{StreamID: "s", First: 1, Lines: []string{"{}"}}); return err }},
-		{"logs", func() error { _, err := h.SendLogs(ctx, api.LogBatch{StreamID: "s", Source: "agent", First: 1}); return err }},
+		{"audit", func() error {
+			_, err := h.SendAudit(ctx, api.AuditBatch{StreamID: "s", First: 1, Lines: []string{"{}"}})
+			return err
+		}},
+		{"logs", func() error {
+			_, err := h.SendLogs(ctx, api.LogBatch{StreamID: "s", Source: "agent", First: 1})
+			return err
+		}},
 	} {
 		if err := c.call(); testhost.Code(err) != api.ErrHostAwaiting {
 			t.Errorf("%s: %v", c.name, err)
@@ -238,4 +246,48 @@ func TestAwaitingLongPoll(t *testing.T) {
 			t.Errorf("%+v %v", a.st, a.err)
 		}
 	})
+}
+
+// The owner accepts a machine, which misses that before its code expires, and
+// asks again. It is not shown another code: it signs in. One that asks for a
+// code all the same gets one that is answered already, lasts no longer than
+// any, and that nobody else can claim.
+func TestAwaitingHostMissedItsCode(t *testing.T) { synctest.Test(t, testAwaitingHostMissedItsCode) }
+
+func testAwaitingHostMissedItsCode(t *testing.T) {
+	f := newFleet(t)
+	h, otto := f.host("x"), f.signIn("otto")
+	id := otto.claim(h)
+	pass(16 * time.Minute)
+	wantCode(t, h.Poll(t.Context()), 400, "expired_token")
+	must(t, h.Login(t.Context()))
+	if h.Token.HostState != api.HostAwaiting || h.Token.HostID != id {
+		t.Errorf("%+v", h.Token)
+	}
+
+	must(t, h.Enroll(t.Context()))
+	if h.Enrolled.ExpiresIn > 15*60 {
+		t.Errorf("the code lasts %d seconds", h.Enrolled.ExpiresIn)
+	}
+	// Another person who may add machines, staff, and the owner.
+	for _, c := range []struct {
+		p       *browser
+		machine string
+	}{{f.owner(), ""}, {f.staff(), id}, {otto, id}} {
+		var info webEnrollmentInfo
+		c.p.get("/enrollments/"+h.Enrolled.UserCode, &info)
+		if info.State != "awaiting" || info.MachineID != c.machine {
+			t.Errorf("%s sees %+v", c.p.who.Name, info)
+		}
+		c.p.expect(409, "POST", "/enrollments/"+h.Enrolled.UserCode, map[string]any{"accept": true}, nil)
+	}
+	must(t, h.Poll(t.Context()))
+	if h.Token.HostState != api.HostAwaiting || h.Token.HostID != id {
+		t.Errorf("%+v", h.Token)
+	}
+	m, err := f.srv.store.Host(t.Context(), id)
+	must(t, err)
+	if m.Owner != otto.who.Principal {
+		t.Errorf("owned by %s", m.Owner)
+	}
 }

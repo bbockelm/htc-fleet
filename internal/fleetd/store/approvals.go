@@ -223,7 +223,7 @@ func (s *Store) approveKey(ctx context.Context, t *sql.Tx, a Actor, list string,
 	if err != nil || h == nil {
 		return err
 	}
-	return s.answerOpen(ctx, h, 0)
+	return s.answerOpen(ctx, h)
 }
 
 // moveKey takes a key off the open lists that have it.

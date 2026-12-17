@@ -125,7 +125,7 @@ func TestApprovalNeedsHost(t *testing.T) {
 	o, ctx := s.OAuth(), t.Context()
 	id := client(t, s)
 	r := deviceCode(t, s, id, "a")
-	ApproveRequest(r, time.Time{})
+	ApproveRequest(r)
 	noErr(t, o.DecideDeviceCodeSession(ctx, "a", r))
 	status := func(want oauth2.DeviceAuthorizeStatus) {
 		t.Helper()

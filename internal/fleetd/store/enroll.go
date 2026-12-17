@@ -38,9 +38,8 @@ func (e *Enrollment) Open(now time.Time) bool {
 
 // EnrollLimits bound the open requests, and the clients that have no host.
 type EnrollLimits struct {
-	ApprovalLifetime time.Duration
-	MaxPerSource     int
-	MaxTotal         int
+	MaxPerSource int
+	MaxTotal     int
 }
 
 // Source is where a request came from. Networks are what its address counts
@@ -154,7 +153,7 @@ func (s *Store) Ask(ctx context.Context, clientID string, m api.Machine, src Sou
 			return err
 		}
 		if h != nil {
-			return s.answerOpen(ctx, h, lim.ApprovalLifetime)
+			return s.answerOpen(ctx, h)
 		}
 		return s.audit(ctx, t, Actor{Principal: "key:" + clientID, Name: "a machine nobody has authorized", Peer: src.Address}, EnrollmentStarted, "",
 			"It called itself "+quote(m.Hostname)+".", Fields{"Hostname": m.Hostname})
@@ -162,9 +161,11 @@ func (s *Store) Ask(ctx context.Context, clientID string, m api.Machine, src Sou
 	return h, err
 }
 
-// answerOpen approves the open request of a client that has a host.
-func (s *Store) answerOpen(ctx context.Context, h *Host, approvalLifetime time.Duration) error {
-	return s.decideOpen(ctx, h.Thumbprint, func(r oauth2.DeviceAuthorizeRequester) { ApproveRequest(r, h.ApprovalEnds(approvalLifetime)) })
+// answerOpen approves the open request of a client that has a host, also one
+// that waits for staff: nobody need see its code, and its next poll gets it
+// its tokens.
+func (s *Store) answerOpen(ctx context.Context, h *Host) error {
+	return s.decideOpen(ctx, h.Thumbprint, ApproveRequest)
 }
 
 // decideOpen records an answer to the open request of a client, if there is
@@ -187,7 +188,7 @@ func (s *Store) decideOpen(ctx context.Context, clientID string, answer func(oau
 	return o.DecideDeviceCodeSession(ctx, signature, r)
 }
 
-// ApprovalEnds is until when a host that waits for staff may go on asking, or
+// ApprovalEnds is until when staff may approve a host that waits for them, or
 // zero if it does not wait.
 func (h *Host) ApprovalEnds(lifetime time.Duration) time.Time {
 	if h.State != StateAwaiting {
@@ -196,15 +197,10 @@ func (h *Host) ApprovalEnds(lifetime time.Duration) time.Time {
 	return h.CreatedAt.Add(lifetime)
 }
 
-// ApproveRequest marks a request as approved. Unless until is zero, its codes
-// last that long.
-func ApproveRequest(r oauth2.DeviceAuthorizeRequester, until time.Time) {
+// ApproveRequest marks a request as approved.
+func ApproveRequest(r oauth2.DeviceAuthorizeRequester) {
 	r.SetStatus(oauth2.DeviceAuthorizeStatusApproved)
 	r.GrantScope(api.ScopeHost)
-	if !until.IsZero() {
-		r.GetSession().SetExpiresAt(oauth2.DeviceCode, until)
-		r.GetSession().SetExpiresAt(oauth2.UserCode, until)
-	}
 }
 
 type querier interface {
@@ -310,7 +306,7 @@ func (s *Store) Register(ctx context.Context, a Actor, pub *mldsa.PublicKey, lab
 		if h, err = hostBy(ctx, t, `id = ?`, id); err != nil {
 			return err
 		}
-		return s.answerOpen(ctx, h, 0)
+		return s.answerOpen(ctx, h)
 	})
 	return h, err
 }

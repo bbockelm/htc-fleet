@@ -303,7 +303,7 @@ func (s *Server) source(r *http.Request) store.Source {
 
 func (s *Server) enrollLimits() store.EnrollLimits {
 	e := s.cfg.Enrollment
-	return store.EnrollLimits{ApprovalLifetime: e.ApprovalLifetime.D(), MaxPerSource: e.MaxPerSource, MaxTotal: e.MaxTotal}
+	return store.EnrollLimits{MaxPerSource: e.MaxPerSource, MaxTotal: e.MaxTotal}
 }
 
 // oauthRegister records a host's public key as a client (RFC 7591). The
@@ -407,12 +407,7 @@ func (s *Server) oauthDevice(w http.ResponseWriter, r *http.Request, _ *request)
 		s.oauthFail(w, r, client, err)
 		return
 	}
-	if h != nil {
-		if until := h.ApprovalEnds(s.cfg.Enrollment.ApprovalLifetime.D()); !until.IsZero() {
-			resp.SetExpiresIn(max(int64(time.Until(until).Seconds()), 0))
-		}
-	}
-	s.log.Info("a machine asks to be authorized", "client", s.clientIP(r), "key", client)
+	s.log.Info("a machine asks to be authorized", "client", s.clientIP(r), "key", client, "known", h != nil)
 	s.oauth.WriteRFC862DeviceAuthorizeResponse(ctx, w, req, resp)
 }
 
@@ -536,8 +531,9 @@ func (s *Server) answer(ctx context.Context, a store.Actor, code string, e *stor
 			err = s.store.RefuseEnrollment(ctx, a, e)
 		} else if h, err = accept(ctx); err == nil {
 			req.SetSession(answered)
-			// Staff may take days, and the host goes on asking meanwhile.
-			store.ApproveRequest(req, h.ApprovalEnds(s.cfg.Enrollment.ApprovalLifetime.D()))
+			// A host that waits for staff gets its tokens all the same, and
+			// signs in with them if it misses this answer.
+			store.ApproveRequest(req)
 		}
 		if err != nil {
 			return err
