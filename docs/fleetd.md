@@ -131,8 +131,8 @@ service forgets the machine; its owner can ask again with
 Staff can also let one person add machines without approval on the Grants
 page, for good or until a time, and withdraw it there. A grant names the person
 by principal, so they must have signed in once. It takes effect at their next
-request, without a new sign-in, and never makes anybody staff. The audit log
-records each grant (`fleet.grant.created`), each new end of one with the end
+request, without a new sign-in, and never makes anybody staff. Their machines
+that already wait for staff go on waiting. The audit log records each grant (`fleet.grant.created`), each new end of one with the end
 before (`fleet.grant.changed`, `Previous`), each withdrawal
 (`fleet.grant.withdrawn`), and each machine that joined because of one
 (`fleet.machine.authorized`, with `Basis` `grant`).

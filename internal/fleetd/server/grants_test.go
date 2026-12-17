@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
@@ -148,4 +149,41 @@ func TestGrantLimit(t *testing.T) {
 	stan.post("/grants", map[string]any{"principal": otto.who.Principal, "expires": time.Now().Add(maxGrant - time.Hour)})
 	stan.post("/grants", map[string]any{"principal": otto.who.Principal, "expires": time.Now().Add(4 * year)})
 	stan.post("/grants", map[string]any{"principal": otto.who.Principal})
+}
+
+// A grant is for the machines a person adds next. Those that wait for staff
+// go on waiting, and staff approve them, or their owner withdraws them, as
+// before. The log names who did it.
+func TestGrantLeavesWaitingMachines(t *testing.T) {
+	f := newFleet(t)
+	first, second := f.awaiting("first"), f.awaiting("second")
+	otto, stan := f.signIn("otto"), f.staff()
+	stan.post("/grants", map[string]any{"principal": otto.who.Principal})
+	var info webSessionInfo
+	if otto.get("/session", &info); !info.MayEnroll {
+		t.Error("the grant does not count")
+	}
+	var waiting struct{ Machines []struct{ ID string } }
+	stan.get("/approvals", &waiting)
+	if len(waiting.Machines) != 2 {
+		t.Errorf("%+v", waiting)
+	}
+	stan.post("/approvals/"+first.Token.HostID, map[string]any{"approve": true})
+	otto.post("/machines/"+second.Token.HostID+"/revoke", map[string]any{})
+	if a, b := mustHost(f, first), mustHost(f, second); a.State != store.StateActive || b.State != store.StateRevoked {
+		t.Errorf("%s %s", a.State, b.State)
+	}
+	if third := f.joined(otto, "third"); third.Token.HostState != api.HostActive {
+		t.Errorf("%+v", third.Token)
+	}
+	stan.get("/approvals", &waiting)
+	if len(waiting.Machines) != 0 {
+		t.Errorf("%+v", waiting)
+	}
+	for e, who := range map[string]*browser{store.MachineApproved.Name: stan, store.MachineRevoked.Name: otto} {
+		log := stan.auditPage("/audit", url.Values{"event": {e}})
+		if log.Total != 1 || log.Entries[0].WhoPerson == nil || log.Entries[0].WhoPerson.Principal != who.who.Principal {
+			t.Errorf("%s: %+v", e, log.Entries)
+		}
+	}
 }

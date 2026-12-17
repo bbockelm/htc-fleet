@@ -1,6 +1,7 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import Link from 'next/link';
 import { GrantForm, GrantList } from '@/components/Grants';
 import { Card, Loaded, Page } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -11,7 +12,11 @@ export default function Grants() {
     <Page title="Grants">
       <p>
         These people may add machines without approval, as the members of the groups that may. A grant takes effect at their next step, without
-        signing in again. It does not make anybody staff.
+        signing in again. It does not make anybody staff. Their machines that already wait for staff go on waiting on the{' '}
+        <Link href="/approvals" prefetch={false} className="link">
+          Approvals
+        </Link>{' '}
+        page.
       </p>
       <Card title="Let a person add machines">
         <GrantForm />
