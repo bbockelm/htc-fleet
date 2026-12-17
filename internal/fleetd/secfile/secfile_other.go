@@ -7,6 +7,9 @@ import (
 	"os"
 )
 
+// CheckWritten is Check: Windows has no such modes.
+func CheckWritten(f *os.File, what string) error { return Check(f, what) }
+
 // Check requires only a regular file: Windows has no such modes.
 func Check(f *os.File, what string) error {
 	fi, err := f.Stat()

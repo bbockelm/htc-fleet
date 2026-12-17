@@ -41,6 +41,34 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+func TestCheckWritten(t *testing.T) {
+	me := process{uid: 1000, gid: 1000, groups: []int{1000, 50}}
+	for _, tc := range []struct {
+		name     string
+		mode     os.FileMode
+		uid, gid int
+		ok       bool
+	}{
+		{"own 0600", 0o600, 1000, 1000, true},
+		{"own, fsGroup 0660", 0o660, 1000, 50, true},
+		{"own, primary group 0640", 0o640, 1000, 1000, true},
+		{"root, our group 0440", 0o440, 0, 50, true},
+		{"root, our group may write", 0o660, 0, 50, false},
+		{"own, other group 0660", 0o660, 1000, 99, false},
+		{"own, fsGroup, others may read", 0o664, 1000, 50, false},
+		{"another owner, our group", 0o660, 1001, 50, false},
+	} {
+		err := checkWritten("key", "/k", tc.mode, tc.uid, tc.gid, me)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		// Check itself is unchanged.
+		if tc.name == "own, fsGroup 0660" && check("key", "/k", tc.mode, tc.uid, tc.gid, me) == nil {
+			t.Error("Check took a group-writable file of the service's own")
+		}
+	}
+}
+
 func TestCheckFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no modes")
