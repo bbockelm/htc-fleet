@@ -57,8 +57,13 @@ func TestCheckWritten(t *testing.T) {
 		{"own, other group 0660", 0o660, 1000, 99, false},
 		{"own, fsGroup, others may read", 0o664, 1000, 50, false},
 		{"another owner, our group", 0o660, 1001, 50, false},
+		{"own, primary group not listed 0660", 0o660, 1000, 1000, true},
 	} {
-		err := checkWritten("key", "/k", tc.mode, tc.uid, tc.gid, me)
+		p := me
+		if tc.name == "own, primary group not listed 0660" {
+			p.groups = []int{50}
+		}
+		err := checkWritten("key", "/k", tc.mode, tc.uid, tc.gid, p)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: %v", tc.name, err)
 		}
@@ -87,6 +92,10 @@ func TestCheckFile(t *testing.T) {
 		}
 		if err := Check(f, "key"); (err == nil) != ok {
 			t.Errorf("%04o: %v", mode, err)
+		}
+		// The file's group is ours: the directory's, or our own.
+		if err := CheckWritten(f, "key"); (err == nil) != (mode&0o004 == 0) {
+			t.Errorf("CheckWritten %04o: %v", mode, err)
 		}
 		_ = f.Close()
 	}

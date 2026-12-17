@@ -52,7 +52,9 @@ the user `htc-fleetd`.
 
 The image runs `htc-fleetd serve` as uid 10001. Mount the configuration at
 `/etc/htc-fleetd` and a volume at `/var/lib/htc-fleetd`, both accessible to that
-uid. To be reached from outside the container, set
+uid. Mount keys from a secret, not from that volume: Kubernetes makes its files
+writable by the pod's group, and htc-fleetd refuses a key that others may
+change. To be reached from outside the container, set
 
 ```json
 "listen": ":8080",
