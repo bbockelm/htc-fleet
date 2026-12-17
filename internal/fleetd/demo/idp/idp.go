@@ -32,6 +32,9 @@ type User struct {
 	Note string
 	// Groups is the groups claim.
 	Groups []string
+	// Claims are more claims of the userinfo response, such as groups under
+	// another name. They do not replace the claims above.
+	Claims map[string]any
 }
 
 // Config configures the provider.
@@ -333,10 +336,15 @@ func (p *Provider) userinfo(w http.ResponseWriter, r *http.Request) {
 		if u.Sub != g.sub {
 			continue
 		}
+		for k, v := range u.Claims {
+			claims[k] = v
+		}
 		if u.Name != "" {
 			claims["name"] = u.Name
 		}
-		claims["groups"] = u.Groups
+		if u.Groups != nil {
+			claims["groups"] = u.Groups
+		}
 	}
 	if p.cfg.EmailDomain != "" {
 		claims["email"] = g.sub + "@" + p.cfg.EmailDomain

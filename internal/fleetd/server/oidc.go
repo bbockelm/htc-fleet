@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ const (
 	loginLife           = 10 * time.Minute // at the identity provider
 	maxLogins           = 10000            // in flight
 	maxGroups           = 1000
+	maxClaims           = 100 // names kept to show the person
 )
 
 type oidcEndpoints struct {
@@ -155,6 +157,7 @@ type person struct {
 	Principal string
 	Name      string
 	Groups    []string
+	Claims    []string // the names in the userinfo response, sorted
 }
 
 // finish redeems an authorization code and reads the person's claims.
@@ -231,6 +234,12 @@ func (p *oidcProvider) read(ep *oidcEndpoints, claims map[string]any) (*person, 
 		return nil, fmt.Errorf("the identity provider returned no usable %q claim", p.cfg.IdentityClaim)
 	}
 	who := &person{Principal: id}
+	for c := range claims {
+		if n := cleanText(c, maxField); n != "" && len(who.Claims) < maxClaims {
+			who.Claims = append(who.Claims, n)
+		}
+	}
+	slices.Sort(who.Claims)
 	if p.cfg.IdentityClaim == "sub" {
 		// A subject is unique only within its issuer.
 		who.Principal = ep.Issuer + "," + id
@@ -403,14 +412,18 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, req *reques
 	if req.sessionID != "" {
 		_ = s.store.EndSession(r.Context(), req.sessionID)
 	}
-	id, err := s.store.CreateSession(r.Context(), store.Actor{Principal: who.Principal, Name: who.Name, Peer: s.clientIP(r)}, s.relevant(who.Groups))
+	sent := store.Sent{Claims: who.Claims}
+	for _, g := range who.Groups {
+		sent.Groups = append(sent.Groups, truncate(g, maxField))
+	}
+	id, err := s.store.CreateSession(r.Context(), store.Actor{Principal: who.Principal, Name: who.Name, Peer: s.clientIP(r)}, s.relevant(who.Groups), sent)
 	if err != nil {
 		s.log.Error("creating a session", "err", err)
 		s.loginFailed(w, r, "unavailable", in.next)
 		return
 	}
 	s.setCookie(w, sessionCookie, id, 0)
-	s.log.Info("signed in", "who", who.Principal, "client", s.clientIP(r))
+	s.log.Info("signed in", "who", who.Principal, "client", s.clientIP(r), "groups", len(who.Groups), "claims", who.Claims)
 	http.Redirect(w, r, in.next, http.StatusSeeOther)
 }
 

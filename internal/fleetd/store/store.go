@@ -173,7 +173,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 	groups     TEXT NOT NULL,
 	csrf       TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
-	seen_at    INTEGER NOT NULL
+	seen_at    INTEGER NOT NULL,
+	sent_groups TEXT NOT NULL DEFAULT '',
+	claims     TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS configuration (
 	id      INTEGER PRIMARY KEY CHECK (id = 1),
@@ -260,6 +262,32 @@ CREATE TRIGGER IF NOT EXISTS audit_keep BEFORE DELETE ON audit WHEN OLD.routine 
 	BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 `
 
+// addedColumns are those that tables of an earlier version lack.
+var addedColumns = []struct{ table, column string }{
+	{"sessions", "sent_groups TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "claims TEXT NOT NULL DEFAULT ''"},
+}
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		return err
+	}
+	for _, c := range addedColumns {
+		name, _, _ := strings.Cut(c.column, " ")
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, name).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, "ALTER TABLE "+c.table+" ADD COLUMN "+c.column); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // FileName is what the database is called in the data directory.
 const FileName = "fleet.db"
 
@@ -280,7 +308,7 @@ func Open(path string, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.ExecContext(context.Background(), schema); err != nil {
+	if err := migrate(context.Background(), db); err != nil {
 		return nil, errors.Join(fmt.Errorf("creating the tables in %s: %w", path, err), db.Close())
 	}
 	read, err := connect(path, 4, "busy_timeout(10000)", "query_only(1)")

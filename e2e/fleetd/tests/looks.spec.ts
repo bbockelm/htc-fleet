@@ -50,6 +50,7 @@ for (const look of looks) {
         ['upload', '/lists/new', 'CSV file'],
         ['configuration', '/configuration', 'Trusted keys'],
         ['audit', '/audit', 'Stan Staff'],
+        ['info', '/info', 'Who the service takes you to be'],
       ] as const) {
         await page.goto(demo.url + at);
         await expect(page.getByRole('main').getByText(typeof seen === 'string' ? seen : look.name).first()).toBeVisible();

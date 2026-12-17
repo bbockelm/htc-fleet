@@ -1,0 +1,67 @@
+package store
+
+import (
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+)
+
+func TestSessionKeepsWhatWasSent(t *testing.T) {
+	s := open(t)
+	a := Actor{Principal: "https://idp.example.org,olive", Name: "Olive"}
+	id, err := s.CreateSession(t.Context(), a, []string{"members"}, Sent{Groups: []string{"members", "lab"}, Claims: []string{"groups", "sub"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.Session(t.Context(), id, time.Hour, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Sent == nil || !slices.Equal(sess.Sent.Groups, []string{"members", "lab"}) || !slices.Equal(sess.Sent.Claims, []string{"groups", "sub"}) ||
+		!slices.Equal(sess.Groups, []string{"members"}) || sess.SeenAt.IsZero() {
+		t.Errorf("%+v %+v", sess, sess.Sent)
+	}
+	// Nothing sent is not the same as nothing recorded.
+	id, err = s.CreateSession(t.Context(), a, nil, Sent{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess, err = s.Session(t.Context(), id, time.Hour, time.Hour); err != nil || sess.Sent == nil || sess.Sent.Groups == nil || len(sess.Sent.Groups) != 0 {
+		t.Errorf("%+v %v", sess, err)
+	}
+}
+
+// A database of an earlier version gains the new columns, and its sessions
+// go on.
+func TestOpenAddsColumns(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "old.db")
+	db, err := connect(p, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UnixMilli()
+	if _, err := db.ExecContext(t.Context(), `CREATE TABLE sessions (id_hash TEXT PRIMARY KEY, principal TEXT NOT NULL, name TEXT NOT NULL,
+		groups TEXT NOT NULL, csrf TEXT NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL);
+		INSERT INTO sessions VALUES (?, 'p', 'n', '["staff"]', 'c', ?, ?)`, secret.Hash("old"), now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // and again, once they are there
+		s, err := Open(p, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess, err := s.Session(t.Context(), "old", time.Hour, time.Hour)
+		if err != nil || sess.Sent != nil || !slices.Equal(sess.Groups, []string{"staff"}) {
+			t.Errorf("%+v %v", sess, err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

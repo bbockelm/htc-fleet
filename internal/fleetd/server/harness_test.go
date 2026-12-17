@@ -212,7 +212,8 @@ func (f *fleet) start() {
 		f.t.Fatal(err)
 	}
 	provider := idp.New(idp.Config{Issuer: cfg.OIDC.Issuer, ClientID: "fleet", ClientSecret: "client-secret", RedirectURI: f.url + "/login/callback",
-		Users: []idp.User{{Sub: "olive", Name: "Olive", Groups: []string{"members", "unrelated"}}, {Sub: "stan", Groups: []string{"staff"}}}})
+		Users: []idp.User{{Sub: "olive", Name: "Olive", Groups: []string{"members", "unrelated"}}, {Sub: "stan", Groups: []string{"staff"},
+			Claims: map[string]any{"isMemberOf": []string{"staff"}}}}})
 	idpSrv := &http.Server{Handler: provider.Handler(), ReadHeaderTimeout: time.Minute}
 	go func() { _ = idpSrv.Serve(idpLn) }()
 	var err error
@@ -255,7 +256,7 @@ type browser struct {
 func (f *fleet) signIn(name string, groups ...string) *browser {
 	f.t.Helper()
 	p := &browser{f: f, who: store.Actor{Principal: "https://idp.example.org," + name, Name: name}}
-	id, err := f.srv.store.CreateSession(f.t.Context(), p.who, groups)
+	id, err := f.srv.store.CreateSession(f.t.Context(), p.who, groups, store.Sent{Groups: groups, Claims: []string{"groups", "name", "sub"}})
 	if err != nil {
 		f.t.Fatal(err)
 	}

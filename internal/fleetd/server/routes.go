@@ -73,6 +73,7 @@ func (s *Server) routes() []route {
 		{"", "/api/", anyone, s.apiNotFound},
 
 		{"GET", webPrefix + "/session", anyone, s.webSession},
+		{"GET", webPrefix + "/me", signedIn, s.webMe},
 		{"POST", webPrefix + "/logout", signedIn, s.webLogout},
 		{"GET", webPrefix + "/machines", signedIn, s.webMyMachines},
 		{"GET", webPrefix + "/enrollments/{code}", signedIn, s.webEnrollment},

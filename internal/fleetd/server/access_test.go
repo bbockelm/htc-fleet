@@ -43,6 +43,7 @@ var rules = map[string]access{
 	"POST /api/v1/host/logs":                  machine,
 	" /api/":                                  anyone,
 	"GET /web/v1/session":                     anyone,
+	"GET /web/v1/me":                          signedIn,
 	"POST /web/v1/logout":                     signedIn,
 	"GET /web/v1/machines":                    signedIn,
 	"GET /web/v1/enrollments/{code}":          signedIn,

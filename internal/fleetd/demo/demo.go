@@ -60,9 +60,12 @@ type Ready struct {
 // The people who can sign in. Any other name may be typed, and is an
 // outsider.
 var people = []idp.User{
-	{Sub: "olive", Name: "Olive Owner", Note: "may add machines", Groups: []string{"fleet-members"}},
+	{Sub: "olive", Name: "Olive Owner", Note: "may add machines", Groups: []string{"fleet-members", "olive-lab"}},
 	{Sub: "stan", Name: "Stan Staff", Note: "runs the fleet", Groups: []string{"fleet-staff"}},
-	{Sub: "otto", Name: "Otto Outsider", Note: "is in no group, so staff must approve his machines"},
+	// The provider sends Otto's groups under a name that the service does
+	// not read, as some do.
+	{Sub: "otto", Name: "Otto Outsider", Note: "is in no group, so staff must approve his machines",
+		Claims: map[string]any{"isMemberOf": []string{"fleet-members"}}},
 }
 
 // Run runs the demo until ctx ends.

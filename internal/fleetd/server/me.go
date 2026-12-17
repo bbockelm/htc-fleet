@@ -1,0 +1,91 @@
+package server
+
+import (
+	"net/http"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/version"
+)
+
+// webMeGroup is a group that the identity provider sent.
+type webMeGroup struct {
+	Name string `json:"name"`
+	// Staff and Enroll say that the group counts, for this session, as one
+	// of staff_groups or enroll_groups.
+	Staff  bool `json:"staff"`
+	Enroll bool `json:"enroll"`
+	// Altered says that the name was shown without characters that cannot
+	// be shown, or cut short.
+	Altered bool `json:"altered,omitempty"`
+}
+
+// webMeInfo is who the service takes the person to be, and why.
+type webMeInfo struct {
+	Principal     string `json:"principal"`
+	Name          string `json:"name"`
+	Provider      string `json:"provider"`
+	Issuer        string `json:"issuer"`
+	IdentityClaim string `json:"identity_claim"`
+	GroupsClaim   string `json:"groups_claim"`
+	Staff         bool   `json:"staff"`
+	MayEnroll     bool   `json:"may_enroll"`
+	// As configured.
+	StaffGroups  []string `json:"staff_groups"`
+	EnrollGroups []string `json:"enroll_groups"`
+	// Those of the configured groups that this session is in.
+	MatchedStaff  []string `json:"matched_staff"`
+	MatchedEnroll []string `json:"matched_enroll"`
+	// What the identity provider sent at sign-in. Recorded is false for a
+	// session that began before the service kept it.
+	Recorded   bool         `json:"recorded"`
+	Groups     []webMeGroup `json:"groups"`
+	Claims     []string     `json:"claims"`
+	SignedInAt time.Time    `json:"signed_in_at"`
+	IdleEndsAt time.Time    `json:"idle_ends_at"` // unless it is used again
+	EndsAt     time.Time    `json:"ends_at"`      // at the latest
+	Version    string       `json:"version"`
+}
+
+// webMe shows a person who the service takes them to be. The groups are
+// their own, and are shown only to them.
+func (s *Server) webMe(w http.ResponseWriter, _ *http.Request, q *request) {
+	o, sess := s.cfg.OIDC, q.session
+	out := webMeInfo{Principal: sess.Principal, Name: sess.Name, Issuer: o.Issuer, IdentityClaim: o.IdentityClaim,
+		GroupsClaim: o.GroupsClaim, Staff: q.staff, MayEnroll: q.mayEnroll,
+		StaffGroups: nonNil(o.StaffGroups), EnrollGroups: nonNil(o.EnrollGroups),
+		MatchedStaff: []string{}, MatchedEnroll: []string{}, Groups: []webMeGroup{}, Claims: []string{},
+		SignedInAt: sess.CreatedAt, EndsAt: sess.CreatedAt.Add(o.SessionLifetime.D()), Version: version.Version}
+	if out.IdleEndsAt = sess.SeenAt.Add(o.SessionIdle.D()); out.IdleEndsAt.After(out.EndsAt) {
+		out.IdleEndsAt = out.EndsAt
+	}
+	if u, err := url.Parse(o.Issuer); err == nil {
+		out.Provider = u.Hostname()
+	}
+	// As identify decides.
+	for _, g := range sess.Groups {
+		if slices.Contains(o.StaffGroups, g) {
+			out.MatchedStaff = append(out.MatchedStaff, g)
+		}
+		if slices.Contains(o.EnrollGroups, g) {
+			out.MatchedEnroll = append(out.MatchedEnroll, g)
+		}
+	}
+	if sess.Sent != nil {
+		out.Recorded, out.Claims = true, nonNil(sess.Sent.Claims)
+		for _, g := range sess.Sent.Groups {
+			name := cleanText(g, maxField)
+			out.Groups = append(out.Groups, webMeGroup{Name: name, Altered: name != g,
+				Staff: slices.Contains(out.MatchedStaff, g), Enroll: slices.Contains(out.MatchedEnroll, g)})
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}

@@ -15,6 +15,31 @@ export interface Session {
   awaiting?: number;
 }
 
+// Me is who the service takes the person to be, and why.
+export interface Me {
+  principal: string;
+  name: string;
+  provider: string;
+  issuer: string;
+  identity_claim: string;
+  groups_claim: string;
+  staff: boolean;
+  may_enroll: boolean;
+  staff_groups: string[];
+  enroll_groups: string[];
+  matched_staff: string[];
+  matched_enroll: string[];
+  // What the identity provider sent at sign-in, unless the session is older
+  // than the service's record of it.
+  recorded: boolean;
+  groups: { name: string; staff: boolean; enroll: boolean; altered?: boolean }[];
+  claims: string[];
+  signed_in_at: string;
+  idle_ends_at: string;
+  ends_at: string;
+  version: string;
+}
+
 export interface State {
   key: string;
   tone: 'good' | 'busy' | 'idle' | 'bad';
@@ -406,6 +431,7 @@ export const api = {
     return s;
   },
   logout: () => call('POST', '/logout'),
+  me: () => call<Me>('GET', '/me'),
   myMachines: () => call<{ machines: MachineSummary[] }>('GET', '/machines').then((r) => r.machines),
   fleet: () => call<{ machines: MachineSummary[] }>('GET', '/fleet').then((r) => r.machines),
   machine: (m: string) => call<Machine>('GET', `/machines/${id(m)}`),

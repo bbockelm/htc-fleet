@@ -243,3 +243,27 @@ test('a machine can be turned down', async ({ page, demo }) => {
   await expect(page.getByText('This machine was turned down.')).toBeVisible();
   expect((await host.said('ended')).code).toBe('access_denied');
 });
+
+test('a person sees who the service takes them to be, and why', async ({ page, demo, browser }) => {
+  // Otto's provider sends his groups as isMemberOf, which the service does not read.
+  await signIn(page, demo, 'otto');
+  await page.getByRole('link', { name: 'Otto Outsider' }).click();
+  await expect(page).toHaveURL(demo.url + '/info');
+  const main = page.getByRole('main');
+  await expect(main.getByText(`${demo.ready.issuer},otto`)).toBeVisible();
+  await expect(main.getByText(/^No\. Staff are the members of “fleet-staff”/)).toBeVisible();
+  await expect(main.getByText('The identity provider sent no “groups” claim.')).toBeVisible();
+  await expect(main.getByRole('list', { name: 'Claims' })).toContainText('isMemberOf');
+  await expect(main.getByText('It sent no groups in the claim')).toBeVisible();
+
+  const context = await browser.newContext();
+  const owner = await context.newPage();
+  await signIn(owner, demo, 'olive', '/info');
+  const table = owner.getByRole('table', { name: 'Groups the identity provider sent' });
+  await expect(table.getByRole('row', { name: /fleet-members/ })).toContainText('Adding machines');
+  await expect(table.getByRole('row', { name: /olive-lab/ })).toContainText('Nothing');
+  await expect(owner.getByText('Yes, as a member of “fleet-members”.')).toBeVisible();
+  await owner.getByLabel('Counts for').selectOption('Nothing');
+  await expect(table.getByRole('row')).toHaveCount(2);
+  await context.close();
+});

@@ -14,19 +14,35 @@ import (
 type Session struct {
 	Principal string
 	Name      string
-	Groups    []string // as they were at sign-in
+	Groups    []string // those that mattered at sign-in, as they were then
 	CSRF      string
 	CreatedAt time.Time
-	seenAt    time.Time
+	SeenAt    time.Time // its last use, to the minute
+	// Sent is nil for a session that began before it was recorded.
+	Sent *Sent
+}
+
+// Sent is what the identity provider said at sign-in, kept only to show the
+// person.
+type Sent struct {
+	Groups []string // all of them, as they were sent
+	Claims []string // the names of the claims, not their values
 }
 
 // CreateSession starts a session for a and returns its id, the cookie's value.
-func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string) (string, error) {
+func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string, sent Sent) (string, error) {
 	id := secret.New()
 	now := millis(s.now())
+	if sent.Groups == nil {
+		sent.Groups = []string{}
+	}
+	if sent.Claims == nil {
+		sent.Claims = []string{}
+	}
 	return id, s.tx(ctx, func(t *sql.Tx) error {
-		if _, err := t.ExecContext(ctx, `INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at)
-			VALUES (?,?,?,?,?,?,?)`, secret.Hash(id), a.Principal, a.Name, toJSON(groups), secret.New(), now, now); err != nil {
+		if _, err := t.ExecContext(ctx, `INSERT INTO sessions (id_hash, principal, name, groups, csrf, created_at, seen_at, sent_groups, claims)
+			VALUES (?,?,?,?,?,?,?,?,?)`, secret.Hash(id), a.Principal, a.Name, toJSON(groups), secret.New(), now, now,
+			toJSON(sent.Groups), toJSON(sent.Claims)); err != nil {
 			return err
 		}
 		return s.audit(ctx, t, a, SignedIn, "", "", Fields{"Groups": groups})
@@ -36,23 +52,30 @@ func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string) (st
 // Session returns the live session with an id, or ErrNotFound.
 func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Duration) (*Session, error) {
 	var sess Session
-	var groups string
+	var groups, sentGroups, claims string
 	var created, seen int64
-	err := s.db.QueryRowContext(ctx, `SELECT principal, name, groups, csrf, created_at, seen_at FROM sessions WHERE id_hash = ?`,
-		secret.Hash(id)).Scan(&sess.Principal, &sess.Name, &groups, &sess.CSRF, &created, &seen)
+	err := s.db.QueryRowContext(ctx, `SELECT principal, name, groups, csrf, created_at, seen_at, sent_groups, claims FROM sessions WHERE id_hash = ?`,
+		secret.Hash(id)).Scan(&sess.Principal, &sess.Name, &groups, &sess.CSRF, &created, &seen, &sentGroups, &claims)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	sess.CreatedAt, sess.seenAt = fromMillis(created), fromMillis(seen)
+	sess.CreatedAt, sess.SeenAt = fromMillis(created), fromMillis(seen)
 	now := s.now()
-	if now.Sub(sess.seenAt) > idle || now.Sub(sess.CreatedAt) > lifetime {
+	if now.Sub(sess.SeenAt) > idle || now.Sub(sess.CreatedAt) > lifetime {
 		return nil, errors.Join(ErrNotFound, s.EndSession(ctx, id))
 	}
-	if now.Sub(sess.seenAt) >= time.Minute {
+	if now.Sub(sess.SeenAt) >= time.Minute {
 		if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET seen_at = ? WHERE id_hash = ?`, millis(now), secret.Hash(id)); err != nil {
+			return nil, err
+		}
+		sess.SeenAt = fromMillis(millis(now))
+	}
+	if sentGroups != "" && claims != "" {
+		sess.Sent = &Sent{}
+		if err := errors.Join(json.Unmarshal([]byte(sentGroups), &sess.Sent.Groups), json.Unmarshal([]byte(claims), &sess.Sent.Claims)); err != nil {
 			return nil, err
 		}
 	}

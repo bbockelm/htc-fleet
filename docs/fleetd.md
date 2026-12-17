@@ -127,6 +127,12 @@ page. If they turn it down, or do not decide within `approval_lifetime`, the
 service forgets the machine; its owner can ask again with
 `sudo htc-zygote enroll`. Meanwhile its owner can withdraw it on its page.
 
+The page `/info`, linked from the signed-in person's name, shows them their
+principal, whether they are staff or may add machines and which configured groups
+decided it, every group the identity provider sent at sign-in, and the names (not
+the values) of the claims it sent. Only that person sees their groups. The log
+records the number of groups and the claim names at each sign-in.
+
 ### `git`
 
 | Setting | Default | |
