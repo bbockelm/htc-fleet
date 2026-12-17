@@ -71,8 +71,9 @@ func Convert(path string) ([]byte, []string, error) {
 // confWriter writes HTCondor configuration, and remembers what it set.
 type confWriter struct {
 	b        bytes.Buffer
-	set      map[string]string // the value of each knob written, as HTCondor would read it
-	scope    bool              // write HTCondor's own knobs as FLEETD.NAME
+	set      map[string]string    // the value of each knob written, as HTCondor would read it
+	scope    bool                 // write HTCondor's own knobs as FLEETD.NAME
+	copied   *condorconfig.Config // the reader's configuration, copied in above
 	errs     []error
 	warnings []string
 }
@@ -209,8 +210,9 @@ func (w *confWriter) reader(old *condorconfig.Config, file string) error {
 	if err != nil {
 		return err
 	}
+	w.copied = old
 	w.commentText(fmt.Sprintf("The audit reader's security settings, from %s (audit.condor_config). They come first, so "+
-		"that the settings below take the place of any of the same name.", file))
+		"that the settings below take the place of any of the same name; those that they already give are not repeated.", file))
 	w.b.Write(data)
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		w.b.WriteByte('\n')
@@ -414,10 +416,25 @@ func (w *confWriter) line(knob, text, value string) {
 	w.lineAs(knob, name, text, value)
 }
 
-// lineAs writes knob as name.
+// lineAs writes knob as name, unless the reader's configuration, copied in
+// above, already gives it value.
 func (w *confWriter) lineAs(knob, name, text, value string) {
 	w.set[knob] = value
+	if w.given(knob, name, value) {
+		return
+	}
 	fmt.Fprintln(&w.b, strings.TrimSpace(name+" = "+text))
+}
+
+// given reports whether the copied configuration sets knob to value, as
+// htc-fleetd reads it: as FLEETD.knob if name is.
+func (w *confWriter) given(knob, name, value string) bool {
+	if w.copied == nil || !configured(w.copied, knob) ||
+		(strings.HasPrefix(strings.ToUpper(name), Subsystem+".") && !scoped(w.copied, knob)) {
+		return false
+	}
+	v, _ := w.copied.Get(knob)
+	return sameValue(v, value)
 }
 
 // literal writes a value that HTCondor must read as written.

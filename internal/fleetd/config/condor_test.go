@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -628,6 +629,7 @@ func TestConvertCHTCDev(t *testing.T) {
 		}
 	}
 	a, b, text, warnings := roundTrip(t, "chtcdev", filepath.Join(dir, "htc-fleetd.json"))
+	setOnce(t, "chtcdev", text)
 	if a.DefaultProfile != "demo" || !strings.Contains(text, "default_profile (demo) is not carried over") {
 		t.Errorf("default_profile: %q\n%s", a.DefaultProfile, text)
 	}
@@ -720,6 +722,65 @@ func TestConvertRefuses(t *testing.T) {
 			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		case tc.wantW != "" && (err != nil || len(warnings) == 0 || !strings.HasPrefix(warnings[0], tc.wantW)):
 			t.Errorf("%s: %v %q", name, err, warnings)
+		}
+	}
+}
+
+// assignment is the name that a line of configuration sets.
+var assignment = regexp.MustCompile(`^\s*([A-Za-z0-9_.]+)\s*=`)
+
+// setOnce checks that conf sets each name once, and returns the line of each.
+func setOnce(t *testing.T, name, conf string) map[string]int {
+	t.Helper()
+	seen := map[string]int{}
+	for i, line := range strings.Split(conf, "\n") {
+		if a := assignment.FindStringSubmatch(line); a != nil {
+			key := strings.ToUpper(a[1])
+			if j, ok := seen[key]; ok {
+				t.Errorf("%s: %s is set at lines %d and %d:\n%s", name, a[1], j, i+1, conf)
+			}
+			seen[key] = i + 1
+		}
+	}
+	return seen
+}
+
+// The converted file sets each name once, so that the line an administrator
+// edits is the one that is read.
+func TestConvertSetsOnce(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "pool"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	poolKey := filepath.Join(dir, "pool", "fleet-key")
+	if err := mint.CreateKey(poolKey); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(dir, "condor.d")
+	if err := os.Mkdir(local, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, include := range []bool{false, true} {
+		for _, tokens := range []bool{false, true} {
+			name := fmt.Sprintf("include %v, tokens %v", include, tokens)
+			old := filepath.Join(dir, "condor_config")
+			text := "TRUST_DOMAIN = cm.example.org\nSEC_PASSWORD_DIRECTORY = " + filepath.Dir(poolKey) + "\n" +
+				"SEC_ISSUED_TOKEN_EXPIRATION = 12 * $(HOUR)\nALLOW_AUDIT = auditd@cm.example.org\n"
+			if include {
+				text += "LOCAL_CONFIG_DIR = " + local + "\nFLEETD.AUTH_SSL_SERVER_CERTFILE =\nFLEETD.AUTH_SSL_SERVER_KEYFILE =\n"
+			}
+			if err := os.WriteFile(old, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			m := good()
+			m["audit"] = map[string]any{"read_address": ":9618", "condor_config": old}
+			m["pool_tokens"] = map[string]any{"enabled": tokens, "signing_key_file": poolKey, "trust_domain": "cm.example.org",
+				"lifetime": "12h"}
+			_, _, conf, _ := roundTrip(t, name, writeJSON(t, dir, m))
+			seen := setOnce(t, name, conf)
+			if !include && (seen["TRUST_DOMAIN"] == 0 || seen["SEC_PASSWORD_DIRECTORY"] == 0) {
+				t.Errorf("%s: the reader's settings are not copied:\n%s", name, conf)
+			}
 		}
 	}
 }
