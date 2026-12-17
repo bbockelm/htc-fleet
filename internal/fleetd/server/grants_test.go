@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,4 +107,45 @@ func TestFindPeople(t *testing.T) {
 		t.Errorf("%+v", out)
 	}
 	f.owner().expect(403, "GET", "/people?q=olive", nil, nil)
+
+	// At most maxFound, and whether there are more.
+	sign := func(principal string) {
+		t.Helper()
+		if _, err := f.srv.store.CreateSession(t.Context(), store.Actor{Principal: principal, Name: "Pat"}, nil, store.Sent{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range maxFound - 1 {
+		sign("https://idp.example.org,p" + strconv.Itoa(i))
+	}
+	stan.get("/people?q=pat", &out)
+	if len(out.People) != maxFound-1 || out.More {
+		t.Errorf("%d %v", len(out.People), out.More)
+	}
+	sign("https://idp.example.org,p-last")
+	stan.get("/people?q=pat", &out)
+	if len(out.People) != maxFound || out.More {
+		t.Errorf("%d %v", len(out.People), out.More)
+	}
+	sign("https://idp.example.org,p-more")
+	stan.get("/people?q=pat", &out)
+	if len(out.People) != maxFound || !out.More {
+		t.Errorf("%d %v", len(out.People), out.More)
+	}
+
+	// The words are as long as a field.
+	stan.get("/people?q="+strings.Repeat("o", maxField), &out)
+	stan.expect(400, "GET", "/people?q="+strings.Repeat("o", maxField+1), nil, nil)
+}
+
+// A grant ends within five years, or never.
+func TestGrantLimit(t *testing.T) {
+	f := newFleet(t)
+	otto := f.signInAs("https://idp.example.org,otto", "Otto", "otto@example.org")
+	stan := f.staff()
+	const year = 365 * 24 * time.Hour
+	stan.expect(422, "POST", "/grants", map[string]any{"principal": otto.who.Principal, "expires": time.Now().Add(maxGrant + time.Hour)}, nil)
+	stan.post("/grants", map[string]any{"principal": otto.who.Principal, "expires": time.Now().Add(maxGrant - time.Hour)})
+	stan.post("/grants", map[string]any{"principal": otto.who.Principal, "expires": time.Now().Add(4 * year)})
+	stan.post("/grants", map[string]any{"principal": otto.who.Principal})
 }
