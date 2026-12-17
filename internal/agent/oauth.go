@@ -187,6 +187,7 @@ func (f *fleet) getToken(ctx context.Context, form url.Values) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.token, f.hostID = t.AccessToken, t.HostID
+	f.awaiting = t.HostState == api.HostAwaiting
 	// Renewing early means no request starts with a token about to expire.
 	f.expires = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second * 4 / 5)
 	f.registering, f.registerNext = backoff{max: time.Hour}, time.Time{}
@@ -310,14 +311,24 @@ func printable(s string) string {
 type EnrollEvent struct {
 	Code *DeviceCode `json:"code,omitempty"` // show this; the device code itself is left out
 	Note string      `json:"note,omitempty"`
-	Done bool        `json:"done,omitempty"`
-	Fail string      `json:"fail,omitempty"` // it is over, without success
+	// Awaiting says that the owner accepted the machine, and that staff have
+	// yet to approve it.
+	Awaiting *Approval `json:"awaiting,omitempty"`
+	Done     bool      `json:"done,omitempty"`
+	Fail     string    `json:"fail,omitempty"` // it is over, without success
+}
+
+// Approval is what is known of the wait for staff.
+type Approval struct {
+	Owner string    `json:"owner"`
+	Until time.Time `json:"until,omitzero"`
 }
 
 // enroll gets this host accepted: at once if somebody authorized its key
 // already, and otherwise once a person has approved the code it shows.
 func (f *fleet) enroll(ctx context.Context, m api.Machine, show func(EnrollEvent)) error {
 	var b backoff
+	expired := false // a code expired, and another is needed if the service still does not know this host
 	for {
 		f.signOut()
 		err := f.authenticate(ctx, func() bool { return true })
@@ -328,6 +339,10 @@ func (f *fleet) enroll(ctx context.Context, m api.Machine, show func(EnrollEvent
 			var code *DeviceCode
 			if code, err = f.authorizeDevice(ctx, m); err == nil {
 				b = backoff{}
+				if expired {
+					show(EnrollEvent{Note: "That code has expired. Here is a new one."})
+					expired = false
+				}
 				shown := *code
 				shown.DeviceCode = ""
 				show(EnrollEvent{Code: &shown})
@@ -340,7 +355,8 @@ func (f *fleet) enroll(ctx context.Context, m api.Machine, show func(EnrollEvent
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case code == errExpired:
-			show(EnrollEvent{Note: "That code has expired. Here is a new one."})
+			// Its owner may have accepted it all the same.
+			expired = true
 			continue
 		case passing(err), code == errInvalidClient, code == errInvalidGrant:
 			show(EnrollEvent{Note: strings.TrimSuffix(err.Error(), ".") + ". Trying again."})

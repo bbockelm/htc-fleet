@@ -35,19 +35,25 @@ type Server struct {
 	builds   map[string][]byte
 	trouble  func(path string) Trouble
 	got      Received
-	journals map[string]*journal // by stream
+	journals map[string]*journal  // by stream
+	staff    bool                 // owners' approvals wait for staff
+	waiting  map[string]time.Time // hosts that wait for staff, by thumbprint, and until when
+	ended    map[string]string    // how waiting ended for a host that staff did not approve
 
 	// CodeLife is how long a device code is good for.
 	CodeLife time.Duration
 	// Interval is the least time between polls, in seconds.
 	Interval int
+	// ApprovalLife is how long staff have to approve a host.
+	ApprovalLife time.Duration
 }
 
 // New returns a service that knows no hosts.
 func New(url string) *Server {
 	return &Server{
 		URL: url, changed: make(chan struct{}), oauth: newProvider(url), prefix: "/oauth", enrolled: map[string]bool{}, requests: map[string]int{},
-		desired: api.Desired{Generation: "none"}, CodeLife: 10 * time.Minute, Interval: 5,
+		desired: api.Desired{Generation: "none"}, CodeLife: 10 * time.Minute, Interval: 5, ApprovalLife: 14 * 24 * time.Hour,
+		waiting: map[string]time.Time{}, ended: map[string]string{},
 	}
 }
 
@@ -136,12 +142,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 		return
 	}
-	if !s.admitted(r) {
+	client, ok := s.admitted(r)
+	if !ok {
 		fail(w, http.StatusUnauthorized, "invalid_token")
 		return
 	}
 	if s.revoked {
 		fail(w, http.StatusForbidden, api.ErrHostRevoked)
+		return
+	}
+	if route == "GET "+api.StatePath {
+		s.requests["state"]++
+		s.state(w, r, client)
+		return
+	}
+	if _, ok := s.waiting[client]; ok {
+		s.requests["held back"]++
+		fail(w, http.StatusForbidden, api.ErrHostAwaiting)
 		return
 	}
 	switch route {
@@ -214,4 +231,89 @@ func (s *Server) wait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer(w, s.desired)
+}
+
+// StaffDecide makes a person's approval of a host wait for staff, or not.
+func (s *Server) StaffDecide(yes bool) { s.change(func() { s.staff = yes }) }
+
+// Waiting returns how many hosts wait for staff.
+func (s *Server) Waiting() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.waiting)
+}
+
+// Approve has staff approve every host that waits for them.
+func (s *Server) Approve() { s.change(func() { clear(s.waiting) }) }
+
+// Deny has staff turn every host down that waits for them. The service
+// forgets their keys and tokens.
+func (s *Server) Deny() {
+	s.change(func() {
+		for id := range s.waiting {
+			s.ended[id] = api.HostRefused
+			delete(s.enrolled, id)
+			delete(s.oauth.store.Clients, id)
+			for sig, r := range s.oauth.store.AccessTokens {
+				if r.GetClient().GetID() == id {
+					delete(s.oauth.store.AccessTokens, sig)
+				}
+			}
+		}
+		clear(s.waiting)
+	})
+}
+
+// Lapse lets the time for staff pass for every host that waits for them. The
+// service forgets the hosts, and keeps their keys.
+func (s *Server) Lapse() {
+	s.change(func() {
+		for id := range s.waiting {
+			s.ended[id] = api.HostLapsed
+			delete(s.enrolled, id)
+		}
+		clear(s.waiting)
+	})
+}
+
+func hostID(client string) string { return "host-" + client[:8] }
+
+func (s *Server) standing(client string) api.HostState {
+	if how := s.ended[client]; how != "" {
+		return api.HostState{State: how, HostID: hostID(client)}
+	}
+	if until, ok := s.waiting[client]; ok {
+		return api.HostState{State: api.HostAwaiting, HostID: hostID(client), Owner: "Olive Owner",
+			ApprovalExpiresIn: max(int64(time.Until(until)/time.Second), 1)}
+	}
+	return api.HostState{State: api.HostActive, HostID: hostID(client)}
+}
+
+// state answers where a host stands, waiting for a change.
+func (s *Server) state(w http.ResponseWriter, r *http.Request, client string) {
+	seconds, err := strconv.Atoi(r.URL.Query().Get("wait"))
+	if err != nil || seconds > api.MaxWaitSeconds {
+		s.problem(w, "wait="+r.URL.Query().Get("wait"))
+		return
+	}
+	limit := time.NewTimer(time.Duration(seconds) * time.Second)
+	defer limit.Stop()
+	for s.standing(client).State == r.URL.Query().Get("state") {
+		changed := s.changed
+		s.mu.Unlock()
+		over := false
+		select {
+		case <-changed:
+		case <-limit.C:
+			over = true
+		case <-r.Context().Done():
+			over = true
+		}
+		s.mu.Lock()
+		if over {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	answer(w, s.standing(client))
 }

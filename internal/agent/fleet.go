@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -136,6 +137,8 @@ type fleet struct {
 	hostID  string
 	skew    time.Duration // the service's clock less ours
 	meta    *metadata     // nil if not known
+	// awaiting is set if the token is of a host that waits for staff.
+	awaiting bool
 
 	registering  backoff
 	registerNext time.Time // not again before this
@@ -233,6 +236,11 @@ func (f *fleet) exchange(ctx context.Context, method, path string, body []byte, 
 		if err := f.signIn(ctx); err != nil {
 			return 0, err
 		}
+		if waits, _ := f.waitsForStaff(); waits && path != api.StatePath && !strings.HasPrefix(path, api.StatePath+"?") {
+			// The service would refuse it.
+			return http.StatusForbidden, &apiError{status: http.StatusForbidden, ErrorResponse: api.ErrorResponse{
+				Error: api.ErrHostAwaiting, Description: "staff have yet to approve this machine"}}
+		}
 		req, err := http.NewRequestWithContext(ctx, method, f.base+path, bytes.NewReader(body))
 		if err != nil {
 			return 0, err
@@ -272,6 +280,40 @@ func (f *fleet) desired(ctx context.Context, generation string) (*api.Desired, e
 		return nil, fmt.Errorf("%s answered with status %d", f.base, status)
 	}
 	return &d, nil
+}
+
+// state waits for where this host stands to be other than have. It returns
+// nil if nothing changed.
+func (f *fleet) state(ctx context.Context, have string) (*api.HostState, error) {
+	ctx, cancel := context.WithTimeout(ctx, (api.MaxWaitSeconds+30)*time.Second)
+	defer cancel()
+	q := url.Values{"state": {have}, "wait": {strconv.Itoa(api.MaxWaitSeconds)}}
+	var st api.HostState
+	status, err := f.call(ctx, http.MethodGet, api.StatePath+"?"+q.Encode(), nil, &st)
+	if err != nil || status == http.StatusNotModified {
+		return nil, err
+	}
+	if status != http.StatusOK || st.State == "" {
+		return nil, fmt.Errorf("%s answered with status %d and no state", f.base, status)
+	}
+	st.Owner = printable(st.Owner)
+	return &st, nil
+}
+
+// approved notes that staff have approved this host, which its token does
+// not say.
+func (f *fleet) approved() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.awaiting = false
+}
+
+// waitsForStaff reports whether the token is of a host that waits for staff,
+// and returns the host.
+func (f *fleet) waitsForStaff() (bool, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.awaiting && f.token != "", f.hostID
 }
 
 func (f *fleet) report(ctx context.Context, s *api.Status) error {

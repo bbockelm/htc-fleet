@@ -44,7 +44,8 @@ type Agent struct {
 	mu      sync.Mutex
 	last    report
 	contact time.Time
-	trouble string // why the service cannot be used
+	trouble string        // why the service cannot be used
+	updated chan struct{} // closed and replaced when the state changes
 }
 
 // Options are the parts of an Agent that tests replace.
@@ -99,7 +100,7 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	hidden := &secrets{}
 	a := &Agent{
 		cfg: cfg, log: opts.Log, secrets: hidden,
-		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1),
+		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), updated: make(chan struct{}),
 	}
 	a.fleet = newFleet(cfg.Service, opts.Transport, key, hidden, func() bool { return a.store.get().HostID != "" })
 	if a.store, err = openStore(cfg.StateDir); err != nil {
@@ -256,10 +257,24 @@ func (a *Agent) sync(ctx context.Context) {
 	var b backoff
 	generation := "" // the first answer comes at once
 	for ctx.Err() == nil {
+		s := a.store.get()
+		if waits, id := a.fleet.waitsForStaff(); waits && s.HostID == "" && !s.waiting() {
+			a.startWaiting(id) // an enrollment got a token just now
+			continue
+		}
+		if s.waiting() {
+			a.awaitStaff(ctx)
+			generation = ""
+			continue
+		}
 		began := time.Now()
 		d, err := a.fleet.desired(ctx, generation)
 		if ctx.Err() != nil {
 			return
+		}
+		if waits, id := a.fleet.waitsForStaff(); waits && errorCode(err) == api.ErrHostAwaiting {
+			a.startWaiting(id) // its owner accepted it, and nobody here knew
+			continue
 		}
 		a.note(err)
 		if err != nil {
@@ -297,6 +312,110 @@ func (a *Agent) sync(ctx context.Context) {
 	}
 }
 
+// startWaiting notes that the owner has accepted this machine, and that staff
+// have yet to approve it.
+func (a *Agent) startWaiting(id string) {
+	a.update(func(s *State) {
+		if s.HostID != "" || s.waiting() && s.Awaiting.HostID == id {
+			return
+		}
+		a.log.Info("accepted by its owner; waiting for staff to approve this machine", "host", id)
+		a.trail.record(auditAwaiting, audit.AppEvent{Subject: id})
+		s.Awaiting, s.Revoked = &Awaiting{HostID: id}, false
+	})
+	notify(a.kick)
+}
+
+// awaitStaff follows where this machine stands with the service while it
+// waits for staff, until they approve it, turn it down, or let their time run
+// out.
+func (a *Agent) awaitStaff(ctx context.Context) {
+	var b backoff
+	have := "" // the first answer comes at once
+	for s := a.store.get(); ctx.Err() == nil && s.waiting(); s = a.store.get() {
+		began := time.Now()
+		st, err := a.fleet.state(ctx, have)
+		if ctx.Err() != nil {
+			return
+		}
+		a.note(err)
+		switch code := errorCode(err); {
+		case err == nil && st != nil:
+			have = st.State
+			a.standing(st)
+		case err == nil:
+		case isRevoked(err):
+			a.refusedBy(err)
+			return
+		case code == errInvalidClient || code == errUnauthorized:
+			// The service has neither the host nor its token any more.
+			a.notApproved("")
+			return
+		default:
+			a.log.Warn("could not ask the service", "error", err)
+			wait := time.NewTimer(b.next())
+			select {
+			case <-ctx.Done():
+			case <-a.kick:
+				b = backoff{}
+			case <-wait.C:
+			}
+			wait.Stop()
+			continue
+		}
+		b = backoff{}
+		if rest := time.Second - time.Since(began); rest > 0 {
+			sleep(ctx, rest)
+		}
+	}
+}
+
+// standing takes what the service says of this machine while it waits.
+func (a *Agent) standing(st *api.HostState) {
+	switch st.State {
+	case api.HostActive:
+		a.log.Info("staff approved this machine")
+		a.fleet.approved()
+		a.accept(nil)
+		notify(a.kick)
+	case api.HostAwaiting:
+		until := time.Now().Add(time.Duration(st.ApprovalExpiresIn) * time.Second)
+		a.update(func(s *State) {
+			if s.waiting() {
+				w := *s.Awaiting
+				w.Owner, w.Until = st.Owner, until
+				s.Awaiting = &w
+			}
+		})
+	case api.HostRefused, api.HostLapsed:
+		a.notApproved(st.State)
+	default:
+		a.log.Warn("the service says something this program does not know", "state", st.State)
+	}
+}
+
+// notApproved notes that staff did not approve this machine: how is
+// api.HostRefused or api.HostLapsed, or empty if that is not known. The
+// service forgets such a machine, so only the time tells.
+func (a *Agent) notApproved(how string) {
+	a.fleet.signOut()
+	a.update(func(s *State) {
+		if !s.waiting() {
+			return
+		}
+		w := *s.Awaiting
+		if w.Ended = how; how == "" {
+			w.Ended = api.HostRefused
+			if !w.Until.IsZero() && !time.Now().Before(w.Until) {
+				w.Ended = api.HostLapsed
+			}
+		}
+		s.Awaiting = &w
+		a.log.Warn("staff did not approve this machine", "how", w.Ended)
+		a.trail.record(auditNotApproved, audit.AppEvent{Subject: w.HostID, Reason: w.Ended})
+	})
+}
+
 // accept stores what the service wants; nil means nothing new.
 func (a *Agent) accept(d *api.Desired) {
 	a.fleet.mu.Lock()
@@ -316,7 +435,7 @@ func (a *Agent) accept(d *api.Desired) {
 		if s.Revoked || s.HostID != id {
 			a.trail.record(auditEnrolled, audit.AppEvent{Subject: id})
 		}
-		s.HostID, s.Revoked = id, false
+		s.HostID, s.Revoked, s.Awaiting = id, false, nil
 		if d == nil {
 			return
 		}
@@ -352,7 +471,7 @@ func (a *Agent) refusedBy(err error) {
 			a.trail.record(auditRevoked, audit.AppEvent{Subject: s.HostID})
 		}
 		s.Revoked, s.HostID, s.Applied = true, "", ""
-		s.Desired, s.Good, s.Trial, s.Failed = nil, nil, nil, nil
+		s.Desired, s.Good, s.Trial, s.Failed, s.Awaiting = nil, nil, nil, nil, nil
 	})
 }
 
@@ -361,6 +480,18 @@ func (a *Agent) update(f func(*State)) {
 		a.log.Error("could not save the state", "error", err)
 	}
 	a.engine.wake()
+	a.mu.Lock()
+	close(a.updated)
+	a.updated = make(chan struct{})
+	a.mu.Unlock()
+}
+
+// whenUpdated returns a channel that is closed at the next change of the
+// state.
+func (a *Agent) whenUpdated() <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.updated
 }
 
 // setPaused is the owner's switch. Who says who used it.

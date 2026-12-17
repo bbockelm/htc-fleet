@@ -39,6 +39,24 @@ type State struct {
 	BadUpdate   *Failed `json:"bad_update,omitempty"`
 	// Profiles are the AppArmor profiles loaded.
 	Profiles []string `json:"profiles,omitempty"`
+	// Awaiting is set while HostID is not: once the owner has accepted this
+	// machine, while staff have yet to approve it, and afterwards if they did
+	// not.
+	Awaiting *Awaiting `json:"awaiting,omitempty"`
+}
+
+// Awaiting is a machine that its owner accepted, and that waits for staff.
+type Awaiting struct {
+	HostID string    `json:"host_id"`
+	Owner  string    `json:"owner,omitempty"` // who accepted it, once the service has said
+	Until  time.Time `json:"until,omitzero"`  // when staff's time runs out, by this machine's clock
+	// Ended is api.HostRefused or api.HostLapsed if staff did not approve it.
+	Ended string `json:"ended,omitempty"`
+}
+
+// waiting reports whether the machine waits for staff.
+func (s *State) waiting() bool {
+	return s.HostID == "" && !s.Revoked && s.Awaiting != nil && s.Awaiting.Ended == ""
 }
 
 // Trial is a switch to a new release that has begun and is not yet known to work.

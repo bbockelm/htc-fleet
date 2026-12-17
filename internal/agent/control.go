@@ -28,12 +28,15 @@ type Overview struct {
 	OfflineLimitHours float64 `json:"offline_limit_hours,omitempty"`
 	Enrolled          bool    `json:"enrolled"`
 	Revoked           bool    `json:"revoked"`
-	HostID            string  `json:"host_id,omitempty"`
-	Thumbprint        string  `json:"thumbprint"`
-	DockerProblem     string  `json:"docker_problem,omitempty"`
-	Release           string  `json:"release,omitempty"`
-	Trial             bool    `json:"trial,omitempty"`
-	Idle              string  `json:"idle,omitempty"` // why nothing runs
+	// Awaiting is set while staff have yet to approve the machine, and
+	// afterwards if they did not.
+	Awaiting      *Awaiting `json:"awaiting,omitempty"`
+	HostID        string    `json:"host_id,omitempty"`
+	Thumbprint    string    `json:"thumbprint"`
+	DockerProblem string    `json:"docker_problem,omitempty"`
+	Release       string    `json:"release,omitempty"`
+	Trial         bool      `json:"trial,omitempty"`
+	Idle          string    `json:"idle,omitempty"` // why nothing runs
 	// AuditWaiting and LogsWaiting count what is kept here until the service
 	// has it, and SendProblem says why it does not go there.
 	AuditWaiting int64      `json:"audit_waiting"`
@@ -49,7 +52,7 @@ func (a *Agent) overview() Overview {
 	defer a.mu.Unlock()
 	o := Overview{
 		Service: a.cfg.Service, ServiceProblem: a.trouble, OfflineHours: away.Hours(), OfflineLimitHours: a.last.limit.Hours(),
-		Enrolled: s.HostID != "", Revoked: s.Revoked, HostID: s.HostID, Thumbprint: a.fleet.thumbprint(),
+		Enrolled: s.HostID != "", Revoked: s.Revoked, Awaiting: s.Awaiting, HostID: s.HostID, Thumbprint: a.fleet.thumbprint(),
 		DockerProblem: a.last.docker, Trial: a.last.goal.trial, Idle: a.last.goal.why, Status: a.last.status,
 	}
 	o.AuditWaiting, o.LogsWaiting, o.SendProblem = a.sender.state()
@@ -112,6 +115,7 @@ func (a *Agent) enroll(ctx context.Context, show func(EnrollEvent)) {
 	}
 	defer a.enrolled.Unlock()
 	err := a.fleet.enroll(ctx, describeMachine(), show)
+	waits, id := a.fleet.waitsForStaff()
 	switch {
 	case ctx.Err() != nil:
 	case errorCode(err) == errDenied:
@@ -121,11 +125,50 @@ func (a *Agent) enroll(ctx context.Context, show func(EnrollEvent)) {
 		show(EnrollEvent{Fail: "the service has removed this machine; ask the people who run it"})
 	case err != nil:
 		show(EnrollEvent{Fail: err.Error()})
+	case waits:
+		a.startWaiting(id)
+		a.watchStaff(ctx, show)
 	default:
 		a.accept(nil)
 		notify(a.kick)
 		notify(a.changed)
 		show(EnrollEvent{Done: true})
+	}
+}
+
+// watchStaff shows what becomes of a machine that waits for staff, which
+// the sync loop learns, until it is over.
+func (a *Agent) watchStaff(ctx context.Context, show func(EnrollEvent)) {
+	told := false
+	for {
+		updated := a.whenUpdated()
+		s := a.store.get()
+		w := s.Awaiting
+		switch {
+		case s.HostID != "" && !s.Revoked:
+			show(EnrollEvent{Done: true})
+			return
+		case s.Revoked:
+			show(EnrollEvent{Fail: "the service has removed this machine; ask the people who run it"})
+			return
+		case w == nil:
+			show(EnrollEvent{Fail: "this machine no longer waits for staff. To ask again: sudo htc-zygote enroll"})
+			return
+		case w.Ended == api.HostRefused:
+			show(EnrollEvent{Fail: "staff turned this machine down"})
+			return
+		case w.Ended == api.HostLapsed:
+			show(EnrollEvent{Fail: "staff did not approve this machine in time. To ask again: sudo htc-zygote enroll"})
+			return
+		case !told && w.Owner != "":
+			told = true
+			show(EnrollEvent{Awaiting: &Approval{Owner: w.Owner, Until: w.Until}})
+		}
+		select {
+		case <-updated:
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 

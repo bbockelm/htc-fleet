@@ -340,6 +340,8 @@ func describe(w io.Writer, o *agent.Overview) {
 		say("Paused by you. To take work again: sudo htc-zygote resume")
 	case o.Revoked:
 		say("%s has removed this machine. Nothing runs.", o.Service)
+	case !o.Enrolled && o.Awaiting != nil:
+		say("%s", awaiting(o.Awaiting))
 	case !o.Enrolled:
 		say("Not enrolled yet. To connect this machine to %s: sudo htc-zygote enroll", o.Service)
 	case o.Idle != "":
@@ -361,7 +363,7 @@ func describe(w io.Writer, o *agent.Overview) {
 	if o.Status.UpdateError != "" {
 		say("Update of htc-zygote: %s", o.Status.UpdateError)
 	}
-	if o.ServiceProblem != "" && o.Enrolled {
+	if o.ServiceProblem != "" && (o.Enrolled || o.Awaiting != nil && o.Awaiting.Ended == "") {
 		say("Service: %s", o.ServiceProblem)
 		if o.OfflineLimitHours > 0 && o.OfflineHours > 0.05 {
 			say("It has been out of reach for %.1f hours. After %.0f, everything stops.", o.OfflineHours, o.OfflineLimitHours)
@@ -387,6 +389,25 @@ func describe(w io.Writer, o *agent.Overview) {
 	}
 }
 
+// awaiting says where a machine stands that its owner accepted and staff have
+// yet to approve, or did not.
+func awaiting(w *agent.Awaiting) string {
+	switch w.Ended {
+	case api.HostRefused:
+		return "Staff turned this machine down. Nothing runs. To ask again: sudo htc-zygote enroll"
+	case api.HostLapsed:
+		return "Staff did not approve this machine in time. Nothing runs. To ask again: sudo htc-zygote enroll"
+	}
+	text := "Waiting for staff to approve this machine. Nothing runs until they do."
+	if w.Owner != "" {
+		text = "Accepted by " + w.Owner + ". " + text
+	}
+	if !w.Until.IsZero() {
+		text += " They have until " + w.Until.Local().Format("Jan _2 15:04") + "."
+	}
+	return text
+}
+
 // waiting says how much the service does not have yet, if that is worth it.
 func waiting(o *agent.Overview, n int64, what string) string {
 	if n < 100 && o.Enrolled {
@@ -404,10 +425,22 @@ func enroll(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	for dec := json.NewDecoder(resp.Body); ; {
+	return showEnrollment(ctx, os.Stdout, json.NewDecoder(resp.Body))
+}
+
+// showEnrollment prints what the agent says while it enrolls the machine.
+func showEnrollment(ctx context.Context, w io.Writer, dec *json.Decoder) error {
+	say := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
+	accepted := false
+	for {
 		var ev agent.EnrollEvent
 		if err := dec.Decode(&ev); err != nil {
-			if ctx.Err() != nil {
+			switch {
+			case accepted:
+				say("Stopped watching. The machine goes on waiting, and starts by itself once staff approve it.\n")
+				say("To see where it stands: sudo htc-zygote status\n")
+				return nil
+			case ctx.Err() != nil:
 				return errors.New("stopped. To go on later: sudo htc-zygote enroll")
 			}
 			return errors.New("the agent stopped. To try again: sudo htc-zygote enroll")
@@ -418,15 +451,21 @@ func enroll(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
 			if address == "" {
 				address = ev.Code.VerificationURI
 			}
-			fmt.Printf("\nTo connect this machine, open this address in a browser, on any device:\n\n    %s\n\n", address)
-			fmt.Printf("Sign in there and check that it shows this code:\n\n    %s\n\n", ev.Code.UserCode)
-			fmt.Printf("Waiting. The code is good for %d minutes.\n", (ev.Code.ExpiresIn+59)/60)
+			say("\nTo connect this machine, open this address in a browser, on any device:\n\n    %s\n\n", address)
+			say("Sign in there and check that it shows this code:\n\n    %s\n\n", ev.Code.UserCode)
+			say("Waiting. The code is good for %d minutes.\n", (ev.Code.ExpiresIn+59)/60)
+		case ev.Awaiting != nil:
+			accepted = true
+			say("Accepted by %s. Waiting for staff to approve it.\n", ev.Awaiting.Owner)
+			if !ev.Awaiting.Until.IsZero() {
+				say("They have until %s. This may be closed: the machine goes on waiting.\n", ev.Awaiting.Until.Local().Format("Jan _2 15:04"))
+			}
 		case ev.Note != "":
-			fmt.Println(ev.Note)
+			say("%s\n", ev.Note)
 		case ev.Fail != "":
 			return errors.New(ev.Fail)
 		case ev.Done:
-			fmt.Println("This machine is enrolled.")
+			say("This machine is enrolled.\n")
 			return nil
 		}
 	}
