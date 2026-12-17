@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -64,6 +65,31 @@ func TestIDTokenClaims(t *testing.T) {
 				if err != nil || len(who.Groups) != 1 || who.Groups[0] != "staff" {
 					t.Fatalf("read = %+v, %v", who, err)
 				}
+			}
+		})
+	}
+}
+
+func TestReadGroups(t *testing.T) {
+	ep := &oidcEndpoints{Issuer: "https://idp.example.org"}
+	p := &oidcProvider{cfg: config.OIDC{IdentityClaim: "sub", GroupsClaim: "groups"}}
+	for _, tc := range []struct {
+		name   string
+		groups any
+		want   []string
+	}{
+		{"list", []any{"CO:members:all", "CHTC-Staff"}, []string{"CO:members:all", "CHTC-Staff"}},
+		{"comma-separated string", "CO:members:all,hub-admins, CHTC-Staff,,", []string{"CO:members:all", "hub-admins", "CHTC-Staff"}},
+		{"one group", "CHTC-Staff", []string{"CHTC-Staff"}},
+		{"empty string", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			who, err := p.read(ep, map[string]any{"sub": "u1", "groups": tc.groups})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(who.Groups, tc.want) {
+				t.Errorf("groups = %q, want %q", who.Groups, tc.want)
 			}
 		})
 	}

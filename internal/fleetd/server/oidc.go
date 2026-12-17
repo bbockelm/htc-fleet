@@ -298,7 +298,12 @@ func (p *oidcProvider) read(ep *oidcEndpoints, claims map[string]any) (*person, 
 	who.Email, who.EPPN = cleanText(who.Email, maxField), cleanText(who.EPPN, maxField)
 	switch g := claims[p.cfg.GroupsClaim].(type) {
 	case string:
-		who.Groups = []string{g}
+		// CILogon's userinfo sends the groups as one string, comma-separated.
+		for _, s := range strings.Split(g, ",") {
+			if s = strings.TrimSpace(s); s != "" && len(who.Groups) < maxGroups {
+				who.Groups = append(who.Groups, s)
+			}
+		}
 	case []any:
 		for _, v := range g {
 			if s, ok := v.(string); ok && len(who.Groups) < maxGroups {
