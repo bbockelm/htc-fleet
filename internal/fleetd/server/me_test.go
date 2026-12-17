@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -125,5 +126,37 @@ func TestMeGroupsFromIDToken(t *testing.T) {
 	if !m.MayEnroll || m.GroupsFrom != groupsFromIDToken || slices.Contains(m.Claims, "groups") || !slices.Contains(m.IDTokenClaims, "groups") ||
 		!slices.Equal(m.MatchedEnroll, []string{"members"}) || !slices.Equal(groupNames(m.Groups, func(g webMeGroup) bool { return g.Enroll }), []string{"members"}) {
 		t.Errorf("%+v", m)
+	}
+}
+
+// When userinfo has groups, those in the ID token never count.
+func TestMeGroupsFromUserinfoFirst(t *testing.T) {
+	f := newFleet(t)
+	m := f.signInVia("uma").me()
+	if m.Staff || m.GroupsFrom != groupsFromUserinfo || !slices.Equal(groupNames(m.Groups, func(webMeGroup) bool { return true }), []string{"unrelated"}) {
+		t.Errorf("%+v", m)
+	}
+}
+
+// A group is kept cut to maxField, and a configured name as long still
+// counts, marked as both cut and counting, once.
+func TestMeLongGroups(t *testing.T) {
+	f := newFleet(t, func(f *fleet) { f.cfg.OIDC.EnrollGroups = []string{longGroup} })
+	m := f.signInVia("lena").me()
+	cut := longGroup[:maxField] + "…"
+	want := []webMeGroup{{Name: cut, Altered: true, Enroll: true}, {Name: "members"}}
+	if !m.MayEnroll || !slices.Equal(m.Groups, want) {
+		t.Errorf("%+v", m.Groups)
+	}
+}
+
+func TestClaimNames(t *testing.T) {
+	claims := map[string]any{"b\t": 1, "b ": 1, "a": 1, "": 1, "\u0000": 1}
+	for i := range maxClaims + 50 {
+		claims[fmt.Sprintf("z%03d", i)] = 1
+	}
+	got := claimNames(claims)
+	if len(got) != maxClaims || got[0] != "a" || got[1] != "b" || got[2] != "z000" || got[maxClaims-1] != fmt.Sprintf("z%03d", maxClaims-3) {
+		t.Errorf("%d %q", len(got), got)
 	}
 }

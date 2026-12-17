@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 	"github.com/bbockelm/htc-fleet/version"
@@ -122,13 +124,37 @@ func (s *Server) webMe(w http.ResponseWriter, r *http.Request, q *request) {
 	if sent != nil {
 		out.Recorded, out.Claims = true, nonNil(sent.Claims)
 		out.IDToken, out.IDTokenClaims, out.GroupsFrom = sent.IDToken, nonNil(sent.IDTokenClaims), sent.GroupsFrom
-		for _, g := range sent.Groups {
-			name := cleanText(g, maxField)
-			out.Groups = append(out.Groups, webMeGroup{Name: name, Altered: name != g,
-				Staff: slices.Contains(out.MatchedStaff, g), Enroll: slices.Contains(out.MatchedEnroll, g)})
-		}
+		out.Groups = sentGroups(sent.Groups, out.MatchedStaff, out.MatchedEnroll)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// sentGroups shows the groups as they were kept at sign-in, cut to maxField,
+// and marks those that count. Groups whose names are the same once cleaned
+// are one.
+func sentGroups(sent, staff, enroll []string) []webMeGroup {
+	out := []webMeGroup{}
+	at := map[string]int{}
+	in := func(matched []string, g string) bool {
+		return slices.ContainsFunc(matched, func(m string) bool { return truncate(m, maxField) == g })
+	}
+	for _, g := range sent {
+		name := cleanText(g, maxField)
+		w := webMeGroup{Name: name, Altered: name != g || cut(g), Staff: in(staff, g), Enroll: in(enroll, g)}
+		i, ok := at[name]
+		if !ok {
+			at[name] = len(out)
+			out = append(out, w)
+			continue
+		}
+		out[i].Altered, out[i].Staff, out[i].Enroll = out[i].Altered || w.Altered, out[i].Staff || w.Staff, out[i].Enroll || w.Enroll
+	}
+	return out
+}
+
+// cut says whether truncate shortened what became s.
+func cut(s string) bool {
+	return len(s) > maxField-utf8.UTFMax && strings.HasSuffix(s, "…")
 }
 
 func nonNil(s []string) []string {

@@ -181,12 +181,15 @@ const (
 func claimNames(claims map[string]any) []string {
 	out := []string{}
 	for c := range claims {
-		if n := cleanText(c, maxField); n != "" && len(out) < maxClaims {
+		if n := cleanText(c, maxField); n != "" {
 			out = append(out, n)
 		}
 	}
+	// Cleaning can make two names one. The first in order are kept, so
+	// that the same claims show the same names.
 	slices.Sort(out)
-	return out
+	out = slices.Compact(out)
+	return out[:min(len(out), maxClaims)]
 }
 
 // finish redeems an authorization code and reads the person's claims.

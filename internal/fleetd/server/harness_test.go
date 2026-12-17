@@ -138,6 +138,9 @@ type profile = map[string]any
 
 // newFleet starts a service whose repository has release r/1 and the profiles
 // "default" and "other".
+// longGroup is longer than a group's name is kept.
+var longGroup = strings.Repeat("g", 300)
+
 func newFleet(t *testing.T, change ...func(*fleet)) *fleet {
 	t.Helper()
 	pub, key := newKey(t)
@@ -215,7 +218,11 @@ func (f *fleet) start() {
 		Users: []idp.User{{Sub: "olive", Name: "Olive", Groups: []string{"members", "unrelated"},
 			Claims: map[string]any{"email": "olive@example.org", "eppn": "olive@example.edu"}}, {Sub: "stan", Groups: []string{"staff"},
 			Claims: map[string]any{"isMemberOf": []string{"staff"}}},
-			{Sub: "ida", IDTokenClaims: map[string]any{"groups": []string{"members"}}}}})
+			{Sub: "ida", IDTokenClaims: map[string]any{"groups": []string{"members"}}},
+			// Groups in both: the ID token's do not count.
+			{Sub: "uma", Groups: []string{"unrelated"}, IDTokenClaims: map[string]any{"groups": []string{"staff"}}},
+			// A group too long to keep whole, twice over.
+			{Sub: "lena", Groups: []string{longGroup, longGroup + "x", "members"}}}})
 	idpSrv := &http.Server{Handler: provider.Handler(), ReadHeaderTimeout: time.Minute}
 	go func() { _ = idpSrv.Serve(idpLn) }()
 	var err error

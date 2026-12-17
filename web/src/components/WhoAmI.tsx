@@ -92,8 +92,8 @@ const idToken = {
 function ClaimList({ me, label, claims }: { me: Me; label: string; claims: string[] }) {
   return (
     <ul aria-label={label} className="flex flex-wrap gap-2">
-      {claims.map((c) => (
-        <li key={c} className="inline-flex items-center gap-1">
+      {claims.map((c, i) => (
+        <li key={`${i}:${c}`} className="inline-flex items-center gap-1">
           <Code>{c}</Code>
           {c === me.groups_claim && <Badge tone="good">groups</Badge>}
           {c === me.identity_claim && <Badge tone="idle">identity</Badge>}
