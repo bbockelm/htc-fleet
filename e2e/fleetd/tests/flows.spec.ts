@@ -11,8 +11,12 @@ test('a visitor signs in and comes back to the page they asked for', async ({ pa
   await expect(page.getByRole('heading', { name: 'Add a machine' })).toBeVisible();
   await expect(page.getByRole('navigation')).toContainText('Olive Owner');
   await expect(page.getByRole('link', { name: 'Fleet', exact: true })).toHaveCount(0);
+  // The cookie outlasts the browser: it ends with the session, two days on.
+  const cookie = (await page.context().cookies()).find((c) => c.name.endsWith('fleet_session'));
+  expect(cookie?.expires ?? -1).toBeGreaterThan(Date.now() / 1000 + 47 * 3600);
 
   await signOut(page);
+  expect((await page.context().cookies()).filter((c) => c.name.endsWith('fleet_session'))).toEqual([]);
   await page.goBack();
   await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
 });
