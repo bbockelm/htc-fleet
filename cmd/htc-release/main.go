@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -29,9 +30,11 @@ const usage = `Usage:
   htc-release render [-set name=value]... DIR         print the release with values filled in
   htc-release verify -pub PUBFILE FILE                check a signed release and print it
 
-  htc-release sign-update -key KEYFILE -version VERSION -epoch N DIR
+  htc-release sign-update -key KEYFILE -version VERSION -epoch N [-packages PKGDIR] DIR
                                                       print the signed update for the
-                                                      htc-zygote-OS-ARCH builds in DIR
+                                                      htc-zygote-OS-ARCH builds in DIR, and
+                                                      the sums of the htc-zygote packages
+                                                      of VERSION in PKGDIR
   htc-release verify-update -pub PUBFILE FILE         check a signed update and print it
 
 A KEYFILE of "-" is read from standard input.
@@ -55,6 +58,7 @@ func run(args []string) error {
 	pub := fs.String("pub", "", "")
 	version := fs.String("version", "", "")
 	epoch := fs.Int("epoch", -1, "")
+	packages := fs.String("packages", "", "")
 	values := map[string]string{}
 	fs.Func("set", "", func(s string) error {
 		name, value, ok := strings.Cut(s, "=")
@@ -120,25 +124,46 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		var sums map[string]string
+		if *packages != "" {
+			if sums, err = packageSums(*packages, *version); err != nil {
+				return err
+			}
+		}
 		key, err := readKey(*keyFile)
 		if err != nil {
 			return err
 		}
-		e, err := release.SignUpdate(u, key)
+		f, err := release.SignUpdateFile(u, sums, key)
 		if err != nil {
 			return err
 		}
-		return printJSON(e)
+		return printJSON(f)
 	case "verify-update":
 		e, keys, err := readEnvelope(arg, *pub)
 		if err != nil {
 			return err
 		}
-		u, err := release.OpenUpdate(e, keys)
+		f := &release.UpdateFile{Envelope: *e}
+		if err := readJSON(arg, f); err != nil {
+			return err
+		}
+		u, err := release.OpenUpdate(&f.Envelope, keys)
 		if err != nil {
 			return err
 		}
-		return printJSON(u)
+		l, err := release.OpenPackages(f, keys)
+		if err != nil {
+			return err
+		}
+		out := struct {
+			*release.Update
+			Packages map[string]string `json:"packages,omitempty"`
+		}{Update: u}
+		if l != nil {
+			out.Packages = l.Packages
+		}
+		return printJSON(out)
 	}
 	fs.Usage()
 	return fmt.Errorf("unknown command %q", args[0])
@@ -222,6 +247,50 @@ func readEnvelope(path, pub string) (*release.Envelope, []*mldsa.PublicKey, erro
 		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &e, []*mldsa.PublicKey{key}, nil
+}
+
+func readJSON(path string, v any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+// packageSums returns the SHA-256 of each package of htc-zygote in dir, which
+// must all be of the version that packaging/version.sh makes of version.
+// Other files are left out.
+func packageSums(dir, version string) (map[string]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	want := builds.PackageVersion(version)
+	sums := map[string]string{}
+	for _, e := range entries {
+		p := builds.ParsePackageName(e.Name())
+		if p == nil {
+			continue
+		}
+		if p.Version != want {
+			return nil, fmt.Errorf("%s is not of version %s (%s)", e.Name(), want, version)
+		}
+		if !e.Type().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file", e.Name())
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return nil, err
+		}
+		sums[e.Name()] = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	if len(sums) == 0 {
+		return nil, fmt.Errorf("there is no package of htc-zygote in %s", dir)
+	}
+	return sums, nil
 }
 
 // newUpdate describes the builds in dir, which are named htc-zygote-OS-ARCH.

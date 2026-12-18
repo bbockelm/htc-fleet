@@ -117,6 +117,9 @@ type Update struct {
 	*release.Update
 	Envelope *release.Envelope
 	Digest   string
+	// Packages are the SHA-256 sums of the update's packages, by file name,
+	// from its signed package list; nil if update.json has none.
+	Packages map[string]string
 }
 
 // Update reads the update and checks it against the trusted keys and the
@@ -126,17 +129,25 @@ func (s *Set) Update(trusted []*mldsa.PublicKey) (*Update, error) {
 	if e == nil || err != nil {
 		return nil, err
 	}
-	u, err := release.OpenUpdate(e, trusted)
+	u, err := release.OpenUpdate(&e.Envelope, trusted)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", UpdateFile, err)
 	}
 	if err := matches(u, all); err != nil {
 		return nil, err
 	}
-	return &Update{Update: u, Envelope: e, Digest: e.Digest()}, nil
+	l, err := release.OpenPackages(e, trusted)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", UpdateFile, err)
+	}
+	out := &Update{Update: u, Envelope: &e.Envelope, Digest: e.Digest()}
+	if l != nil {
+		out.Packages = l.Packages
+	}
+	return out, nil
 }
 
-func (s *Set) readUpdate() (*release.Envelope, map[string]*Build, error) {
+func (s *Set) readUpdate() (*release.UpdateFile, map[string]*Build, error) {
 	all, dir, err := s.find()
 	if err != nil || len(all) == 0 {
 		return nil, all, err
@@ -153,7 +164,7 @@ func (s *Set) readUpdate() (*release.Envelope, map[string]*Build, error) {
 	if data == nil {
 		return nil, all, fmt.Errorf("there is no %s with the builds in %s", UpdateFile, where)
 	}
-	var e release.Envelope
+	var e release.UpdateFile
 	if err := json.Unmarshal(data, &e); err != nil {
 		return nil, all, fmt.Errorf("%s: %w", UpdateFile, err)
 	}

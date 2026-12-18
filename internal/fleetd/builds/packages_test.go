@@ -229,3 +229,50 @@ func TestPackageContentType(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// With a signed package list in update.json, only the packages that it lists,
+// with the sums it gives, are offered.
+func TestPackagesListedInUpdate(t *testing.T) {
+	pub, key := newKey(t)
+	dir := t.TempDir()
+	write(t, dir, Prefix+"amd64", "amd")
+	if err := os.MkdirAll(filepath.Join(dir, PackagesDir), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	pkgs := filepath.Join(dir, PackagesDir)
+	write(t, pkgs, "htc-zygote_1.2.3-1_amd64.deb", "deb")
+	write(t, pkgs, "htc-zygote-1.2.3-1.x86_64.rpm", "rpm, as signed")
+	write(t, pkgs, "htc-zygote-1.2.3-1.aarch64.rpm", "not listed")
+	u := &release.Update{Format: release.Format, Version: "v1.2.3", Builds: map[string]string{"linux/amd64": sum("amd")}}
+	f, err := release.SignUpdateFile(u, map[string]string{
+		"htc-zygote_1.2.3-1_amd64.deb":  sum("deb"),
+		"htc-zygote-1.2.3-1.x86_64.rpm": sum("rpm, before it was signed"),
+	}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, UpdateFile, string(b))
+	s := newSet(nil, dir)
+	got, err := s.Packages([]*mldsa.PublicKey{pub})
+	if len(got) != 1 || got[0].Name != "htc-zygote_1.2.3-1_amd64.deb" {
+		t.Errorf("offered %v", got)
+	}
+	for _, want := range []string{"htc-zygote-1.2.3-1.aarch64.rpm is not offered: update.json does not list it",
+		"htc-zygote-1.2.3-1.x86_64.rpm is not offered: its SHA-256 is not the one that update.json lists"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q in %v", want, err)
+		}
+	}
+	up, err := s.Update([]*mldsa.PublicKey{pub})
+	if err != nil || len(up.Packages) != 2 || up.Envelope.Digest() != f.Envelope.Digest() {
+		t.Errorf("update: %+v, %v", up, err)
+	}
+	// The envelope that hosts are sent is the update alone.
+	if bytes, err := json.Marshal(up.Envelope); err != nil || strings.Contains(string(bytes), "packages") {
+		t.Errorf("envelope: %s, %v", bytes, err)
+	}
+}
