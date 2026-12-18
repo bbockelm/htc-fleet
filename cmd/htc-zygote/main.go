@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -48,6 +49,9 @@ Used by the installer, packages and systemd:
   run                                        Be the agent
   version
 `
+
+// runner is what runs the components.
+var runner = map[bool]string{false: "Docker", true: "launchd"}[runtime.GOOS == "darwin"]
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -113,7 +117,7 @@ func run(args []string) error {
 		}
 	}
 	cfg, err := settingsFor(args[0], func() (*agent.Config, error) { return agent.LoadConfig(f.config) }, func(err error) error {
-		return agent.RefuseConfig(ctx, agent.DefaultPaths(), docker.New(agent.DockerSocket), err)
+		return agent.RefuseConfig(ctx, agent.DefaultPaths(), agent.NewRuntime(agent.DefaultPaths()), err)
 	})
 	if err != nil {
 		return err
@@ -394,7 +398,7 @@ func describe(w io.Writer, o *agent.Overview) {
 		say("Running %s.", o.Release)
 	}
 	if o.DockerProblem != "" {
-		say("Docker cannot be used: %s", o.DockerProblem)
+		say("%s cannot be used: %s", runner, o.DockerProblem)
 	}
 	if o.Status.RolledBack {
 		say("A newer release did not work here, so the previous one runs. To try it again: sudo htc-zygote resume")
@@ -579,7 +583,7 @@ func policy(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
 	return nil
 }
 
-func logs(ctx context.Context, _ *agent.Config, f flags, args []string) error {
+func logs(ctx context.Context, cfg *agent.Config, f flags, args []string) error {
 	if len(args) == 0 {
 		argv := []string{"--unit", "htc-zygote", "--lines", "200", "--no-pager"}
 		if f.follow {
@@ -589,7 +593,7 @@ func logs(ctx context.Context, _ *agent.Config, f flags, args []string) error {
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		return cmd.Run()
 	}
-	d := docker.New(agent.DockerSocket)
+	d := agent.NewRuntime(cfg)
 	names, id, err := agent.FindComponent(ctx, d, args[0])
 	if err != nil {
 		return err
@@ -622,7 +626,7 @@ func remove(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
 		return err
 	}
 	defer unlock()
-	if err := agent.StopAll(ctx, cfg, docker.New(agent.DockerSocket), true); err != nil {
+	if err := agent.StopAll(ctx, cfg, agent.NewRuntime(cfg), true); err != nil {
 		return fmt.Errorf("some things are left, so the settings were kept; try again once this is solved: %w", err)
 	}
 	if f.keepSettings {

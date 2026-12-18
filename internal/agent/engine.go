@@ -324,7 +324,7 @@ func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
 	if known, ok := e.plans[d]; ok {
 		return known.plan, known.err
 	}
-	p, err := makePlan(d, e.cfg.keys, e.cfg.Allow, s.MaxEpoch)
+	p, err := makePlan(d, e.cfg.keys, e.cfg.Allow, s.MaxEpoch, e.cfg.hostPlatform())
 	for old := range e.plans {
 		if old != s.Desired && old != s.Good {
 			delete(e.plans, old)
@@ -582,7 +582,9 @@ func (e *engine) observe(ctx context.Context) ([]*box, []docker.Network, error) 
 		exists[c.ID] = true
 		rec := e.record(b)
 		if b.Running() && rec.seen.IsZero() {
-			rec.seen = time.Now()
+			// Launchd starts a process again by itself, and that run's end
+			// counts again.
+			rec.seen, rec.counted = time.Now(), false
 		}
 		if w := e.busy[b.name]; w == nil || w.what != "start" {
 			rec.box = b
@@ -946,6 +948,9 @@ func (e *engine) stop(ctx context.Context, b *box) {
 // discard removes a container and the files it was given.
 func (e *engine) discard(ctx context.Context, b *box, why string) error {
 	e.collector.finish(ctx, b)
+	if err := releaseDirs(ctx, e.docker, b); err != nil {
+		return err
+	}
 	if err := e.docker.Remove(ctx, b.ID); err != nil {
 		return err
 	}
@@ -1272,7 +1277,7 @@ func (e *engine) ensureComponent(ctx context.Context, p *part, v *view) {
 	e.start(ctx, name, "start", 6*time.Hour, func(ctx context.Context) error {
 		id, err := m.start(ctx, b)
 		if err == nil {
-			e.trail.component(auditComponentStarted, &box{Container: docker.Container{ID: id, Image: p.c.Image}, name: name}, "")
+			e.trail.component(auditComponentStarted, &box{Container: docker.Container{ID: id, Image: cmp.Or(p.c.Image, p.c.Program)}, name: name}, "")
 		}
 		return err
 	}, func(err error) {
@@ -1298,6 +1303,11 @@ func (e *engine) waitsFor(p *part, v *view) string {
 		if other.name != p.c.Name && other.Running() && !e.keep(other) &&
 			slices.Contains(other.meta.After, p.c.Name) && other.meta.AfterSpecs[p.c.Name] != p.hash {
 			return "waiting for the old " + other.name + " to stop"
+		}
+	}
+	for _, other := range v.boxes {
+		if other.name != p.c.Name && overlaps(other.meta.Dirs, p.meta.Dirs) {
+			return "waiting for " + other.name + " to stop, which uses " + strings.Join(other.meta.Dirs, " and ")
 		}
 	}
 	for _, n := range e.goal.plan.needs[p.c.Name] {
@@ -1331,7 +1341,7 @@ func (e *engine) countExit(ctx context.Context, b *box) {
 	e.start(ctx, b.name, "examine", 10*time.Second, func(ctx context.Context) error {
 		return e.docker.Logs(ctx, b.ID, 20, false, &out)
 	}, func(error) {
-		rec.counted = true
+		rec.counted, rec.seen = true, time.Time{}
 		why := fmt.Sprintf("exited with status %d", b.ExitCode)
 		if b.OOMKilled {
 			why = "ran out of memory"
@@ -1495,12 +1505,12 @@ func (e *engine) statuses(d *decision, v *view, problem string) []api.ComponentS
 			p = d.fallback
 		}
 	}
-	images := map[string]string{}
+	images := map[string]string{} // or programs
 	var names []string
 	if p != nil {
 		for _, c := range p.rel.Components {
 			names = append(names, c.Name)
-			images[c.Name] = c.Image
+			images[c.Name] = cmp.Or(c.Image, c.Program)
 		}
 	}
 	for _, b := range v.boxes {
@@ -1527,7 +1537,10 @@ func (e *engine) statuses(d *decision, v *view, problem string) []api.ComponentS
 		}
 		st.Image = images[name]
 		st.Since = time.Now().UTC().Truncate(time.Second)
-		if last, ok := e.since[name]; ok && last.State == st.State && last.Image == st.Image {
+		if _, processes := e.docker.(*processHost); processes {
+			st.Image, st.Program = "", st.Image
+		}
+		if last, ok := e.since[name]; ok && last.State == st.State && last.Image == st.Image && last.Program == st.Program {
 			st.Since = last.Since
 		}
 		seen[name] = st

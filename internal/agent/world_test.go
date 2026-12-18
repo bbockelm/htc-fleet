@@ -37,6 +37,7 @@ type world struct {
 	t       *testing.T
 	cfg     *Config
 	docker  *fakeDocker
+	mac     *fakeLaunchd // runs the components instead of docker, if set
 	host    *fakeHost
 	fleet   *fleettest.Server
 	signer  *mldsa.PrivateKey
@@ -98,7 +99,7 @@ func inWorld(t *testing.T, f func(*testing.T, *world)) {
 		w.host = newFakeHost(w.docker)
 		w.cfg = &Config{
 			Service: "https://fleet.test", ReleaseKeys: []string{release.FormatPublicKey(key.PublicKey())},
-			stateDir: filepath.Join(dir, "state"), runDir: filepath.Join(dir, "run"),
+			stateDir: filepath.Join(dir, "state"), runDir: filepath.Join(dir, "run"), platform: "linux/amd64",
 			Allow: &Policy{Images: []string{"reg.test/"}, DockerSocket: true, HostNetwork: true,
 				Binds: []Bind{{Path: filepath.Join(dir, "run", "host")}}},
 		}
@@ -125,8 +126,12 @@ func (w *world) start(crashAt int) {
 	ctx, cancel := context.WithCancel(w.t.Context())
 	leave := make(chan struct{})
 	s := &session{fakeDocker: w.docker, dead: make(chan struct{}), crashAt: crashAt, crash: func() { close(leave) }}
+	var d dockerAPI = s
+	if w.mac != nil {
+		d = newProcessHost(filepath.Join(w.cfg.stateDir, "launchd"), filepath.Join(w.cfg.runDir, "logs"), w.mac)
+	}
 	a, unlock, err := New(w.cfg, Options{
-		Docker: s, Transport: w, Program: w.program, Clock: func() time.Duration { return time.Since(w.boot) },
+		Docker: d, Transport: w, Program: w.program, Clock: func() time.Duration { return time.Since(w.boot) },
 		isolation: w.host.use,
 		hasGPU: func() bool {
 			w.docker.mu.Lock()
@@ -182,6 +187,9 @@ func (w *world) reboot() {
 		if c.Running() {
 			c.State = "exited"
 		}
+	}
+	if w.mac != nil {
+		w.mac.reboot()
 	}
 	w.docker.mu.Unlock()
 	if err := os.RemoveAll(w.cfg.runDir); err != nil {

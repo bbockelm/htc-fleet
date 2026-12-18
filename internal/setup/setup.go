@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -96,9 +97,10 @@ func (h *host) local() bool {
 	return h.exists(localReceipt) || h.exists(localBinary) || h.exists(filepath.Join(localUnits, serviceUnit))
 }
 
-// SelfUpdate says whether this program may replace itself.
+// SelfUpdate says whether this program may replace itself. On a Mac only a
+// package replaces it.
 func SelfUpdate(ctx context.Context, cfg *agent.Config) string {
-	if Packaged(ctx) {
+	if runtime.GOOS == "darwin" || Packaged(ctx) {
 		return api.SelfUpdatePackage
 	}
 	self, err := os.Executable()
