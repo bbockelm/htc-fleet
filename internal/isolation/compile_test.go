@@ -212,7 +212,7 @@ func TestCompileRefuses(t *testing.T) {
 		{"pool on every port", func(s *Spec) { s.Zones[0].Reach[1].Ports = nil }, "on 9618/tcp only"},
 		{"pool nets", func(s *Spec) { s.Zones[0].Reach[2].Pool, s.Zones[0].Reach[2].Ports = true, []Port{PoolPort} }, "on 9618/tcp only"},
 		{"two pools", func(s *Spec) {
-			s.Zones[1].Reach = append(s.Zones[1].Reach, Reach{Host: "cm.example.org", Addrs: []netip.Addr{addr("192.0.2.80")}, Ports: []Port{PoolPort}, Pool: true})
+			s.Zones[0].Reach = append(s.Zones[0].Reach, Reach{Host: "cm.example.org", Addrs: []netip.Addr{addr("192.0.2.80")}, Ports: []Port{PoolPort}, Pool: true})
 		}, "at most one"},
 		{"protocol", func(s *Spec) { s.BlockPorts = []Port{{"sctp", 25}} }, "is not N/tcp"},
 		{"IPv6 nets", func(s *Spec) { s.Zones[0].Reach[2].Nets = []netip.Prefix{pfx("2001:db8::/32")} }, "not an IPv4 network"},
@@ -228,6 +228,19 @@ func TestCompileRefuses(t *testing.T) {
 				t.Errorf("error %v, want one with %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestPoolInEachZone: zones of two releases may each reach their pool.
+func TestPoolInEachZone(t *testing.T) {
+	spec := sparkSpec()
+	spec.Zones[1].Reach = append(spec.Zones[1].Reach, Reach{Host: "cm2.example.org", Addrs: []netip.Addr{addr("10.9.9.9")}, Ports: []Port{PoolPort}, Pool: true})
+	r, err := Compile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := Text(r); !strings.Contains(text, "10.9.9.9") {
+		t.Errorf("the second pool is not reached:\n%s", text)
 	}
 }
 

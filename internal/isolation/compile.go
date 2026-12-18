@@ -161,13 +161,16 @@ func Compile(spec *Spec) (*Rules, error) {
 	}}
 	var reaches []Chain
 	names, seen := map[string]bool{}, map[string]string{}
-	pools := 0
 	for i := range spec.Zones {
 		z := &spec.Zones[i]
+		pools := 0
 		for _, x := range z.Reach {
 			if x.Pool {
 				pools++
 			}
+		}
+		if pools > 1 {
+			bad("zone %s: %d exceptions are the pool; at most one may be", z.Name, pools)
 		}
 		if !zoneRE.MatchString(z.Name) || names[z.Name] {
 			bad("zone name %q is malformed or repeated", z.Name)
@@ -201,9 +204,6 @@ func Compile(spec *Spec) (*Rules, error) {
 		for _, b := range bridges {
 			zone.Rules = append(zone.Rules, Rule{IIf: b, Verdict: Verdict{Kind: Jump, Chain: chain.Name}})
 		}
-	}
-	if pools > 1 {
-		bad("%d exceptions are the pool; at most one may be", pools)
 	}
 	zone.Rules = append(zone.Rules,
 		Rule{DAddr: setBlocked, Verdict: Verdict{Kind: RejectAdmin4}},

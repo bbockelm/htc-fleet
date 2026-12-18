@@ -66,7 +66,7 @@ type Reach struct {
 	// Pool marks Host as the pool's central manager, as the guard's pool
 	// rule: Ports must be exactly PoolPort, and its addresses are used
 	// wherever they are, outside OpenNets too. At most one exception of a
-	// Spec is the pool.
+	// zone is the pool.
 	Pool bool
 	// Nets are IPv4 networks.
 	Nets []netip.Prefix
