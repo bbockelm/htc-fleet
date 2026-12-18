@@ -254,6 +254,26 @@ func TestMacDirectoryChangesHands(t *testing.T) {
 	})
 }
 
+// A process whose directory moves leaves nothing at the old place.
+func TestMacDirectoryMoves(t *testing.T) {
+	inMacWorld(t, func(t *testing.T, m *macWorld) {
+		macRunning(m)
+		r := m.release("2")
+		r.Components[1].ConfigDir = m.path("var/pool2.d")
+		g := m.want(r)
+		m.until("version 2", 10*time.Minute, func() bool { return m.runs("condor", "2") && m.settled(g) })
+		if got := readText(t, m.path("var/pool2.d/pool.conf")); got != "COLLECTOR_HOST = cm.test\n" {
+			t.Errorf("pool.conf: %q", got)
+		}
+		if _, err := os.Lstat(m.path("var/pool.d")); !os.IsNotExist(err) {
+			t.Errorf("the old directory is still there: %v", err)
+		}
+		if _, err := os.Lstat(m.path("var/tokens.d")); err != nil {
+			t.Errorf("the token's directory, which did not move: %v", err)
+		}
+	})
+}
+
 // The owner does not wait for a process's exit timeout.
 func TestMacPause(t *testing.T) {
 	inMacWorld(t, func(t *testing.T, m *macWorld) {
