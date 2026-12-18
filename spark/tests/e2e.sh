@@ -528,7 +528,8 @@ docker logs spark-ep 2>&1 | grep '^memory: ' | tail -1 | sed 's/^/   | /'
 
 step "Draining"
 docker exec spark-ep /usr/local/lib/htc-ep/ep drain
-docker exec spark-ep /usr/local/lib/htc-ep/ep drain   # again, as htc-zygote may
+again=$(docker exec spark-ep /usr/local/lib/htc-ep/ep drain 2>&1)   # again, as htc-zygote may
+[[ -z $again ]] || die "draining twice: $again"
 wait_for "the slots to say that they drain" 60 slots 'Draining =?= True'
 sleep 20
 on_the_machine || die "draining evicted the job"

@@ -20,7 +20,7 @@ case ${1:-} in
         if [[ $addr != '<'* ]]; then
             echo "ep: the startd's address is not known, so HTCondor was not asked to drain" >&2
         elif ! out=$(condor_drain -graceful -reason "the execution point is being replaced" "$addr" 2>&1) &&
-            [[ $out != *"already draining"* ]]; then
+            [[ $out != *"Draining already in progress"* ]]; then
             echo "ep: condor_drain: $out" >&2
         fi
         exit 0 ;;
