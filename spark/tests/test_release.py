@@ -56,6 +56,13 @@ class Release(unittest.TestCase):
         self.assertEqual(release["variables"]["job_network"]["enum"], ["vpn", "none"])
         self.assertEqual([n["name"] for n in release["networks"]], ["htc-ep", "chtc-vpn"])
 
+    def test_a_drain_ends_before_the_ep_is_stopped(self):
+        _, release = self.write("r")
+        limit = next(c["drain_limit_seconds"] for c in release["components"] if c["name"] == "ep")
+        with open(os.path.join(TOP, "release", "ep.policy.conf"), encoding="utf-8") as f:
+            retirement = int(re.search(r"^DrainRetirement = (\d+)$", f.read(), re.M).group(1))
+        self.assertEqual(retirement, limit - 120)
+
     def test_bad_arguments(self):
         out = os.path.join(self.tmp, "x")
         for image, version in (("ghcr.io/x/y:1", "1"), (IMAGES[0] + " ", "1"), (IMAGES[0], 'a"b')):

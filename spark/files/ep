@@ -8,20 +8,27 @@ lib=$(cd "$(dirname "$0")" && pwd)
 run=/run/htc-ep-local
 execute=/var/lib/htc-ep/execute
 sock=/var/run/docker.sock
+# The startd's own address, which needs no central manager.
+startd() {
+    local a
+    a=$(head -n 1 "$(condor_config_val STARTD_ADDRESS_FILE 2>/dev/null)" 2>/dev/null)
+    [[ $a == '<'* ]] && echo "$a"
+}
 
 case ${1:-} in
     drain)
-        touch "$run/draining"
+        touch "$run/draining" || exit
         # HTCondor drains the machine too, so that its slots say so and a running job
-        # keeps the retirement time that the policy gives it. The startd is asked at its
-        # own address, which needs no central manager. A second request is refused while
-        # the first goes on; the file above stops new jobs whatever happens here.
-        addr=$(head -n 1 "$(condor_config_val STARTD_ADDRESS_FILE)" 2>/dev/null)
-        if [[ $addr != '<'* ]]; then
-            echo "ep: the startd's address is not known, so HTCondor was not asked to drain" >&2
-        elif ! out=$(condor_drain -graceful -reason "the execution point is being replaced" "$addr" 2>&1) &&
-            [[ $out != *"Draining already in progress"* ]]; then
-            echo "ep: condor_drain: $out" >&2
+        # keeps the retirement time that the policy gives it. A second request is refused
+        # while the first goes on; the file above stops new jobs whatever happens here.
+        # What happens goes to the container's log, which htc-zygote keeps.
+        tell() { echo "ep: $*" > /proc/1/fd/1; }
+        if ! addr=$(startd); then
+            tell "the startd's address is not known, so HTCondor was not asked to drain"
+        elif out=$(condor_drain -graceful -reason "the execution point is being replaced" "$addr" 2>&1); then
+            tell "HTCondor drains the machine"
+        elif [[ $out != *"Draining already in progress"* ]]; then
+            tell "condor_drain: $out"
         fi
         exit 0 ;;
     idle)
@@ -73,8 +80,15 @@ while :; do "$lib/logs"; sleep 10; done &
 while :; do "$lib/evict"; sleep 1; done &
 master=
 start() { condor_master -f & master=$!; }
-# Asked to stop, the startd gives the job a minute to leave.
-trap 'if [[ -n $master ]]; then kill -TERM $master; else exit 0; fi; stopping=1' TERM INT
+# Asked to stop, the startd gives the job a minute to leave. A drain would give it the
+# drain's retirement time instead, longer than a stop waits, so the drain is cancelled
+# first; the draining file still keeps new jobs away.
+# shellcheck disable=SC2317 # run by the trap
+undrain() {
+    local addr
+    if [[ -e $run/draining ]] && addr=$(startd); then timeout 5 condor_drain -cancel "$addr" >/dev/null 2>&1; fi
+}
+trap 'if [[ -n $master ]]; then undrain; kill -TERM $master; else exit 0; fi; stopping=1' TERM INT
 stopping=
 : > "$run/detected.conf"
 
