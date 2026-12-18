@@ -46,8 +46,13 @@ type Reach struct {
 	// Host is a DNS name, not an address, that the host looks up (IPv4).
 	// Ports is then required. When the host makes the rules, an address the
 	// name resolves to that lies in a blocked range is used only if it is
-	// inside the open_nets of the host's policy.
+	// inside the open_nets of the host's policy, unless Pool is set.
 	Host string `json:"host,omitempty"`
+	// Pool marks Host as the pool's central manager. Ports must then be
+	// exactly ["9618/tcp"], and its addresses are reachable on that port
+	// wherever they are, on a network the host is on included. At most one
+	// exception of a release is the pool.
+	Pool bool `json:"pool,omitempty"`
 	// Nets is a comma-separated list of IPv4 networks. Without Ports, every
 	// port is allowed. Each must lie inside the open_nets of the host's
 	// policy. If a template leaves no network, the exception is dropped.
@@ -61,6 +66,9 @@ type Block struct {
 	Nets  string   `json:"nets,omitempty"`  // as Reach.Nets
 	Ports []string `json:"ports,omitempty"` // refused to every destination
 }
+
+// PoolPort is the one port on which a zone reaches the pool.
+const PoolPort = "9618/tcp"
 
 // bridgeOption is the Docker network option that names the bridge.
 const bridgeOption = "com.docker.network.bridge.name"
@@ -93,6 +101,7 @@ func (r *Release) validateIsolation() (errs []error) {
 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	names, networks := map[string]bool{}, map[string]bool{}
 	others := map[string]int{} // bridge name: how many of the release's networks have it
+	pools := 0
 	for _, n := range r.Networks {
 		if b := n.Options[bridgeOption]; b != "" {
 			others[b]++
@@ -129,7 +138,13 @@ func (r *Release) validateIsolation() (errs []error) {
 			for _, err := range r.validateReach(x) {
 				bad("zone %s: reach %d: %w", z.Name, j+1, err)
 			}
+			if x.Pool {
+				pools++
+			}
 		}
+	}
+	if pools > 1 {
+		bad("%d exceptions are the pool; at most one may be", pools)
 	}
 	if b := iso.Block; b != nil {
 		for _, err := range r.validateNets(b.Nets) {
@@ -163,6 +178,9 @@ func (r *Release) validateReach(x Reach) (errs []error) {
 	}
 	if kinds != 1 {
 		return []error{errors.New("needs exactly one of resolvers, host and nets")}
+	}
+	if x.Pool && (x.Host == "" || len(x.Ports) != 1 || x.Ports[0] != PoolPort) {
+		errs = append(errs, fmt.Errorf("the pool is a host on %s only", PoolPort))
 	}
 	switch {
 	case x.Resolvers:

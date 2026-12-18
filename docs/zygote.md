@@ -100,8 +100,10 @@ When `allow` in the file lacks entries of the built-in policy, `status` and
   release's own networks, not containers that a component with the Docker
   socket starts. `open_nets` lists the IPv4 networks that an isolated network
   may be opened to, by networks the release names or by a host name that
-  resolves into a blocked range; without it, none. This version refuses every
-  release that has isolation, so a machine with `required` runs nothing.
+  resolves into a blocked range; without it, none. The pool's central
+  manager, on 9618/tcp only, is reachable wherever it is. This version
+  refuses every release that has isolation, so a machine with `required` runs
+  nothing.
   Versions from before `isolation` refuse settings that have it.
 
 The service does not assign a release that the reported `allow` refuses; the

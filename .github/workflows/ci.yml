@@ -217,6 +217,12 @@ jobs:
         working-directory: spark
       - run: tests/firewall.sh
         working-directory: spark
+      - name: htc-zygote's isolation rules in the kernel
+        run: |
+          command -v nft >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q nftables; }
+          go test -c -tags kernel -o "$RUNNER_TEMP/isolation.test" ./internal/isolation
+          cd internal/isolation
+          ../../.github/scripts/no-skips.sh sudo "$RUNNER_TEMP/isolation.test" -test.v -test.count=1
       - name: Get htc-ccb and htc-ccb-vpn
         env:
           ARCH: ${{ matrix.arch }}
