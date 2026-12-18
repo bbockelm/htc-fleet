@@ -214,7 +214,7 @@ func TestRemovedSettings(t *testing.T) {
 	m = good()
 	m["default_profile"] = "default"
 	c, err = load(t, m)
-	if err != nil || c.DefaultProfile != "default" || len(c.Warnings()) != 1 || !strings.Contains(c.Warnings()[0], "moved to fleet.json") {
+	if err != nil || c.DefaultProfile != "default" || len(c.Warnings()) != 1 || !strings.Contains(c.Warnings()[0], "moved to FLEET_DEFAULT_PROFILE") {
 		t.Errorf("%v %+v %q", err, c, c.Warnings())
 	}
 }

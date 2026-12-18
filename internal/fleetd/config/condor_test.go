@@ -570,7 +570,7 @@ func TestConvert(t *testing.T) {
 	}{
 		"good": {v: good()},
 		"full": {v: full, warnings: []string{"git.poll_interval is no longer", "enrollment.per_minute is no longer",
-			"default_profile is left out: set default_profile in the repository's fleet.json"}},
+			"default_profile is left out: set FLEET_DEFAULT_PROFILE in the repository's fleet.conf"}},
 		"empty lists":        {v: empty},
 		"sample":             {v: sample, warnings: []string{"pool_tokens.signing_key_file is in /etc/htc-fleetd, which holds other files"}},
 		"reader, tokens off": {v: reader, warnings: []string{"SEC_PASSWORD_DIRECTORY is /etc/condor/passwords.d for the audit reader; every key there"}},
@@ -757,7 +757,7 @@ func TestConvertCHTCDev(t *testing.T) {
 	if a.DefaultProfile != "demo" || !strings.Contains(text, "default_profile (demo) is not carried over") {
 		t.Errorf("default_profile: %q\n%s", a.DefaultProfile, text)
 	}
-	if len(warnings) != 1 || warnings[0] != "default_profile is left out: set default_profile in the repository's fleet.json" {
+	if len(warnings) != 1 || warnings[0] != "default_profile is left out: set FLEET_DEFAULT_PROFILE in the repository's fleet.conf" {
 		t.Errorf("%q", warnings)
 	}
 	old, err := a.HTCondor()

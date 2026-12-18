@@ -234,34 +234,36 @@ func sampleRepository(ctx context.Context, dir string, key *mldsa.PrivateKey) er
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 		return nil
 	}
-	files := map[string]any{
-		"fleet.json": map[string]any{"default_profile": "default"},
-		"profiles/default.json": map[string]any{
-			"description": "The sample release, for any machine.", "release": "sample/1.0",
-			"values": map[string]string{"greeting": "hello"}, "owner_may_set": []string{"greeting", "workers", "accept_work"},
-		},
-		"profiles/next.json": map[string]any{
-			"description": "The next version of the sample release, to try first.", "release": "sample/1.1",
-			"values": map[string]string{"log_level": "debug"}, "owner_may_set": []string{"workers", "accept_work", "site"},
-		},
+	files := map[string][]byte{
+		"fleet.conf": []byte("FLEET_DEFAULT_PROFILE = default\n"),
+		"profiles/default.conf": []byte(`FLEET_DESCRIPTION = The sample release, for any machine.
+FLEET_RELEASE = sample/1.0
+greeting = hello
+SETTABLE_ATTRS_OWNER = greeting, workers, accept_work
+`),
+		"profiles/next.conf": []byte(`FLEET_DESCRIPTION = The next version of the sample release, to try first.
+FLEET_RELEASE = sample/1.1
+log_level = debug
+SETTABLE_ATTRS_OWNER = workers, accept_work, site
+`),
 	}
 	for _, v := range []string{"1.0", "1.1"} {
 		e, err := release.Sign(sampleRelease(v), key)
 		if err != nil {
 			return err
 		}
-		files["releases/sample-"+v+".json"] = e
-	}
-	for name, v := range files {
-		b, err := json.MarshalIndent(v, "", "  ")
+		b, err := json.MarshalIndent(e, "", "  ")
 		if err != nil {
 			return err
 		}
+		files["releases/sample-"+v+".json"] = append(b, '\n')
+	}
+	for name, b := range files {
 		p := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 			return err
 		}
-		if err := os.WriteFile(p, append(b, '\n'), 0o600); err != nil {
+		if err := os.WriteFile(p, b, 0o600); err != nil {
 			return err
 		}
 	}

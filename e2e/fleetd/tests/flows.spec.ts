@@ -168,12 +168,12 @@ test('machines get the update of htc-zygote, and staff see who has not', async (
 test('a bad commit is refused and the last good one stays', async ({ page, demo }) => {
   await signIn(page, demo, 'stan', '/configuration');
   await expect(page.getByRole('region', { name: 'Profiles' })).toContainText('sample 1.0');
-  demo.commit({ 'profiles/broken.json': { description: 'Bad', release: 'sample/9.9', values: {} } });
+  demo.commit({ 'profiles/broken.conf': 'FLEET_DESCRIPTION = Bad\nFLEET_RELEASE = sample/9.9\n' });
   await page.getByRole('button', { name: 'Check now' }).click();
   const refused = page.getByRole('main').getByRole('alert').filter({ hasText: 'was refused' });
   await expect(refused).toContainText('sample/9.9');
   await expect(page.getByRole('region', { name: 'Profiles' })).toContainText('sample 1.0');
-  demo.commit({ 'profiles/broken.json': null });
+  demo.commit({ 'profiles/broken.conf': null });
   await expect(refused).toHaveCount(0);
 
   await page.getByLabel(/branch would change/).fill('main');

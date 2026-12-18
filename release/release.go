@@ -56,6 +56,29 @@ type Variable struct {
 	Max         *int64   `json:"max,omitempty"`
 }
 
+// TypeExpr is the type of a variable whose value is a ClassAd expression in
+// HTCondor's configuration. Only format 2 has it.
+const TypeExpr = "expr"
+
+// Lookup finds a variable by name, in any case, as HTCondor matches names.
+// It returns the name as the release spells it. A name that matches more
+// than one variable is not found.
+func (r *Release) Lookup(name string) (string, Variable, bool) {
+	var found string
+	for n := range r.Variables {
+		if strings.EqualFold(n, name) {
+			if found != "" {
+				return "", Variable{}, false
+			}
+			found = n
+		}
+	}
+	if found == "" {
+		return "", Variable{}, false
+	}
+	return found, r.Variables[found], true
+}
+
 // SafePattern is what a string variable without its own pattern must match. It
 // leaves out whitespace, quotes and "$", which mean something to HTCondor's
 // configuration language and to JSON.

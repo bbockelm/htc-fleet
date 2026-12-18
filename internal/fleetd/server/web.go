@@ -630,6 +630,7 @@ type webProfile struct {
 	OwnerMaySet []string          `json:"owner_may_set"`
 	Machines    int               `json:"machines"`
 	Default     bool              `json:"default"`
+	File        string            `json:"file"`
 }
 
 type webImpact struct {
@@ -658,7 +659,7 @@ func webSnapshot(snap *fleetrepo.Snapshot, hosts []*store.Host, defaultProfile s
 	}
 	for _, n := range snap.ProfileNames() {
 		p := snap.Profiles[n]
-		profiles = append(profiles, webProfile{n, p.Description, p.Release, p.Values, p.OwnerMaySet, perProfile[n], n == defaultProfile})
+		profiles = append(profiles, webProfile{n, p.Description, p.Release, p.Values, p.OwnerMaySet, perProfile[n], n == defaultProfile, p.File})
 	}
 	return releases, profiles
 }

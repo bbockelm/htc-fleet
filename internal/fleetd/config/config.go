@@ -55,7 +55,7 @@ type Config struct {
 	// each is the written form, "ml-dsa-87:...", or the name of its file.
 	ReleaseKeys []string `json:"release_keys"`
 	// DefaultProfile was the profile of a new host. It is now default_profile
-	// in the repository's fleet.json, and this is used only while that has none.
+	// in the repository's fleet.conf, and this is used only while that has none.
 	DefaultProfile string     `json:"default_profile"`
 	PoolTokens     PoolTokens `json:"pool_tokens"`
 	Database       Database   `json:"database"`

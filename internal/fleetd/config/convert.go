@@ -55,8 +55,8 @@ func Convert(path string) ([]byte, []string, error) {
 	}
 	if c.DefaultProfile != "" {
 		w.blank()
-		w.commentText(fmt.Sprintf("default_profile (%s) is not carried over: set default_profile in the repository's fleet.json.", c.DefaultProfile))
-		w.warnings = append(w.warnings, "default_profile is left out: set default_profile in the repository's fleet.json")
+		w.commentText(fmt.Sprintf("default_profile (%s) is not carried over: set FLEET_DEFAULT_PROFILE in the repository's fleet.conf.", c.DefaultProfile))
+		w.warnings = append(w.warnings, "default_profile is left out: set FLEET_DEFAULT_PROFILE in the repository's fleet.conf")
 	}
 	w.keyDirectory(c, dir, old != nil)
 	if old != nil && len(w.errs) == 0 {

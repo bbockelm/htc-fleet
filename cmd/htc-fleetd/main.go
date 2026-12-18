@@ -299,7 +299,7 @@ func checkRepo(ctx context.Context, cfg *config.Config) error {
 		if snap.Profiles[cfg.DefaultProfile] == nil {
 			return fmt.Errorf("default_profile in the configuration file is %q, which is not in the repository", cfg.DefaultProfile)
 		}
-		fmt.Printf("  new machines get the profile %s, from the configuration file; fleet.json has no default_profile\n", cfg.DefaultProfile)
+		fmt.Printf("  new machines get the profile %s, from the configuration file; the repository sets no FLEET_DEFAULT_PROFILE\n", cfg.DefaultProfile)
 	default:
 		fmt.Println("  new machines get no profile until staff choose one")
 	}

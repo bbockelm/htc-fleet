@@ -149,7 +149,8 @@ files of htc-fleetd's. Each of `database.signing_key_files` must be in the
 directory of `pool_tokens.signing_key_file`, which becomes
 `SEC_PASSWORD_DIRECTORY`; other files there are named in a warning, since they
 keep the database's key as well.
-`default_profile` is left out: set it in [`fleet.json`](#fleetjson). Check the
+`default_profile` is left out: set `FLEET_DEFAULT_PROFILE` in
+[`fleet.conf`](#fleetconf). Check the
 result with `htc-fleetd check -config htc-fleetd.conf`, put it in place, and
 remove the `.json`.
 
@@ -159,8 +160,8 @@ a warning:
 - `git.poll_interval`, `enrollment.code_lifetime`, `enrollment.per_minute`,
   `enrollment.max_per_source`, `enrollment.max_total`,
   `audit.journal_file_mb`, `audit.journal_files`: now fixed.
-- `default_profile`: now in [`fleet.json`](#fleetjson). While `fleet.json` has
-  none, the JSON file's is used.
+- `default_profile`: now `FLEET_DEFAULT_PROFILE` in [`fleet.conf`](#fleetconf).
+  While the repository sets none, the JSON file's is used.
 
 ### Sign-in
 
@@ -563,25 +564,39 @@ log records each tool that a person allows (`fleet.tool.approved`) or refuses
 
 ```
 releases/sample-1.0.json     from: htc-release sign -key KEYFILE DIR
-profiles/default.json        a profile named "default"
-profiles/canary.json
-fleet.json                   optional
+profiles/default.conf        a profile named "default"
+profiles/canary.conf
+fleet.conf                   optional
 ```
+
+Profiles and `fleet.conf` are HTCondor configuration, in a narrow part of the
+language: comments, blank lines and `NAME = value`, one to a line. Names are
+not case-sensitive, and each is set once. A value may use `$(MINUTE)` and
+`$(HOUR)`; nothing else with `$`. `include`, `if`, `use`, a line continued
+with `\` and `SUBSYS.NAME` are refused.
 
 A profile:
 
-```json
-{
-  "description": "Machines in the library",
-  "release": "sample/1.0",
-  "values": {"workers": "2"},
-  "owner_may_set": ["workers", "accept_work"]
-}
+```
+FLEET_DESCRIPTION = Machines in the library
+FLEET_RELEASE = sample/1.0
+workers = 2
+SETTABLE_ATTRS_OWNER = workers, accept_work
 ```
 
-All values are strings. A machine's value comes from the machine itself if it
-has one, then from its profile, then from the release. Staff may set any
-variable of a machine; its owner only those in `owner_may_set`.
+The other names are the release's variables. An `int` may be an expression,
+such as `2 * 4`; it is sent as its value. A `bool` is `true` or `false` in any
+case. `SETTABLE_ATTRS_OWNER` lists the variables that a machine's owner may
+set, separated by commas or spaces; `*` matches any part of a name, and each
+entry must match a variable of the release.
+
+A machine's value comes from the machine itself if it has one, then from its
+profile, then from the release. Staff may set any variable of a machine; its
+owner only those in `SETTABLE_ATTRS_OWNER`.
+
+Profiles and fleet settings in JSON, `profiles/NAME.json` and `fleet.json`, are
+read as well; see [Profiles in JSON](#profiles-in-json). A profile in both
+forms, or both `fleet.conf` and `fleet.json`, refuses the commit.
 
 A commit is used only if everything in it is valid: each release is signed by
 one of `FLEET_RELEASE_KEYS`, and each profile names a release here and gives it
@@ -617,14 +632,36 @@ the machine was first told that release with those values, or "unknown" if it
 was told before this version. In htc-fleetd's log, the line about the refusal
 names that commit too.
 
-### `fleet.json`
+### `fleet.conf`
 
-Settings for the whole fleet. `default_profile` is the profile of a new
-machine; it must be a profile of the same commit. Without it, a new machine
-has no profile until staff choose one.
+Settings for the whole fleet:
 
-The rest is how machines get newer builds of `htc-zygote`. These are the
-defaults, except `only_profiles`, which is for every machine if left out:
+| Setting | Default | |
+|---|---|---|
+| `FLEET_DEFAULT_PROFILE` | none | The profile of a new machine; a profile of the same commit. Without it, a new machine has no profile until staff choose one |
+| `FLEET_UPDATE_OFFER` | `true` | Offer machines newer builds of `htc-zygote` |
+| `FLEET_UPDATE_PROFILES` | every profile | Offer them only to machines with these profiles. An empty value is refused |
+| `FLEET_UPDATE_SPREAD` | `24h` | Offer an update to machines in turn over this time, between `1h` and `720h` |
+| `FLEET_UPDATE_STOP_AFTER` | `3` | After this many machines could not install an update, offer it to nobody until staff resume it on the Configuration page |
+
+`FLEET_UPDATE_SPREAD` is a duration such as `90m` or `24h`, with the units `h`,
+`m`, `s`, `ms`, `us` and `ns`.
+
+### Profiles in JSON
+
+A profile in JSON:
+
+```json
+{
+  "description": "Machines in the library",
+  "release": "sample/1.0",
+  "values": {"workers": "2"},
+  "owner_may_set": ["workers", "accept_work"]
+}
+```
+
+All values are strings, as the release takes them. `fleet.json`, with the
+defaults but for `only_profiles`:
 
 ```json
 {
@@ -637,10 +674,6 @@ defaults, except `only_profiles`, which is for every machine if left out:
   }
 }
 ```
-
-Machines are offered an update in turn over the time `spread`, between an hour
-and 30 days. After `stop_after` machines could not install it, it is offered to
-nobody until staff resume it on the Configuration page.
 
 ## Installing htc-zygote
 

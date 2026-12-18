@@ -525,3 +525,45 @@ func TestNoInstallScript(t *testing.T) {
 		t.Errorf("it is offered: %+v", s)
 	}
 }
+
+// A repository may move its profiles and fleet.json to HTCondor's
+// configuration language one file at a time, and the machines' values stay
+// the same.
+func TestConfRepository(t *testing.T) {
+	f := newFleet(t)
+	stan := f.staff()
+	h := f.joined(stan, "one")
+	var c struct {
+		Default  string       `json:"default_profile"`
+		Bad      string       `json:"refused_commit"`
+		Profiles []webProfile `json:"profiles"`
+	}
+	f.commit(map[string]any{
+		"profiles/default.json": nil,
+		"profiles/default.conf": "FLEET_RELEASE = r/1\nFLEET_DESCRIPTION = The usual.\nA = a1\nSETTABLE_ATTRS_OWNER = B\n",
+	})
+	f.srv.Sync(t.Context())
+	stan.get("/configuration", &c)
+	i := slices.IndexFunc(c.Profiles, func(p webProfile) bool { return p.Name == "default" })
+	if c.Bad != "" || i < 0 || c.Profiles[i].File != "profiles/default.conf" || c.Profiles[i].Values["a"] != "a1" ||
+		!slices.Equal(c.Profiles[i].OwnerMaySet, []string{"b"}) || c.Profiles[i].Description != "The usual." {
+		t.Fatalf("%+v", c)
+	}
+	if g := mustHost(f, h); g.Profile != "default" {
+		t.Errorf("profile %q", g.Profile)
+	}
+	// Both forms of one profile refuse the commit, and the one in force stays.
+	bad := f.commit(map[string]any{"profiles/default.json": profile{"release": "r/1"}})
+	f.srv.Sync(t.Context())
+	stan.get("/configuration", &c)
+	if c.Bad != bad {
+		t.Fatalf("both forms: %+v", c)
+	}
+	f.commit(map[string]any{"profiles/default.json": nil, "fleet.json": nil, "fleet.conf": "FLEET_DEFAULT_PROFILE = other\n"})
+	f.srv.Sync(t.Context())
+	c.Bad = ""
+	stan.get("/configuration", &c)
+	if c.Bad != "" || c.Default != "other" {
+		t.Fatalf("fleet.conf: %+v", c)
+	}
+}

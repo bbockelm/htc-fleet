@@ -95,6 +95,7 @@ const profileColumns: Column<Profile>[] = [
         <strong className="mr-2">{p.name}</strong>
         {p.default && <Badge tone="idle">for new machines</Badge>}
         {p.description && <p>{p.description}</p>}
+        {p.file && <p className="font-mono text-xs text-muted">{p.file}</p>}
       </>
     ),
   },
