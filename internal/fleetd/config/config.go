@@ -484,7 +484,12 @@ func (c *Config) checkKeys() error {
 func (c *Config) checkRest() error {
 	var errs []error
 	n := c.Setting
-	if c.PoolTokens.Enabled {
+	for _, scope := range c.PoolTokens.Scopes {
+		if err := mint.CheckScope(scope); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", n("pool_tokens.scopes"), err))
+		}
+	}
+	if c.PoolTokens.Enabled && len(errs) == 0 {
 		section := "pool_tokens"
 		if c.condor != nil {
 			section = knobPoolTokens.Name()

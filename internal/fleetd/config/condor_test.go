@@ -1045,3 +1045,22 @@ func TestSetting(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolTokenScopesRefused(t *testing.T) {
+	for _, scope := range []string{"DAEMON", "ADMINISTRATOR", "CONFIG", "OWNER", "advertise_startd"} {
+		_, err := loadConf(t, minimal()+"FLEETD_POOL_TOKEN_AUTHZ = ADVERTISE_STARTD, "+scope+"\n")
+		if err == nil || !strings.Contains(err.Error(), "FLEETD_POOL_TOKEN_AUTHZ: scope") {
+			t.Errorf("%s: %v", scope, err)
+		}
+		v := good()
+		v["pool_tokens"] = map[string]any{"scopes": []string{scope}}
+		if _, err := load(t, v); err == nil || !strings.Contains(err.Error(), "pool_tokens.scopes: scope") {
+			t.Errorf("%s, in JSON: %v", scope, err)
+		}
+	}
+	for _, scope := range []string{"ADVERTISE_STARTD", "ADVERTISE_MASTER", "READ", "WRITE"} {
+		if _, err := loadConf(t, minimal()+"FLEETD_POOL_TOKEN_AUTHZ = "+scope+"\n"); err != nil {
+			t.Errorf("%s: %v", scope, err)
+		}
+	}
+}

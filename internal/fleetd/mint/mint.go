@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,8 +91,38 @@ func (m *Minter) Validate() error {
 		return errors.New("the lifetime must be between a minute and 30 days")
 	}
 	for _, s := range m.Scopes {
-		if !scopeRE.MatchString(s) {
-			return fmt.Errorf("scope %q: want an authorization level such as ADVERTISE_STARTD", s)
+		if err := CheckScope(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// impliedNext is HTCondor's table of the authorization level that each one
+// implies, which in turn may imply another (aImpliedNext in condor_perms.cpp).
+// The levels that it lacks are not given to a machine.
+var impliedNext = map[string]string{
+	"READ": "", "WRITE": "READ", "NEGOTIATOR": "READ", "ADMINISTRATOR": "WRITE", "CONFIG": "READ", "DAEMON": "WRITE",
+	"CLIENT": "", "ADVERTISE_STARTD": "READ", "ADVERTISE_SCHEDD": "READ", "ADVERTISE_MASTER": "READ",
+}
+
+// neverGiven are the levels that a machine's token must not have, nor any
+// level that implies them: with them, a machine could act as the pool's own
+// daemons or change them.
+var neverGiven = []string{"DAEMON", "ADMINISTRATOR", "CONFIG"}
+
+// CheckScope reports whether a machine's token may have an authorization
+// level.
+func CheckScope(s string) error {
+	if !scopeRE.MatchString(s) {
+		return fmt.Errorf("scope %q: want an authorization level such as ADVERTISE_STARTD", s)
+	}
+	if _, ok := impliedNext[s]; !ok {
+		return fmt.Errorf("scope %q is not an authorization level that a machine may have", s)
+	}
+	for l := s; l != ""; l = impliedNext[l] {
+		if slices.Contains(neverGiven, l) {
+			return fmt.Errorf("scope %s is never given to a machine: it would let the machine act as the pool's daemons or change them", s)
 		}
 	}
 	return nil
