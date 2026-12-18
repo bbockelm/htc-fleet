@@ -76,7 +76,7 @@ func TestCleanSettings(t *testing.T) {
 		"plain":          {&policy.Policy{Images: []string{"example.org/"}, Binds: []policy.Bind{{Path: "/srv"}}}, true},
 		"too many":       {&policy.Policy{Images: many}, false},
 		"long":           {&policy.Policy{Devices: []string{"/dev/" + strings.Repeat("x", maxField)}}, false},
-		"control":        {&policy.Policy{Binds: []policy.Bind{{Path: "/srv‮"}}}, false},
+		"control":        {&policy.Policy{Binds: []policy.Bind{{Path: "/srv\u202e"}}}, false},
 		"too many binds": {&policy.Policy{Binds: make([]policy.Bind, maxAllowEntries+1)}, false},
 	} {
 		out := cleanSettings(&api.Settings{Allow: c.allow})
