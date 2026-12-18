@@ -46,7 +46,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {refused ? (
               <div className="p-4 sm:p-8">
                 <Notice title="Only staff can see this page.">
-                  <p>If you were added to the staff just now, sign out and in again.</p>
+                  <p>If you were just added to staff, sign out and sign in again.</p>
                 </Notice>
               </div>
             ) : (
@@ -82,7 +82,7 @@ function Frame({ session, path, children }: { session: Session; path: string; ch
   return (
     <div className="min-h-screen md:flex">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-card focus:p-3">
-        Skip to the page
+        Skip to content
       </a>
       <header className="flex items-center justify-between bg-ink-950 px-4 py-2 text-white md:hidden">
         <span className="font-semibold">Fleet</span>
@@ -109,7 +109,7 @@ function Frame({ session, path, children }: { session: Session; path: string; ch
             prefetch={false}
             onClick={() => setOpen(false)}
             aria-current={path === '/info' ? 'page' : undefined}
-            title="Who the service takes you to be"
+            title="Your sign-in details"
             className="block break-words text-ink-100 underline hover:text-white aria-[current=page]:font-semibold aria-[current=page]:text-white"
           >
             {session.name || session.principal}

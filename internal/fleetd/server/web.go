@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -45,7 +46,7 @@ func webError(w http.ResponseWriter, status int, code, message string) {
 func (s *Server) webFail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, store.ErrState):
-		webError(w, http.StatusConflict, "changed", "The machine changed meanwhile. Reload the page.")
+		webError(w, http.StatusConflict, "changed", "The machine has changed. Reload the page.")
 		return
 	case errors.Is(err, errUnavailable):
 		webError(w, http.StatusServiceUnavailable, "no_configuration", "There is no valid configuration yet, so this cannot be done now.")
@@ -78,7 +79,7 @@ func webReadLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bo
 }
 
 func (s *Server) webNotFound(w http.ResponseWriter, _ *http.Request, _ *request) {
-	webError(w, http.StatusNotFound, "not_found", "There is nothing here.")
+	webError(w, http.StatusNotFound, "not_found", "Not found.")
 }
 
 func (s *Server) webPages(w http.ResponseWriter, r *http.Request, _ *request) {
@@ -166,33 +167,33 @@ func (s *Server) describe(h *store.Host, a *assignment) webState {
 	}
 	switch {
 	case h.State == store.StateRevoked:
-		return webState{"revoked", "idle", "Revoked. It may not join again with the same key."}
+		return webState{"revoked", "idle", "Revoked. It cannot rejoin with the same key."}
 	case h.State == store.StateAwaiting:
-		return webState{"awaiting", "busy", "Waiting for staff to approve it."}
+		return webState{"awaiting", "busy", "Waiting for staff approval."}
 	case a == nil:
-		return webState{"unknown", "busy", "The service has no valid configuration yet. The machine carries on with what it has."}
+		return webState{"unknown", "busy", "There is no valid configuration yet. The machine keeps running its current software."}
 	case !a.ok():
-		return webState{"attention", "bad", "Its settings do not work with its profile: " + a.why() + ". It keeps its previous configuration."}
+		return webState{"attention", "bad", "Its settings do not fit its profile: " + a.why() + ". It keeps its previous configuration."}
 	case h.SeenAt.IsZero():
-		return webState{"new", "busy", "It has not connected yet."}
+		return webState{"new", "busy", "Not connected yet."}
 	case time.Since(h.SeenAt) > offlineAfter:
-		return webState{"offline", "bad", "It has not been in touch."}
+		return webState{"offline", "bad", "No contact for more than " + strconv.Itoa(int(offlineAfter.Minutes())) + " minutes."}
 	case st.Refused != "":
-		return webState{"refused", "bad", "It refused its configuration: " + st.Refused}
+		return webState{"refused", "bad", "Refused its configuration: " + st.Refused}
 	case st.RolledBack:
-		return webState{"rolled-back", "bad", "The release failed there, so it went back to the previous one."}
+		return webState{"rolled-back", "bad", "The new release failed, so the machine rolled back to the previous one."}
 	case slices.ContainsFunc(st.Components, func(c api.ComponentStatus) bool { return c.State == "failed" }):
-		return webState{"failed", "bad", "Part of the release is failing."}
+		return webState{"failed", "bad", "A component of the release is failing."}
 	case h.Suspended:
-		return webState{"suspended", "idle", "Suspended by staff. It finishes its work and stops."}
+		return webState{"suspended", "idle", "Suspended by staff. It finishes its current work, then stops."}
 	case st.OwnerPaused:
-		return webState{"paused", "idle", "Paused by its owner, on the machine."}
+		return webState{"paused", "idle", "Paused by the owner."}
 	case a.Release == nil:
-		return webState{"unassigned", "idle", "It has no profile, so it runs nothing."}
+		return webState{"unassigned", "idle", "No profile assigned. Nothing runs."}
 	case st.Generation != a.desired(h.Suspended, s.offer(h)).Generation && st.Generation != a.desired(h.Suspended, nil).Generation:
-		return webState{"updating", "busy", "It has yet to apply its current configuration."}
+		return webState{"updating", "busy", "Not yet running the latest configuration."}
 	}
-	return webState{"running", "good", "It runs what it should."}
+	return webState{"running", "good", "Running the latest configuration."}
 }
 
 // webHost is a host in a list.
@@ -257,7 +258,7 @@ func releaseLabel(digest string, names map[string]store.ReleaseName) string {
 	if n, ok := names[digest]; ok {
 		return n.Name + " " + n.Version
 	}
-	return "a release this service does not know"
+	return "unknown release"
 }
 
 func (s *Server) webList(w http.ResponseWriter, r *http.Request, q *request, hosts []*store.Host, err error) {
@@ -348,7 +349,7 @@ func (s *Server) webDecideApproval(w http.ResponseWriter, r *http.Request, q *re
 	case !in.Approve:
 		err = s.store.Deny(r.Context(), q.actor(), q.host.ID)
 	case s.lapsed(q.host):
-		webError(w, http.StatusConflict, "lapsed", "The time to approve this machine has run out.")
+		webError(w, http.StatusConflict, "lapsed", "The approval period for this machine has expired.")
 		return
 	default:
 		err = s.store.ApproveHost(r.Context(), q.actor(), q.host.ID, s.cfg.Enrollment.ApprovalLifetime.D())
@@ -407,7 +408,7 @@ func (s *Server) enrollment(w http.ResponseWriter, r *http.Request, q *request) 
 	}
 	e, h, err := s.findEnrollment(r.Context(), code)
 	if errors.Is(err, store.ErrNotFound) {
-		webError(w, http.StatusNotFound, "not_found", "No machine is showing the code "+code+". Codes expire; look at the machine again.")
+		webError(w, http.StatusNotFound, "not_found", "No machine is showing the code "+code+". Codes expire; check the code on the machine.")
 		return nil, nil
 	}
 	if err != nil {
@@ -486,7 +487,7 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 		webError(w, http.StatusConflict, "closed", "This request is no longer open. Reload the page.")
 		return
 	case errors.Is(err, store.ErrTooMany):
-		webError(w, http.StatusConflict, "too_many", "Too many of your machines are waiting for staff. Ask them to look at those first.")
+		webError(w, http.StatusConflict, "too_many", "Too many of your machines are waiting for staff approval. Ask staff to approve or turn them down first.")
 		return
 	case err != nil:
 		s.webFail(w, r, err)
@@ -554,7 +555,7 @@ func (s *Server) webSuspend(w http.ResponseWriter, r *http.Request, q *request) 
 func webKey(w http.ResponseWriter, text string) *mldsa.PublicKey {
 	pub, err := release.ParsePublicKey(text)
 	if err != nil {
-		webError(w, http.StatusUnprocessableEntity, "bad_key", "That is not a machine's public key. It is one long line that starts with ml-dsa-87: and must be copied whole.")
+		webError(w, http.StatusUnprocessableEntity, "bad_key", "That is not a valid public key. Copy the whole line that starts with “ml-dsa-87:”.")
 		return nil
 	}
 	return pub
@@ -600,7 +601,7 @@ func (s *Server) webRegisterKey(w http.ResponseWriter, r *http.Request, q *reque
 	}
 	h, err := s.store.Register(r.Context(), q.actor(), pub, label, in.Profile)
 	if errors.Is(err, store.ErrTaken) {
-		webError(w, http.StatusConflict, "taken", "A machine with this key is registered already.")
+		webError(w, http.StatusConflict, "taken", "A machine with this key is already registered.")
 		return
 	}
 	if err != nil {
@@ -711,7 +712,7 @@ func (s *Server) webPreviewBranch(w http.ResponseWriter, r *http.Request, _ *req
 		return
 	}
 	if !config.ValidBranch(in.Branch) {
-		webError(w, http.StatusUnprocessableEntity, "bad_branch", "That is not the name of a branch.")
+		webError(w, http.StatusUnprocessableEntity, "bad_branch", "That is not a valid branch name.")
 		return
 	}
 	if !s.previewing.TryLock() {

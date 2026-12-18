@@ -28,7 +28,7 @@ export default function ConfigurationPage() {
         </Loaded>
       </Card>
       <Branch />
-      <Card title="History">
+      <Card title="Configuration history">
         <CommitLog prefix="commit" />
       </Card>
     </Page>
@@ -44,7 +44,7 @@ function InForce({ configuration: c }: { configuration: Configuration }) {
       {c.refused_commit && (
         <Notice tone="bad" title={`Commit ${short(c.refused_commit)} was refused.`}>
           <pre className="my-2 overflow-x-auto font-mono text-xs whitespace-pre-wrap">{c.refused_reason}</pre>
-          <p>{c.commit ? 'Nothing of it is used. The last good commit stays in force.' : 'There is no good commit yet, so machines get no configuration.'}</p>
+          <p>{c.commit ? 'None of it is used. The last good commit stays in effect.' : 'There is no good commit yet, so machines get no configuration.'}</p>
         </Notice>
       )}
       {c.check_error && (
@@ -52,13 +52,13 @@ function InForce({ configuration: c }: { configuration: Configuration }) {
           <p className="break-words">{c.check_error}</p>
         </Notice>
       )}
-      <Card title="In force">
+      <Card title="Current configuration">
         <Facts
           rows={[
             ['Repository', c.repository],
             ['Branch', c.branch],
             ['Commit', c.commit ? <code key="c">{short(c.commit)}</code> : 'none yet'],
-            ['In force since', c.since && <Ago key="s" at={c.since} />],
+            ['Active since', c.since && <Ago key="s" at={c.since} />],
             ['Last checked', <Ago key="l" at={c.checked_at} />],
             ['Trusted keys', c.keys.map((k) => k.replace(/(.{4})(?=.)/g, '$1 ')).join(', ')],
           ]}
@@ -69,9 +69,9 @@ function InForce({ configuration: c }: { configuration: Configuration }) {
         <ErrorText error={check.error} />
       </Card>
       {!!c.held?.length && (
-        <Card title="Machines on an earlier configuration">
-          <p className="mb-2 text-sm">Their own values do not fit their profile, so they keep what they had.</p>
-          <Impacts list={c.held} prefix="held" label="Machines on an earlier configuration" />
+        <Card title="Machines on a previous configuration">
+          <p className="mb-2 text-sm">Their values do not fit their profile, so they keep their previous configuration.</p>
+          <Impacts list={c.held} prefix="held" label="Machines on a previous configuration" />
         </Card>
       )}
       {c.profiles && <Contents profiles={c.profiles} releases={c.releases ?? []} />}
@@ -157,7 +157,7 @@ function Branch() {
   const preview = useChange((name: string) => api.previewBranch(name));
   const p = preview.data;
   return (
-    <Card title="Try a branch">
+    <Card title="Preview a branch">
       <form
         className="space-y-2"
         onSubmit={(e) => {
@@ -166,12 +166,12 @@ function Branch() {
         }}
       >
         <label htmlFor="branch" className="block text-sm">
-          See what another branch of the repository would change, without using it.
+          See what a branch would change before you merge it.
         </label>
         <div className="flex flex-wrap gap-2">
           <input id="branch" value={branch} required onChange={(e) => setBranch(e.target.value)} placeholder="Branch" autoComplete="off" autoCapitalize="off" spellCheck={false} className="field max-w-md flex-1 basis-48" />
           <button type="submit" className="btn" disabled={preview.isPending}>
-            Check
+            Preview
           </button>
         </div>
         <ErrorText error={preview.error} />
@@ -179,13 +179,13 @@ function Branch() {
       {p && (
         <div role="status" className="mt-4 space-y-3 text-sm">
           {p.refused_reason ? (
-            <Notice tone="bad" title="It would be refused.">
+            <Notice tone="bad" title="This branch would be refused.">
               <pre className="mt-2 overflow-x-auto font-mono text-xs whitespace-pre-wrap">{p.refused_reason}</pre>
             </Notice>
           ) : (
             <>
               <p>
-                Commit <code>{short(p.commit)}</code> is good. It would change {count(p.changed?.length ?? 0, 'machine')}.
+                Commit <code>{short(p.commit)}</code> is valid. It would change {count(p.changed?.length ?? 0, 'machine')}.
               </p>
               {!!p.changed?.length && <Impacts list={p.changed} prefix="changed" label="Machines that would change" />}
               {!!p.held?.length && (

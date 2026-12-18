@@ -21,11 +21,11 @@ const columns = (chosen: Set<string>, choose: (thumbprint: string, on: boolean) 
   { key: 'machine', head: 'Machine', sort: (r) => r.label || r.hostname || r.thumbprint, cell: (r) => <ListedMachine entry={r} /> },
   {
     key: 'says',
-    head: 'What it says',
+    head: 'Reported details',
     sort: (r) => r.contact?.machine.hostname,
     cell: (r) => (r.contact ? <Said contact={r.contact} /> : <span className="text-muted">It has not asked to join.</span>),
   },
-  { key: 'first', head: 'First asked', kind: 'time', sort: (r) => r.contact?.first_seen, cell: (r) => (r.contact ? <Ago at={r.contact.first_seen} /> : 'not yet') },
+  { key: 'first', head: 'First request', kind: 'time', sort: (r) => r.contact?.first_seen, cell: (r) => (r.contact ? <Ago at={r.contact.first_seen} /> : 'not yet') },
   {
     key: 'outcome',
     head: 'Outcome',
@@ -102,8 +102,8 @@ export default function NewList() {
   return (
     <Page title="Upload a list">
       <p>
-        Upload the machines whose keys you know from elsewhere, such as a device management service. Each key lets one machine join, once, without a
-        person beside it. A machine that gives another serial number or host name than the list waits for a person.
+        Upload the keys of machines you already know, for example from a device management service. Each key lets one machine join once without
+        approval. A machine whose serial number or host name does not match the list needs approval.
       </p>
       <Card title="The list">
         <form
@@ -121,8 +121,8 @@ export default function NewList() {
               CSV file
             </label>
             <p className="mb-2 text-sm text-muted">
-              The first line names the columns: <code>thumbprint</code>, and if you have them <code>serial</code>, <code>hostname</code> and{' '}
-              <code>label</code>. A machine shows its thumbprint with <code>htc-zygote key</code>.
+              The first line names the columns: <code>thumbprint</code>, and optionally <code>serial</code>, <code>hostname</code> and{' '}
+              <code>label</code>. Run <code>htc-zygote key</code> on a machine to see its thumbprint.
             </p>
             <input
               id="file"
@@ -164,7 +164,7 @@ export default function NewList() {
             </div>
             <div>
               <label htmlFor="source" className="mb-1 block font-medium text-strong">
-                Where the keys come from
+                Source
               </label>
               <input
                 id="source"
@@ -203,7 +203,7 @@ export default function NewList() {
             </div>
             <div>
               <label htmlFor="days" className="mb-1 block font-medium text-strong">
-                Days it is good for
+                Valid for (days)
               </label>
               <input
                 id="days"
@@ -228,9 +228,9 @@ export default function NewList() {
       </Card>
 
       {result && (
-        <Card title="What it would do">
+        <Card title="Preview">
           <div className="space-y-4">
-            {changed && <Notice tone="busy">Machines changed while you looked. This is what the list means now.</Notice>}
+            {changed && <Notice tone="busy">Machines changed since you checked. The preview is updated.</Notice>}
             <ul className="list-disc space-y-1 pl-5 text-sm">
               <li>{count(result.rows.length, 'machine')} on the list.</li>
               {!!result.counts.ready && <li>{count(result.counts.ready, 'machine')} waiting for an answer would join now.</li>}
@@ -238,14 +238,14 @@ export default function NewList() {
               {!!result.counts.expected && <li>{count(result.counts.expected, 'machine')} would join when they ask.</li>}
               {!!result.counts.look && (
                 <li>
-                  {count(result.counts.look, 'machine')} would not be approved unless you choose them one by one; look at them first.
+                  {count(result.counts.look, 'machine')} need review. Select them one by one to approve them.
                 </li>
               )}
               {!!(result.counts.member || result.counts.revoked) && (
-                <li>{count((result.counts.member ?? 0) + (result.counts.revoked ?? 0), 'machine')} are in the fleet or revoked already.</li>
+                <li>{count((result.counts.member ?? 0) + (result.counts.revoked ?? 0), 'machine')} are already in the fleet or revoked.</li>
               )}
               {result.others > 0 && <li>{count(result.others, 'other machine')} waiting to join are not on the list.</li>}
-              {result.unused_columns.length > 0 && <li>Not read: the columns {result.unused_columns.join(', ')}.</li>}
+              {result.unused_columns.length > 0 && <li>Ignored columns: {result.unused_columns.join(', ')}.</li>}
             </ul>
             <DataTable
               label="Machines on the list"

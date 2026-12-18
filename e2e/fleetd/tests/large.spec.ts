@@ -22,7 +22,7 @@ async function look(page: Page, name: string) {
 test('a view of the fleet is in the address and survives a reload', async ({ page, demo }) => {
   await signIn(page, demo, 'stan', '/fleet');
   const status = page.getByRole('status');
-  await expect(status).toHaveText('2,000 in all');
+  await expect(status).toHaveText('2,000 total');
   await expect(names(page)).toHaveCount(50);
 
   await header(page, 'htc-zygote').getByRole('button').click();
@@ -51,7 +51,7 @@ test('a view of the fleet is in the address and survives a reload', async ({ pag
   await expect(status).toHaveText(count!);
 
   await page.getByRole('button', { name: 'Clear filters' }).click();
-  await expect(status).toHaveText('2,000 in all');
+  await expect(status).toHaveText('2,000 total');
   await page.getByRole('button', { name: 'Next' }).click();
   await expect(page.getByText('Page 2 of 40')).toBeVisible();
   await expect(page).toHaveURL(/page=2/);
@@ -61,7 +61,7 @@ test('a phone sorts with a list', async ({ page, demo }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await signIn(page, demo, 'stan', '/fleet');
   await expect(header(page, 'Machine')).toBeHidden();
-  await page.getByLabel('Sort by').selectOption({ label: 'Last in touch, oldest first' });
+  await page.getByLabel('Sort by').selectOption({ label: 'Last contact, oldest first' });
   await expect(page).toHaveURL(/sort=seen/);
   await expect(page.getByText(/[56] days ago/).first()).toBeVisible();
   await look(page, 'fleet-2000-phone');
@@ -71,7 +71,7 @@ test('staff search the audit log and download what they found', async ({ page, d
   await signIn(page, demo, 'stan', '/audit');
   const log = page.getByRole('table', { name: 'Audit log' });
   const status = page.getByRole('status');
-  await expect(status).toHaveText(/^[\d,]+ in all$/);
+  await expect(status).toHaveText(/^[\d,]+ total$/);
   await page.getByLabel('Event').selectOption('fleet.machine.revoked');
   await expect(status).toHaveText(/^\d+ of [\d,]+$/);
   await expect(log.getByText('revoked the machine').first()).toBeVisible();
@@ -132,7 +132,7 @@ test('an owner reads, searches, follows and downloads a log', async ({ page, dem
   expect(text.every((l) => /^\d{4}-\d\d-\d\dT[\d:.]+Z INFO heartbeat sent to the pool$/.test(l))).toBe(true);
 
   await card.getByLabel('Until').fill('2020-01-01T00:00');
-  await expect(card.getByText('No line matches.')).toBeVisible();
+  await expect(card.getByText('No matching lines.')).toBeVisible();
   await expect(card.getByLabel('Follow')).toBeDisabled();
   await page.setViewportSize({ width: 360, height: 740 });
   await card.getByRole('button', { name: 'Clear filters' }).click();
@@ -143,7 +143,7 @@ test('an owner reads, searches, follows and downloads a log', async ({ page, dem
 
 test('a machine whose owner turned the logs off says so', async ({ page, demo }) => {
   await open(page, demo, 'olive', 'live-3');
-  await expect(page.getByText('The machine’s owner turned its logs off.')).toBeVisible();
+  await expect(page.getByText('The owner turned off log sending.')).toBeVisible();
   const audit = page.getByRole('region', { name: 'Audit log' }).first();
   await expect(audit.getByText('From the machine', { exact: true }).nth(1)).toBeVisible();
 });

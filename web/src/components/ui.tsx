@@ -39,7 +39,7 @@ const names: Record<string, string> = {
   unknown: 'Unknown',
   attention: 'Needs attention',
   new: 'Not connected yet',
-  offline: 'Out of touch',
+  offline: 'Offline',
   refused: 'Refused',
   'rolled-back': 'Rolled back',
   failed: 'Failing',
@@ -124,8 +124,8 @@ export function Facts({ rows }: { rows: [string, React.ReactNode][] }) {
 export function SignedElsewhere() {
   return (
     <p className="text-sm text-muted">
-      This service can only choose among releases that were signed elsewhere, and set the values that a release leaves open. It cannot change a
-      release or sign one, and a machine refuses anything that a trusted key has not signed.
+      This service assigns signed releases and sets the values each release leaves open. It cannot change or sign releases. Machines refuse anything
+      not signed by a trusted key.
     </p>
   );
 }

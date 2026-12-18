@@ -3,7 +3,7 @@ import { Page } from '@/components/ui';
 
 export default function NotFound() {
   return (
-    <Page title="There is no such page">
+    <Page title="Page not found">
       <p>
         Go to{' '}
         <Link href="/" prefetch={false} className="link">

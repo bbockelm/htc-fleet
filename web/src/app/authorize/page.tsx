@@ -43,9 +43,9 @@ function Request({ request: r }: { request: Enrollment }) {
   );
   if (r.state === 'joined' || r.state === 'awaiting') {
     return (
-      <Notice tone={r.state === 'joined' ? 'good' : 'busy'} title={r.state === 'joined' ? 'The machine is authorized.' : 'Staff have to approve this machine.'}>
+      <Notice tone={r.state === 'joined' ? 'good' : 'busy'} title={r.state === 'joined' ? 'The machine is authorized.' : 'This machine needs staff approval.'}>
         <p className="mb-2">
-          {r.state === 'joined' ? 'It connects by itself in a few seconds.' : 'Leave it on. It connects by itself once they do, and you need not come back here.'}
+          {r.state === 'joined' ? 'It will connect within a few seconds.' : 'Leave it on. It connects once staff approve it; you do not need to come back here.'}
         </p>
         {r.machine_id && (
           <Link href={`/machines/${r.machine_id}`} prefetch={false} className="underline">
@@ -59,12 +59,12 @@ function Request({ request: r }: { request: Enrollment }) {
   return (
     <>
       <Card>
-        <p className="mb-2">A machine wants to join the fleet as yours. Continue only if you are setting it up now and it shows this code:</p>
+        <p className="mb-2">A machine is asking to join the fleet as yours. Continue only if you are setting it up now and it shows this code:</p>
         <p className="my-4 text-center font-mono text-3xl font-bold tracking-widest text-strong">{r.code}</p>
-        <p className="mb-3 text-sm text-muted">This is what the machine says about itself:</p>
+        <p className="mb-3 text-sm text-muted">Details reported by the machine:</p>
         {seen}
       </Card>
-      <Card title="Make it yours">
+      <Card title="Claim the machine">
         <form
           className="space-y-4"
           onSubmit={(e) => {
@@ -79,15 +79,14 @@ function Request({ request: r }: { request: Enrollment }) {
             <input id="label" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={80} className="field sm:max-w-md" />
           </div>
           <p className="text-sm">
-            The staff of this service then choose which release the machine runs, and its software works there as the release says. You can pause it on the
-            machine, or revoke it here, at any time.
+            Staff choose which release the machine runs. You can pause it on the machine or revoke it here at any time.
           </p>
           <p className="text-sm">
-            The machine sends this service an audit trail of what it does, and the logs of the software it runs, but not the output of jobs. You can turn
-            the logs off on the machine.
+            The machine sends this service an audit trail and the logs of its software. It does not send job output. You can turn off log sending on
+            the machine.
           </p>
           <SignedElsewhere />
-          {session && !session.may_enroll && <Notice tone="busy">You are not in a group that may add machines, so staff have to approve this one.</Notice>}
+          {session && !session.may_enroll && <Notice tone="busy">You are not in a group that may add machines, so staff must approve this one.</Notice>}
           <ErrorText error={decide.error} />
           <div className="flex flex-wrap gap-2">
             <button type="submit" className="btn btn-primary" disabled={decide.isPending}>

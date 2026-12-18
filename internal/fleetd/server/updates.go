@@ -218,23 +218,23 @@ func (s *Server) agent(h *store.Host) webAgent {
 	}
 	switch out.Updates {
 	case api.SelfUpdatePackage:
-		out.Text = "Updated by its package manager."
+		out.Text = "Updated by the package manager."
 	case api.SelfUpdateOff:
 		out.Text = "Updates turned off by the owner."
 	case api.SelfUpdateOn:
-		out.Text = "Updates itself."
+		out.Text = "Updates automatically."
 		if out.Current == nil || *out.Current {
 			break
 		}
 		switch snap := s.snapshot(); {
 		case !st.rollout.StoppedAt.IsZero():
-			out.Text = "Updates itself, but the update to " + st.update.Version + " is stopped."
+			out.Text = "Updates automatically. The update to " + st.update.Version + " is stopped."
 		case s.offer(h) != nil:
-			out.Text = "Has been offered the update to " + st.update.Version + "."
+			out.Text = "Offered the update to " + st.update.Version + "."
 		case snap != nil && snap.Fleet.Updates.For(h.Profile):
-			out.Text = "Will be offered the update to " + st.update.Version + " when it is its turn."
+			out.Text = "Queued for the update to " + st.update.Version + "."
 		default:
-			out.Text = "Updates itself, but is not offered the update to " + st.update.Version + " for now."
+			out.Text = "Not included in the rollout of " + st.update.Version + "."
 		}
 	}
 	return out

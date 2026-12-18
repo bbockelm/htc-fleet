@@ -7,8 +7,7 @@ export default function Audit() {
   return (
     <Page title="Audit log">
       <p>
-        Who did what. Entries marked <em>From the machine</em> are what a machine says about itself; somebody who controls the machine can make them say
-        anything.
+        Entries marked <em>From the machine</em> are reported by the machine itself. Anyone who controls a machine controls what it reports.
       </p>
       <AuditLog />
     </Page>

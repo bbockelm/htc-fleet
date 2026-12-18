@@ -70,7 +70,7 @@ export function Found({ shown, all, most = Infinity, onClear }: { shown: number;
   return (
     <div className="flex min-h-10 flex-wrap items-center gap-3 text-sm">
       <p role="status" className="text-muted">
-        {onClear && all !== undefined ? `${text(shown)} of ${text(all)}` : `${text(shown)} in all`}
+        {onClear && all !== undefined ? `${text(shown)} of ${text(all)}` : `${text(shown)} total`}
       </p>
       {onClear && (
         <button type="button" className="btn" onClick={onClear}>

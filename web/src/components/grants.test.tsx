@@ -77,6 +77,6 @@ describe('GrantForm', () => {
     vi.spyOn(api, 'people').mockResolvedValue({ people: [], more: false });
     show(<GrantForm />);
     fireEvent.change(screen.getByLabelText('Find a person who has signed in'), { target: { value: 'nobody' } });
-    expect(await screen.findByText(/Nobody who signed in matches/)).toBeVisible();
+    expect(await screen.findByText(/Nobody matches/)).toBeVisible();
   });
 });

@@ -17,11 +17,11 @@ import { useView } from '@/lib/useView';
 
 const states: Record<ListEntry['state'], { text: string; tone: State['tone'] }> = {
   used: { text: 'Joined', tone: 'good' },
-  waiting: { text: 'Not yet', tone: 'busy' },
+  waiting: { text: 'Not joined yet', tone: 'busy' },
   refused: { text: 'Turned down', tone: 'bad' },
   expired: { text: 'Expired', tone: 'idle' },
   withdrawn: { text: 'Withdrawn', tone: 'idle' },
-  moved: { text: 'On a later list', tone: 'idle' },
+  moved: { text: 'Moved to a newer list', tone: 'idle' },
 };
 
 const columns = (list: string): Column<ListEntry>[] => [
@@ -42,11 +42,11 @@ const columns = (list: string): Column<ListEntry>[] => [
             , <Ago at={k.used_at} />
           </p>
         )}
-        {k.state === 'refused' && <p className="mt-1">A person turned it down after the list was approved, so the list no longer lets it in.</p>}
+        {k.state === 'refused' && <p className="mt-1">Turned down after the list was approved. The list no longer admits it.</p>}
         {k.moved_to && (
           <p className="mt-1">
             <Link href={`/lists/${k.moved_to}`} prefetch={false} className="link">
-              See the later list
+              See the newer list
             </Link>
           </p>
         )}
@@ -67,13 +67,13 @@ const columns = (list: string): Column<ListEntry>[] => [
   },
   {
     key: 'says',
-    head: 'What it said',
+    head: 'Reported details',
     sort: (k) => k.contact?.machine.hostname,
     cell: (k) => (k.contact ? <Said contact={k.contact} /> : <span className="text-muted">It has not asked to join.</span>),
   },
-  { key: 'first', head: 'First asked', kind: 'time', sort: (k) => k.contact?.first_seen, cell: (k) => (k.contact ? <Ago at={k.contact.first_seen} /> : 'not yet') },
-  { key: 'last', head: 'Last asked', kind: 'time', down: true, sort: (k) => k.contact?.last_seen, cell: (k) => (k.contact ? <Ago at={k.contact.last_seen} /> : 'not yet') },
-  { key: 'take', head: 'Change', cell: (k) => (k.state === 'waiting' || k.state === 'refused' ? <TakeOff list={list} entry={k} /> : null) },
+  { key: 'first', head: 'First request', kind: 'time', sort: (k) => k.contact?.first_seen, cell: (k) => (k.contact ? <Ago at={k.contact.first_seen} /> : 'not yet') },
+  { key: 'last', head: 'Last request', kind: 'time', down: true, sort: (k) => k.contact?.last_seen, cell: (k) => (k.contact ? <Ago at={k.contact.last_seen} /> : 'not yet') },
+  { key: 'take', head: 'Action', cell: (k) => (k.state === 'waiting' || k.state === 'refused' ? <TakeOff list={list} entry={k} /> : null) },
 ];
 
 const filters: Filter<ListEntry>[] = [
@@ -95,7 +95,7 @@ export function ListPage() {
             <Card>
               <Facts
                 rows={[
-                  ['Keys from', l.source],
+                  ['Source', l.source],
                   ['Profile', l.profile],
                   [
                     'Approved by',
@@ -147,7 +147,7 @@ function TakeOff({ list, entry: k }: { list: string; entry: ListEntry }) {
           pending={take.isPending}
           error={take.error}
         >
-          <p>It will wait for a person when it asks.</p>
+          <p>It will need approval when it asks to join.</p>
         </ConfirmDialog>
       )}
     </>
@@ -172,7 +172,7 @@ function Withdraw({ list: l }: { list: ApprovedList }) {
           error={withdraw.error}
         >
           <p>
-            {count(l.unused, 'machine')} that {l.unused === 1 ? 'has' : 'have'} not joined will wait for a person instead. Machines that joined stay.
+            {count(l.unused, 'machine')} that {l.unused === 1 ? 'has' : 'have'} not joined will need approval. Machines that already joined stay.
           </p>
         </ConfirmDialog>
       )}

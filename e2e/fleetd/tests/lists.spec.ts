@@ -24,7 +24,7 @@ test('staff approve a list of known machines, and those that agree join by thems
   await page.getByRole('link', { name: 'Upload a list' }).click();
   await page.getByLabel('CSV file').setInputFiles({ name: 'lab.csv', mimeType: 'text/csv', buffer: Buffer.from('thumbprint\nnot a key\n') });
   await page.getByRole('textbox', { name: 'Name' }).fill('Lab 120');
-  await page.getByRole('textbox', { name: 'Where the keys come from' }).fill('Jamf inventory');
+  await page.getByRole('textbox', { name: 'Source' }).fill('Jamf inventory');
   await page.getByRole('button', { name: 'Check the list' }).click();
   await expect(page.getByRole('main').getByRole('alert')).toContainText('line 2');
 
@@ -33,10 +33,10 @@ test('staff approve a list of known machines, and those that agree join by thems
   await expect(page.getByRole('row', { name: /known-1/ })).toContainText('Joins now');
   await expect(page.getByRole('row', { name: /known-1/ })).toContainText('just now');
   const second = page.getByRole('row', { name: /known-2/ });
-  await expect(second).toContainText('Look at it');
-  await expect(second).toContainText('The list has the serial number K-9999, and the machine says K-0002.');
+  await expect(second).toContainText('Needs review');
+  await expect(second).toContainText('The list has the serial number K-9999; the machine reports K-0002.');
   await expect(page.getByRole('row', { name: /known-3/ })).toContainText('Joins when it asks');
-  await expect(page.getByText('Not read: the columns Room.')).toBeVisible();
+  await expect(page.getByText('Ignored columns: Room.')).toBeVisible();
   await accessible();
   expect(agrees.events.some((e) => e.event === 'joined')).toBe(false);
 
@@ -47,14 +47,14 @@ test('staff approve a list of known machines, and those that agree join by thems
   await agrees.said('joined');
   await expect(page.getByRole('row', { name: /KNOWN-1/ })).toContainText('Joined');
   await expect(page.getByRole('row', { name: /KNOWN-1/ }).getByRole('link', { name: 'known-1.example.org' })).toBeVisible();
-  await expect(page.getByRole('row', { name: /known-2/ })).toContainText('Not yet');
-  await expect(page.getByRole('row', { name: /known-3/ })).toContainText('Not yet');
+  await expect(page.getByRole('row', { name: /known-2/ })).toContainText('Not joined yet');
+  await expect(page.getByRole('row', { name: /known-3/ })).toContainText('Not joined yet');
   await accessible();
 
   await page.getByRole('button', { name: 'Take off known-3.example.org' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Take off' }).click();
   await expect(page.getByRole('row', { name: /known-3/ })).toContainText('Withdrawn');
-  await expect(page.getByRole('row', { name: /known-4/ })).toContainText('Not yet');
+  await expect(page.getByRole('row', { name: /known-4/ })).toContainText('Not joined yet');
 
   await page.getByRole('button', { name: 'Withdraw', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Withdraw' }).click();

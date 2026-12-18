@@ -75,7 +75,7 @@ func settings(a *assignment, own map[string]store.Value, who people, q *request)
 		}
 		v.Editable = staff || v.OwnerMaySet
 		if slices.Contains(a.Unused, name) {
-			v.Unused = "The profile no longer leaves this to the owner."
+			v.Unused = "The profile no longer lets the owner set this."
 		}
 		out = append(out, withOwn(v))
 	}
@@ -200,7 +200,7 @@ func powers(c *release.Component) []string {
 			out = append(out, text)
 		}
 	}
-	add(c.DockerSocket, "controls Docker, which makes it root on the machine")
+	add(c.DockerSocket, "controls Docker (root access to the machine)")
 	add(c.HostPID, "sees every process on the machine")
 	add(c.Network == "host", "shares the machine's network")
 	add(c.GPUs, "uses the GPUs")
@@ -416,7 +416,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 		}
 	}
 	if len(bad) > 0 {
-		writeJSON(w, http.StatusUnprocessableEntity, webFailure{Error: "invalid", Message: "The values were not saved, because they do not fit the release.",
+		writeJSON(w, http.StatusUnprocessableEntity, webFailure{Error: "invalid", Message: "Not saved. Some values do not fit the release.",
 			Problems: webProblems(bad)})
 		return
 	}
@@ -534,14 +534,14 @@ func (s *Server) webProfile(w http.ResponseWriter, r *http.Request, q *request) 
 	}
 	for _, n := range in.Remove {
 		if _, ok := h.Values[n]; !ok {
-			webError(w, http.StatusConflict, "changed", "The machine changed meanwhile. Reload the page.")
+			webError(w, http.StatusConflict, "changed", "The machine has changed. Reload the page.")
 			return
 		}
 	}
 	change := s.profileChange(h, snap, in.Profile, in.Remove)
 	if len(change.Problems) > 0 {
 		writeJSON(w, http.StatusUnprocessableEntity, webFailure{Error: "invalid", Problems: change.Problems,
-			Message: fmt.Sprintf("The profile was not changed, because %s of this machine would not fit it.", count(len(change.Problems), "value"))})
+			Message: fmt.Sprintf("The profile was not changed: %s of this machine would not fit it.", count(len(change.Problems), "value"))})
 		return
 	}
 	if err := s.store.SetProfile(r.Context(), q.actor(), h.ID, in.Profile, in.Remove); err != nil {

@@ -136,12 +136,12 @@ func (s *Server) webApproveList(w http.ResponseWriter, r *http.Request, q *reque
 	}
 	id, res, err := s.store.ApproveList(r.Context(), q.actor(), l, in.Token, in.Accept)
 	if _, ok := errors.AsType[store.NotLookError](err); ok {
-		webError(w, http.StatusUnprocessableEntity, "not_look", "Only machines that need a look can be approved one by one.")
+		webError(w, http.StatusUnprocessableEntity, "not_look", "Only machines that need review can be approved one by one.")
 		return
 	}
 	if changed, ok := errors.AsType[store.ChangedError](err); ok {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "changed",
-			"message": "Machines changed while you looked. Look at the list again before you approve it.", "check": checkOut(changed.Now, unused)})
+			"message": "Machines changed since you checked the list. Review it again before approving.", "check": checkOut(changed.Now, unused)})
 		return
 	}
 	if err != nil {

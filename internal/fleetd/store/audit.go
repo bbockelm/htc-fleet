@@ -46,7 +46,7 @@ var (
 	MachineRegistered = Event{"fleet.machine.registered", "registered the machine's key", false, Success}
 	MachineApproved   = Event{"fleet.machine.approved", "approved the machine", false, Success}
 	MachineDenied     = Event{"fleet.machine.denied", "turned the machine down", false, Success}
-	MachineLapsed     = Event{"fleet.machine.lapsed", "let go of a machine that staff did not approve in time", false, Success}
+	MachineLapsed     = Event{"fleet.machine.lapsed", "dropped a machine whose approval period expired", false, Success}
 	MachineRevoked    = Event{"fleet.machine.revoked", "revoked the machine", false, Success}
 	MachineRenamed    = Event{"fleet.machine.renamed", "renamed the machine", false, Success}
 	MachineSuspended  = Event{"fleet.machine.suspended", "suspended the machine", false, Success}
@@ -58,14 +58,14 @@ var (
 	ApprovalWithdrawn    = Event{"fleet.approval.withdrawn", "withdrew a list of machines", false, Success}
 	ApprovalKeyWithdrawn = Event{"fleet.approval.key_withdrawn", "took a machine off a list", false, Success}
 
-	EnrollGranted        = Event{"fleet.grant.created", "let a person add machines without approval", false, Success}
-	EnrollGrantChanged   = Event{"fleet.grant.changed", "changed when a person's leave to add machines without approval ends", false, Success}
-	EnrollGrantWithdrawn = Event{"fleet.grant.withdrawn", "withdrew a person's leave to add machines without approval", false, Success}
+	EnrollGranted        = Event{"fleet.grant.created", "gave a person a grant to add machines without approval", false, Success}
+	EnrollGrantChanged   = Event{"fleet.grant.changed", "changed when a person's grant ends", false, Success}
+	EnrollGrantWithdrawn = Event{"fleet.grant.withdrawn", "withdrew a person's grant", false, Success}
 
 	EnrollmentStarted  = Event{"fleet.enrollment.started", "asked to join", true, Success}
 	EnrollmentFinished = Event{"fleet.enrollment.finished", "joined", true, Success}
-	EnrollmentAwaiting = Event{"fleet.enrollment.awaiting", "got its credentials, and waits for staff to approve it", false, Success}
-	EnrollmentLapsed   = Event{"fleet.enrollment.lapsed", "let go of a request that nobody answered", true, Success}
+	EnrollmentAwaiting = Event{"fleet.enrollment.awaiting", "got its credentials and is waiting for staff approval", false, Success}
+	EnrollmentLapsed   = Event{"fleet.enrollment.lapsed", "dropped a request that nobody answered", true, Success}
 
 	SignedIn      = Event{"fleet.session.started", "signed in", true, Success}
 	SignedOut     = Event{"fleet.session.ended", "signed out", true, Success}
@@ -73,7 +73,7 @@ var (
 
 	AccessRefused    = Event{"fleet.access.refused", "was refused", true, Denied}
 	AssertionRefused = Event{"fleet.assertion.refused", "could not prove which machine it is", true, Denied}
-	RefusalsOmitted  = Event{"fleet.audit.omitted", "left refusals out of this log, because there were too many", true, Success}
+	RefusalsOmitted  = Event{"fleet.audit.omitted", "left refusals out of this log because there were too many", true, Success}
 
 	TokenMinted = Event{"fleet.token.minted", "got a pool token", true, Success}
 
@@ -87,7 +87,7 @@ var (
 
 	JournalCut   = Event{"fleet.audit.journal_cut", "found its audit journal cut short or replaced", false, Failure}
 	TrailBroken  = Event{"fleet.trail.broken", "found the machine's audit trail broken", false, Failure}
-	TrailTrimmed = Event{"fleet.trail.trimmed", "removed the oldest of the machine's audit trail to stay within the limit", true, Success}
+	TrailTrimmed = Event{"fleet.trail.trimmed", "removed the oldest records of the machine's audit trail to stay within the limit", true, Success}
 )
 
 // Events are all of them, in the order in which people see them.

@@ -11,17 +11,17 @@ export default function Grants() {
   return (
     <Page title="Grants">
       <p>
-        These people may add machines without approval, as the members of the groups that may. A grant takes effect at their next step, without
-        signing in again. It does not make anybody staff. Their machines that already wait for staff go on waiting on the{' '}
+        People with a grant can add machines without approval, like members of the groups that may add machines. A grant takes effect at once; they do
+        not need to sign in again. It does not make them staff. Machines they added before the grant still wait on the{' '}
         <Link href="/approvals" prefetch={false} className="link">
           Approvals
         </Link>{' '}
         page.
       </p>
-      <Card title="Let a person add machines">
+      <Card title="Add a grant">
         <GrantForm />
       </Card>
-      <Loaded query={grants}>{(all) => (all.length > 0 ? <GrantList grants={all} /> : <Card>Nobody has a grant.</Card>)}</Loaded>
+      <Loaded query={grants}>{(all) => (all.length > 0 ? <GrantList grants={all} /> : <Card>No grants yet.</Card>)}</Loaded>
     </Page>
   );
 }

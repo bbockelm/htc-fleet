@@ -21,7 +21,7 @@ const impacts: Column<Impact>[] = [
 ];
 
 function effect(i: Impact): string {
-  return i.problem || (i.from === i.to ? `other values for ${i.to}` : `${i.from || 'nothing'} becomes ${i.to || 'nothing'}`);
+  return i.problem || (i.from === i.to ? `${i.to}, with changed values` : `${i.from || 'nothing'} becomes ${i.to || 'nothing'}`);
 }
 
 // Impacts lists machines and what happens to each.

@@ -17,16 +17,16 @@ export function spread(d: string): string {
 export function UpdateStatus({ updates: u, onResume, pending, error }: { updates: Updates; onResume: () => void; pending: boolean; error: Error | null }) {
   if (u.problem) {
     return (
-      <Notice tone="busy" title="No update of htc-zygote is offered.">
-        <p className="break-words">The reason: {u.problem}.</p>
+      <Notice tone="busy" title="No htc-zygote update is available.">
+        <p className="break-words">Reason: {u.problem}.</p>
       </Notice>
     );
   }
   return (
     <div className="space-y-3 text-sm">
       <p>
-        The current version is <strong className="break-all">{u.version}</strong>.{' '}
-        {u.behind === 0 ? 'No machine is behind.' : `${count(u.behind, 'machine')} of ${u.behind + u.current} ${u.behind === 1 ? 'is' : 'are'} behind.`}
+        Current version: <strong className="break-all">{u.version}</strong>.{' '}
+        {u.behind === 0 ? 'All machines are up to date.' : `${u.behind} of ${count(u.behind + u.current, 'machine')} ${u.behind === 1 ? 'is' : 'are'} behind.`}
       </p>
       {u.behind > 0 && (u.offered > 0 || u.package > 0 || u.off > 0) && (
         <ul className="list-disc pl-5">
@@ -36,28 +36,28 @@ export function UpdateStatus({ updates: u, onResume, pending, error }: { updates
         </ul>
       )}
       {!u.offer ? (
-        <p>Updates are switched off in the repository, in fleet.json.</p>
+        <p>Updates are turned off in fleet.json in the repository.</p>
       ) : u.stopped_at ? (
         <Notice tone="bad" title="This update is stopped.">
           <p className="mb-2 break-words">
-            {u.stopped_reason}. It has not been offered since {dateTime(u.stopped_at)}.
+            {u.stopped_reason}. Not offered since {dateTime(u.stopped_at)}.
           </p>
           <ErrorText error={error} />
           <button type="button" className="btn" disabled={pending} onClick={onResume}>
-            Offer it again
+            Resume the update
           </button>
         </Notice>
       ) : (
         <p>
-          Machines are offered it in turn over {spread(u.spread)}
-          {u.only_profiles.length > 0 && `, only those with the profile ${u.only_profiles.join(' or ')}`}. It stops after{' '}
-          {count(u.stop_after, 'machine')} could not install it.
+          The update rolls out over {spread(u.spread)}
+          {u.only_profiles.length > 0 && `, only to machines with the profile ${u.only_profiles.join(' or ')}`}. It stops if{' '}
+          {count(u.stop_after, 'machine')} fail to install it.
         </p>
       )}
       {u.failing.length > 0 && (
         <div>
-          <p className="mb-2 font-medium">Machines that could not update</p>
-          <Impacts list={u.failing} prefix="failing" label="Machines that could not update" />
+          <p className="mb-2 font-medium">Machines that failed to update</p>
+          <Impacts list={u.failing} prefix="failing" label="Machines that failed to update" />
         </div>
       )}
     </div>
