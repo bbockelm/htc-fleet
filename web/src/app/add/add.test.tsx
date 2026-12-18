@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { api, type Session, type ZygotePackage } from '@/lib/api';
-import { packageSteps, quote } from '@/lib/install';
+import { packageSteps, quote, repositorySteps } from '@/lib/install';
 import AddMachine from './page';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -55,9 +55,10 @@ describe('the Add a machine page', () => {
     expect(commands()).toEqual([
       `curl -fLO ${service}/download/packages/htc-zygote_1.2.3-1_amd64.deb\necho '${sum('a')}  htc-zygote_1.2.3-1_amd64.deb' | sha256sum -c`,
       'sudo apt install ./htc-zygote_1.2.3-1_amd64.deb',
-      `printf '%s\\n' ml-dsa-87:AAAA+/b= ml-dsa-87:BBBB | sudo /usr/sbin/htc-zygote install -service ${service} -release-keys -`,
+      `curl -fsS ${service}/release-keys | sudo /usr/sbin/htc-zygote install -service ${service} -release-keys -`,
       'sudo htc-zygote enroll',
     ]);
+    expect(screen.getByText(/To upgrade, install a newer package from this page/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('radio', { name: 'ARM (aarch64)' }));
     expect(commands()[1]).toBe('sudo apt install ./htc-zygote_1.2.3-1_arm64.deb');
@@ -68,6 +69,40 @@ describe('the Add a machine page', () => {
     expect(commands()[0]).toContain(`${service}/download/packages/htc-zygote-1.2.3-1.x86_64.rpm`);
     expect(commands()[1]).toBe('sudo dnf install ./htc-zygote-1.2.3-1.x86_64.rpm');
     expect(screen.getByText(/htc-zygote 1.2.3-1, for x86_64/)).toBeInTheDocument();
+  });
+
+  it('offers the repository, when it holds the packages', async () => {
+    const repository = { deb: `${service}/repo/htc-fleet.sources`, rpm: `${service}/repo/htc-fleet.repo` };
+    await show({ ...base, install: script, arches: ['amd64', 'arm64'], packages, repository });
+    fireEvent.click(await screen.findByRole('radio', { name: 'Debian or Ubuntu (.deb)' }));
+    // apt and dnf choose the architecture.
+    expect(screen.queryByRole('radio', { name: 'ARM (aarch64)' })).not.toBeInTheDocument();
+    expect(screen.getByText(/htc-zygote 1.2.3-1, for x86_64 \(Intel or AMD\) or ARM \(aarch64\)/)).toBeInTheDocument();
+    expect(screen.getByText("For machines that you look after with apt. Upgrades come with the system's own updates.")).toBeInTheDocument();
+    const connect = `curl -fsS ${service}/release-keys | sudo /usr/sbin/htc-zygote install -service ${service} -release-keys -`;
+    expect(commands()).toEqual([
+      `sudo curl -fsSLo /etc/apt/sources.list.d/htc-fleet.sources ${service}/repo/htc-fleet.sources`,
+      'sudo apt update && sudo apt install htc-zygote=1.2.3-1',
+      connect,
+      'sudo htc-zygote enroll',
+    ]);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'RHEL, Fedora or Rocky (.rpm)' }));
+    expect(screen.getByText("For machines that you look after with dnf. Upgrades come with the system's own updates.")).toBeInTheDocument();
+    expect(commands()).toEqual([
+      `sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo ${service}/repo/htc-fleet.repo`,
+      'sudo dnf install htc-zygote-1.2.3-1',
+      connect,
+      'sudo htc-zygote enroll',
+    ]);
+  });
+
+  it('offers the download where the repository does not hold the packages', async () => {
+    await show({ ...base, packages, repository: { rpm: `${service}/repo/htc-fleet.repo` } });
+    fireEvent.click(await screen.findByRole('radio', { name: 'Debian or Ubuntu (.deb)' }));
+    expect(commands()[1]).toBe('sudo apt install ./htc-zygote_1.2.3-1_amd64.deb');
+    fireEvent.click(screen.getByRole('radio', { name: 'RHEL, Fedora or Rocky (.rpm)' }));
+    expect(commands()[1]).toBe('sudo dnf install htc-zygote-1.2.3-1');
   });
 
   it('offers only what the service has', async () => {
@@ -95,10 +130,13 @@ describe('packageSteps', () => {
   it('quotes what a shell would read otherwise', () => {
     expect(quote('https://a.example.org/x')).toBe('https://a.example.org/x');
     expect(quote("it's $HOME")).toBe(`'it'\\''s $HOME'`);
-    const steps = packageSteps("https://a.example.org/$(x)", ["k'1", 'k 2'], { ...packages[0], url: 'https://a.example.org/a b.deb' });
+    const steps = packageSteps("https://a.example.org/$(x)", { ...packages[0], url: 'https://a.example.org/a b.deb' });
     expect(steps[0].command).toContain("curl -fLO 'https://a.example.org/a b.deb'");
     expect(steps[2].command).toBe(
-      `printf '%s\\n' 'k'\\''1' 'k 2' | sudo /usr/sbin/htc-zygote install -service 'https://a.example.org/$(x)' -release-keys -`,
+      `curl -fsS 'https://a.example.org/$(x)/release-keys' | sudo /usr/sbin/htc-zygote install -service 'https://a.example.org/$(x)' -release-keys -`,
     );
+    const repo = repositorySteps("https://a.example.org/$(x)", "https://a.example.org/$(x)/repo/htc-fleet.sources", { ...packages[0], version: "1.2.3-1'x" });
+    expect(repo[0].command).toBe(`sudo curl -fsSLo /etc/apt/sources.list.d/htc-fleet.sources 'https://a.example.org/$(x)/repo/htc-fleet.sources'`);
+    expect(repo[1].command).toBe(`sudo apt update && sudo apt install 'htc-zygote=1.2.3-1'\\''x'`);
   });
 });

@@ -250,8 +250,9 @@ test('the packages of htc-zygote are offered, with the commands that install the
   expect(session.release_keys.length).toBeGreaterThan(0);
   for (const key of session.release_keys) expect(key).toMatch(/^ml-dsa-87:[A-Za-z0-9+/=]+$/);
   await expect(steps.nth(2).locator('pre')).toHaveText(
-    `printf '%s\\n' ${session.release_keys.join(' ')} | sudo /usr/sbin/htc-zygote install -service ${demo.url} -release-keys -`,
+    `curl -fsS ${demo.url}/release-keys | sudo /usr/sbin/htc-zygote install -service ${demo.url} -release-keys -`,
   );
+  expect(await (await page.request.get(demo.url + '/release-keys')).text()).toBe(session.release_keys.map((k: string) => k + '\n').join(''));
   await expect(steps.nth(3).locator('pre')).toHaveText('sudo htc-zygote enroll');
   expect((await (await page.request.get(`${demo.url}/download/packages/SHA256SUMS`)).text()).split('\n')).toContain(`${sum}  ${name}`);
   if (browserName === 'chromium') {
