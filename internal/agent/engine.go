@@ -129,7 +129,7 @@ type engine struct {
 	trail   *trail
 	// collector reads the logs of the components, unless the owner forbids it.
 	collector *collector
-	// iso keeps the isolation of a release that has it.
+	// iso keeps the isolation of the releases that have it.
 	iso     *isolator
 	program *Program
 	// loadProfile loads an AppArmor profile and returns its name.
@@ -157,6 +157,8 @@ type engine struct {
 	info      *docker.Info
 	tokens    tokenKeeper
 	replaced  bool // a new version of this program is in place
+	// isolating are the plans whose isolation is kept, the goal's first.
+	isolating []*plan
 }
 
 type planned struct {
@@ -211,11 +213,18 @@ func (e *engine) wake() {
 // leave is closed instead, it returns at once and leaves them running.
 func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
 	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancel()
+	isolating := make(chan struct{})
+	defer func() {
+		cancel()
+		<-isolating // nothing of the isolation changes once this returns
+	}()
 	defer close(e.ended)
 	e.countStart()
 	go e.watch(work)
-	go e.iso.run(work)
+	go func() {
+		defer close(isolating)
+		e.iso.run(work)
+	}()
 	ending := ctx.Done()
 	var giveUp <-chan time.Time
 	for {
@@ -440,7 +449,8 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	s := e.store.get()
 	d := e.decide(&s)
 	e.setGoal(d.goal)
-	r := report{goal: d.goal, limit: d.limit, isolation: e.iso.trouble()}
+	r := report{goal: d.goal, limit: d.limit}
+	r.isolation, _ = e.iso.trouble()
 	r.status = api.Status{
 		Generation: s.Applied, Refused: d.refused, RolledBack: d.rolledBack, OwnerPaused: s.Paused,
 		SelfUpdate: e.program.mode, UpdateError: e.program.err, SendsLogs: e.cfg.sendsLogs(),
@@ -468,7 +478,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	if msg := e.getReady(ctx, &d, look); msg != "" {
 		r.status.Refused = msg
 	}
-	e.isolate(look)
+	e.isolate(&d, look)
 	if e.goal.plan != nil {
 		e.ensure(ctx, look)
 		e.judge(ctx, &d, &s, look)
@@ -1036,35 +1046,78 @@ func (e *engine) pull(ctx context.Context, image string) error {
 	return nil
 }
 
-// ensure moves every component of the goal one step closer to running.
-// isolate tells the isolator what the goal isolates. The tables that the
-// release supersedes go once nothing of another release runs. Without
-// isolation in the goal, what was isolated stays so until nothing runs, so
-// that jobs that drain keep it.
-func (e *engine) isolate(v *view) {
-	p := e.goal.plan
-	if p == nil || p.rel.Isolation == nil {
-		if len(v.boxes) == 0 {
+// isolate tells the isolator what to isolate: the isolation of the goal, and
+// that of every other release whose containers still run, so that what drains
+// keeps it. A running container belongs to the goal if the goal keeps it, and
+// otherwise to each known plan that has it. If one belongs to none, or the
+// containers of jobs could not all be removed, what was isolated stays so.
+// The tables that the goal supersedes go only once nothing else runs.
+func (e *engine) isolate(d *decision, v *view) {
+	g := e.goal.plan
+	var known []*plan
+	for _, p := range append([]*plan{g, d.want, d.fallback}, e.isolating...) {
+		if p != nil && !slices.ContainsFunc(known, func(q *plan) bool { return q.key == p.key }) {
+			known = append(known, p)
+		}
+	}
+	runs := map[string]bool{}
+	unknown := len(v.orphans) > 0
+	supersede := !unknown
+	for _, b := range v.boxes {
+		kept := e.keep(b)
+		supersede = supersede && kept
+		if !b.Running() {
+			continue
+		}
+		if kept {
+			runs[g.key] = true
+			continue
+		}
+		found := false
+		for _, p := range known {
+			if part := p.parts[b.name]; part != nil && part.hash == b.spec {
+				runs[p.key], found = true, true
+			}
+		}
+		unknown = unknown || !found
+	}
+	var union []*plan
+	for _, p := range known {
+		if p.rel.Isolation != nil && (p == g || runs[p.key]) {
+			union = append(union, p)
+		}
+	}
+	if unknown {
+		for _, p := range e.isolating {
+			if !slices.ContainsFunc(union, func(q *plan) bool { return q.key == p.key }) {
+				union = append(union, p)
+			}
+		}
+	}
+	e.isolating = union
+	if len(union) == 0 {
+		if !unknown {
 			e.iso.set(nil)
 		}
 		return
 	}
-	want := &isolated{key: p.key, rel: p.rel, supersede: true}
+	want := &isolated{}
+	if g != nil && g.rel.Isolation != nil {
+		want.key, want.supersede = g.key, supersede
+	}
+	for _, p := range union {
+		want.releases = append(want.releases, isolatedRelease{key: p.key, rel: p.rel})
+	}
 	for _, n := range e.cfg.Allow.Isolation.OpenNets {
 		if prefix, err := netip.ParsePrefix(n); err == nil { // the policy was validated
 			want.openNets = append(want.openNets, prefix)
-		}
-	}
-	for _, b := range v.boxes {
-		if !e.keep(b) {
-			want.supersede = false
 		}
 	}
 	e.iso.set(want)
 }
 
 // isolated says whether the goal's networks may be used: the release has no
-// isolation, or the kernel has its rules. If not, it says why.
+// isolation, or the kernel has rules with its zones. If not, it says why.
 func (e *engine) isolated() (bool, string) {
 	p := e.goal.plan
 	if p == nil || p.rel.Isolation == nil {
@@ -1073,6 +1126,25 @@ func (e *engine) isolated() (bool, string) {
 	return e.iso.inEffect(p.key)
 }
 
+// isolationFailed says why the isolation of a new release has failed, if it
+// has: it is not in effect, something is wrong, and either isolationTrial has
+// passed since the release was tried or this host cannot isolate at all.
+func (e *engine) isolationFailed(v *view) string {
+	if ok, _ := e.isolated(); ok {
+		return ""
+	}
+	problem, impossible := e.iso.trouble()
+	if problem == "" {
+		return ""
+	}
+	if left := isolationTrial - time.Since(e.goalAt); left > 0 && !impossible {
+		v.again(left)
+		return ""
+	}
+	return problem
+}
+
+// ensure moves every component of the goal one step closer to running.
 func (e *engine) ensure(ctx context.Context, v *view) {
 	p := e.goal.plan
 	for _, n := range p.rel.Networks {
@@ -1291,6 +1363,11 @@ func (e *engine) ensureFiles(ctx context.Context, p *part, b *box, v *view) {
 func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 	p := e.goal.plan
 	if e.goal.trial && d.fallback != nil {
+		if problem := e.isolationFailed(v); problem != "" {
+			e.giveUpOn(p.key, fmt.Sprintf("release %s %s did not work: the isolation of its networks: %s", p.rel.Name, p.rel.Version, problem))
+			v.again(0)
+			return
+		}
 		for about, t := range e.troubles {
 			name := strings.TrimPrefix(about, "network ")
 			name, removing := strings.CutPrefix(name, "removing network ")

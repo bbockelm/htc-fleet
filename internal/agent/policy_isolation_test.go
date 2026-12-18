@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"context"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -85,7 +87,13 @@ func TestIsolationWaitsForRules(t *testing.T) {
 			return st != nil && strings.Contains(st.IsolationProblem, "nftables is missing") &&
 				c.State == "waiting" && strings.Contains(c.Error, "nftables is missing")
 		})
+		// Without a release to go back to, it waits.
+		time.Sleep(isolationTrial + time.Minute)
+		synctest.Wait()
 		w.docker.mu.Lock()
+		if st, c := w.fleet.Status(), w.component("vpn"); st.RolledBack || st.Refused != "" || c.State != "waiting" {
+			t.Errorf("status %+v, vpn %+v", st, c)
+		}
 		if len(w.docker.containers) != 0 || len(w.docker.networks) != 0 {
 			t.Errorf("made %s before the rules were in", strings.Join(w.docker.log, ", "))
 		}
@@ -195,5 +203,451 @@ func TestIsolationStaysWhileJobsDrain(t *testing.T) {
 		}
 		w.finishJobs()
 		w.until("everything stopped", 10*time.Minute, func() bool { return len(w.docker.containers) == 0 && !fileExists(report) })
+	})
+}
+
+// isolatedOn is isolatedSample with its zone on another bridge.
+func isolatedOn(version, bridge string) *release.Release {
+	r := isolatedSample(version)
+	r.Networks[1].Options["com.docker.network.bridge.name"] = bridge
+	return r
+}
+
+// bridges is uncovered's map for versions 1 on htc-ep0 and 2 on htc-ep1.
+var bridges = map[string]string{"reg.test/ep-1": "htc-ep0", "reg.test/ep-2": "htc-ep1", "reg.test/x-2": "htc-ep1"}
+
+// TestIsolationKeepsTheDrainingRelease: while the containers of an isolated
+// release drain, its bridges stay isolated next to those of the new one.
+func TestIsolationKeepsTheDrainingRelease(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		g := w.want(isolatedSample("1"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.job()
+		w.want(isolatedOn("2", "htc-ep1"))
+		w.until("both bridges while ep 1 drains", time.Minute, func() bool {
+			c := w.docker.running("ep")
+			return c != nil && c.drained && w.host.rules != nil &&
+				slices.Equal(w.host.rules.Bridges, []string{"htc-ep1", "htc-ep0"})
+		})
+		w.finishJobs()
+		w.until("only version 2's bridge", 10*time.Minute, func() bool {
+			return w.runs("ep", "2") && slices.Equal(w.host.rules.Bridges, []string{"htc-ep1"})
+		})
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		for _, u := range w.host.uncovered(bridges) {
+			t.Error(u)
+		}
+	})
+}
+
+// TestIsolationKeepsTheFailedRelease: on the way back to the previous
+// release, the bridges of the failed one stay isolated while its containers
+// drain.
+func TestIsolationKeepsTheFailedRelease(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		g := w.want(isolatedSample("1"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		b := isolatedOn("2", "htc-ep1")
+		b.Components = append(b.Components, release.Component{Name: "x", Image: image("x-2"), Network: "ep"})
+		w.docker.mu.Lock()
+		w.docker.dies[image("x-2")] = time.Second
+		w.docker.mu.Unlock()
+		w.want(b)
+		w.until("ep 2", 10*time.Minute, func() bool { return w.runs("ep", "2") })
+		w.job()
+		w.until("ep 2 draining after the rollback", 10*time.Minute, func() bool {
+			c := w.docker.running("ep")
+			return w.fleet.Status().RolledBack && c != nil && c.drained && strings.Contains(c.Image, "ep-2@")
+		})
+		w.until("only version 1's bridge", 10*time.Minute, func() bool {
+			return w.runs("ep", "1") && w.host.rules != nil && slices.Equal(w.host.rules.Bridges, []string{"htc-ep0"})
+		})
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		both := slices.ContainsFunc(w.host.loads, func(l fakeLoad) bool {
+			return slices.Equal(l.rules.Bridges, []string{"htc-ep0", "htc-ep1"})
+		})
+		if !both {
+			t.Error("the rules never had the bridges of both releases")
+		}
+		for _, u := range w.host.uncovered(bridges) {
+			t.Error(u)
+		}
+	})
+}
+
+// TestIsolationEndsWithTheIsolatedRelease: after a switch to a release
+// without isolation, the table stays while the old containers drain, without
+// superseding anything, and is deleted once they are gone. Nothing of the old
+// isolation is kept or reported after that.
+func TestIsolationEndsWithTheIsolatedRelease(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.host.names["cm.test"] = []netip.Addr{netip.MustParseAddr("10.0.0.5")}
+		w.want(isolatedSample("1"))
+		w.start(0)
+		report := filepath.Join(w.cfg.runDir, "host", "isolation")
+		marker := tableMarker(w.cfg.stateDir)
+		w.until("superseding", 10*time.Minute, func() bool {
+			return w.runs("ep", "1") && w.host.rules != nil && len(w.host.rules.Supersede) != 0 && fileExists(report)
+		})
+		w.job()
+		n := len(w.host.loads)
+		g := w.want(sample("2"))
+		w.until("ep 1 draining", time.Minute, func() bool {
+			c := w.docker.running("ep")
+			return c != nil && c.drained
+		})
+		w.docker.mu.Lock()
+		w.host.names["cm.test"] = []netip.Addr{netip.MustParseAddr("10.0.0.6")}
+		w.docker.mu.Unlock()
+		w.until("the new address while ep 1 drains", time.Minute, func() bool {
+			return w.runs("ep", "1") && strings.Contains(isolation.Text(w.host.rules), "10.0.0.6")
+		})
+		if !fileExists(report) || !fileExists(marker) {
+			t.Error("the report or the marker is gone while ep 1 drains")
+		}
+		w.finishJobs()
+		w.until("version 2 and no table", 10*time.Minute, func() bool {
+			return w.runs("ep", "2") && w.settled(g) && len(w.host.removes) == 1
+		})
+		w.docker.mu.Lock()
+		if slices.ContainsFunc(w.host.removes[0], func(s string) bool { return strings.Contains(s, "ep-1@") }) {
+			t.Errorf("the table was deleted while %v ran", w.host.removes[0])
+		}
+		for _, l := range w.host.loads[n:] {
+			if len(l.rules.Supersede) != 0 {
+				t.Errorf("deleted %v while %v ran", l.rules.Supersede, l.running)
+			}
+		}
+		if fileExists(report) || fileExists(marker) || w.host.rules != nil {
+			t.Errorf("after the isolation: report %t, marker %t, rules %v", fileExists(report), fileExists(marker), w.host.rules)
+		}
+		loads := len(w.host.loads)
+		w.host.noLoad, w.host.names["cm.test"] = "nftables is missing", []netip.Addr{netip.MustParseAddr("10.0.0.7")}
+		w.docker.mu.Unlock()
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		if st := w.fleet.Status(); st.IsolationProblem != "" {
+			t.Errorf("a release without isolation reports %q", st.IsolationProblem)
+		}
+		if len(w.host.loads) != loads || len(w.host.removes) != 1 {
+			t.Errorf("%d loads and %d deletions more", len(w.host.loads)-loads, len(w.host.removes)-1)
+		}
+	})
+}
+
+// TestIsolationTableGoesWithEverything: once nothing runs, the table goes,
+// and a release without isolation on the same bridge runs without it.
+func TestIsolationTableGoesWithEverything(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.want(isolatedSample("1"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.host.rules != nil })
+		if err := w.agent.setPaused(true, "uid:1000"); err != nil {
+			t.Fatal(err)
+		}
+		w.until("no table", 10*time.Minute, func() bool { return len(w.docker.containers) == 0 && w.host.rules == nil })
+		b := isolatedSample("2")
+		b.Isolation = nil
+		w.want(b)
+		if err := w.agent.setPaused(false, "uid:1000"); err != nil {
+			t.Fatal(err)
+		}
+		w.until("version 2", 10*time.Minute, func() bool { return w.runs("ep", "2") })
+		n := len(w.host.loads)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		if len(w.host.removes) != 1 || len(w.host.removes[0]) != 0 || w.host.rules != nil || len(w.host.loads) != n {
+			t.Errorf("deletions %v, rules %v, %d loads under version 2", w.host.removes, w.host.rules, len(w.host.loads)-n)
+		}
+	})
+}
+
+// TestIsolationStaysWhileJobsAreLeft: the table stays while containers of
+// jobs that could not be removed run on.
+func TestIsolationStaysWhileJobsAreLeft(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		g := w.want(isolatedSample("1"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.job()
+		w.docker.mu.Lock()
+		w.docker.noRemove = true
+		w.docker.mu.Unlock()
+		if err := w.agent.setPaused(true, "uid:1000"); err != nil {
+			t.Fatal(err)
+		}
+		w.until("only the job left", 10*time.Minute, func() bool { return len(w.docker.containers) == 1 && w.docker.jobs() == 1 })
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		w.docker.mu.Lock()
+		if len(w.host.removes) != 0 || w.host.rules == nil {
+			t.Errorf("the table was deleted while %v ran", w.host.removes)
+		}
+		w.docker.noRemove = false
+		w.docker.mu.Unlock()
+		w.until("no table", 10*time.Minute, func() bool { return len(w.docker.containers) == 0 && w.host.rules == nil })
+	})
+}
+
+// TestIsolationTableGoesAtStart: a table that an earlier run loaded goes when
+// the agent starts and finds nothing isolated, and none goes on a machine that
+// never had one.
+func TestIsolationTableGoesAtStart(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.end()
+		marker := tableMarker(w.cfg.stateDir)
+		if len(w.host.removes) != 0 || fileExists(marker) {
+			t.Fatalf("deleted a table that was never loaded: %v", w.host.removes)
+		}
+		// As an earlier run of an isolated release leaves it.
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w.host.rules = &isolation.Rules{Bridges: []string{"htc-ep0"}}
+		w.start(0)
+		w.until("no table", 10*time.Minute, func() bool { return len(w.host.removes) == 1 && w.host.rules == nil })
+		if fileExists(marker) {
+			t.Error("the marker stays")
+		}
+	})
+}
+
+// TestIsolationStaysAfterLeaving: when the agent leaves its containers
+// running, as for an update of itself, the report and the rules stay.
+func TestIsolationStaysAfterLeaving(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.want(isolatedSample("1"))
+		w.start(0)
+		report := filepath.Join(w.cfg.runDir, "host", "isolation")
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && fileExists(report) })
+		w.kill()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		if !w.runs("ep", "1") || !fileExists(report) || w.host.rules == nil || len(w.host.removes) != 0 {
+			t.Errorf("after leaving: ep runs %t, report %t, rules %t, deletions %d",
+				w.runs("ep", "1"), fileExists(report), w.host.rules != nil, len(w.host.removes))
+		}
+	})
+}
+
+// TestIsolationAfterRestartWhileDraining: an agent that starts while an
+// isolated release drains toward one without isolation keeps the isolation
+// until the old containers are gone.
+func TestIsolationAfterRestartWhileDraining(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.host.names["cm.test"] = []netip.Addr{netip.MustParseAddr("10.0.0.5")}
+		g := w.want(isolatedSample("1"))
+		w.start(0)
+		report := filepath.Join(w.cfg.runDir, "host", "isolation")
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && fileExists(report) && w.settled(g) })
+		w.job()
+		w.want(sample("2"))
+		w.until("ep 1 draining", time.Minute, func() bool {
+			c := w.docker.running("ep")
+			return c != nil && c.drained
+		})
+		w.kill()
+		w.docker.mu.Lock()
+		w.host.names["cm.test"] = []netip.Addr{netip.MustParseAddr("10.0.0.6")}
+		w.docker.mu.Unlock()
+		w.start(0)
+		w.until("the new address while ep 1 drains", time.Minute, func() bool {
+			return w.runs("ep", "1") && strings.Contains(isolation.Text(w.host.rules), "10.0.0.6") && fileExists(report)
+		})
+		w.finishJobs()
+		w.until("version 2 and no table", 10*time.Minute, func() bool {
+			return w.runs("ep", "2") && w.host.rules == nil && !fileExists(report)
+		})
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		for _, u := range w.host.uncovered(bridges) {
+			t.Error(u)
+		}
+	})
+}
+
+// TestIsolationFirstRulesHaveTheirHosts: the first rules of a new release
+// have the addresses of its own hosts.
+func TestIsolationFirstRulesHaveTheirHosts(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.host.names["cm.test"] = []netip.Addr{netip.MustParseAddr("10.0.0.5")}
+		w.host.names["cm2.test"] = []netip.Addr{netip.MustParseAddr("10.0.0.7")}
+		w.host.slow["cm2.test"] = 2 * isolation.Check // passes come meanwhile
+		w.want(isolatedSample("1"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") })
+		n := len(w.host.loads)
+		b := isolatedSample("2")
+		b.Isolation.Zones[0].Reach[1].Host = "cm2.test"
+		w.want(b)
+		w.until("version 2", 10*time.Minute, func() bool { return w.runs("ep", "2") })
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		if len(w.host.loads) == n {
+			t.Fatal("no rules for version 2")
+		}
+		for _, l := range w.host.loads[n:] {
+			if !strings.Contains(isolation.Text(l.rules), "10.0.0.7") {
+				t.Errorf("rules without cm2.test's address while %v ran", l.running)
+			}
+		}
+	})
+}
+
+// TestIsolationLookupOfAnotherWant: a lookup made for what was wanted before
+// is not kept.
+func TestIsolationLookupOfAnotherWant(t *testing.T) {
+	a := &isolated{key: "a", releases: []isolatedRelease{{key: "a", rel: isolatedSample("1")}}}
+	b := &isolated{key: "b", releases: []isolatedRelease{{key: "b", rel: isolatedSample("2")}}}
+	i := &isolator{names: map[string][]netip.Addr{}, changed: make(chan struct{}, 1)}
+	i.lookup = func(context.Context, string) []netip.Addr {
+		i.set(b) // while a's lookup is under way
+		return []netip.Addr{netip.MustParseAddr("10.0.0.5")}
+	}
+	i.set(a)
+	if i.lookUp(t.Context()) || i.looked != nil || len(i.names) != 0 {
+		t.Fatalf("kept a lookup for a: looked %v, names %v", i.looked, i.names)
+	}
+	i.lookup = func(context.Context, string) []netip.Addr { return []netip.Addr{netip.MustParseAddr("10.0.0.6")} }
+	if !i.lookUp(t.Context()) || i.looked != b || !slices.Equal(i.names["cm.test"], []netip.Addr{netip.MustParseAddr("10.0.0.6")}) {
+		t.Errorf("looked %v, names %v", i.looked, i.names)
+	}
+}
+
+// TestIsolationSpecOfTwoReleases: the goal's zone wins on a shared bridge, the
+// names of zones stay unique, each release reaches its pool, and only the
+// goal supersedes.
+func TestIsolationSpecOfTwoReleases(t *testing.T) {
+	a, b, c := isolatedSample("1"), isolatedOn("2", "htc-ep1"), isolatedSample("3")
+	b.Isolation.Zones[0].Reach[1].Host = "cm2.test"
+	b.Isolation.Supersedes = []string{"inet htc_other"}
+	names := map[string][]netip.Addr{"cm.test": {netip.MustParseAddr("10.0.0.5")}, "cm2.test": {netip.MustParseAddr("10.0.0.7")}}
+	want := &isolated{key: "a", supersede: true, releases: []isolatedRelease{{"a", a}, {"b", b}, {"c", c}}}
+	spec, err := specOf(want, names, isolation.Network{Gateways: []netip.Addr{netip.MustParseAddr("192.168.1.1")}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var zones []string
+	for _, z := range spec.Zones {
+		zones = append(zones, z.Name+" "+strings.Join(z.Bridges, ","))
+	}
+	if !slices.Equal(zones, []string{"ep htc-ep0", "ep-2 htc-ep1"}) || !slices.Equal(spec.Supersede, []string{"inet chtc_spark"}) {
+		t.Errorf("zones %v, supersede %v", zones, spec.Supersede)
+	}
+	r, err := isolation.Compile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := isolation.Text(r); !strings.Contains(text, "10.0.0.5") || !strings.Contains(text, "10.0.0.7") {
+		t.Errorf("a pool is not reached:\n%s", text)
+	}
+	want.key, want.supersede = "", false
+	if spec, err = specOf(want, names, isolation.Network{}, nil); err != nil || len(spec.Supersede) != 0 {
+		t.Errorf("without the goal: supersede %v, %v", spec.Supersede, err)
+	}
+}
+
+// TestIsolationTrialFails: a new release whose isolation does not come into
+// effect fails after isolationTrial, and the previous one returns.
+func TestIsolationTrialFails(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.docker.mu.Lock()
+		w.host.noLoad = "nftables is missing"
+		w.docker.mu.Unlock()
+		switched := time.Now()
+		w.want(isolatedSample("2"))
+		w.until("a rollback", 10*time.Minute, func() bool { return w.fleet.Status().RolledBack })
+		if d := time.Since(switched); d < isolationTrial || d > isolationTrial+time.Minute {
+			t.Errorf("gave up after %s", d)
+		}
+		w.until("version 1 again", 10*time.Minute, func() bool {
+			st := w.fleet.Status()
+			return w.runs("ep", "1") && st.IsolationProblem == "" && strings.Contains(st.Refused, "nftables is missing")
+		})
+	})
+}
+
+// TestIsolationTrialFailsWhereImpossible: on a host that cannot isolate at
+// all, a new release with isolation fails at once.
+func TestIsolationTrialFailsWhereImpossible(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.docker.mu.Lock()
+		w.host.noLoadErr = fmt.Errorf("loading: %w", isolation.ErrUnsupported)
+		w.docker.mu.Unlock()
+		switched := time.Now()
+		w.want(isolatedSample("2"))
+		w.until("a rollback", 10*time.Minute, func() bool { return w.fleet.Status().RolledBack })
+		if d := time.Since(switched); d >= isolationTrial/2 {
+			t.Errorf("gave up after %s", d)
+		}
+		w.until("version 1 again", 10*time.Minute, func() bool { return w.runs("ep", "1") })
+	})
+}
+
+// stopAllOf runs stopAll as htc-zygote remove does, after the agent.
+func stopAllOf(w *world) error {
+	err := stopAll(w.t.Context(), w.cfg, &session{fakeDocker: w.docker, dead: make(chan struct{})}, true, w.host)
+	// stopAll removes the network without its driver, which the fake
+	// Docker refuses to let pass.
+	w.docker.problems = slices.DeleteFunc(w.docker.problems, func(p string) bool { return p == "network jobs removed without vpn" })
+	return err
+}
+
+func TestStopAllDeletesTheTable(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.want(isolatedSample("1"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.host.rules != nil })
+		w.kill()
+		if err := stopAllOf(w); err != nil {
+			t.Fatal(err)
+		}
+		if len(w.host.removes) != 1 || len(w.host.removes[0]) != 0 || fileExists(tableMarker(w.cfg.stateDir)) {
+			t.Errorf("deletions %v, marker %t", w.host.removes, fileExists(tableMarker(w.cfg.stateDir)))
+		}
+	})
+}
+
+func TestStopAllWithoutATable(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.kill()
+		w.host.noRemove = "nf_tables is not in this kernel"
+		if err := stopAllOf(w); err != nil {
+			t.Fatal(err)
+		}
+		if len(w.host.removes) != 0 {
+			t.Errorf("deletions %v", w.host.removes)
+		}
+	})
+}
+
+func TestStopAllKeepsTheTableOfWhatRuns(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.want(isolatedSample("1"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.host.rules != nil })
+		w.kill()
+		w.docker.noStop = "the container cannot be stopped"
+		err := stopAllOf(w)
+		if err == nil || !strings.Contains(err.Error(), "cannot be stopped") || !strings.Contains(err.Error(), "isolation table stays") {
+			t.Errorf("error %v", err)
+		}
+		if len(w.host.removes) != 0 || w.host.rules == nil || !fileExists(tableMarker(w.cfg.stateDir)) {
+			t.Errorf("deletions %v, marker %t", w.host.removes, fileExists(tableMarker(w.cfg.stateDir)))
+		}
 	})
 }

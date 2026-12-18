@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -659,10 +658,14 @@ func PublicKey(cfg *Config) (*mldsa.PublicKey, error) {
 	return key.PublicKey(), nil
 }
 
-// StopAll removes every container, network and, if purge is set, volume, image
-// and profile that this program has made, without an agent running. It also
-// removes what components left behind.
+// StopAll removes every container, network and, if purge is set, volume, image,
+// profile and isolation table that this program has made, without an agent
+// running. It also removes what components left behind.
 func StopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool) error {
+	return stopAll(ctx, cfg, d, purge, &isolation.NFTables{})
+}
+
+func stopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool, kernel tableKernel) error {
 	st, err := openStore(cfg.stateDir)
 	if err != nil {
 		return err
@@ -685,6 +688,8 @@ func StopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool) error {
 		_, err := removeLabelled(ctx, d, label)
 		errs = append(errs, err)
 	}
+	// The table stays while anything that it isolates may still run.
+	stopped := errors.Join(errs...) == nil
 	nets, err := d.Networks(ctx, labelNetwork)
 	errs = append(errs, err)
 	for _, n := range nets {
@@ -705,13 +710,30 @@ func StopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool) error {
 		}
 	}
 	errs = append(errs, unloadProfiles(ctx, filepath.Join(cfg.stateDir, "apparmor")))
-	if runtime.GOOS == "linux" {
-		errs = append(errs, (&isolation.NFTables{}).Remove(nil))
-	}
+	errs = append(errs, removeTable(cfg.stateDir, kernel, stopped))
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
 	return st.update(func(s *State) { s.JobLabels, s.Pulled, s.Profiles = nil, nil, nil })
+}
+
+// removeTable deletes the isolation table if it may be in the kernel and
+// nothing that it isolates runs.
+func removeTable(stateDir string, kernel tableKernel, stopped bool) error {
+	marker := tableMarker(stateDir)
+	if _, err := os.Stat(marker); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if !stopped {
+		return errors.New("the isolation table stays: not every container could be removed")
+	}
+	if err := kernel.Remove(nil); err != nil {
+		return err
+	}
+	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func unloadProfiles(ctx context.Context, dir string) error {

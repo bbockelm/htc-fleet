@@ -17,8 +17,6 @@ import (
 // the host is directly on, or anything over IPv6, and nothing outside opens a
 // connection into the bridge. A release cannot change that. Reach makes
 // exceptions, within what the host's policy allows; Block adds to it.
-//
-// htc-zygote refuses releases with isolation for now.
 type Isolation struct {
 	Zones []Zone `json:"zones"`
 	Block *Block `json:"block,omitempty"`
