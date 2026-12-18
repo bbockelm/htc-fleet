@@ -32,6 +32,8 @@ type Host struct {
 	SelfUpdate, UpdateError string
 	// SendsLogs is false if its owner turned the logs off.
 	SendsLogs bool
+	// Formats are the release formats it reports.
+	Formats []int
 	// Feed, if it is set, is what Run sends besides.
 	Feed *Feed
 	// Registered makes Run wait until staff register the key, rather than
@@ -67,7 +69,7 @@ func New(serviceURL, name string) *Host {
 	if err != nil {
 		panic(err) // the system has no randomness
 	}
-	return &Host{URL: serviceURL, Key: key, Client: &http.Client{Timeout: 90 * time.Second}, SelfUpdate: api.SelfUpdateOn, SendsLogs: true,
+	return &Host{URL: serviceURL, Key: key, Client: &http.Client{Timeout: 90 * time.Second}, SelfUpdate: api.SelfUpdateOn, SendsLogs: true, Formats: release.Formats,
 		Machine: api.Machine{Hostname: name, Product: "Test Machine", Arch: "arm64", OS: "Test Linux 1", CPUs: 20, MemoryMB: 122880,
 			GPU: "Test GPU", Zygote: "test"}}
 }
@@ -320,7 +322,7 @@ func (h *Host) PoolToken(ctx context.Context) (*api.PoolToken, error) {
 // StatusFor is the report of a host that runs what d says.
 func (h *Host) StatusFor(d *api.Desired) (*api.Status, error) {
 	s := &api.Status{Generation: d.Generation, Machine: h.Machine, Time: time.Now(), Components: []api.ComponentStatus{},
-		SelfUpdate: h.SelfUpdate, UpdateError: h.UpdateError, SendsLogs: h.SendsLogs}
+		SelfUpdate: h.SelfUpdate, UpdateError: h.UpdateError, SendsLogs: h.SendsLogs, ReleaseFormats: h.Formats}
 	if d.Update != nil && s.UpdateError != "" {
 		s.UpdateDigest = d.Update.Digest()
 	}
@@ -332,7 +334,11 @@ func (h *Host) StatusFor(d *api.Desired) (*api.Status, error) {
 	if err := json.Unmarshal(d.Release.Payload, &r); err != nil {
 		return nil, err
 	}
-	full, err := r.Render(d.Values)
+	l, err := release.LayersOf(d.Values, d.ProfileValues, d.MachineValues)
+	if err != nil {
+		return nil, err
+	}
+	full, err := r.RenderLayers(l)
 	if err != nil {
 		return nil, err
 	}

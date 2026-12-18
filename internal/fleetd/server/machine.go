@@ -112,7 +112,7 @@ func rendered(a *assignment) ([]webRendered, *webIsolation, error) {
 	if a == nil || a.Release == nil || !a.ok() {
 		return nil, nil, nil
 	}
-	r, err := a.Release.Render(a.Values)
+	r, err := a.render()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -437,13 +437,18 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 		s.webFail(w, r, err)
 		return
 	}
-	before := assign(snap, h.Profile, h.Values, reported(h))
+	before := assign(snap, h.Profile, h.Values, h.Status)
 	if before.Profile == nil {
 		webError(w, http.StatusConflict, "no_profile", "The machine needs a profile first.")
 		return
 	}
 	own := maps.Clone(h.Values)
 	var bad []fleetrepo.Problem
+	if bad = knobValues(before.Release, in.Changes); len(bad) > 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, webFailure{Error: "invalid", Message: "Not saved. Some values do not fit the release.",
+			Problems: webProblems(bad)})
+		return
+	}
 	for name, value := range in.Changes {
 		old, had := own[name]
 		mine := had && !old.ByStaff && value == nil // an owner may always take back a value
@@ -464,7 +469,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	// The change must not bring a problem of its own. One that was there
 	// before may stay, so that several can be put right one at a time.
-	after := assign(snap, h.Profile, own, reported(h))
+	after := assign(snap, h.Profile, own, h.Status)
 	for _, p := range after.Problems {
 		_, touched := in.Changes[p.Variable]
 		same := slices.ContainsFunc(before.Problems, func(b fleetrepo.Problem) bool { return b == p })
@@ -473,7 +478,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 		}
 	}
 	if len(bad) == 0 && after.fits() {
-		if _, err := after.Release.Render(after.Values); err != nil {
+		if _, err := after.render(); err != nil {
 			bad = append(bad, fleetrepo.Problem{Reason: err.Error()})
 		}
 	}
@@ -488,6 +493,38 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	s.hub.changed(h.ID)
 	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// knobValues takes values for a release whose variables are knobs as
+// HTCondor would: a name in any case is the variable's, and a value is
+// written as in HTCondor's configuration, so that 2 * $(MINUTE) is 120. It
+// changes changes in place.
+func knobValues(r *fleetrepo.Release, changes map[string]*string) (bad []fleetrepo.Problem) {
+	if r == nil || r.Format != release.FormatConf {
+		return nil
+	}
+	out := map[string]*string{}
+	for _, typed := range slices.Sorted(maps.Keys(changes)) {
+		value := changes[typed]
+		name, v, ok := r.Lookup(typed)
+		if !ok {
+			name = typed // refused later, unless it is taken back
+		} else if value != nil {
+			n, err := fleetrepo.NormalizeValue(name, v, *value)
+			if err != nil {
+				bad = append(bad, fleetrepo.Problem{Variable: name, Reason: err.Error()})
+				continue
+			}
+			value = &n
+		}
+		if _, twice := out[name]; twice {
+			bad = append(bad, fleetrepo.Problem{Variable: name, Reason: "is given twice, in different cases"})
+		}
+		out[name] = value
+	}
+	clear(changes)
+	maps.Copy(changes, out)
+	return bad
 }
 
 // webProfileChange says what another profile would mean for a host.
@@ -516,7 +553,7 @@ func (s *Server) profileChange(h *store.Host, snap *fleetrepo.Snapshot, profile 
 	for _, n := range remove {
 		delete(own, n)
 	}
-	old, next := assign(snap, h.Profile, h.Values, reported(h)), assign(snap, profile, own, reported(h))
+	old, next := assign(snap, h.Profile, h.Values, h.Status), assign(snap, profile, own, h.Status)
 	out := &webProfileChange{Profile: profile, From: old.releaseName(), To: next.releaseName(), Values: []webDiff{},
 		Problems: []webProblem{}, Waiting: []webProblem{}, Unused: append([]string{}, next.Unused...)}
 	if next.Profile != nil {

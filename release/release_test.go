@@ -81,7 +81,7 @@ func TestValidate(t *testing.T) {
 		"bad default":         func(r *Release) { r.Variables["vpn"] = Variable{Type: "bool", Default: ptr("yes")} },
 		"reserved network":    func(r *Release) { r.Networks[0].Name = "host" },
 		"repeated component":  func(r *Release) { r.Components[1].Name = "vpn" },
-		"other format":        func(r *Release) { r.Format = 2 },
+		"other format":        func(r *Release) { r.Format = 3 },
 	} {
 		r := sample()
 		change(r)

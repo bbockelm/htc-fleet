@@ -586,7 +586,10 @@ SETTABLE_ATTRS_OWNER = workers, accept_work
 
 The other names are the release's variables. An `int` may be an expression,
 such as `2 * 4`; it is sent as its value. A `bool` is `true` or `false` in any
-case. `SETTABLE_ATTRS_OWNER` lists the variables that a machine's owner may
+case. In a release of format 2 the variables are HTCondor configuration names,
+such as `START`, and an `expr` is sent as written; it may refer to itself, as in
+`START = $(START) && (TARGET.WantDemo =?= true)`. A value that staff or an
+owner type on a machine's page is read the same way. `SETTABLE_ATTRS_OWNER` lists the variables that a machine's owner may
 set, separated by commas or spaces; `*` matches any part of a name, and each
 entry must match a variable of the release.
 
@@ -618,7 +621,8 @@ commit or from a change of its profile: the Configuration page, the preview
 of a branch and the machine's page say what it refuses, and the log has a
 warning for each such machine when a commit is accepted. It gets the release
 once it reports a policy that takes it. A machine that has not reported its
-policy is not held.
+policy is not held. A release of format 2 is held in the same way from a
+machine that has not reported that it reads format 2.
 
 A machine's page shows where each of its settings comes from, as a file and
 line, and what its policy lets a release do, as the machine reported them. Versions of

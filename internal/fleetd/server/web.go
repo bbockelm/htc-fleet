@@ -233,7 +233,7 @@ func display(name, principal string) string {
 
 func (s *Server) assignment(h *store.Host) *assignment {
 	if snap := s.snapshot(); snap != nil {
-		return assign(snap, h.Profile, h.Values, reported(h))
+		return assign(snap, h.Profile, h.Values, h.Status)
 	}
 	return nil
 }
@@ -687,7 +687,7 @@ func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *req
 			if h.State != store.StateActive {
 				continue
 			}
-			if a := assign(snap, h.Profile, h.Values, reported(h)); !a.ok() {
+			if a := assign(snap, h.Profile, h.Values, h.Status); !a.ok() {
 				held = append(held, webImpact{ID: h.ID, Label: h.Label, Problem: a.why()})
 			}
 		}

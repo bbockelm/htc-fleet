@@ -175,6 +175,11 @@ type Desired struct {
 	// Release is nil if nothing has been assigned; the host then runs nothing.
 	Release *release.Envelope `json:"release,omitempty"`
 	Values  map[string]string `json:"values,omitempty"`
+	// ProfileValues and MachineValues are Values by where they come from:
+	// the profile, and the host's own, which win. They are sent with a release
+	// of release.FormatConf only, which writes them in layers.
+	ProfileValues map[string]string `json:"profile_values,omitempty"`
+	MachineValues map[string]string `json:"machine_values,omitempty"`
 	// Suspended asks the host to drain and stop without forgetting anything.
 	Suspended bool `json:"suspended,omitempty"`
 	// Update is a signed release.Update. A host that a package manager looks
@@ -211,6 +216,10 @@ type Status struct {
 
 	// Settings are the host's own. An older host sends none.
 	Settings *Settings `json:"settings,omitempty"`
+
+	// ReleaseFormats are the release formats that the host reads. An older
+	// host sends none, and reads release.Format alone.
+	ReleaseFormats []int `json:"release_formats,omitempty"`
 }
 
 // Settings are where a host's settings come from, and what it allows. None of

@@ -286,7 +286,7 @@ func Problems(r *release.Release, values map[string]string) []Problem {
 		v, ok := r.Variables[n]
 		if !ok {
 			out = append(out, Problem{Variable: n, Undeclared: true, Reason: "this release has no such setting"})
-		} else if err := v.Check(values[n]); err != nil {
+		} else if err := v.CheckAs(r.Format, n, values[n]); err != nil {
 			out = append(out, Problem{Variable: n, Reason: err.Error()})
 		}
 	}

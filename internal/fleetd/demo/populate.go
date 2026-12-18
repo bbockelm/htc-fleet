@@ -230,7 +230,7 @@ func (f *fleet) add(ctx context.Context, p *pretender, db *store.Store, owner st
 }
 
 func (p *pretender) status(at time.Time) *api.Status {
-	s := &api.Status{SelfUpdate: api.SelfUpdateOn, SendsLogs: true, Machine: p.machine, Time: at}
+	s := &api.Status{SelfUpdate: api.SelfUpdateOn, SendsLogs: true, Machine: p.machine, Time: at, ReleaseFormats: release.Formats}
 	state := "running"
 	switch p.kind {
 	case kindPaused:

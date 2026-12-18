@@ -12,15 +12,27 @@ package release
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/PelicanPlatform/classad/parser"
 )
 
-// Format is the only release format this package reads.
-const Format = 1
+// The release formats. In FormatConf, variables are HTCondor configuration
+// knobs: a variable's name is a knob's, it may be an expression (TypeExpr),
+// and a file may be a layer (File.Layer) that the host writes as
+// assignments.
+const (
+	Format     = 1
+	FormatConf = 2
+)
+
+// Formats are the release formats that this package reads.
+var Formats = []int{Format, FormatConf}
 
 // Release is everything a host needs to run, except its own values.
 type Release struct {
@@ -47,7 +59,7 @@ type Release struct {
 
 // Variable declares a per-host value. Values travel as strings.
 type Variable struct {
-	Type        string   `json:"type"` // "string", "int", "bool" or "enum"
+	Type        string   `json:"type"` // "string", "int", "bool", "enum", or in FormatConf "expr"
 	Description string   `json:"description,omitempty"`
 	Default     *string  `json:"default,omitempty"` // a variable with no default is required
 	Pattern     string   `json:"pattern,omitempty"` // string: must match in full; see SafePattern
@@ -157,15 +169,58 @@ type Mount struct {
 
 // File is a configuration file. Template text is copied as it is, except that
 // {{name}} becomes the value of the variable.
+//
+// In FormatConf a file may instead be a layer, with no template: the host
+// writes it as HTCondor configuration, NAME = value on each line. The layer
+// "defaults" has the default of each variable that has one, "profile" the
+// values of the host's profile, and "machine" the host's own values. A
+// release puts them in the order in which they are read, so that the
+// machine's win.
 type File struct {
 	Path       string `json:"path"` // relative to ConfigDir
 	Template   string `json:"template"`
+	Layer      string `json:"layer,omitempty"`
 	Executable bool   `json:"executable,omitempty"`
 	Reload     bool   `json:"reload,omitempty"`
 }
 
+// LayersOf are the layers of values: profile and machine if either is given,
+// which must then come to values, or else values as the profile's.
+func LayersOf(values, profile, machine map[string]string) (Layers, error) {
+	if profile == nil && machine == nil {
+		return Layers{Profile: values}, nil
+	}
+	merged := maps.Clone(profile)
+	if merged == nil {
+		merged = map[string]string{}
+	}
+	maps.Copy(merged, machine)
+	if !maps.Equal(merged, values) {
+		return Layers{}, errors.New("the values of the profile and the machine do not come to the values")
+	}
+	return Layers{Profile: profile, Machine: machine}, nil
+}
+
+// The layers of FormatConf.
+const (
+	LayerDefaults = "defaults"
+	LayerProfile  = "profile"
+	LayerMachine  = "machine"
+)
+
+// Layers are a host's values by where they come from. Machine's win over
+// Profile's, and both over the release's defaults.
+type Layers struct {
+	Profile, Machine map[string]string
+}
+
+// reservedNames may not be variables of FormatConf: a profile uses the first
+// three, and HTCondor defines the others.
+var reservedNames = []string{"FLEET_RELEASE", "FLEET_DESCRIPTION", "SETTABLE_ATTRS_OWNER", "MINUTE", "HOUR"}
+
 var (
 	nameRE   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+	knobRE   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 	digestRE = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
 	varRE    = regexp.MustCompile(`\{\{([^{}]*)\}\}`)
 )
@@ -175,8 +230,8 @@ var (
 func (r *Release) Validate() error {
 	var errs []error
 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
-	if r.Format != Format {
-		return fmt.Errorf("release format %d, want %d", r.Format, Format)
+	if !slices.Contains(Formats, r.Format) {
+		return fmt.Errorf("release format %d; this version reads formats %d and %d", r.Format, Format, FormatConf)
 	}
 	if !nameRE.MatchString(r.Name) {
 		bad("release name %q", r.Name)
@@ -187,13 +242,8 @@ func (r *Release) Validate() error {
 	if r.Epoch < 0 || r.OfflineLimitHours < 0 {
 		bad("epoch and offline_limit_hours cannot be negative")
 	}
-	for name, v := range r.Variables {
-		if !nameRE.MatchString(name) {
-			bad("variable name %q", name)
-		}
-		if err := v.validate(); err != nil {
-			bad("variable %s: %w", name, err)
-		}
+	for _, err := range r.checkVariables() {
+		bad("%w", err)
 	}
 	if len(r.Components) == 0 {
 		bad("release has no components")
@@ -267,6 +317,18 @@ func (c *Component) validate(r *Release) (errs []error) {
 			bad("file path %q is unsafe or repeated", f.Path)
 		}
 		seen[f.Path] = true
+		switch f.Layer {
+		case "":
+		case LayerDefaults, LayerProfile, LayerMachine:
+			if r.Format != FormatConf {
+				bad("file %s: a layer needs format %d", f.Path, FormatConf)
+			}
+			if f.Template != "" || f.Executable {
+				bad("file %s: a layer has no template and is not executable", f.Path)
+			}
+		default:
+			bad("file %s: layer %q is not defaults, profile or machine", f.Path, f.Layer)
+		}
 		for _, err := range r.checkTemplate(f.Template) {
 			bad("file %s: %w", f.Path, err)
 		}
@@ -303,9 +365,9 @@ func cleanRel(p string) bool {
 		p != ".." && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\x00\n")
 }
 
-func (v *Variable) validate() error {
+func (v *Variable) validate(format int, name string) error {
 	switch v.Type {
-	case "string", "int", "bool":
+	case "string", "int", "bool", TypeExpr:
 	case "enum":
 		if len(v.Enum) == 0 {
 			return errors.New("enum with no values")
@@ -317,18 +379,101 @@ func (v *Variable) validate() error {
 		return err
 	}
 	if v.Default != nil {
-		if err := v.Check(*v.Default); err != nil {
+		if err := v.CheckAs(format, name, *v.Default); err != nil {
 			return fmt.Errorf("default: %w", err)
 		}
 	}
 	return nil
 }
 
-// Check reports whether value is allowed for this variable.
-func (v *Variable) Check(value string) error {
+// Check reports whether value is allowed for this variable in a release of
+// the first format.
+func (v *Variable) Check(value string) error { return v.CheckAs(Format, "", value) }
+
+// checkVariables checks the declarations of the variables.
+func (r *Release) checkVariables() (errs []error) {
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	folded := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(r.Variables)) {
+		v := r.Variables[name]
+		switch {
+		case r.Format == Format && !nameRE.MatchString(name):
+			add("variable name %q", name)
+		case r.Format == FormatConf && !knobRE.MatchString(name):
+			add("variable name %q is not an HTCondor configuration name", name)
+		case r.Format == FormatConf && slices.Contains(reservedNames, strings.ToUpper(name)):
+			add("variable name %s is the fleet repository's own, or HTCondor's", name)
+		case r.Format == FormatConf && folded[strings.ToUpper(name)] != "":
+			add("variables %s and %s differ only in case", folded[strings.ToUpper(name)], name)
+		}
+		folded[strings.ToUpper(name)] = name
+		if v.Type == TypeExpr && r.Format != FormatConf {
+			add("variable %s: type expr needs format %d", name, FormatConf)
+		}
+		if err := v.validate(r.Format, name); err != nil {
+			add("variable %s: %w", name, err)
+		}
+	}
+	return errs
+}
+
+// checkConf checks what HTCondor's configuration requires of a value: it may
+// not end in \, and '$' may only begin $(MINUTE), $(HOUR) or, in an
+// expression, $(name).
+func (v *Variable) checkConf(name, value string) error {
+	if strings.HasSuffix(value, `\`) {
+		return errors.New(`a value may not end in \`)
+	}
+	rest := macroRE.ReplaceAllStringFunc(value, func(m string) string {
+		ref := m[2 : len(m)-1]
+		if strings.EqualFold(ref, "MINUTE") || strings.EqualFold(ref, "HOUR") || v.Type == TypeExpr && strings.EqualFold(ref, name) {
+			return ""
+		}
+		return m
+	})
+	if strings.Contains(rest, "$") {
+		return fmt.Errorf("%q: '$' may only begin $(MINUTE), $(HOUR) or, in an expression, $(%s)", value, name)
+	}
+	return nil
+}
+
+// checkExpr checks that value is a ClassAd expression, with $(MINUTE) and
+// $(HOUR) as numbers and a self-reference as true.
+func checkExpr(value string) error {
+	text := macroRE.ReplaceAllStringFunc(value, func(m string) string {
+		switch ref := m[2 : len(m)-1]; {
+		case strings.EqualFold(ref, "MINUTE"):
+			return "60"
+		case strings.EqualFold(ref, "HOUR"):
+			return "3600"
+		}
+		return "true"
+	})
+	if strings.TrimSpace(text) == "" {
+		return errors.New("an expression may not be empty")
+	}
+	if _, err := parser.ParseExpr(text); err != nil {
+		return fmt.Errorf("%q is not a ClassAd expression: %w", value, err)
+	}
+	return nil
+}
+
+// macroRE finds HTCondor's macros and $ functions.
+var macroRE = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
+
+// CheckAs reports whether value is allowed for the variable name in a release
+// of the format. In FormatConf a value is written into HTCondor's
+// configuration: it may not end in \, and '$' may only begin $(MINUTE),
+// $(HOUR) or, in an expression, $(name).
+func (v *Variable) CheckAs(format int, name, value string) error {
 	for _, c := range value {
 		if c < ' ' || c == 0x7f || c == 0x85 || c == 0x2028 || c == 0x2029 {
 			return errors.New("control characters and line breaks are not allowed")
+		}
+	}
+	if format == FormatConf {
+		if err := v.checkConf(name, value); err != nil {
+			return err
 		}
 	}
 	switch v.Type {
@@ -356,6 +501,11 @@ func (v *Variable) Check(value string) error {
 		if value != "true" && value != "false" {
 			return fmt.Errorf("%q is not true or false", value)
 		}
+	case TypeExpr:
+		if format != FormatConf {
+			return fmt.Errorf("type %q", v.Type)
+		}
+		return checkExpr(value)
 	case "enum":
 		if !slices.Contains(v.Enum, value) {
 			return fmt.Errorf("%q is not one of %s", value, strings.Join(v.Enum, ", "))
@@ -368,31 +518,48 @@ func (v *Variable) Check(value string) error {
 
 // Render checks values, applies defaults, and returns a copy of the release
 // with every template filled in. A value the release does not declare is an
-// error, as is a missing required one.
+// error, as is a missing required one. In FormatConf, values are taken as
+// the profile's; see RenderLayers.
 func (r *Release) Render(values map[string]string) (*Release, error) {
+	return r.RenderLayers(Layers{Profile: values})
+}
+
+// RenderLayers is Render with the values by where they come from. A
+// template is filled with the value in effect: the machine's, or else the
+// profile's, or else the default. In FormatConf the layers are written as
+// well.
+func (r *Release) RenderLayers(l Layers) (*Release, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
 	var errs []error
 	full := map[string]string{}
-	for name := range values {
-		if _, ok := r.Variables[name]; !ok {
-			errs = append(errs, fmt.Errorf("value for undeclared variable %q", name))
-		}
-	}
-	for name, v := range r.Variables {
-		value, ok := values[name]
-		if !ok {
-			if v.Default == nil {
-				errs = append(errs, fmt.Errorf("variable %s has no value", name))
+	for _, layer := range []map[string]string{l.Profile, l.Machine} {
+		for _, name := range slices.Sorted(maps.Keys(layer)) {
+			v, ok := r.Variables[name]
+			if !ok {
+				errs = append(errs, fmt.Errorf("value for undeclared variable %q", name))
 				continue
 			}
-			value = *v.Default
+			if err := v.CheckAs(r.Format, name, layer[name]); err != nil {
+				errs = append(errs, fmt.Errorf("variable %s: %w", name, err))
+			}
+			full[name] = layer[name]
 		}
-		if err := v.Check(value); err != nil {
-			errs = append(errs, fmt.Errorf("variable %s: %w", name, err))
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.Variables)) {
+		if _, ok := full[name]; ok {
+			continue
 		}
-		full[name] = value
+		v := r.Variables[name]
+		if v.Default == nil {
+			errs = append(errs, fmt.Errorf("variable %s has no value", name))
+			continue
+		}
+		full[name] = *v.Default
+	}
+	if r.Format == Format && len(l.Machine) > 0 {
+		errs = append(errs, fmt.Errorf("format %d has no layers; its values are one map", Format))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -408,7 +575,23 @@ func (r *Release) Render(values map[string]string) (*Release, error) {
 		c := &out.Components[i]
 		c.Files = slices.Clone(c.Files)
 		for j := range c.Files {
-			c.Files[j].Template = fill(c.Files[j].Template)
+			f := &c.Files[j]
+			switch f.Layer {
+			case LayerDefaults:
+				defaults := map[string]string{}
+				for name, v := range r.Variables {
+					if v.Default != nil {
+						defaults[name] = *v.Default
+					}
+				}
+				f.Template = layerText("the release's defaults", defaults)
+			case LayerProfile:
+				f.Template = layerText("the values of the machine's profile", l.Profile)
+			case LayerMachine:
+				f.Template = layerText("the machine's own values", l.Machine)
+			default:
+				f.Template = fill(f.Template)
+			}
 		}
 		env := make(map[string]string, len(c.Env))
 		for name, value := range c.Env {
@@ -424,4 +607,16 @@ func (r *Release) Render(values map[string]string) (*Release, error) {
 		out.Isolation = iso
 	}
 	return &out, nil
+}
+
+// layerText writes values as HTCondor configuration, in the order of their
+// names.
+func layerText(what string, values map[string]string) string {
+	var b strings.Builder
+	b.WriteString("# Written by htc-zygote: " + what + ".\n")
+	names := slices.SortedFunc(maps.Keys(values), func(a, b string) int { return strings.Compare(strings.ToUpper(a), strings.ToUpper(b)) })
+	for _, name := range names {
+		b.WriteString(name + " = " + values[name] + "\n")
+	}
+	return b.String()
 }

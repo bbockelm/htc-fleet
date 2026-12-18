@@ -251,8 +251,13 @@ line, each with the hash of the one before. Older files are compressed.
   a NAT64 prefix of its own, are refused only if the release's `block` lists
   them.
 - On a host that reaches IPv4 through DNS64, a zone's host resolves to
-  addresses in 64:ff9b::/96. They are refused unless they lie in `ZYGOTE_ALLOWED_OPEN_NETWORKS`
-  or the host is the pool.
+  addresses in 64:ff9b::/96. They are refused unless they lie in
+  `ZYGOTE_ALLOWED_OPEN_NETWORKS` or the host is the pool.
+- htc-zygote reads release formats 1 and 2, and reports both. In format 2 the
+  variables are HTCondor configuration names, and a file with a `layer` is
+  written by htc-zygote as `NAME = value` lines: `defaults` has each
+  variable's default, `profile` the values of the machine's profile, and
+  `machine` the machine's own values.
 
 A new release counts as good once every component has run for a minute without
 exiting. If a component fails three times before that, the previous release
