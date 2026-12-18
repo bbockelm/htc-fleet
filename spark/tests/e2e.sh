@@ -554,12 +554,12 @@ $runs")
 comes
 docker exec spark-ep /usr/local/lib/htc-ep/ep drain
 wait_for "the slots to say that they drain" 60 slots 'Draining =?= True'
+logged ep '^ep: HTCondor drains the machine$'
 began=$SECONDS
 agent stop "$rendered" ep
 # Killed when the stop ran out, the job would stay running at the access point.
 wait_for "the job to be back in the queue" 30 left
 ((SECONDS - began < 85)) || die "the execution point took $((SECONDS - began)) s to stop"
-logged ep '^ep: HTCondor drains the machine$'
 on_cm condor_rm "$long" >/dev/null
 up
 

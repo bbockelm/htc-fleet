@@ -83,7 +83,7 @@ start() { condor_master -f & master=$!; }
 # Asked to stop, the startd gives the job a minute to leave. A drain would give it the
 # drain's retirement time instead, longer than a stop waits, so the drain is cancelled
 # first; the draining file still keeps new jobs away.
-# shellcheck disable=SC2317 # run by the trap
+# shellcheck disable=SC2317,SC2329 # run by the trap
 undrain() {
     local addr
     if [[ -e $run/draining ]] && addr=$(startd); then timeout 5 condor_drain -cancel "$addr" >/dev/null 2>&1; fi
