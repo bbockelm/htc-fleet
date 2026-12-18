@@ -354,7 +354,12 @@ func TestIsolationTableGoesWithEverything(t *testing.T) {
 		w.until("no table", 10*time.Minute, func() bool { return len(w.docker.containers) == 0 && w.host.rules == nil })
 		b := isolatedSample("2")
 		b.Isolation = nil
-		w.want(b)
+		g := w.want(b)
+		// Otherwise version 1 may run again first, with its table.
+		w.until("version 2 assigned", time.Minute, func() bool {
+			s := w.agent.store.get()
+			return s.Desired != nil && s.Desired.Generation == g
+		})
 		if err := w.agent.setPaused(false, "uid:1000"); err != nil {
 			t.Fatal(err)
 		}
