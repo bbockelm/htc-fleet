@@ -256,13 +256,15 @@ func (r *reader) advertise(c *Config) {
 	}
 	a := &c.Advertise
 	hosts := r.own(knobCollectorHost)
-	a.Collectors = SplitCollectors(hosts)
-	if len(a.Collectors) == 0 {
+	if len(SplitCollectors(hosts)) == 0 {
 		r.errs = append(r.errs, fmt.Errorf("%s needs %s", knobAdvertise.Name(), knobCollectorHost.Name()))
 	}
-	for _, h := range a.Collectors {
-		if _, err := CollectorAddress(h); err != nil {
+	for _, e := range SplitCollectors(hosts) {
+		c, err := ParseCollector(e)
+		if err != nil {
 			r.errs = append(r.errs, fmt.Errorf("%s: %w", knobCollectorHost.Name(), err))
+		} else if !slices.Contains(a.Collectors, c.String()) {
+			a.Collectors = append(a.Collectors, c.String())
 		}
 	}
 	a.Interval = r.seconds(knobUpdateInterval)

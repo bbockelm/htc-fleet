@@ -169,8 +169,8 @@ type Logs struct {
 
 // Advertise is how machines are advertised to HTCondor's collectors.
 type Advertise struct {
-	// Collectors are those of COLLECTOR_HOST, as written. Without any,
-	// nothing is advertised.
+	// Collectors are those of COLLECTOR_HOST, as Collector.String writes
+	// them. Without any, nothing is advertised.
 	Collectors []string
 	Interval   Duration
 	// TokenDir holds the token with which htc-fleetd authenticates to the

@@ -2,6 +2,11 @@ package server
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,14 +43,9 @@ func TestAdvertiseToCollector(t *testing.T) {
 	key := filepath.Join(pool.GetPasswordDir(), "fleetcm")
 	must(t, mint.CreateKey(key))
 	tokens := func(identity string) string {
-		m := &mint.Minter{KeyFile: key, TrustDomain: pool.GetTrustDomain(), Identity: "{host}@fleet-collector.example.org",
-			Scopes: []string{"DAEMON"}, Lifetime: time.Hour}
-		tok, err := m.Mint(identity)
-		if err != nil {
-			t.Fatal(err)
-		}
 		dir := t.TempDir()
-		must(t, os.WriteFile(filepath.Join(dir, "collector"), []byte(tok.Raw+"\n"), 0o600))
+		tok := signedToken(t, key, pool.GetTrustDomain(), identity+"@fleet-collector.example.org")
+		must(t, os.WriteFile(filepath.Join(dir, "collector"), []byte(tok+"\n"), 0o600))
 		return dir
 	}
 	condorConfig := filepath.Join(t.TempDir(), "condor_config")
@@ -69,8 +69,8 @@ func TestAdvertiseToCollector(t *testing.T) {
 		var mu sync.Mutex
 		var all []error
 		send := a.send
-		a.send = func(ctx context.Context, ads []*classad.ClassAd, cmd commands.CommandType) []error {
-			errs := send(ctx, ads, cmd)
+		a.send = func(ctx context.Context, collector string, ads []*classad.ClassAd, cmd commands.CommandType) []error {
+			errs := send(ctx, collector, ads, cmd)
 			mu.Lock()
 			defer mu.Unlock()
 			all = append(all, errs...)
@@ -139,4 +139,31 @@ func TestAdvertiseToCollector(t *testing.T) {
 		}
 	}
 	waitFor(HostAdType, nil)
+}
+
+// signedToken is an IDTOKEN without a scope, as condor_token_create makes
+// one.
+func signedToken(t *testing.T, keyFile, issuer, subject string) string {
+	t.Helper()
+	key, err := mint.ReadKey(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	now := time.Now().Unix()
+	signed := part(map[string]string{"alg": "HS256", "typ": "JWT", "kid": filepath.Base(keyFile)}) + "." +
+		part(map[string]any{"iss": issuer, "sub": subject, "iat": now, "exp": now + 3600, "jti": "test-" + subject})
+	jwtKey, err := hkdf.Key(sha256.New, key, []byte("htcondor"), "master jwt", 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, jwtKey)
+	mac.Write([]byte(signed))
+	return signed + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }

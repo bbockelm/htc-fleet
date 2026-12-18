@@ -251,8 +251,13 @@ func TestAdvertiseKnobs(t *testing.T) {
 		{"FLEETD_ADVERTISE_HOSTS = True\nCONDOR_HOST = cm.example.org\nCOLLECTOR_HOST = $(CONDOR_HOST), <192.0.2.1:9619?sock=collector> cm2:9620",
 			func(c *Config) bool {
 				a := c.Advertise
-				return slices.Equal(a.Collectors, []string{"cm.example.org", "<192.0.2.1:9619?sock=collector>", "cm2:9620"}) &&
+				return slices.Equal(a.Collectors, []string{"cm.example.org:9618", "<192.0.2.1:9619?sock=collector>", "cm2:9620"}) &&
 					a.Interval.D() == 5*time.Minute && a.TokenDir == ""
+			}},
+		// As HTCondor's manual writes them.
+		{"FLEETD_ADVERTISE_HOSTS = True\nCONDOR_HOST = cm.example.org\nCOLLECTOR_HOST = $(CONDOR_HOST)?sock=collector, cm.host.name:11000?sock=collector",
+			func(c *Config) bool {
+				return slices.Equal(c.Advertise.Collectors, []string{"<cm.example.org:9618?sock=collector>", "<cm.host.name:11000?sock=collector>"})
 			}},
 		{"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm.example.org\nUPDATE_INTERVAL = 2 * $(MINUTE)\nFLEETD.SEC_TOKEN_DIRECTORY = /etc/htc-fleetd/collector.d",
 			func(c *Config) bool {
@@ -267,7 +272,7 @@ func TestAdvertiseKnobs(t *testing.T) {
 	}
 	for set, want := range map[string]string{
 		"FLEETD_ADVERTISE_HOSTS = True":                                                                                         "FLEETD_ADVERTISE_HOSTS needs COLLECTOR_HOST",
-		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = <cm:x":                                                                 `COLLECTOR_HOST: "<cm:x" is not an address`,
+		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = <cm:x":                                                                 `COLLECTOR_HOST: "<cm:x" is not a collector's address`,
 		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nUPDATE_INTERVAL = 0":                                               "UPDATE_INTERVAL must be at least 1",
 		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nSEC_TOKEN_DIRECTORY = /t":                                          "read only from FLEETD.SEC_TOKEN_DIRECTORY",
 		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nFLEETD.SEC_TOKEN_DIRECTORY = data/t":                               "apart from SPOOL",
@@ -281,20 +286,40 @@ func TestAdvertiseKnobs(t *testing.T) {
 	}
 }
 
-func TestCollectorAddress(t *testing.T) {
+func TestParseCollector(t *testing.T) {
 	for in, want := range map[string]string{
 		"cm.example.org": "cm.example.org:9618", "CM.Example.ORG.": "cm.example.org:9618",
-		"cm.example.org:9619": "cm.example.org:9619", "<192.0.2.1:9618?addrs=192.0.2.1-9618&sock=collector>": "192.0.2.1:9618",
+		"cm.example.org:9619": "cm.example.org:9619", "<192.0.2.1:9618?addrs=192.0.2.1-9618&sock=collector>": "<192.0.2.1:9618?sock=collector>",
 		"[2001:db8::1]:9620": "[2001:db8::1]:9620", "2001:db8::1": "[2001:db8::1]:9618", "[2001:db8::1]": "[2001:db8::1]:9618",
-		"": "", "cm:": "", "cm:x": "", "cm:0": "", "<cm:9618": "", "a/b": "", "user@cm": "", "cm:70000": "",
+		// The forms in HTCondor's manual.
+		"cm.host.name:11000?sock=collector": "<cm.host.name:11000?sock=collector>",
+		"cm.example.org?sock=collector":     "<cm.example.org:9618?sock=collector>",
+		"<cm:9618?sock=collector1>":         "<cm:9618?sock=collector1>",
+		"cm:9618?alias=x":                   "cm:9618",
+		"":                                  "", "cm:": "", "cm:x": "", "cm:0": "", "<cm:9618": "", "a/b": "", "user@cm": "", "cm:70000": "",
+		"cm?sock=": "", "cm?sock=a/b": "", "$(CONDOR_HOST)": "",
 	} {
-		got, err := CollectorAddress(in)
+		c, err := ParseCollector(in)
+		got := ""
+		if err == nil {
+			got = c.String()
+		}
 		if got != want || (err == nil) != (want != "") {
 			t.Errorf("%q: %q, %v; want %q", in, got, err, want)
 		}
 	}
+	// Behind one shared port, two collectors are two.
+	a, _ := ParseCollector("<cm:9618?sock=collector1>")
+	b, _ := ParseCollector("<cm:9618?sock=collector2>")
+	if a == b {
+		t.Error("two collectors behind one port are the same")
+	}
 	if got := SplitCollectors(" a, b  <c:1?x=1, y> ,d\n"); !slices.Equal(got, []string{"a", "b", "<c:1?x=1, y>", "d"}) {
 		t.Errorf("%q", got)
+	}
+	got, err := ParseCollectors("cm1, cm2:9619 bad/x")
+	if len(got) != 2 || got[0].String() != "cm1:9618" || got[1].String() != "cm2:9619" || err == nil {
+		t.Errorf("%v, %v", got, err)
 	}
 }
 

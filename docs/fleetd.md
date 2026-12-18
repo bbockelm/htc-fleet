@@ -267,12 +267,18 @@ sets `COLLECTOR_HOST`.
 | `UPDATE_INTERVAL` | `5 * $(MINUTE)` | How often every ad is sent. A machine's ad is also sent about a minute at most after it changes |
 | `FLEETD.SEC_TOKEN_DIRECTORY` | none | The directory of htc-fleetd's token for the collectors. `SEC_TOKEN_DIRECTORY` alone is not used |
 
-A machine is advertised while it is enrolled, its configuration is valid, and
-its `pool` names one of the collectors, or it has no `pool`. Names are
-compared without case, and the port is 9618 unless given. When a machine is
-revoked or stops matching, its ad is removed, once. When htc-fleetd stops, the
-ads stay until they expire, after three times `UPDATE_INTERVAL`. The ads have
-no `MyAddress`.
+A machine is advertised while it is enrolled, to each collector that the
+`pool` of the configuration it runs lists, or to all of them if it has no
+`pool`. Until htc-fleetd knows what a machine runs, after its first report
+since htc-fleetd started, it is not advertised. `COLLECTOR_HOST` and `pool`
+are lists of `host`, `host:port`, `host:port?sock=name` or `<host:port?...>`;
+host names are compared without case, the port is 9618 unless given, and
+collectors behind one port with different `sock` names are different. When a
+machine is revoked or stops matching, its ad is removed there. When
+htc-fleetd stops, the ads stay until they expire, after three times
+`UPDATE_INTERVAL`. The ads have no `MyAddress`. A collector that cannot be
+reached is tried again after 30 seconds, then after twice as long each time,
+up to `UPDATE_INTERVAL`.
 
 htc-fleetd connects with HTCondor's `SEC_CLIENT_*` settings and offers only the
 token in `FLEETD.SEC_TOKEN_DIRECTORY`, which must be apart from
@@ -290,7 +296,8 @@ Leave `DAEMON` out of `FLEETD_POOL_TOKEN_AUTHZ`.
 The machines' ads have `MyType` `"HTCFleetHost"` and the machine's identifier
 for `Name`; htc-fleetd's own has `MyType` `"HTCFleetd"` and the host of
 `FLEETD_URL`. Every user of the pool
-can read them, so they leave out the owner, label and address. To list them:
+can read them, so they leave out the owner, label and address, and what a
+machine says in words: they say only whether it has a problem. To list them:
 
 ```
 condor_status -any -constraint 'MyType == "HTCFleetHost"' -af Name Machine FleetState FleetPool
@@ -304,9 +311,10 @@ condor_status -any -constraint 'MyType == "HTCFleetHost"' -af Name Machine Fleet
 | `FleetSuspended`, `FleetOwnerPaused`, `FleetRolledBack`, `FleetSendsLogs` | boolean | |
 | `FleetZygoteVersion`, `FleetProduct`, `FleetGPU`, `FleetArch`, `FleetOS` | string | |
 | `FleetReleaseDigest`, `FleetGeneration` | string | What it runs |
-| `FleetRefused`, `FleetSelfUpdate`, `FleetUpdateError` | string | |
-| `FleetFailedComponents` | string | Names, separated by commas |
-| `FleetDockerProblem`, `FleetSendProblem` | string | Problems the machine reports |
+| `FleetSelfUpdate` | string | `on`, `off` or `package` |
+| `FleetRefused`, `FleetUpdateFailing` | boolean | It refused its configuration; an update of htc-zygote failed |
+| `FleetDockerFailing`, `FleetSendFailing` | boolean | It cannot use Docker; it cannot send its audit trail or logs |
+| `FleetFailedComponents` | string | Names of the release's components, separated by commas |
 | `FleetAuditWaiting`, `FleetLogsWaiting` | integer | Audit records and log lines not yet sent |
 | `FleetLastHeardFrom` | integer | Seconds since 1970 |
 
