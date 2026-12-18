@@ -34,9 +34,14 @@ job that signs checks out no code and runs only `htc-release`.
 The Mac package is built only when the repository variables
 `HTCONDOR_MACOS_URL` and `HTCONDOR_MACOS_SHA256` name a tarball of HTCondor
 built for arm64 macOS, with `bin`, `lib`, `libexec` and `sbin` in one top
-directory. Its signing job runs in `release-signing` too, checks out no code,
-and runs the `make-pkg` that was staged with the package. It needs these
-secrets:
+directory. `mac-stage` builds `htc-mac` and `htc-zygote`, and the review
+shows their SHA-256 digests. The signing job runs in `release-signing` too. It
+checks out the release's commit, takes the two programs from `mac-stage` after
+checking them against those digests, downloads HTCondor again, and stages and
+signs with `macmini/package` of that commit. One step makes the keychain and
+the notarytool key file from the secrets; the step that runs `make-pkg` gets
+only the identities' names, the key file and its IDs. If the Mac package fails,
+the rest is attached to the release and the publishing job fails. The secrets:
 
 | Secret | |
 |---|---|

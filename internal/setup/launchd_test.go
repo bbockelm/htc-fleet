@@ -154,3 +154,11 @@ func TestMacInstallRefusesAProgramOthersCanChange(t *testing.T) {
 		}
 	}
 }
+
+// macmini/package/stage writes the LaunchDaemon with sed, replacing
+// @BINARY@ alone.
+func TestLaunchDaemonHasOnePlaceholder(t *testing.T) {
+	if n := strings.Count(launchDaemon, "@"); n == 0 || n != 2*strings.Count(launchDaemon, "@BINARY@") {
+		t.Errorf("the LaunchDaemon has placeholders other than @BINARY@:\n%s", launchDaemon)
+	}
+}
