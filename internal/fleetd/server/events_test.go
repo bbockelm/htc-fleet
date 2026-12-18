@@ -137,3 +137,70 @@ func TestEventsSayWhatIsBad(t *testing.T) {
 		t.Errorf("events: %v", bad)
 	}
 }
+
+// A refusal is tied to the commit that assigned what was refused.
+func TestRefusalNamesTheCommit(t *testing.T) {
+	var logs logBuffer
+	f := newFleet(t, withLog(&logs))
+	stan := f.staff()
+	h := f.joined(stan, "one")
+	id := h.Token.HostID
+	first := f.desired(h)
+	assigned := f.commit(map[string]any{"releases/2.json": testRelease("2"),
+		"profiles/default.json": profile{"release": "r/2", "values": profile{"a": "a1"}, "owner_may_set": []string{"b"}}})
+	f.srv.Sync(t.Context())
+	d := f.desired(h)
+	if d.Generation == first.Generation {
+		t.Fatal("the commit changed nothing")
+	}
+	s, err := h.StatusFor(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Refused = "release r 2: this machine's settings do not allow it: main: writing to /run/x is not allowed"
+	if err := h.Report(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.lines("level=WARN", `msg="machine event"`, "host="+id, "label=one", "commit="+assigned, `event="Refused its configuration: release r 2`); len(got) != 1 {
+		t.Errorf("the refusal: %q", got)
+	}
+	var c struct {
+		Commit   string
+		Refusals []webRefusal
+	}
+	stan.get("/configuration", &c)
+	if c.Commit != assigned || len(c.Refusals) != 1 || c.Refusals[0].ID != id || c.Refusals[0].Commit != assigned ||
+		!strings.Contains(c.Refusals[0].Reason, "/run/x") {
+		t.Errorf("configuration: %+v", c)
+	}
+	// A later commit that does not change the machine leaves it with the
+	// commit that did.
+	later := f.commit(map[string]any{"profiles/other.json": profile{"release": "r/1", "values": profile{"a": "a3"}}})
+	f.srv.Sync(t.Context())
+	if f.desired(h).Generation != d.Generation {
+		t.Fatal("the machine changed")
+	}
+	stan.get("/configuration", &c)
+	if c.Commit != later || len(c.Refusals) != 1 || c.Refusals[0].Commit != assigned {
+		t.Errorf("after a later commit: %+v", c)
+	}
+	// Once it accepts, it is no longer listed.
+	if s, err = h.StatusFor(d); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Report(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	stan.get("/configuration", &c)
+	if len(c.Refusals) != 0 {
+		t.Errorf("after it accepted: %+v", c.Refusals)
+	}
+	// A rollback is one too.
+	s.RolledBack = true
+	if err := h.Report(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.lines("level=WARN", "commit="+assigned, `event="Rolled back`); len(got) != 1 {
+		t.Errorf("the rollback: %q", got)
+	}
+}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -144,9 +145,9 @@ func (s *Server) apiDesired(w http.ResponseWriter, r *http.Request, q *request) 
 			revoked(w)
 			return
 		}
-		d, err := s.desiredFor(r.Context(), h)
+		d, commit, err := s.desiredFor(r.Context(), h)
 		if err == nil {
-			err = s.remember(r, h.ID, d)
+			err = s.remember(r, h.ID, d, commit)
 		}
 		if err != nil {
 			s.apiFail(w, r, err)
@@ -243,12 +244,13 @@ func (s *Server) hostState(ctx context.Context, was *store.Host) (*api.HostState
 	return &api.HostState{State: api.HostActive, HostID: h.ID}, nil
 }
 
-// remember records what a host is about to be told, once per generation.
-func (s *Server) remember(r *http.Request, id string, d *api.Desired) error {
+// remember records what a host is about to be told, once per generation, with
+// the commit in force.
+func (s *Server) remember(r *http.Request, id string, d *api.Desired, commit string) error {
 	if v, ok := s.told.Load(id); ok && v == d.Generation {
 		return nil
 	}
-	if err := s.store.SaveDesired(r.Context(), id, d); err != nil {
+	if err := s.store.SaveDesired(r.Context(), id, d, commit); err != nil {
 		return err
 	}
 	s.told.Store(id, d.Generation)
@@ -296,29 +298,32 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 }
 
 // hostEvent is a change in what a host reports. Bad ones are logged as
-// warnings.
+// warnings. Refusal is set when the host refused or rolled back what it was
+// told to run.
 type hostEvent struct {
-	Text string
-	Bad  bool
+	Text    string
+	Bad     bool
+	Refusal bool
 }
 
 // events says what changed between two reports.
 func events(old, now *api.Status) (out []hostEvent) {
 	add := func(bad bool, text string) { out = append(out, hostEvent{Text: text, Bad: bad}) }
+	refusal := func(text string) { out = append(out, hostEvent{Text: text, Bad: true, Refusal: true}) }
 	if old == nil {
 		old = &api.Status{}
 		add(false, "First report.")
 	}
 	if now.Refused != old.Refused {
 		if now.Refused != "" {
-			add(true, "Refused its configuration: "+now.Refused)
+			refusal("Refused its configuration: " + now.Refused)
 		} else {
 			add(false, "Accepted its configuration.")
 		}
 	}
 	if now.RolledBack != old.RolledBack {
 		if now.RolledBack {
-			add(true, "Rolled back to the previous release because the new one failed.")
+			refusal("Rolled back to the previous release because the new one failed.")
 		} else {
 			add(false, "No longer rolled back.")
 		}
@@ -348,9 +353,10 @@ func events(old, now *api.Status) (out []hostEvent) {
 	return out
 }
 
-// logEvents logs what a host's report changed. Each host has a budget of
-// lines, so that one whose report flaps cannot fill the log; the next line
-// that is logged says how many were left out.
+// logEvents logs what a host's report changed. A refusal names the commit
+// that assigned what was refused. Each host has a budget of lines, so that
+// one whose report flaps cannot fill the log; the next line that is logged
+// says how many were left out.
 func (s *Server) logEvents(ctx context.Context, h *store.Host, hostname string, happened []hostEvent) {
 	for _, e := range happened {
 		if !s.eventLogLimit.allow(h.ID) {
@@ -362,6 +368,13 @@ func (s *Server) logEvents(ctx context.Context, h *store.Host, hostname string, 
 			level = slog.LevelWarn
 		}
 		attrs := []any{"host", h.ID, "label", h.Label, "hostname", hostname, "event", e.Text}
+		if e.Refusal {
+			commit, err := s.store.DesiredCommit(ctx, h.ID)
+			if err != nil {
+				s.log.Error("cannot find the commit that a machine refused", "host", h.ID, "err", err)
+			}
+			attrs = append(attrs, "commit", cmp.Or(commit, "unknown"))
+		}
 		if n := s.eventsUnlogged.Take(h.ID); n > 0 {
 			attrs = append(attrs, "unlogged_before", n)
 		}

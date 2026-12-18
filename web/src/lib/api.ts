@@ -401,6 +401,17 @@ export interface Configuration {
   releases?: Release[];
   profiles?: Profile[];
   held?: Impact[];
+  refusals?: Refusal[];
+}
+
+/** A machine that refused its configuration, with the commit that gave it. */
+export interface Refusal {
+  id: string;
+  label: string;
+  commit: string;
+  reason: string;
+  rolled_back: boolean;
+  reported_at: string | null;
 }
 
 export interface BranchPreview {

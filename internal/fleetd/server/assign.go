@@ -102,31 +102,32 @@ func Generation(d *api.Desired) string {
 // host carries on with what it has.
 var errUnavailable = errors.New("no usable configuration")
 
-// desiredFor returns what a host should run. If its assignment has a problem,
-// that is what it was last told, so that a mistake does not stop it.
-func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, error) {
+// desiredFor returns what a host should run, and the commit in force. If its
+// assignment has a problem, that is what it was last told, so that a mistake
+// does not stop it.
+func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, string, error) {
 	snap := s.snapshot()
 	if snap == nil {
-		return nil, errUnavailable
+		return nil, "", errUnavailable
 	}
 	if a := assign(snap, h.Profile, h.Values); a.ok() {
-		return a.desired(h.Suspended, s.offer(h)), nil
+		return a.desired(h.Suspended, s.offer(h)), snap.Commit, nil
 	}
 	last, err := s.store.LastDesired(ctx, h.ID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if last == nil {
 		last = &api.Desired{}
 	}
 	if last.Release != nil {
 		if _, err := release.Open(last.Release, s.cfg.Keys()); err != nil {
-			return nil, fmt.Errorf("%w: the release that %s last ran: %w", errUnavailable, h.ID, err)
+			return nil, "", fmt.Errorf("%w: the release that %s last ran: %w", errUnavailable, h.ID, err)
 		}
 	}
 	last.Suspended, last.Update = h.Suspended, s.offer(h)
 	last.Generation = Generation(last)
-	return last, nil
+	return last, snap.Commit, nil
 }
 
 // impact is how a new snapshot would change one host.

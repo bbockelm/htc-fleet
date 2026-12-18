@@ -691,7 +691,47 @@ func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *req
 		out["commit"], out["since"] = snap.Commit, timeOrNil(info.Since)
 		out["releases"], out["profiles"], out["held"] = releases, profiles, held
 	}
+	refusals, err := s.refusals(r.Context(), hosts)
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	out["refusals"] = refusals
 	writeJSON(w, http.StatusOK, out)
+}
+
+// webRefusal is a machine that refused what it was told to run, or rolled it
+// back.
+type webRefusal struct {
+	ID         string     `json:"id"`
+	Label      string     `json:"label"`
+	Commit     string     `json:"commit"` // that assigned it; empty if not known
+	Reason     string     `json:"reason"`
+	RolledBack bool       `json:"rolled_back"`
+	ReportedAt *time.Time `json:"reported_at"`
+}
+
+// refusals lists the active hosts whose last report refused their
+// configuration, with the commit that assigned it.
+func (s *Server) refusals(ctx context.Context, hosts []*store.Host) ([]webRefusal, error) {
+	commits, err := s.store.DesiredCommits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []webRefusal{}
+	for _, h := range hosts {
+		st := h.Status
+		if h.State != store.StateActive || st == nil || st.Refused == "" && !st.RolledBack {
+			continue
+		}
+		v := webRefusal{ID: h.ID, Label: h.Label, Commit: commits[h.ID], Reason: st.Refused, RolledBack: st.RolledBack,
+			ReportedAt: timeOrNil(h.StatusAt)}
+		if v.Reason == "" {
+			v.Reason = "The new release failed."
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 func (s *Server) webCheckNow(w http.ResponseWriter, r *http.Request, _ *request) {

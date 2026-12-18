@@ -560,6 +560,10 @@ Staff can also have the Configuration page report what a branch would change.
 A machine whose own values do not fit a new commit keeps its previous
 configuration until somebody changes them.
 
+The Configuration page lists the machines whose last report refused their
+configuration or rolled it back, each with the commit that assigned it. In
+htc-fleetd's log, the line about the refusal names that commit too.
+
 ### `fleet.json`
 
 Settings for the whole fleet. `default_profile` is the profile of a new
