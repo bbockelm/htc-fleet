@@ -1047,7 +1047,7 @@ func TestSetting(t *testing.T) {
 }
 
 func TestPoolTokenScopesRefused(t *testing.T) {
-	for _, scope := range []string{"DAEMON", "ADMINISTRATOR", "CONFIG", "OWNER", "advertise_startd"} {
+	for _, scope := range []string{"DAEMON", "ADMINISTRATOR", "CONFIG", "NEGOTIATOR", "OWNER", "advertise_startd"} {
 		_, err := loadConf(t, minimal()+"FLEETD_POOL_TOKEN_AUTHZ = ADVERTISE_STARTD, "+scope+"\n")
 		if err == nil || !strings.Contains(err.Error(), "FLEETD_POOL_TOKEN_AUTHZ: scope") {
 			t.Errorf("%s: %v", scope, err)

@@ -108,8 +108,8 @@ var impliedNext = map[string]string{
 
 // neverGiven are the levels that a machine's token must not have, nor any
 // level that implies them: with them, a machine could act as the pool's own
-// daemons or change them.
-var neverGiven = []string{"DAEMON", "ADMINISTRATOR", "CONFIG"}
+// daemons, the negotiator among them, or change them.
+var neverGiven = []string{"DAEMON", "ADMINISTRATOR", "CONFIG", "NEGOTIATOR"}
 
 // CheckScope reports whether a machine's token may have an authorization
 // level.
@@ -122,7 +122,7 @@ func CheckScope(s string) error {
 	}
 	for l := s; l != ""; l = impliedNext[l] {
 		if slices.Contains(neverGiven, l) {
-			return fmt.Errorf("scope %s is never given to a machine: it would let the machine act as the pool's daemons or change them", s)
+			return fmt.Errorf("scope %s is never given to a machine: it would let the machine act as the pool's daemons or negotiator, or change them", s)
 		}
 	}
 	return nil
