@@ -1,0 +1,431 @@
+package pkgrepo
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ProtonMail/go-crypto/openpgp"
+
+	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+)
+
+// The repository's directory holds:
+//
+//	packages/          every package that was ever copied in; none is replaced
+//	index-XXXX/rpm/    links to the RPMs, and repodata/ with repomd.xml.asc
+//	index-XXXX/deb/    links to the debs, Packages, Release, Release.gpg, InRelease
+//	current            a link to the index in use, replaced at once
+const (
+	packagesDir = "packages"
+	currentLink = "current"
+	indexPrefix = "index-"
+	tmpPrefix   = ".tmp-"
+	// RPMDir and DebDir are the repositories in an index.
+	RPMDir = "rpm"
+	DebDir = "deb"
+)
+
+// Source is a package to copy into the repository.
+type Source struct {
+	Name   string // its file name, as builds.ParsePackageName reads it
+	SHA256 string
+	Open   func() (io.ReadCloser, error)
+}
+
+// Repo is a repository in a directory.
+type Repo struct {
+	Dir string
+	Key *Key
+	// ReleaseKey is the key that signs RPMs of a release, if any.
+	ReleaseKey openpgp.EntityList
+	// CreateRepo writes the dnf metadata of the RPMs in a directory, and
+	// FTPArchive writes Packages, Packages.gz and Release for the debs in
+	// one. A nil one is a tool that is missing.
+	CreateRepo, FTPArchive func(ctx context.Context, dir string) error
+}
+
+// Tools returns the programs that write the indexes, and names those that
+// are missing.
+func Tools() (createRepo, ftpArchive func(context.Context, string) error, missing []string) {
+	if _, err := exec.LookPath("createrepo_c"); err == nil {
+		createRepo = createRepoC
+	} else {
+		missing = append(missing, "createrepo_c")
+	}
+	if _, err := exec.LookPath("apt-ftparchive"); err == nil {
+		ftpArchive = aptFTPArchive
+	} else {
+		missing = append(missing, "apt-ftparchive")
+	}
+	return createRepo, ftpArchive, missing
+}
+
+func run(ctx context.Context, dir string, stdout io.Writer, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func createRepoC(ctx context.Context, dir string) error {
+	return run(ctx, dir, io.Discard, "createrepo_c", "--no-database", "--quiet", ".")
+}
+
+func aptFTPArchive(ctx context.Context, dir string) error {
+	var packages bytes.Buffer
+	if err := run(ctx, dir, &packages, "apt-ftparchive", "packages", "."); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Packages"), packages.Bytes(), 0o644); err != nil { //nolint:gosec // public
+		return err
+	}
+	var gz bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&gz, gzip.BestCompression) // a valid level
+	_, _ = zw.Write(packages.Bytes())                       // to memory
+	_ = zw.Close()
+	if err := os.WriteFile(filepath.Join(dir, "Packages.gz"), gz.Bytes(), 0o644); err != nil { //nolint:gosec // public
+		return err
+	}
+	var release bytes.Buffer
+	if err := run(ctx, dir, &release, "apt-ftparchive",
+		"-o", "APT::FTPArchive::Release::Origin=htc-fleet",
+		"-o", "APT::FTPArchive::Release::Label=htc-fleet",
+		"-o", "APT::FTPArchive::Release::Description=htc-zygote, from an htc-fleet service",
+		"release", "."); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "Release"), release.Bytes(), 0o644) //nolint:gosec // public
+}
+
+// Index is what the repository serves.
+type Index struct {
+	Dir      string // holds RPMDir and DebDir
+	RPM, Deb bool   // whether each has an index
+	// Current names the packages to copy in that the repository holds
+	// unchanged.
+	Current map[string]bool
+	// GPGCheck is that the RPMs to copy in are all signed by the release
+	// key, so that dnf can check them.
+	GPGCheck bool
+	// Packages is how many packages the repository holds.
+	Packages int
+}
+
+// Offers reports whether the index of a format (builds.Deb or builds.RPM)
+// holds every one of names unchanged.
+func (x *Index) Offers(format string, names []string) bool {
+	if x == nil || (format == builds.RPM && !x.RPM) || (format == builds.Deb && !x.Deb) || len(names) == 0 {
+		return false
+	}
+	for _, n := range names {
+		if !x.Current[n] {
+			return false
+		}
+	}
+	return true
+}
+
+// Build copies the packages in current into the repository, then writes the
+// indexes of all that it holds in a new directory and switches to it. A
+// package already there under the same name is kept, and one with other
+// contents is refused. The index is nil if there is none; the error lists
+// what went wrong, also beside an index.
+func (r *Repo) Build(ctx context.Context, current []Source) (*Index, error) {
+	pool := filepath.Join(r.Dir, packagesDir)
+	if err := os.MkdirAll(pool, 0o755); err != nil { //nolint:gosec // public files, in a private directory
+		return nil, err
+	}
+	if err := removeLeftovers(r.Dir, pool); err != nil {
+		return nil, err
+	}
+	var errs []error
+	x := &Index{Current: map[string]bool{}}
+	for _, src := range current {
+		if err := r.add(pool, src); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		x.Current[src.Name] = true
+	}
+	rpms, debs, err := held(pool)
+	if err != nil {
+		return nil, errors.Join(append(errs, err)...)
+	}
+	x.Packages = len(rpms) + len(debs)
+	dir, err := os.MkdirTemp(r.Dir, indexPrefix)
+	if err != nil {
+		return nil, errors.Join(append(errs, err)...)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // public files
+		return nil, errors.Join(append(errs, err)...)
+	}
+	x.Dir = dir
+	if len(rpms) > 0 && r.CreateRepo != nil {
+		if err := r.indexRPMs(ctx, pool, filepath.Join(dir, RPMDir), rpms); err != nil {
+			errs = append(errs, fmt.Errorf("the dnf repository: %w", err))
+		} else {
+			x.RPM = true
+		}
+	}
+	if len(debs) > 0 && r.FTPArchive != nil {
+		if err := r.indexDebs(ctx, pool, filepath.Join(dir, DebDir), debs); err != nil {
+			errs = append(errs, fmt.Errorf("the apt repository: %w", err))
+		} else {
+			x.Deb = true
+		}
+	}
+	if !x.RPM && !x.Deb {
+		return nil, errors.Join(append(errs, os.RemoveAll(dir))...)
+	}
+	if err := r.use(dir); err != nil {
+		return nil, errors.Join(append(errs, err, os.RemoveAll(dir))...)
+	}
+	if x.RPM {
+		signed, err := r.releaseSigned(pool, current)
+		errs = append(errs, err)
+		x.GPGCheck = signed
+	}
+	return x, errors.Join(errs...)
+}
+
+// removeLeftovers removes what a build that was cut short left, and the
+// indexes not in use.
+func removeLeftovers(dir, pool string) error {
+	inUse, _ := os.Readlink(filepath.Join(dir, currentLink))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		if (strings.HasPrefix(e.Name(), indexPrefix) && e.Name() != inUse) || strings.HasPrefix(e.Name(), tmpPrefix) {
+			errs = append(errs, os.RemoveAll(filepath.Join(dir, e.Name())))
+		}
+	}
+	entries, err = os.ReadDir(pool)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), tmpPrefix) {
+			errs = append(errs, os.Remove(filepath.Join(pool, e.Name())))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// add copies a package into the pool, unless one of its name is there.
+func (r *Repo) add(pool string, src Source) error {
+	if builds.ParsePackageName(src.Name) == nil || filepath.Base(src.Name) != src.Name {
+		return fmt.Errorf("%s is not the name of a package of htc-zygote", src.Name)
+	}
+	dst := filepath.Join(pool, src.Name)
+	if same, err := holds(dst, src.SHA256); err == nil {
+		if !same {
+			return fmt.Errorf("%s is refused: the repository holds another package of that name, which is kept", src.Name)
+		}
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	in, err := src.Open()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	tmp, err := os.CreateTemp(pool, tmpPrefix)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(tmp, h), in)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != src.SHA256 {
+		return fmt.Errorf("%s changed while it was copied", src.Name)
+	}
+	// A link, unlike a rename, never replaces a file that is there.
+	if err := os.Link(tmp.Name(), dst); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return r.add(pool, src)
+		}
+		return err
+	}
+	return nil
+}
+
+// holds reports whether the file at path, which must be a regular file, has
+// the SHA-256 sum. It returns an error that is fs.ErrNotExist if there is
+// none.
+func holds(path, sum string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	if !fi.Mode().IsRegular() {
+		return false, nil
+	}
+	f, err := os.Open(path) //nolint:gosec // in the repository
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false, err
+	}
+	return hex.EncodeToString(h.Sum(nil)) == sum, nil
+}
+
+// held returns the packages in the pool: regular files with the names of
+// packages of htc-zygote.
+func held(pool string) (rpms, debs []string, err error) {
+	entries, err := os.ReadDir(pool)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, e := range entries {
+		p := builds.ParsePackageName(e.Name())
+		if p == nil || !e.Type().IsRegular() {
+			continue
+		}
+		if p.Format == builds.RPM {
+			rpms = append(rpms, e.Name())
+		} else {
+			debs = append(debs, e.Name())
+		}
+	}
+	return rpms, debs, nil
+}
+
+// place links the named files of the pool into dir.
+func place(pool, dir string, names []string) error {
+	if err := os.Mkdir(dir, 0o755); err != nil { //nolint:gosec // public files
+		return err
+	}
+	for _, n := range names {
+		if err := os.Link(filepath.Join(pool, n), filepath.Join(dir, n)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Repo) indexRPMs(ctx context.Context, pool, dir string, names []string) error {
+	if err := place(pool, dir, names); err != nil {
+		return err
+	}
+	if err := r.CreateRepo(ctx, dir); err != nil {
+		return err
+	}
+	repomd := filepath.Join(dir, "repodata", "repomd.xml")
+	data, err := os.ReadFile(repomd) //nolint:gosec // what createrepo_c wrote
+	if err != nil {
+		return err
+	}
+	sig, err := r.Key.SignDetached(data)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(repomd+".asc", sig, 0o644) //nolint:gosec // public
+}
+
+func (r *Repo) indexDebs(ctx context.Context, pool, dir string, names []string) error {
+	if err := place(pool, dir, names); err != nil {
+		return err
+	}
+	if err := r.FTPArchive(ctx, dir); err != nil {
+		return err
+	}
+	release, err := os.ReadFile(filepath.Join(dir, "Release")) //nolint:gosec // what apt-ftparchive wrote
+	if err != nil {
+		return err
+	}
+	detached, err := r.Key.SignDetached(release)
+	if err != nil {
+		return err
+	}
+	inline, err := r.Key.ClearSign(release)
+	if err != nil {
+		return err
+	}
+	return errors.Join(os.WriteFile(filepath.Join(dir, "Release.gpg"), detached, 0o644), //nolint:gosec // public
+		os.WriteFile(filepath.Join(dir, "InRelease"), inline, 0o644)) //nolint:gosec // public
+}
+
+// use makes dir the index in use, at once, and removes the one before.
+func (r *Repo) use(dir string) error {
+	link := filepath.Join(r.Dir, currentLink)
+	before, _ := os.Readlink(link)
+	tmp := filepath.Join(r.Dir, tmpPrefix+currentLink)
+	_ = os.Remove(tmp)
+	if err := os.Symlink(filepath.Base(dir), tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		return err
+	}
+	if before != "" && before != filepath.Base(dir) && strings.HasPrefix(before, indexPrefix) && !strings.Contains(before, "/") {
+		return os.RemoveAll(filepath.Join(r.Dir, before))
+	}
+	return nil
+}
+
+// releaseSigned reports whether every RPM of current is signed by the
+// release key: then dnf can check them.
+func (r *Repo) releaseSigned(pool string, current []Source) (bool, error) {
+	if len(r.ReleaseKey) == 0 {
+		return false, nil
+	}
+	n := 0
+	var unsigned []string
+	for _, src := range current {
+		if p := builds.ParsePackageName(src.Name); p == nil || p.Format != builds.RPM {
+			continue
+		}
+		n++
+		f, err := os.Open(filepath.Join(pool, src.Name)) //nolint:gosec // in the repository
+		if err != nil {
+			return false, err
+		}
+		ok, err := RPMSigned(f, r.ReleaseKey, time.Now())
+		_ = f.Close()
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", src.Name, err)
+		}
+		if !ok {
+			unsigned = append(unsigned, src.Name)
+		}
+	}
+	if len(unsigned) > 0 && len(unsigned) < n {
+		slices.Sort(unsigned)
+		return false, fmt.Errorf("only some RPMs are signed by the release key; dnf checks none. Not signed: %s", strings.Join(unsigned, ", "))
+	}
+	return n > 0 && len(unsigned) == 0, nil
+}
