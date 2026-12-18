@@ -113,7 +113,7 @@ func zoned(nets ...string) *release.Release {
 }
 
 func TestIsolation(t *testing.T) {
-	open := []string{"10.1.2.0/24", "192.168.0.0/16"}
+	open := []string{"10.1.2.0/24", "192.168.0.0/16", "fd00:1::/64"}
 	for name, c := range map[string]struct {
 		policy Isolation
 		change func(*release.Release)
@@ -146,6 +146,12 @@ func TestIsolation(t *testing.T) {
 		"nets one of two":     {Isolation{OpenNets: open}, func(r *release.Release) { *r = *zoned("192.168.1.0/24", "172.16.0.0/12") }, "opening 172.16.0.0/12"},
 		"nets with host bits": {Isolation{OpenNets: open}, func(r *release.Release) { *r = *zoned("10.1.3.7/16") }, "opening 10.1.0.0/16"},
 		"nets everything":     {Isolation{OpenNets: open}, func(r *release.Release) { *r = *zoned("0.0.0.0/0") }, "opening 0.0.0.0/0"},
+		"IPv6 nets inside":    {Isolation{OpenNets: open}, func(r *release.Release) { *r = *zoned("fd00:1::/80,fd00:1::7,10.1.2.0/24") }, ""},
+		"IPv6 nets wider":     {Isolation{OpenNets: open}, func(r *release.Release) { *r = *zoned("fd00::/16") }, "opening fd00::/16"},
+		"IPv6 nets beside":    {Isolation{OpenNets: open}, func(r *release.Release) { *r = *zoned("fd00:2::/64") }, "opening fd00:2::/64"},
+		"IPv6 everything":     {Isolation{OpenNets: open}, func(r *release.Release) { *r = *zoned("::/0") }, "opening ::/0"},
+		"IPv6, IPv4 open":     {Isolation{OpenNets: []string{"0.0.0.0/0"}}, func(r *release.Release) { *r = *zoned("2001:db8::/32") }, "opening 2001:db8::/32"},
+		"IPv4, IPv6 open":     {Isolation{OpenNets: []string{"::/0"}}, func(r *release.Release) { *r = *zoned("10.0.0.0/8") }, "opening 10.0.0.0/8"},
 		"nets in a later zone": {Isolation{OpenNets: open}, func(r *release.Release) {
 			r.Networks = append(r.Networks, release.Network{Name: "jobs", Driver: "bridge"})
 			r.Isolation.Zones = append(r.Isolation.Zones, release.Zone{Name: "jobs", Network: "jobs", Reach: []release.Reach{{Nets: "8.8.8.8"}}})
@@ -175,8 +181,8 @@ func TestIsolationPolicySettings(t *testing.T) {
 		}
 		return &p, p.Validate()
 	}
-	p, err := read(`{"images": [], "isolation": {"required": true, "open_nets": ["10.1.2.0/24", "192.0.2.7/32"]}}`)
-	if err != nil || !p.Isolation.Required || len(p.Isolation.OpenNets) != 2 {
+	p, err := read(`{"images": [], "isolation": {"required": true, "open_nets": ["10.1.2.0/24", "192.0.2.7/32", "fd00:1::/64", "2001:db8::7/128"]}}`)
+	if err != nil || !p.Isolation.Required || len(p.Isolation.OpenNets) != 4 {
 		t.Errorf("%+v, %v", p, err)
 	}
 	if p, err := read(`{"images": []}`); err != nil || p.Isolation.Required || p.Isolation.OpenNets != nil {
@@ -188,7 +194,10 @@ func TestIsolationPolicySettings(t *testing.T) {
 		`{"isolation": {"open_nets": "10.0.0.0/8"}}`,
 		`{"isolation": {"open_nets": ["10.1.2.3/24"]}}`,
 		`{"isolation": {"open_nets": ["10.1.2.3"]}}`,
-		`{"isolation": {"open_nets": ["fd00::/8"]}}`,
+		`{"isolation": {"open_nets": ["fd00::1/8"]}}`,
+		`{"isolation": {"open_nets": ["fd00::1"]}}`,
+		`{"isolation": {"open_nets": ["::ffff:10.0.0.0/104"]}}`,
+		`{"isolation": {"open_nets": ["fe80::/64%eth0"]}}`,
 		`{"isolation": {"open_nets": ["10.0.0.0/8 "]}}`,
 	} {
 		if _, err := read(text); err == nil {
