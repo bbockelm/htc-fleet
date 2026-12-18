@@ -332,6 +332,15 @@ func checkBuilds(cfg *config.Config) error {
 	} else {
 		fmt.Printf("update to htc-zygote %s, epoch %d\n", u.Version, u.Epoch)
 	}
+	pkgs, err := set.Packages()
+	for _, p := range pkgs {
+		fmt.Printf("package %s  %s\n", p.Name, p.SHA256)
+	}
+	if err != nil {
+		fmt.Printf("packages: %v\n", err)
+	} else if len(pkgs) == 0 {
+		fmt.Println("there are no packages of htc-zygote to offer")
+	}
 	return nil
 }
 

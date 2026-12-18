@@ -222,6 +222,14 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	if _, _, why := s.distribution(); why != "" {
 		s.log.Info("machines are not offered an installation", "reason", why)
 	}
+	// Hashed now, so that the first person to ask does not wait.
+	if pkgs := s.packages(); len(pkgs) > 0 {
+		names := make([]string, 0, len(pkgs))
+		for _, p := range pkgs {
+			names = append(names, p.Name)
+		}
+		s.log.Info("machines are offered packages of htc-zygote", "packages", names)
+	}
 	files, err := webui.Export()
 	if err == nil {
 		s.pages, err = webui.New(files)

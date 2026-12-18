@@ -121,7 +121,7 @@ setting that the pool has. htc-fleetd reads its signing key's name only from
 | `FLEETD_TRUSTED_PROXIES` | `127.0.0.1, ::1` | Addresses or prefixes of proxies |
 | `SPOOL` | required | Where the database is. HTCondor's default is not used |
 | `FLEET_RELEASE_KEYS` | required | Public keys that may sign: file names, or the keys themselves |
-| `FLEETD_ZYGOTE_DIR` | see [Installing htc-zygote](#installing-htc-zygote) | Builds of `htc-zygote` to offer |
+| `FLEETD_ZYGOTE_DIR` | see [Installing htc-zygote](#installing-htc-zygote) | Builds and packages of `htc-zygote` to offer |
 
 ### The JSON form
 
@@ -636,8 +636,9 @@ nobody until staff resume it on the Configuration page.
 
 ## Installing htc-zygote
 
-With builds of `htc-zygote`, the service offers them at `/download/` and an
-installer at `/install.sh`, both without a sign-in. The builds are, in order of
+With builds of `htc-zygote`, the service offers them at `/download/`, an
+installer at `/install.sh`, and [packages](#packages-of-htc-zygote) at
+`/download/packages/`, all without a sign-in. The builds are, in order of
 preference:
 
 1. the files in `FLEETD_ZYGOTE_DIR`
@@ -649,6 +650,31 @@ The files are `htc-zygote-linux-amd64`, `htc-zygote-linux-arm64` and
 hosts update themselves. If `update.json` is missing or is not for these
 builds, no update is offered; `htc-fleetd check` and the Configuration page
 say why.
+
+### Packages of htc-zygote
+
+The `packages` directory beside the builds on disk holds RPM and deb packages
+of `htc-zygote`. The service offers them at `/download/packages/`, without a
+sign-in, under the names that `make rpm deb` gives them:
+
+| | x86_64 | ARM |
+|---|---|---|
+| deb | `htc-zygote_VERSION-RELEASE_amd64.deb` | `htc-zygote_VERSION-RELEASE_arm64.deb` |
+| RPM | `htc-zygote-VERSION-RELEASE.x86_64.rpm` | `htc-zygote-VERSION-RELEASE.aarch64.rpm` |
+
+`/download/packages/SHA256SUMS` lists their SHA-256 sums, which the service
+computes when it starts and again when a file changes. The Add a machine page
+shows the commands that install them, with the sum of each. Other files in the
+directory are not served. Two packages of the same kind for the same
+architecture are both withheld, and `htc-fleetd check` says so.
+
+The container holds the packages of its release in
+`/usr/share/htc-fleet/zygote/packages`. The `htc-fleetd` packages and the
+single-file build hold none; to offer them, put them in
+`FLEETD_ZYGOTE_DIR/packages`, beside the builds of the same version.
+
+The packages are not signed. A machine checks a download against the sum on
+the page, which it gets from this service over HTTPS, as the installer does.
 
 ## Development
 
