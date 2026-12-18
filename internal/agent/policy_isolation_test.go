@@ -216,9 +216,6 @@ func isolatedTwo() *release.Release {
 	return r
 }
 
-// bridges is uncovered's map for versions 1 on htc-ep0 and 2 on htc-ep1.
-var bridges = map[string]string{"reg.test/ep-1": "htc-ep0", "reg.test/ep-2": "htc-ep1", "reg.test/x-2": "htc-ep1"}
-
 // TestIsolationKeepsTheDrainingRelease: while the containers of an isolated
 // release drain, its bridges stay isolated next to those of the new one.
 func TestIsolationKeepsTheDrainingRelease(t *testing.T) {
@@ -239,7 +236,7 @@ func TestIsolationKeepsTheDrainingRelease(t *testing.T) {
 		})
 		w.docker.mu.Lock()
 		defer w.docker.mu.Unlock()
-		for _, u := range w.host.uncovered(bridges) {
+		for _, u := range w.host.uncovered("htc-ep0", "htc-ep1") {
 			t.Error(u)
 		}
 	})
@@ -276,7 +273,7 @@ func TestIsolationKeepsTheFailedRelease(t *testing.T) {
 		if !both {
 			t.Error("the rules never had the bridges of both releases")
 		}
-		for _, u := range w.host.uncovered(bridges) {
+		for _, u := range w.host.uncovered("htc-ep0", "htc-ep1") {
 			t.Error(u)
 		}
 	})
@@ -479,7 +476,42 @@ func TestIsolationAfterRestartWhileDraining(t *testing.T) {
 		})
 		w.docker.mu.Lock()
 		defer w.docker.mu.Unlock()
-		for _, u := range w.host.uncovered(bridges) {
+		// Version 2 has no isolation: its ep is on Docker's bridge.
+		for _, u := range w.host.uncovered("htc-ep0") {
+			t.Error(u)
+		}
+	})
+}
+
+// TestIsolationGoesAfterTheNextReleaseStarts: a release without isolation
+// that follows an isolated one may start before the old table is deleted. The
+// table goes once nothing of the old release runs.
+func TestIsolationGoesAfterTheNextReleaseStarts(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		g := w.want(isolatedSample("1"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		hold := make(chan struct{})
+		w.docker.mu.Lock()
+		if on := w.host.running(); !slices.Contains(on, "ep "+image("ep-1")+" on htc-ep0") {
+			t.Errorf("ep 1 is not seen on its bridge: %v", on)
+		}
+		w.host.holdRemove = hold
+		w.docker.mu.Unlock()
+		w.want(sample("2"))
+		w.until("version 2 before the deletion", 10*time.Minute, func() bool {
+			return w.runs("ep", "2") && w.host.rules != nil && len(w.host.removes) == 0
+		})
+		close(hold)
+		w.until("no table", 10*time.Minute, func() bool { return len(w.host.removes) == 1 && w.host.rules == nil })
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		gone := w.host.removes[0]
+		if !slices.ContainsFunc(gone, func(s string) bool { return strings.Contains(s, "ep-2@") }) ||
+			slices.ContainsFunc(gone, func(s string) bool { return strings.Contains(s, "ep-1@") }) {
+			t.Errorf("deleted while %v ran", gone)
+		}
+		for _, u := range w.host.uncovered("htc-ep0") {
 			t.Error(u)
 		}
 	})
