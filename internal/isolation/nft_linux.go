@@ -149,6 +149,13 @@ func build(t *nftables.Table, r *Rules) *built {
 			Table: t, Name: s.Name, ID: uint32(i + 1), Interval: s.Interval,
 			KeyType: nftables.TypeIPAddr, KeyByteOrder: binaryutil.BigEndian,
 		}
+		switch s.Type {
+		case IPv6:
+			set.KeyType = nftables.TypeIP6Addr
+		case IfIPv6:
+			// As nft makes it: no concatenation flag, nor key byte order.
+			set.KeyType, set.KeyByteOrder = ifIPv6, nil
+		}
 		sets[s.Name] = set
 		b.sets = append(b.sets, set)
 		b.elements = append(b.elements, elements(s))
@@ -176,19 +183,29 @@ func build(t *nftables.Table, r *Rules) *built {
 	return b
 }
 
+// ifIPv6 is the key type ifname . ipv6_addr.
+var ifIPv6 = nftables.MustConcatSetType(nftables.TypeIFName, nftables.TypeIP6Addr)
+
 // elements are a set's elements as the kernel keeps them. An interval set
 // has a start and an end, one past the last address, for each range, and as
-// nft makes them, an end at 0.0.0.0 unless a range starts there.
+// nft makes them, an end at 0.0.0.0 or :: unless a range starts there.
 func elements(s Set) []nftables.SetElement {
 	var out []nftables.SetElement
+	for _, g := range s.Gateways {
+		out = append(out, nftables.SetElement{Key: append(ifname(g.Interface), g.Addr.AsSlice()...)})
+	}
 	if !s.Interval {
 		for _, e := range s.Elements {
 			out = append(out, nftables.SetElement{Key: e.From.AsSlice()})
 		}
 		return out
 	}
-	if len(s.Elements) > 0 && s.Elements[0].From != netip.IPv4Unspecified() {
-		out = append(out, nftables.SetElement{Key: netip.IPv4Unspecified().AsSlice(), IntervalEnd: true})
+	zero := netip.IPv4Unspecified()
+	if s.Type == IPv6 {
+		zero = netip.IPv6Unspecified()
+	}
+	if len(s.Elements) > 0 && s.Elements[0].From != zero {
+		out = append(out, nftables.SetElement{Key: zero.AsSlice(), IntervalEnd: true})
 	}
 	for _, e := range s.Elements {
 		out = append(out, nftables.SetElement{Key: e.From.AsSlice()})
@@ -246,13 +263,28 @@ func exprs(r Rule, sets map[string]*nftables.Set) []expr.Any {
 	if r.FibType != 0 {
 		add(&expr.Fib{Register: 1, FlagDADDR: true, ResultADDRTYPE: true}, cmpEq(native32(uint32(r.FibType))))
 	}
-	if r.IPv6 {
-		add(&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1}, cmpEq([]byte{unix.NFPROTO_IPV6}))
+	ipv6 := func() *expr.Meta { return &expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1} }
+	daddr6 := func(reg uint32) *expr.Payload {
+		return &expr.Payload{DestRegister: reg, Base: expr.PayloadBaseNetworkHeader, Offset: 24, Len: 16}
+	}
+	oifname := func() *expr.Meta { return &expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1} }
+	if r.ND != 0 {
+		add(ipv6(), cmpEq([]byte{unix.NFPROTO_IPV6}),
+			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1}, cmpEq([]byte{unix.IPPROTO_ICMPV6}),
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 0, Len: 1}, cmpEq([]byte{r.ND}),
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 7, Len: 1}, cmpEq([]byte{255}))
 	}
 	if r.DAddr != "" {
 		add(&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1}, cmpEq([]byte{unix.NFPROTO_IPV4}),
 			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
 			lookup(r.DAddr))
+	}
+	if r.DAddr6 != "" {
+		add(ipv6(), cmpEq([]byte{unix.NFPROTO_IPV6}), daddr6(1), lookup(r.DAddr6))
+	}
+	if r.IfDAddr6 != "" {
+		// The address goes in the register after the 16 bytes of the name.
+		add(ipv6(), cmpEq([]byte{unix.NFPROTO_IPV6}), oifname(), daddr6(2), lookup(r.IfDAddr6))
 	}
 	if r.Port.Proto != "" {
 		proto := byte(unix.IPPROTO_TCP)
@@ -266,6 +298,9 @@ func exprs(r Rule, sets map[string]*nftables.Set) []expr.Any {
 	if r.Nexthop != "" {
 		add(&expr.Rt{Register: 1, Key: expr.RtNexthop4}, lookup(r.Nexthop))
 	}
+	if r.IfNexthop6 != "" {
+		add(oifname(), &expr.Rt{Register: 2, Key: expr.RtNexthop6}, lookup(r.IfNexthop6))
+	}
 	switch r.Verdict.Kind {
 	case Accept:
 		add(&expr.Verdict{Kind: expr.VerdictAccept})
@@ -277,6 +312,8 @@ func exprs(r Rule, sets map[string]*nftables.Set) []expr.Any {
 		add(&expr.Reject{Type: unix.NFT_REJECT_ICMPX_UNREACH, Code: unix.NFT_REJECT_ICMPX_ADMIN_PROHIBITED})
 	case RejectAdmin4:
 		add(&expr.Reject{Type: unix.NFT_REJECT_ICMP_UNREACH, Code: 13}) // ICMP_PKT_FILTERED
+	case RejectAdmin6:
+		add(&expr.Reject{Type: unix.NFT_REJECT_ICMP_UNREACH, Code: 1}) // ICMPV6_ADM_PROHIBITED
 	case RejectPort:
 		add(&expr.Reject{Type: unix.NFT_REJECT_ICMPX_UNREACH, Code: unix.NFT_REJECT_ICMPX_PORT_UNREACH})
 	}
@@ -503,8 +540,8 @@ func setText(s *nftables.Set, elems []nftables.SetElement) string {
 		items = append(items, fmt.Sprintf("%x/%t", e.Key, e.IntervalEnd))
 	}
 	slices.Sort(items)
-	return fmt.Sprintf("%s anonymous=%t constant=%t interval=%t map=%t timeout=%t key=%s/%d {%s}",
-		s.Name, s.Anonymous, s.Constant, s.Interval, s.IsMap, s.HasTimeout,
+	return fmt.Sprintf("%s anonymous=%t constant=%t interval=%t map=%t timeout=%t concat=%t dynamic=%t key=%s/%d {%s}",
+		s.Name, s.Anonymous, s.Constant, s.Interval, s.IsMap, s.HasTimeout, s.Concatenation, s.Dynamic,
 		s.KeyType.Name, s.KeyType.Bytes, strings.Join(items, " "))
 }
 

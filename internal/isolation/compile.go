@@ -2,7 +2,6 @@ package isolation
 
 import (
 	"cmp"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -28,13 +27,38 @@ var Baseline = []netip.Prefix{
 	netip.MustParsePrefix("224.0.0.0/4"),
 }
 
+// Baseline6 are the IPv6 ranges never reached from a zone: unspecified,
+// loopback, unique local, link-local, site-local and multicast, and the
+// prefixes that embed IPv4 addresses (mapped, NAT64, 6to4 and Teredo).
+var Baseline6 = []netip.Prefix{
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+	netip.MustParsePrefix("::ffff:0:0/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("2001::/32"),
+}
+
 // The chains and sets that every table has.
 const (
 	chainForward = "forward"
 	chainInput   = "input"
 	chainZone    = "from_zone"
 	setBlocked   = "blocked"
+	setBlocked6  = "blocked6"
 	setGateways  = "gateways"
+	setGateways6 = "gateways6"
+)
+
+// The ICMPv6 types of neighbour discovery that the input hook takes.
+const (
+	NDSolicit = 135
+	NDAdvert  = 136
 )
 
 var (
@@ -50,23 +74,39 @@ type Rules struct {
 	// Supersede are tables, "inet NAME", that a load deletes.
 	Supersede []string
 
-	// For the report: the zones' bridges, what is refused, and the gateways.
-	Bridges  []string
-	Blocked  []netip.Prefix
-	Gateways []netip.Addr
+	// For the report: the zones' bridges, what is refused, and the gateways,
+	// IPv4 and IPv6.
+	Bridges   []string
+	Blocked   []netip.Prefix
+	Blocked6  []netip.Prefix
+	Gateways  []netip.Addr
+	Gateways6 []Gateway
 	// Dropped says which addresses of a Reach.Host were left out, and why.
 	Dropped []string
 }
 
-// Set is a named set of IPv4 addresses. An interval set holds ranges; any
-// other holds single addresses (From == To).
+// Set is a named set. An address set holds Elements: ranges if it is an
+// interval set, single addresses (From == To) if not. A set of type IfIPv6
+// holds Gateways.
 type Set struct {
 	Name     string
+	Type     SetType
 	Interval bool
 	Elements []Range
+	Gateways []Gateway
 }
 
-// Range is an inclusive range of IPv4 addresses.
+// SetType is what a set's elements are.
+type SetType int
+
+// The types of sets.
+const (
+	IPv4   SetType = iota // ipv4_addr
+	IPv6                  // ipv6_addr
+	IfIPv6                // ifname . ipv6_addr
+)
+
+// Range is an inclusive range of addresses of one family.
 type Range struct{ From, To netip.Addr }
 
 // Chain is a chain of rules. A base chain has a hook, "forward" or "input",
@@ -84,11 +124,15 @@ type Rule struct {
 	CtState  CtState // ct state, any of these
 	CtDNAT   bool    // ct status dnat
 	FibType  AddrType
-	IPv6     bool   // meta nfproto ipv6
-	DAddr    string // ip daddr @set
-	Port     Port   // tcp/udp dport, if Proto is set
-	Nexthop  string // rt ip nexthop @set
-	Verdict  Verdict
+	// ND is an ICMPv6 type, NDSolicit or NDAdvert, with ip6 hoplimit 255.
+	ND         uint8
+	DAddr      string // ip daddr @set
+	DAddr6     string // ip6 daddr @set
+	IfDAddr6   string // oifname . ip6 daddr @set
+	Port       Port   // tcp/udp dport, if Proto is set
+	Nexthop    string // rt ip nexthop @set
+	IfNexthop6 string // oifname . rt ip6 nexthop @set
+	Verdict    Verdict
 }
 
 // CtState are conntrack's state bits.
@@ -129,6 +173,8 @@ const (
 	RejectAdmin
 	// RejectAdmin4 is "reject with icmp admin-prohibited", for IPv4 only.
 	RejectAdmin4
+	// RejectAdmin6 is "reject with icmpv6 admin-prohibited", for IPv6 only.
+	RejectAdmin6
 	// RejectPort is "reject": ICMP port unreachable.
 	RejectPort
 )
@@ -139,16 +185,24 @@ func Compile(spec *Spec) (*Rules, error) {
 	var errs []error
 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
-	blockNets, err := ipv4Nets(spec.BlockNets)
+	block4, block6, err := splitNets(spec.BlockNets)
 	if err != nil {
 		bad("block: %w", err)
 	}
-	r := &Rules{Gateways: uniqueAddrs(spec.Network.Gateways)}
-	r.Blocked = blocked(blockNets, spec.Network, r.Gateways)
-	r.Sets = []Set{
-		{Name: setBlocked, Interval: true, Elements: merge(append(slices.Clone(Baseline), blockNets...))},
-		{Name: setGateways, Elements: points(r.Gateways)},
+	r := &Rules{Gateways: uniqueAddrs(spec.Network.Gateways), Gateways6: uniqueGateways(spec.Network.Gateways6)}
+	gateways6 := make([]netip.Addr, len(r.Gateways6))
+	for i, g := range r.Gateways6 {
+		gateways6[i] = g.Addr
 	}
+	r.Blocked = blocked(Baseline, block4, spec.Network, r.Gateways)
+	r.Blocked6 = blocked(Baseline6, block6, spec.Network, gateways6)
+	r.Sets = []Set{
+		{Name: setBlocked, Interval: true, Elements: merge(append(slices.Clone(Baseline), block4...))},
+		{Name: setBlocked6, Type: IPv6, Interval: true, Elements: merge(append(slices.Clone(Baseline6), block6...))},
+		{Name: setGateways, Elements: points(r.Gateways)},
+		{Name: setGateways6, Type: IfIPv6, Gateways: r.Gateways6},
+	}
+	refused := append(slices.Clone(r.Blocked), r.Blocked6...)
 
 	zone := Chain{Name: chainZone, Rules: []Rule{
 		{CtState: CtEstablished | CtRelated, Verdict: Verdict{Kind: Accept}},
@@ -157,7 +211,6 @@ func Compile(spec *Spec) (*Rules, error) {
 		{FibType: AddrBroadcast, Verdict: Verdict{Kind: RejectAdmin}},
 		{FibType: AddrMulticast, Verdict: Verdict{Kind: RejectAdmin}},
 		{CtDNAT: true, Verdict: Verdict{Kind: RejectAdmin}},
-		{IPv6: true, Verdict: Verdict{Kind: Drop}},
 	}}
 	var reaches []Chain
 	names, seen := map[string]bool{}, map[string]string{}
@@ -189,7 +242,7 @@ func Compile(spec *Spec) (*Rules, error) {
 				bridges = append(bridges, b)
 			}
 		}
-		chain, sets, dropped, err := compileReach(z, spec, r.Blocked)
+		chain, sets, dropped, err := compileReach(z, spec, refused)
 		if err != nil {
 			bad("zone %s: %w", z.Name, err)
 			continue
@@ -207,7 +260,10 @@ func Compile(spec *Spec) (*Rules, error) {
 	}
 	zone.Rules = append(zone.Rules,
 		Rule{DAddr: setBlocked, Verdict: Verdict{Kind: RejectAdmin4}},
-		Rule{DAddr: setGateways, Verdict: Verdict{Kind: RejectAdmin4}})
+		Rule{DAddr6: setBlocked6, Verdict: Verdict{Kind: RejectAdmin6}},
+		// The gateways themselves, which the routes lead to directly
+		Rule{DAddr: setGateways, Verdict: Verdict{Kind: RejectAdmin4}},
+		Rule{IfDAddr6: setGateways6, Verdict: Verdict{Kind: RejectAdmin6}})
 	for _, p := range spec.BlockPorts {
 		if err := checkPort(p); err != nil {
 			bad("block: %w", err)
@@ -217,6 +273,7 @@ func Compile(spec *Spec) (*Rules, error) {
 	zone.Rules = append(zone.Rules,
 		// Out through a gateway, or not at all
 		Rule{Nexthop: setGateways, Verdict: Verdict{Kind: Accept}},
+		Rule{IfNexthop6: setGateways6, Verdict: Verdict{Kind: Accept}},
 		Rule{Verdict: Verdict{Kind: RejectAdmin}})
 
 	forward := Chain{Name: chainForward, Hook: "forward"}
@@ -224,6 +281,12 @@ func Compile(spec *Spec) (*Rules, error) {
 	for _, b := range r.Bridges {
 		forward.Rules = append(forward.Rules, Rule{IIf: b, Verdict: Verdict{Kind: Jump, Chain: chainZone}})
 		input.Rules = append(input.Rules, Rule{IIf: b, CtState: CtEstablished | CtRelated, Verdict: Verdict{Kind: Accept}})
+	}
+	// Neighbour discovery from the bridges
+	for _, b := range r.Bridges {
+		input.Rules = append(input.Rules,
+			Rule{IIf: b, ND: NDSolicit, Verdict: Verdict{Kind: Accept}},
+			Rule{IIf: b, ND: NDAdvert, Verdict: Verdict{Kind: Accept}})
 	}
 	for _, b := range r.Bridges {
 		forward.Rules = append(forward.Rules, Rule{OIf: b, CtState: CtNew, Verdict: Verdict{Kind: Drop}})
@@ -247,7 +310,10 @@ func Compile(spec *Spec) (*Rules, error) {
 	return r, nil
 }
 
-// compileReach makes a zone's chain of exceptions and the sets it uses.
+// compileReach makes a zone's chain of exceptions and the sets it uses: for
+// each exception, a set of its IPv4 addresses or networks, named
+// reach_ZONE_N, and one of its IPv6 ones, reach6_ZONE_N, each with its rules
+// if it is not empty.
 func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, sets []Set, dropped []string, err error) {
 	chain.Name = "reach_" + z.Name
 	for j, x := range z.Reach {
@@ -268,7 +334,8 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 				return chain, nil, nil, fmt.Errorf("reach %d: %w", j+1, err)
 			}
 		}
-		set := Set{Name: fmt.Sprintf("%s_%d", chain.Name, j+1)}
+		set4 := Set{Name: fmt.Sprintf("%s_%d", chain.Name, j+1)}
+		set6 := Set{Name: fmt.Sprintf("reach6_%s_%d", z.Name, j+1), Type: IPv6}
 		ports := x.Ports
 		switch {
 		case x.Resolvers:
@@ -277,27 +344,28 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 			}
 			var addrs []netip.Addr
 			for _, a := range spec.Resolvers {
-				if a.Is4() && !a.IsLoopback() {
+				if a.Is4() && !a.IsLoopback() || resolver6(a) {
 					addrs = append(addrs, a)
 				}
 			}
-			set.Elements = points(uniqueAddrs(addrs))
+			set4.Elements = points(uniqueAddrs(addrs))
+			set6.Elements = points(uniqueAddrs6(addrs))
 			// Docker sends the containers' lookups to the host's resolvers,
 			// which may be on a local network.
 			ports = []Port{{Proto: "tcp", Number: 53}, {Proto: "udp", Number: 53}}
 		case x.Nets != nil:
-			nets, err := ipv4Nets(x.Nets)
+			nets4, nets6, err := splitNets(x.Nets)
 			if err != nil {
 				return chain, nil, nil, fmt.Errorf("reach %d: %w", j+1, err)
 			}
-			set.Interval = true
-			set.Elements = merge(nets)
+			set4.Interval, set6.Interval = true, true
+			set4.Elements, set6.Elements = merge(nets4), merge(nets6)
 		default:
 			var addrs []netip.Addr
 			for _, a := range x.Addrs {
-				a = a.Unmap()
+				a = a.Unmap().WithZone("")
 				switch {
-				case !a.Is4():
+				case !a.IsValid():
 				case x.Pool:
 					// The guard's pool rule: the pool may be on a network
 					// the host is on.
@@ -308,20 +376,35 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 					addrs = append(addrs, a)
 				}
 			}
-			set.Elements = points(uniqueAddrs(addrs))
+			set4.Elements = points(uniqueAddrs(addrs))
+			set6.Elements = points(uniqueAddrs6(addrs))
 		}
-		if len(set.Elements) == 0 {
-			continue // it opens nothing
-		}
-		sets = append(sets, set)
-		if len(ports) == 0 {
-			chain.Rules = append(chain.Rules, Rule{DAddr: set.Name, Verdict: Verdict{Kind: Accept}})
-		}
-		for _, p := range ports {
-			chain.Rules = append(chain.Rules, Rule{DAddr: set.Name, Port: p, Verdict: Verdict{Kind: Accept}})
+		for _, set := range []Set{set4, set6} {
+			if len(set.Elements) == 0 {
+				continue // it opens nothing
+			}
+			sets = append(sets, set)
+			match := Rule{DAddr: set.Name}
+			if set.Type == IPv6 {
+				match = Rule{DAddr6: set.Name}
+			}
+			if len(ports) == 0 {
+				match.Verdict = Verdict{Kind: Accept}
+				chain.Rules = append(chain.Rules, match)
+			}
+			for _, p := range ports {
+				match.Port, match.Verdict = p, Verdict{Kind: Accept}
+				chain.Rules = append(chain.Rules, match)
+			}
 		}
 	}
 	return chain, sets, dropped, nil
+}
+
+// resolver6 is whether an address is an IPv6 resolver that a container's
+// lookups may go to: not loopback, link-local or IPv4-mapped.
+func resolver6(a netip.Addr) bool {
+	return a.Is6() && !a.Is4In6() && a.Zone() == "" && !a.IsLoopback() && !a.IsLinkLocalUnicast()
 }
 
 func checkPort(p Port) error {
@@ -331,31 +414,36 @@ func checkPort(p Port) error {
 	return nil
 }
 
-// ipv4Nets checks that every prefix is IPv4, and clears the bits beyond each
-// one's length.
-func ipv4Nets(in []netip.Prefix) ([]netip.Prefix, error) {
-	out := make([]netip.Prefix, 0, len(in))
+// splitNets checks that every prefix is valid, clears the bits beyond each
+// one's length, and gives the IPv4 and the IPv6 ones apart. An IPv4-mapped
+// IPv6 prefix stays IPv6.
+func splitNets(in []netip.Prefix) (v4, v6 []netip.Prefix, err error) {
 	for _, p := range in {
-		if !p.IsValid() || !p.Addr().Is4() {
-			return nil, fmt.Errorf("%s is not an IPv4 network", p)
+		switch {
+		case !p.IsValid():
+			return nil, nil, fmt.Errorf("%s is not an IPv4 or IPv6 network", p)
+		case p.Addr().Is4():
+			v4 = append(v4, p.Masked())
+		default:
+			v6 = append(v6, p.Masked())
 		}
-		out = append(out, p.Masked())
 	}
-	return out, nil
+	return v4, v6, nil
 }
 
-// blocked is what the report names as refused: the fixed ranges, the
-// release's, the networks the host is on and its gateways. Exceptions are not
-// taken out.
-func blocked(block []netip.Prefix, n Network, gateways []netip.Addr) []netip.Prefix {
-	all := append(slices.Clone(Baseline), block...)
+// blocked is what the report names as refused in one family: the fixed
+// ranges, the release's, the networks the host is on and its gateways.
+// Exceptions are not taken out.
+func blocked(fixed, block []netip.Prefix, n Network, gateways []netip.Addr) []netip.Prefix {
+	is4 := fixed[0].Addr().Is4()
+	all := append(slices.Clone(fixed), block...)
 	for _, p := range n.OnLink {
-		if p.Addr().Is4() {
+		if p.Addr().Is4() == is4 {
 			all = append(all, p.Masked())
 		}
 	}
 	for _, g := range gateways {
-		all = append(all, netip.PrefixFrom(g, 32))
+		all = append(all, netip.PrefixFrom(g, g.BitLen()))
 	}
 	slices.SortFunc(all, comparePrefix)
 	return slices.Compact(all)
@@ -365,10 +453,16 @@ func comparePrefix(a, b netip.Prefix) int {
 	return cmp.Or(a.Addr().Compare(b.Addr()), cmp.Compare(a.Bits(), b.Bits()))
 }
 
-// BlockedText is the report's list: prefixes, sorted, joined with commas.
-func (r *Rules) BlockedText() string {
-	out := make([]string, len(r.Blocked))
-	for i, p := range r.Blocked {
+// BlockedText is the report's list of IPv4 networks: prefixes, sorted,
+// joined with commas.
+func (r *Rules) BlockedText() string { return prefixText(r.Blocked) }
+
+// BlockedText6 is the report's list of IPv6 networks, as BlockedText.
+func (r *Rules) BlockedText6() string { return prefixText(r.Blocked6) }
+
+func prefixText(nets []netip.Prefix) string {
+	out := make([]string, len(nets))
+	for i, p := range nets {
 		out[i] = p.String()
 	}
 	return strings.Join(out, ",")
@@ -389,6 +483,38 @@ func uniqueAddrs(in []netip.Addr) []netip.Addr {
 	slices.SortFunc(out, netip.Addr.Compare)
 	return slices.Compact(out)
 }
+
+// uniqueAddrs6 keeps the IPv6 addresses other than IPv4-mapped ones, without
+// their zones, sorted, once each.
+func uniqueAddrs6(in []netip.Addr) []netip.Addr {
+	var out []netip.Addr
+	for _, a := range in {
+		if a.Is6() && !a.Is4In6() {
+			out = append(out, a.WithZone(""))
+		}
+	}
+	slices.SortFunc(out, netip.Addr.Compare)
+	return slices.Compact(out)
+}
+
+// uniqueGateways keeps the IPv6 gateways, other than IPv4-mapped ones, whose
+// interface is named, sorted by address and interface, once each. A gateway
+// left out refuses what would go through it.
+func uniqueGateways(in []Gateway) []Gateway {
+	var out []Gateway
+	for _, g := range in {
+		if g.Addr.Is6() && !g.Addr.Is4In6() && g.Interface != "" && len(g.Interface) < ifnamsiz {
+			out = append(out, Gateway{Interface: g.Interface, Addr: g.Addr.WithZone("")})
+		}
+	}
+	slices.SortFunc(out, func(a, b Gateway) int {
+		return cmp.Or(a.Addr.Compare(b.Addr), cmp.Compare(a.Interface, b.Interface))
+	})
+	return slices.Compact(out)
+}
+
+// ifnamsiz is IFNAMSIZ: an interface's name is shorter.
+const ifnamsiz = 16
 
 func points(addrs []netip.Addr) []Range {
 	out := make([]Range, len(addrs))
@@ -424,8 +550,10 @@ func merge(nets []netip.Prefix) []Range {
 
 // last is the last address of a prefix.
 func last(p netip.Prefix) netip.Addr {
-	a := p.Masked().Addr().As4()
-	host := uint32(1)<<(32-p.Bits()) - 1 // all ones for /0
-	binary.BigEndian.PutUint32(a[:], binary.BigEndian.Uint32(a[:])|host)
-	return netip.AddrFrom4(a)
+	b := p.Masked().Addr().AsSlice()
+	for i := p.Bits(); i < len(b)*8; i++ {
+		b[i/8] |= 0x80 >> (i % 8)
+	}
+	a, _ := netip.AddrFromSlice(b)
+	return a
 }

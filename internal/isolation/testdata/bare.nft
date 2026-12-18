@@ -7,8 +7,18 @@ table inet htc_zygote {
 		elements = { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 }
 	}
 
+	set blocked6 {
+		type ipv6_addr
+		flags interval
+		elements = { ::/127, ::ffff:0.0.0.0/96, 64:ff9b::/96, 64:ff9b:1::/48, 2001::/32, 2002::/16, fc00::/7, fe80::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff }
+	}
+
 	set gateways {
 		type ipv4_addr
+	}
+
+	set gateways6 {
+		type ifname . ipv6_addr
 	}
 
 	chain from_zone {
@@ -17,10 +27,12 @@ table inet htc_zygote {
 		fib daddr type broadcast reject with icmpx admin-prohibited
 		fib daddr type multicast reject with icmpx admin-prohibited
 		ct status dnat reject with icmpx admin-prohibited
-		meta nfproto ipv6 drop
 		ip daddr @blocked reject with icmp admin-prohibited
+		ip6 daddr @blocked6 reject with icmpv6 admin-prohibited
 		ip daddr @gateways reject with icmp admin-prohibited
+		oifname . ip6 daddr @gateways6 reject with icmpv6 admin-prohibited
 		rt ip nexthop @gateways accept
+		oifname . rt ip6 nexthop @gateways6 accept
 		reject with icmpx admin-prohibited
 	}
 
@@ -33,6 +45,8 @@ table inet htc_zygote {
 	chain input {
 		type filter hook input priority -10; policy accept;
 		iifname "chtc-jobs0" ct state established,related accept
+		iifname "chtc-jobs0" icmpv6 type nd-neighbor-solicit ip6 hoplimit 255 accept
+		iifname "chtc-jobs0" icmpv6 type nd-neighbor-advert ip6 hoplimit 255 accept
 		iifname "chtc-jobs0" reject
 	}
 }
