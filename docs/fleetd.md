@@ -102,8 +102,9 @@ form](#the-json-form).
 
 File names are used as written, as in HTCondor: a relative one is taken from
 the directory that htc-fleetd runs in. Times of settings that start with
-`FLEETD_` are Go durations with a unit, such as `90s`, `15m`, `8h` or `1h30m`;
-times of HTCondor's own settings are seconds, and may be written like
+`FLEETD_` are Go durations with a unit, such as `90s`, `15m`, `8h` or `1h30m`.
+A time in seconds, such as `172800` or `48 * $(HOUR)`, as earlier releases
+wrote, is read with a warning that gives the duration. Times of HTCondor's own settings are seconds, and may be written like
 `8 * $(HOUR)`. Lists are separated by commas or spaces; lists of groups by
 commas only. A list may also be a JSON array. A name that starts with `FLEETD_`
 or `FLEET_` and is not a setting is a warning, but for HTCondor's settings of

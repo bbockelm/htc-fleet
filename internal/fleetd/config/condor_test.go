@@ -355,8 +355,6 @@ func TestKnobsRefused(t *testing.T) {
 		"AUTH_SSL_SERVER_CERTFILE = c":                                            "AUTH_SSL_SERVER_CERTFILE and AUTH_SSL_SERVER_KEYFILE go together",
 		"FLEETD_BEHIND_TLS_PROXY = maybe":                                         "FLEETD_BEHIND_TLS_PROXY = maybe",
 		"FLEETD_TRUSTED_PROXIES = x":                                              `FLEETD_TRUSTED_PROXIES: "x"`,
-		"FLEETD_SESSION_IDLE = 8 * $(HOUR)":                                       `FLEETD_SESSION_IDLE = 8 * 3600: "8 * 3600" is not a duration`,
-		"FLEETD_SESSION_IDLE = 90":                                                `"90" is not a duration`,
 		"FLEETD_SESSION_IDLE = 0":                                                 `"0" is not a duration`,
 		"FLEETD_SESSION_IDLE = 0s":                                                "a duration must be more than 0",
 		"FLEETD_SESSION_IDLE = 8H":                                                `"8H" is not a duration`,
@@ -1109,5 +1107,63 @@ func TestPoolTokenScopesRefused(t *testing.T) {
 		if _, err := loadConf(t, minimal()+"FLEETD_POOL_TOKEN_AUTHZ = "+scope+"\n"); err != nil {
 			t.Errorf("%s: %v", scope, err)
 		}
+	}
+}
+
+// Times that earlier releases wrote in seconds, as HTCondor does, are read
+// as seconds, with a warning that gives the duration.
+func TestSecondsOfEarlierReleases(t *testing.T) {
+	c, err := loadConf(t, minimal()+"FLEETD_SESSION_IDLE = 8 * $(HOUR)\nFLEETD_APPROVAL_LIFETIME = 5400\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.OIDC.SessionIdle.D() != 8*time.Hour || c.Enrollment.ApprovalLifetime.D() != 90*time.Minute {
+		t.Errorf("idle %v, approval %v", c.OIDC.SessionIdle.D(), c.Enrollment.ApprovalLifetime.D())
+	}
+	w := strings.Join(c.Warnings(), "\n")
+	for _, want := range []string{"FLEETD_SESSION_IDLE = 8 * 3600 is read as 28800 seconds; write it as 8h",
+		"FLEETD_APPROVAL_LIFETIME = 5400 is read as 5400 seconds; write it as 90m"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("warnings lack %q:\n%s", want, w)
+		}
+	}
+
+	// The times that htc-fleetd convert-config of v0.1.0-rc.10 wrote. The
+	// rest of its file names files on the host it was written for.
+	data, err := os.ReadFile("testdata/rc10/htc-fleetd.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var times []string
+	for line := range strings.Lines(string(data)) {
+		if strings.Contains(line, "$(HOUR)") || strings.Contains(line, "$(MINUTE)") || strings.HasPrefix(line, "FLEETD_MACHINE_LOGS_KEEP") {
+			times = append(times, line)
+		}
+	}
+	if len(times) != 8 {
+		t.Fatalf("times: %q", times)
+	}
+	c, err = loadConf(t, minimal()+strings.Join(times, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]time.Duration{
+		"FLEETD_SESSION_IDLE": c.OIDC.SessionIdle.D(), "FLEETD_SESSION_LIFETIME": c.OIDC.SessionLifetime.D(),
+		"FLEETD_APPROVAL_LIFETIME": c.Enrollment.ApprovalLifetime.D(), "FLEETD_AUDIT_KEEP_ROUTINE": c.Audit.KeepRoutine.D(),
+		"FLEETD_AUDIT_KEEP_PEOPLE": c.Audit.KeepPeople.D(), "FLEETD_AUDIT_KEEP_MACHINES": c.Audit.KeepMachines.D(),
+		"FLEETD_MACHINE_LOGS_KEEP": c.Logs.Keep.D(), "SEC_ISSUED_TOKEN_EXPIRATION": c.PoolTokens.Lifetime.D(),
+	} {
+		want := map[string]time.Duration{
+			"FLEETD_SESSION_IDLE": 2 * time.Hour, "FLEETD_SESSION_LIFETIME": 48 * time.Hour,
+			"FLEETD_APPROVAL_LIFETIME": 90 * time.Minute, "FLEETD_AUDIT_KEEP_ROUTINE": 180 * 24 * time.Hour,
+			"FLEETD_AUDIT_KEEP_PEOPLE": 365 * 24 * time.Hour, "FLEETD_AUDIT_KEEP_MACHINES": 90 * 24 * time.Hour,
+			"FLEETD_MACHINE_LOGS_KEEP": 100000 * time.Second, "SEC_ISSUED_TOKEN_EXPIRATION": 72 * time.Hour,
+		}[name]
+		if got != want {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	if w := strings.Join(c.Warnings(), "\n"); !strings.Contains(w, "FLEETD_SESSION_LIFETIME = 48 * 3600 is read as 172800 seconds; write it as 48h") {
+		t.Errorf("warnings:\n%s", w)
 	}
 }

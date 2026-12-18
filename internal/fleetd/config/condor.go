@@ -125,8 +125,14 @@ func (r *reader) duration(k condorconfig.DurationKnob) Duration {
 	}
 	d, err := ParseDuration(raw)
 	if err != nil {
-		r.errs = append(r.errs, fmt.Errorf("%s = %s: %w", k.Name(), raw, err))
-		return Duration(k.Default())
+		// Earlier releases wrote seconds, as HTCondor does: 48 * $(HOUR).
+		n, nerr := condorconfig.ParseInteger(raw)
+		if nerr != nil || n <= 0 || n > math.MaxInt64/int64(time.Second) {
+			r.errs = append(r.errs, fmt.Errorf("%s = %s: %w", k.Name(), raw, err))
+			return Duration(k.Default())
+		}
+		d = time.Duration(n) * time.Second
+		r.warnings = append(r.warnings, fmt.Sprintf("%s = %s is read as %d seconds; write it as %s", k.Name(), raw, n, FormatDuration(d)))
 	}
 	return Duration(d)
 }
