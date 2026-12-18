@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { CommitLog } from '@/components/AuditLog';
 import { DataTable } from '@/components/DataTable';
 import { Impacts } from '@/components/Impacts';
+import { Refusals } from '@/components/Refusals';
 import { UpdateStatus } from '@/components/UpdateStatus';
 import { Ago, Badge, Card, ErrorText, Facts, Loaded, Notice, Page, SignedElsewhere } from '@/components/ui';
 import { api, type Configuration, type Profile, type Release } from '@/lib/api';
@@ -68,9 +69,14 @@ function InForce({ configuration: c }: { configuration: Configuration }) {
         </button>
         <ErrorText error={check.error} />
       </Card>
+      {!!c.refusals?.length && (
+        <Card title="Machines that refused their configuration">
+          <Refusals list={c.refusals} live={c.commit} />
+        </Card>
+      )}
       {!!c.held?.length && (
         <Card title="Machines on a previous configuration">
-          <p className="mb-2 text-sm">Their values do not fit their profile, so they keep their previous configuration.</p>
+          <p className="mb-2 text-sm">They keep their previous configuration until the problem is fixed.</p>
           <Impacts list={c.held} prefix="held" label="Machines on a previous configuration" />
         </Card>
       )}

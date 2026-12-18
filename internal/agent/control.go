@@ -47,6 +47,9 @@ type Overview struct {
 	// FromState or FromDefault. SettingsFile is the file, if there is one.
 	Settings     map[string]string `json:"settings,omitempty"`
 	SettingsFile string            `json:"settings_file,omitempty"`
+	// AllowLacks says what allow in the settings file lacks of the built-in
+	// policy, if it lacks anything.
+	AllowLacks string `json:"allow_lacks,omitempty"`
 }
 
 func (a *Agent) overview() Overview {
@@ -58,7 +61,7 @@ func (a *Agent) overview() Overview {
 		Service: a.cfg.Service, ServiceProblem: a.trouble, OfflineHours: away.Hours(), OfflineLimitHours: a.last.limit.Hours(),
 		Enrolled: s.HostID != "", Revoked: s.Revoked, Awaiting: s.Awaiting, HostID: s.HostID, Thumbprint: a.fleet.thumbprint(),
 		DockerProblem: a.last.docker, Trial: a.last.goal.trial, Idle: a.last.goal.why, Status: a.last.status,
-		Settings: a.cfg.Origins(), SettingsFile: a.cfg.File(),
+		Settings: a.cfg.Origins(), SettingsFile: a.cfg.File(), AllowLacks: a.settings.AllowLacks,
 	}
 	o.AuditWaiting, o.LogsWaiting, o.SendProblem = a.sender.state()
 	if !a.contact.IsZero() {

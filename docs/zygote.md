@@ -78,8 +78,10 @@ setting in effect came from: the file, `htc-zygote install`, or the default.
 
 `service` and `release_keys` must come from the file or from `install`. The
 values above of the three settings after them are the defaults. Without `allow`, the default in
-[`default-policy.json`](../internal/agent/default-policy.json) applies; with it,
+[`policy/default.json`](../policy/default.json) applies; with it,
 only what it lists is allowed.
+When `allow` in the file lacks entries of the built-in policy, `status` and
+`policy` name them, and the service is told.
 
 - An image entry that ends in `/` allows every repository below it.
 - `docker_socket` is control of the whole machine. A release that has it could
@@ -102,6 +104,9 @@ only what it lists is allowed.
   release that has isolation, so a machine with `required` runs nothing.
   Versions from before `isolation` refuse settings that have it.
 
+The service does not assign a release that the reported `allow` refuses; the
+machine keeps what it has, and the service shows why.
+
 Docker is reached at `/run/docker.sock`, and the agent's containers are named
 `htc-...`. The directories are under [Files](#files).
 `docker_socket_path`, `state_dir`, `run_dir` and `container_prefix` are no
@@ -113,7 +118,8 @@ are left as they are.
 ## What the service is told
 
 **Status.** What runs and since when, what went wrong, and the machine's name,
-processors, memory, disk, GPUs and versions. Always.
+processors, memory, disk, GPUs and versions. Where each setting comes from, as
+`status` lists it, and the `allow` in effect, unless it is too large. Always.
 
 **Audit trail.** What the agent did to the machine, when, and on whose word.
 Always: this cannot be turned off. The events are:

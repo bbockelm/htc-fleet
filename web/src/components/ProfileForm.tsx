@@ -48,6 +48,11 @@ export function ProfileForm({ machine }: { machine: Machine }) {
                   <p>{p.waiting.map((w) => w.variable).join(', ')}</p>
                 </Notice>
               )}
+              {p.held && (
+                <Notice tone="bad" title="It would keep its current configuration:">
+                  <p className="break-words">{p.held}</p>
+                </Notice>
+              )}
               {p.unused.length > 0 && (
                 <Notice tone="busy">The owner set {p.unused.join(', ')}, but this profile does not let owners set them. Those values would be ignored.</Notice>
               )}

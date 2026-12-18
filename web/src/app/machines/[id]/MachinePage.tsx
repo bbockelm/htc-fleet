@@ -6,6 +6,7 @@ import { AuditLog } from '@/components/AuditLog';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DataTable } from '@/components/DataTable';
 import { HostProblems } from '@/components/HostProblems';
+import { HostSettings } from '@/components/HostSettings';
 import { LogViewer } from '@/components/LogViewer';
 import { MachineFactsList } from '@/components/MachineFactsList';
 import { PersonName } from '@/components/Person';
@@ -53,6 +54,7 @@ function Details({ machine: m }: { machine: Machine }) {
           rows={[
             ['Release', m.release || 'none'],
             ['Running', m.running || 'nothing'],
+            ['Held', m.held],
             ['Profile', m.profile || 'none'],
             ['htc-zygote', <AgentVersion key="v" agent={m.agent} />],
             ['Updates', m.agent.text],
@@ -97,6 +99,12 @@ function Details({ machine: m }: { machine: Machine }) {
         />
         {!revoked && <Rename key={m.label} machine={m} />}
       </Card>
+
+      {m.host_settings && (
+        <Card title="Settings on the machine">
+          <HostSettings settings={m.host_settings} />
+        </Card>
+      )}
 
       {m.rendered.length > 0 && (
         <Card title="Software running">

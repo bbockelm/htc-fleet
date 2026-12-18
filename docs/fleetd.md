@@ -514,6 +514,12 @@ They are kept as files in `logs/` in `SPOOL`. Lines are cut at 8 KiB, and
 control characters are removed. Where a machine dropped lines, the log says how
 many. A machine that sends too much is told to wait.
 
+htc-fleetd's own log has a line for each change in a machine's reports that
+its page lists, with the machine's identifier, name and host name: a warning
+when it refused its configuration, rolled back, could not update htc-zygote,
+or a component failed. Past 20 lines at once, a machine gets 6 a minute; the
+next line says how many were left out.
+
 ## The repository
 
 ```
@@ -552,7 +558,25 @@ htc-fleetd check-repo -key release.pub /path/to/repository
 
 Staff can also have the Configuration page report what a branch would change.
 A machine whose own values do not fit a new commit keeps its previous
-configuration until somebody changes them.
+configuration until somebody changes them. So does a machine whose `allow`, as
+it last reported it, refuses the release of its new configuration, from a
+commit or from a change of its profile: the Configuration page, the preview
+of a branch and the machine's page say what it refuses, and the log has a
+warning for each such machine when a commit is accepted. It gets the release
+once it reports an `allow` that takes it. A machine that has not reported its
+`allow` is not held.
+
+A machine's page shows where each of its settings comes from, and what its
+`allow` lets a release do, as the machine reported them. Versions of
+htc-zygote before this one do not report them. A policy with more than 128
+entries in a list, or entries that are too long, is not kept, and a machine
+leaves out a policy that would make its report too large; the page says so.
+
+The Configuration page lists the machines whose last report refused their
+configuration or rolled it back, each with the commit that was in force when
+the machine was first told that release with those values, or "unknown" if it
+was told before this version. In htc-fleetd's log, the line about the refusal
+names that commit too.
 
 ### `fleet.json`
 

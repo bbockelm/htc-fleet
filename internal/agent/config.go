@@ -1,11 +1,8 @@
 package agent
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/mldsa"
-	_ "embed" // for the default policy
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -66,9 +64,9 @@ type Config struct {
 
 // Where a setting came from.
 const (
-	FromFile    = "file"    // the settings file
-	FromState   = "state"   // what htc-zygote install kept
-	FromDefault = "default" // neither has it
+	FromFile    = api.FromFile    // the settings file
+	FromState   = api.FromInstall // what htc-zygote install kept
+	FromDefault = api.FromDefault // neither has it
 )
 
 // Settings are the names of the settings, in order.
@@ -90,18 +88,30 @@ func (c *Config) File() string { return c.file }
 // FromDefault.
 func (c *Config) Origins() map[string]string { return maps.Clone(c.origins) }
 
-func (c *Config) sendsLogs() bool { return c.SendLogs == nil || *c.SendLogs }
-
-//go:embed default-policy.json
-var defaultPolicy []byte
-
-// DefaultPolicy is what a machine allows whose settings do not say.
-func DefaultPolicy() (*Policy, error) {
-	var p Policy
-	dec := json.NewDecoder(bytes.NewReader(defaultPolicy))
-	dec.DisallowUnknownFields()
-	return &p, dec.Decode(&p)
+// Report is what the service is told about the settings.
+func (c *Config) Report() *api.Settings {
+	return &api.Settings{File: c.file, Origins: c.Origins(), Allow: c.Allow, AllowLacks: c.AllowLacks()}
 }
+
+// AllowLacks says what allow lacks of the built-in policy, when it comes from
+// the settings file and lacks something. It is empty otherwise.
+func (c *Config) AllowLacks() string {
+	if c.origins["allow"] != FromFile || c.Allow == nil {
+		return ""
+	}
+	def, err := DefaultPolicy()
+	if err != nil {
+		return ""
+	}
+	lacks := c.Allow.Lacks(def)
+	if len(lacks) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("allow in %s lacks these entries of the built-in policy: %s. Releases that need them are refused.",
+		cmp.Or(c.file, DefaultConfigPath), strings.Join(lacks, "; "))
+}
+
+func (c *Config) sendsLogs() bool { return c.SendLogs == nil || *c.SendLogs }
 
 // DefaultPaths are settings that say only where things are.
 func DefaultPaths() *Config {
@@ -143,5 +153,5 @@ func (c *Config) complete() error {
 			return err
 		}
 	}
-	return c.Allow.validate()
+	return c.Allow.Validate()
 }

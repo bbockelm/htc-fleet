@@ -232,8 +232,18 @@ export interface Machine extends MachineSummary {
   trail_at: string | null;
   docker_problem: string;
   send_problem: string;
+  host_settings: HostSettings | null;
+  held?: string;
   profiles?: string[];
   staff: boolean;
+}
+
+/** What a machine said about its own settings. */
+export interface HostSettings {
+  origins: { name: string; from: string }[];
+  allow: Record<string, unknown> | null;
+  allow_lacks?: string;
+  allow_left_out?: boolean;
 }
 
 export interface Enrollment {
@@ -358,6 +368,7 @@ export interface ProfileChange {
   problems: Problem[];
   waiting: Problem[];
   unused: string[];
+  held?: string;
 }
 
 export interface Impact {
@@ -401,6 +412,17 @@ export interface Configuration {
   releases?: Release[];
   profiles?: Profile[];
   held?: Impact[];
+  refusals?: Refusal[];
+}
+
+/** A machine that refused its configuration, with the commit that gave it. */
+export interface Refusal {
+  id: string;
+  label: string;
+  commit: string;
+  reason: string;
+  rolled_back: boolean;
+  reported_at: string | null;
 }
 
 export interface BranchPreview {

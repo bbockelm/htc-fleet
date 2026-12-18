@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -467,11 +468,66 @@ func (s *Store) Events(ctx context.Context, id string, limit int) ([]HostEvent, 
 	return out, rows.Err()
 }
 
-// SaveDesired records what a host was last told to run.
-func (s *Store) SaveDesired(ctx context.Context, id string, d *api.Desired) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO host_desired (host_id, desired) VALUES (?,?)
-		ON CONFLICT (host_id) DO UPDATE SET desired = excluded.desired`, id, toJSON(d))
-	return err
+// SaveDesired records what a host was last told to run, and the commit that
+// was in force when it was first told that release with those values. A host
+// that is told the same release with the same values again keeps the commit
+// it had, also none: what hosts were told before commits were kept has none.
+func (s *Store) SaveDesired(ctx context.Context, id string, d *api.Desired, commit string) error {
+	return s.tx(ctx, func(t *sql.Tx) error {
+		var text, was string
+		err := t.QueryRowContext(ctx, `SELECT desired, commit_id FROM host_desired WHERE host_id = ?`, id).Scan(&text, &was)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			var old api.Desired
+			if json.Unmarshal([]byte(text), &old) == nil && sameAssignment(&old, d) {
+				commit = was
+			}
+		}
+		_, err = t.ExecContext(ctx, `INSERT INTO host_desired (host_id, desired, commit_id) VALUES (?,?,?)
+			ON CONFLICT (host_id) DO UPDATE SET desired = excluded.desired, commit_id = excluded.commit_id`, id, toJSON(d), commit)
+		return err
+	})
+}
+
+// sameAssignment reports whether two desired states run the same release with
+// the same values.
+func sameAssignment(a, b *api.Desired) bool {
+	if (a.Release == nil) != (b.Release == nil) || a.Release != nil && a.Release.Digest() != b.Release.Digest() {
+		return false
+	}
+	return maps.Equal(a.Values, b.Values)
+}
+
+// DesiredCommits returns, by host, the commit that assigned what the host was
+// last told to run. It is empty if that is not known.
+func (s *Store) DesiredCommits(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT host_id, commit_id FROM host_desired`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, commit string
+		if err := rows.Scan(&id, &commit); err != nil {
+			return nil, err
+		}
+		out[id] = commit
+	}
+	return out, rows.Err()
+}
+
+// DesiredCommit returns the commit that assigned what a host was last told to
+// run, or "" if that is not known.
+func (s *Store) DesiredCommit(ctx context.Context, id string) (string, error) {
+	var commit string
+	err := s.db.QueryRowContext(ctx, `SELECT commit_id FROM host_desired WHERE host_id = ?`, id).Scan(&commit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return commit, err
 }
 
 // LastDesired returns what a host was last told to run, or nil.

@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -845,4 +848,40 @@ func TestDockerRestarts(t *testing.T) {
 		w.docker.mu.Unlock()
 		w.until("version 1 again", time.Minute, func() bool { return w.runs("ep", "1") })
 	})
+}
+
+// The service is told where the settings come from, and what the machine
+// allows.
+func TestReportsSettings(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.cfg.file, w.cfg.origins = "/etc/htc-zygote/config.json", map[string]string{"allow": FromFile, "service": FromState}
+		running(w)
+		st := w.fleet.Status()
+		if st.Settings == nil || st.Settings.File != "/etc/htc-zygote/config.json" || st.Settings.Origins["allow"] != api.FromFile ||
+			st.Settings.Origins["service"] != api.FromInstall || !reflect.DeepEqual(st.Settings.Allow, w.cfg.Allow) {
+			t.Errorf("settings = %+v", st.Settings)
+		}
+	})
+}
+
+// A policy too large for a report is left out, and the rest goes.
+func TestFitStatus(t *testing.T) {
+	small := &api.Settings{File: "/etc/x", Allow: &Policy{Images: []string{"reg.test/"}}}
+	if got := fitStatus(api.Status{Settings: small}); got.Settings != small {
+		t.Errorf("small: %+v", got.Settings)
+	}
+	big := &Policy{}
+	for i := range 20000 {
+		big.Images = append(big.Images, fmt.Sprintf("reg.test/image-%d", i))
+	}
+	settings := &api.Settings{File: "/etc/x", Allow: big, Origins: map[string]string{"allow": FromFile}}
+	got := fitStatus(api.Status{Generation: "g", Settings: settings})
+	b, err := json.Marshal(got)
+	if err != nil || len(b) > api.MaxStatusBytes/2 || got.Generation != "g" || got.Settings.Allow != nil || !got.Settings.AllowLeftOut ||
+		got.Settings.File != "/etc/x" || got.Settings.Origins["allow"] != FromFile {
+		t.Errorf("big: %d bytes, %+v", len(b), got.Settings)
+	}
+	if settings.Allow == nil || settings.AllowLeftOut {
+		t.Error("changed the agent's own settings")
+	}
 }

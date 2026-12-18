@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/policy"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
 // Labels on everything this program makes.
 const (
-	labelPrefix    = "org.htcondor.zygote"
+	labelPrefix    = policy.ReservedLabelPrefix
 	labelComponent = labelPrefix + ".component" // the component's name; on every container
 	labelSpec      = labelPrefix + ".spec"      // hash of what it was made from
 	labelMeta      = labelPrefix + ".meta"      // how to retire it, as JSON
@@ -82,7 +83,7 @@ func hash(v any) string {
 }
 
 // makePlan verifies a desired state and works out what it means.
-func makePlan(d *api.Desired, keys []*mldsa.PublicKey, policy *Policy, maxEpoch int) (*plan, error) {
+func makePlan(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int) (*plan, error) {
 	signed, err := release.Open(d.Release, keys)
 	if err != nil {
 		return nil, err
@@ -95,7 +96,7 @@ func makePlan(d *api.Desired, keys []*mldsa.PublicKey, policy *Policy, maxEpoch 
 	if err != nil {
 		return nil, fmt.Errorf("release %s %s cannot be filled in: %w", signed.Name, signed.Version, err)
 	}
-	if err := policy.check(r); err != nil {
+	if err := checkPolicy(allow, r); err != nil {
 		return nil, fmt.Errorf("release %s %s: %w", r.Name, r.Version, err)
 	}
 	if r.Isolation != nil {

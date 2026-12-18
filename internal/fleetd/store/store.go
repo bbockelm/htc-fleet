@@ -143,8 +143,9 @@ CREATE TABLE IF NOT EXISTS host_values (
 	PRIMARY KEY (host_id, name)
 );
 CREATE TABLE IF NOT EXISTS host_desired (
-	host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
-	desired TEXT NOT NULL
+	host_id   TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+	desired   TEXT NOT NULL,
+	commit_id TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS host_events (
 	id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -319,6 +320,9 @@ var addedColumns = []struct{ table, column string }{
 	{"host_values", "set_by_principal TEXT NOT NULL DEFAULT ''"},
 	// Wrappings made before there were versions are of none.
 	{"db_kek_wraps", "version INTEGER NOT NULL DEFAULT 0"},
+	// The commit that assigned what a host was told is not known for what
+	// it was told before.
+	{"host_desired", "commit_id TEXT NOT NULL DEFAULT ''"},
 }
 
 // wipeHook, when set, runs before each step of wiping the sessions of an

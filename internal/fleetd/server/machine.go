@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/mldsa"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/policy"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -249,11 +251,17 @@ type webMachineInfo struct {
 	TrailAt   *time.Time     `json:"trail_at"` // when a record of its audit trail last came
 	// DockerProblem and SendProblem are what the machine said about itself
 	// in its last report.
-	DockerProblem string     `json:"docker_problem"`
-	SendProblem   string     `json:"send_problem"`
-	Events        []webEvent `json:"events"`
-	Profiles      []string   `json:"profiles,omitempty"` // for staff
-	Staff         bool       `json:"staff"`
+	DockerProblem string `json:"docker_problem"`
+	SendProblem   string `json:"send_problem"`
+	// Held is the release that the machine's allow settings keep from it,
+	// and why: "r 2 because its allow settings in ... refuse it: ...".
+	Held string `json:"held,omitempty"`
+	// HostSettings is what the machine said about its own settings; nil if it
+	// said nothing.
+	HostSettings *webHostSettings `json:"host_settings"`
+	Events       []webEvent       `json:"events"`
+	Profiles     []string         `json:"profiles,omitempty"` // for staff
+	Staff        bool             `json:"staff"`
 }
 
 const historyLength = 50
@@ -292,6 +300,7 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 		out.Components = append(out.Components, h.Status.Components...)
 		out.ReportedAt = timeOrNil(h.StatusAt)
 		out.DockerProblem, out.SendProblem = h.Status.DockerProblem, h.Status.SendProblem
+		out.HostSettings = hostSettings(h.Status.Settings)
 		if off := h.Status.Time.Sub(h.StatusAt); !h.Status.Time.IsZero() && off.Abs() > 2*time.Minute {
 			out.ClockOff = int(off / time.Second)
 		}
@@ -300,6 +309,9 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 		out.Settings = settings(a, h.Values, who, q)
 		if a.Profile != nil {
 			out.ProfileText = a.Profile.Description
+		}
+		if a.fits() && !a.ok() {
+			out.Held = a.releaseName() + " because " + a.why()
 		}
 		list, iso, err := rendered(a)
 		if err != nil {
@@ -339,6 +351,49 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 	return out, err
 }
 
+// webHostSettings is what a machine said about its own settings.
+type webHostSettings struct {
+	Origins    []webOrigin    `json:"origins"`
+	Allow      *policy.Policy `json:"allow"` // nil if the machine did not say
+	AllowLacks string         `json:"allow_lacks,omitempty"`
+	// AllowLeftOut says that the policy was too large to report or keep.
+	AllowLeftOut bool `json:"allow_left_out,omitempty"`
+}
+
+// webOrigin is where one setting comes from.
+type webOrigin struct {
+	Name string `json:"name"`
+	From string `json:"from"` // as a sentence ends
+}
+
+func hostSettings(in *api.Settings) *webHostSettings {
+	if in == nil {
+		return nil
+	}
+	out := &webHostSettings{Origins: []webOrigin{}, Allow: in.Allow, AllowLacks: in.AllowLacks, AllowLeftOut: in.AllowLeftOut}
+	for _, name := range sortedKeys(in.Origins) {
+		out.Origins = append(out.Origins, webOrigin{name, originText(name, in.Origins[name], in.File)})
+	}
+	return out
+}
+
+// originText says where a setting comes from.
+func originText(name, from, file string) string {
+	switch from {
+	case api.FromFile:
+		text := "from " + cmp.Or(file, "the settings file")
+		if name == "allow" {
+			text += " (replaces the built-in policy)"
+		}
+		return text
+	case api.FromInstall:
+		return "from htc-zygote install"
+	case api.FromDefault:
+		return "built-in default"
+	}
+	return from
+}
+
 func webProblems(problems []fleetrepo.Problem) []webProblem {
 	out := []webProblem{}
 	for _, p := range problems {
@@ -375,7 +430,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 		s.webFail(w, r, err)
 		return
 	}
-	before := assign(snap, h.Profile, h.Values)
+	before := assign(snap, h.Profile, h.Values, reported(h))
 	if before.Profile == nil {
 		webError(w, http.StatusConflict, "no_profile", "The machine needs a profile first.")
 		return
@@ -402,7 +457,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	// The change must not bring a problem of its own. One that was there
 	// before may stay, so that several can be put right one at a time.
-	after := assign(snap, h.Profile, own)
+	after := assign(snap, h.Profile, own, reported(h))
 	for _, p := range after.Problems {
 		_, touched := in.Changes[p.Variable]
 		same := slices.ContainsFunc(before.Problems, func(b fleetrepo.Problem) bool { return b == p })
@@ -410,7 +465,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 			bad = append(bad, p)
 		}
 	}
-	if len(bad) == 0 && after.ok() {
+	if len(bad) == 0 && after.fits() {
 		if _, err := after.Release.Render(after.Values); err != nil {
 			bad = append(bad, fleetrepo.Problem{Reason: err.Error()})
 		}
@@ -438,6 +493,9 @@ type webProfileChange struct {
 	Problems    []webProblem `json:"problems"` // that stop the change unless removed
 	Waiting     []webProblem `json:"waiting"`  // values that the host will wait for
 	Unused      []string     `json:"unused"`
+	// Held says why the host's own settings refuse the release, so that it
+	// would keep its previous configuration.
+	Held string `json:"held,omitempty"`
 }
 
 type webDiff struct {
@@ -451,11 +509,14 @@ func (s *Server) profileChange(h *store.Host, snap *fleetrepo.Snapshot, profile 
 	for _, n := range remove {
 		delete(own, n)
 	}
-	old, next := assign(snap, h.Profile, h.Values), assign(snap, profile, own)
+	old, next := assign(snap, h.Profile, h.Values, reported(h)), assign(snap, profile, own, reported(h))
 	out := &webProfileChange{Profile: profile, From: old.releaseName(), To: next.releaseName(), Values: []webDiff{},
 		Problems: []webProblem{}, Waiting: []webProblem{}, Unused: append([]string{}, next.Unused...)}
 	if next.Profile != nil {
 		out.Description = next.Profile.Description
+	}
+	if next.fits() {
+		out.Held = next.refusal(next.releaseName())
 	}
 	for _, p := range next.Problems {
 		if p.Missing {

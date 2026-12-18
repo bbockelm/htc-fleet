@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"crypto/mldsa"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -36,6 +37,9 @@ type Agent struct {
 	sender  *sender
 	engine  *engine
 	logs    *collector // nil if the owner forbids it
+	// settings are reported with each status. They change only when the
+	// agent starts again.
+	settings *api.Settings
 
 	kick     chan struct{} // makes the sync loop try now
 	changed  chan struct{} // the status is worth reporting
@@ -100,7 +104,7 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	}
 	hidden := &secrets{}
 	a := &Agent{
-		cfg: cfg, log: opts.Log, secrets: hidden,
+		cfg: cfg, log: opts.Log, secrets: hidden, settings: cfg.Report(),
 		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), problems: make(chan struct{}, 1), updated: make(chan struct{}),
 	}
 	a.fleet = newFleet(cfg.Service, opts.Transport, key, hidden, func() bool { return a.store.get().HostID != "" })
@@ -615,8 +619,23 @@ func (a *Agent) status(machine api.Machine) api.Status {
 	if st.Components == nil {
 		st.Components = []api.ComponentStatus{}
 	}
-	st.DockerProblem = docker
+	st.DockerProblem, st.Settings = docker, a.settings
 	st.AuditWaiting, st.LogsWaiting, st.SendProblem = a.sender.state()
+	return fitStatus(st)
+}
+
+// fitStatus leaves the policy out of a report that would otherwise come near
+// the most that the service takes, so that the rest still reaches it.
+func fitStatus(st api.Status) api.Status {
+	if st.Settings == nil || st.Settings.Allow == nil {
+		return st
+	}
+	if b, err := json.Marshal(st); err == nil && len(b) <= api.MaxStatusBytes/2 {
+		return st
+	}
+	short := *st.Settings
+	short.Allow, short.AllowLeftOut = nil, true
+	st.Settings = &short
 	return st
 }
 

@@ -61,6 +61,7 @@ import (
 	"encoding/base64"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/policy"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -204,7 +205,38 @@ type Status struct {
 	SendProblem   string `json:"send_problem,omitempty"`   // why the audit trail and logs do not reach the service
 	AuditWaiting  int64  `json:"audit_waiting,omitempty"`  // records of the audit trail that the service lacks
 	LogsWaiting   int64  `json:"logs_waiting,omitempty"`   // lines of logs that wait to be sent
+
+	// Settings are the host's own. An older host sends none.
+	Settings *Settings `json:"settings,omitempty"`
 }
+
+// Settings are where a host's settings come from, and what it allows. None of
+// it is secret.
+type Settings struct {
+	// File is the host's settings file, if it has one.
+	File string `json:"file,omitempty"`
+	// Origins say where each setting in effect came from: FromFile,
+	// FromInstall or FromDefault.
+	Origins map[string]string `json:"origins,omitempty"`
+	// Allow is the policy in effect.
+	Allow *policy.Policy `json:"allow,omitempty"`
+	// AllowLacks is set when Allow comes from File and lacks what the
+	// built-in policy allows. It says what.
+	AllowLacks string `json:"allow_lacks,omitempty"`
+	// AllowLeftOut says that Allow was left out because it is too large.
+	AllowLeftOut bool `json:"allow_left_out,omitempty"`
+}
+
+// MaxStatusBytes is the largest report that StatusPath takes. A host leaves
+// Settings.Allow out of a report that would come near it.
+const MaxStatusBytes = 256 << 10
+
+// Where a setting came from.
+const (
+	FromFile    = "file"    // the settings file
+	FromInstall = "state"   // what htc-zygote install kept
+	FromDefault = "default" // neither has it
+)
 
 // Values for Status.SelfUpdate.
 const (

@@ -128,6 +128,10 @@ type Server struct {
 	knownLimit                                          *limiter // by host and network
 	// By host.
 	clientLimit, desiredLimit, statusLimit, poolLimit *limiter
+	// eventLogLimit bounds the lines that a host's reports bring to the log,
+	// and eventsUnlogged counts those left out.
+	eventLogLimit  *limiter
+	eventsUnlogged counts
 
 	intakes                 chan struct{} // holds one for each batch being taken
 	trailIntake, logsIntake *intake
@@ -190,6 +194,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		codeLimit:     newLimiter(30, 30),
 		desiredLimit:  newLimiter(120, 120),
 		statusLimit:   newLimiter(30, 30),
+		eventLogLimit: newLimiter(6, 20),
 		poolLimit:     newLimiter(1, 10),
 		downloadLimit: newLimiter(300, 300),
 
