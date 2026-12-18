@@ -245,7 +245,13 @@ test('the packages of htc-zygote are offered, with the commands that install the
   await expect(steps).toHaveCount(4);
   await expect(steps.nth(0).locator('pre')).toHaveText(fetchLine);
   await expect(steps.nth(1).locator('pre')).toHaveText(`sudo dnf install ./${name}`);
-  await expect(steps.nth(2).locator('pre')).toHaveText(`sudo htc-zygote install -service ${demo.url} -release-keys /usr/share/htc-zygote/release-keys`);
+  // The keys are the service's own, as the installer has them.
+  const session = await (await page.request.get(demo.url + '/web/v1/session')).json();
+  expect(session.release_keys.length).toBeGreaterThan(0);
+  for (const key of session.release_keys) expect(key).toMatch(/^ml-dsa-87:[A-Za-z0-9+/=]+$/);
+  await expect(steps.nth(2).locator('pre')).toHaveText(
+    `printf '%s\\n' ${session.release_keys.join(' ')} | sudo /usr/sbin/htc-zygote install -service ${demo.url} -release-keys -`,
+  );
   await expect(steps.nth(3).locator('pre')).toHaveText('sudo htc-zygote enroll');
   expect((await (await page.request.get(`${demo.url}/download/packages/SHA256SUMS`)).text()).split('\n')).toContain(`${sum}  ${name}`);
   if (browserName === 'chromium') {

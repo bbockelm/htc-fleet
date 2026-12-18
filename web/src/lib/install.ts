@@ -1,7 +1,8 @@
 import type { ZygotePackage } from './api';
 
-// releaseKeys is where the package puts the keys that sign its updates.
-export const releaseKeys = '/usr/share/htc-zygote/release-keys';
+// packagedProgram is where the package puts htc-zygote. The installer's
+// program may come first in root's PATH.
+export const packagedProgram = '/usr/sbin/htc-zygote';
 
 // archNames are what people call each architecture.
 export const archNames: Record<string, string> = { amd64: 'x86_64 (Intel or AMD)', arm64: 'ARM (aarch64)' };
@@ -10,6 +11,7 @@ export const archNames: Record<string, string> = { amd64: 'x86_64 (Intel or AMD)
 export interface Step {
   what: string;
   command: string;
+  long?: boolean; // too long to show whole
 }
 
 // quote makes a word safe for a POSIX shell.
@@ -18,8 +20,8 @@ export function quote(word: string): string {
 }
 
 // packageSteps are the commands that install a package of htc-zygote and
-// connect the machine to the service.
-export function packageSteps(service: string, pkg: ZygotePackage): Step[] {
+// connect the machine to the service, which trusts releases signed by keys.
+export function packageSteps(service: string, keys: string[], pkg: ZygotePackage): Step[] {
   const file = quote(pkg.name);
   const install = pkg.format === 'deb' ? `sudo apt install ./${file}` : `sudo dnf install ./${file}`;
   return [
@@ -30,7 +32,8 @@ export function packageSteps(service: string, pkg: ZygotePackage): Step[] {
     { what: 'Install it:', command: install },
     {
       what: 'Connect it to this service and start it:',
-      command: `sudo htc-zygote install -service ${quote(service)} -release-keys ${releaseKeys}`,
+      command: `printf '%s\\n' ${keys.map(quote).join(' ')} | sudo ${packagedProgram} install -service ${quote(service)} -release-keys -`,
+      long: true,
     },
     { what: "Show the machine's code:", command: 'sudo htc-zygote enroll' },
   ];

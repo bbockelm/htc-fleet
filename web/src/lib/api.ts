@@ -10,8 +10,10 @@ export interface Session {
   csrf?: string;
   provider: string;
   version: string;
-  // service is the address that machines connect to.
+  // service is the address that machines connect to, and release_keys the
+  // keys that it trusts to sign releases.
   service?: string;
+  release_keys?: string[];
   install?: string;
   arches?: string[];
   packages?: ZygotePackage[];

@@ -64,7 +64,7 @@ function Script({ session }: { session: Session }) {
   );
 }
 
-function Package({ service, packages }: { service: string; packages: ZygotePackage[] }) {
+function Package({ service, keys, packages }: { service: string; keys: string[]; packages: ZygotePackage[] }) {
   const [arch, setArch] = useState(packages[0].arch);
   const pkg = packages.find((p) => p.arch === arch) ?? packages[0];
   return (
@@ -82,10 +82,10 @@ function Package({ service, packages }: { service: string; packages: ZygotePacka
         htc-zygote {pkg.version}, for {archNames[pkg.arch] ?? pkg.arch}. Requires systemd and Docker 25 or later.
       </p>
       <ol className="list-decimal space-y-3 pl-5">
-        {packageSteps(service, pkg).map((s) => (
+        {packageSteps(service, keys, pkg).map((s) => (
           <li key={s.what} className="space-y-1">
             <p>{s.what}</p>
-            <CopyLine text={s.command} />
+            <CopyLine text={s.command} scroll={s.long} />
           </li>
         ))}
       </ol>
@@ -95,7 +95,8 @@ function Package({ service, packages }: { service: string; packages: ZygotePacka
 
 function Install({ session }: { session: Session }) {
   const packages = (format: Method) => (session.packages ?? []).filter((p) => p.format === format);
-  const offered = methods.filter((m) => (m.id === 'script' ? !!session.install : !!session.service && packages(m.id).length > 0));
+  const keys = session.release_keys ?? [];
+  const offered = methods.filter((m) => (m.id === 'script' ? !!session.install : !!session.service && keys.length > 0 && packages(m.id).length > 0));
   const [picked, setPicked] = useState<Method>('script');
   const method = offered.find((m) => m.id === picked) ?? offered[0];
   if (!method) return unavailable;
@@ -103,7 +104,7 @@ function Install({ session }: { session: Session }) {
     <div className="space-y-4">
       {offered.length > 1 && <Choice legend="How to install it" name="method" options={offered} value={method.id} onChange={setPicked} />}
       <p className="text-sm text-muted">{method.about}</p>
-      {method.id === 'script' ? <Script session={session} /> : <Package key={method.id} service={session.service ?? ''} packages={packages(method.id)} />}
+      {method.id === 'script' ? <Script session={session} /> : <Package key={method.id} service={session.service ?? ''} keys={keys} packages={packages(method.id)} />}
     </div>
   );
 }

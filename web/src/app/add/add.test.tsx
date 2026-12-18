@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { api, type Session, type ZygotePackage } from '@/lib/api';
 import { packageSteps, quote } from '@/lib/install';
@@ -23,23 +23,28 @@ const packages = [
   pkg('rpm', 'amd64', 'htc-zygote-1.2.3-1.x86_64.rpm', 'c'),
   pkg('rpm', 'arm64', 'htc-zygote-1.2.3-1.aarch64.rpm', 'd'),
 ];
-const base: Session = { signed_in: true, name: 'Olive', staff: false, may_enroll: true, provider: 'idp', version: 'v1', service };
+const keys = ['ml-dsa-87:AAAA+/b=', 'ml-dsa-87:BBBB'];
+const base: Session = { signed_in: true, name: 'Olive', staff: false, may_enroll: true, provider: 'idp', version: 'v1', service, release_keys: keys };
 const script = `curl -fsSL ${service}/install.sh | sh`;
 
-function show(session: Session) {
+// show renders the page and waits until it has the session: before, it says
+// what it says without one.
+async function show(session: Session) {
   vi.spyOn(api, 'session').mockResolvedValue(session);
+  const client = new QueryClient();
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <AddMachine />
     </QueryClientProvider>,
   );
+  await waitFor(() => expect(client.getQueryState(['session'])?.status).toBe('success'));
 }
 
 const commands = () => screen.queryAllByRole('listitem').map((li) => li.querySelector('pre')?.textContent);
 
 describe('the Add a machine page', () => {
   it('offers the installer first, and the packages beside it', async () => {
-    show({ ...base, install: script, arches: ['amd64', 'arm64'], packages });
+    await show({ ...base, install: script, arches: ['amd64', 'arm64'], packages });
     expect(await screen.findByText(script)).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'One-line installer' })).toBeChecked();
     expect(screen.getByText(/64-bit Intel or AMD, or ARM processor/)).toBeInTheDocument();
@@ -50,7 +55,7 @@ describe('the Add a machine page', () => {
     expect(commands()).toEqual([
       `curl -fLO ${service}/download/packages/htc-zygote_1.2.3-1_amd64.deb\necho '${sum('a')}  htc-zygote_1.2.3-1_amd64.deb' | sha256sum -c`,
       'sudo apt install ./htc-zygote_1.2.3-1_amd64.deb',
-      `sudo htc-zygote install -service ${service} -release-keys /usr/share/htc-zygote/release-keys`,
+      `printf '%s\\n' ml-dsa-87:AAAA+/b= ml-dsa-87:BBBB | sudo /usr/sbin/htc-zygote install -service ${service} -release-keys -`,
       'sudo htc-zygote enroll',
     ]);
 
@@ -66,15 +71,21 @@ describe('the Add a machine page', () => {
   });
 
   it('offers only what the service has', async () => {
-    show({ ...base, packages: [packages[2]] });
+    await show({ ...base, packages: [packages[2]] });
     expect(await screen.findByText('sudo dnf install ./htc-zygote-1.2.3-1.x86_64.rpm')).toBeInTheDocument();
     // One way and one processor leave nothing to choose.
     expect(screen.queryAllByRole('radio')).toEqual([]);
     expect(screen.queryByText(/apt install/)).not.toBeInTheDocument();
   });
 
+  it('offers no package without the keys that the service trusts', async () => {
+    await show({ ...base, release_keys: [], packages });
+    expect(await screen.findByText(/Install the htc-zygote package on the machine/)).toBeInTheDocument();
+    expect(screen.queryByText(/apt install/)).not.toBeInTheDocument();
+  });
+
   it('says what to do without an installer or packages', async () => {
-    show(base);
+    await show(base);
     expect(await screen.findByText(/Install the htc-zygote package on the machine/)).toBeInTheDocument();
     expect(screen.queryAllByRole('radio')).toEqual([]);
   });
@@ -84,8 +95,10 @@ describe('packageSteps', () => {
   it('quotes what a shell would read otherwise', () => {
     expect(quote('https://a.example.org/x')).toBe('https://a.example.org/x');
     expect(quote("it's $HOME")).toBe(`'it'\\''s $HOME'`);
-    const steps = packageSteps("https://a.example.org/$(x)", { ...packages[0], url: 'https://a.example.org/a b.deb' });
+    const steps = packageSteps("https://a.example.org/$(x)", ["k'1", 'k 2'], { ...packages[0], url: 'https://a.example.org/a b.deb' });
     expect(steps[0].command).toContain("curl -fLO 'https://a.example.org/a b.deb'");
-    expect(steps[2].command).toContain("-service 'https://a.example.org/$(x)'");
+    expect(steps[2].command).toBe(
+      `printf '%s\\n' 'k'\\''1' 'k 2' | sudo /usr/sbin/htc-zygote install -service 'https://a.example.org/$(x)' -release-keys -`,
+    );
   });
 });

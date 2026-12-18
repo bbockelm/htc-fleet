@@ -25,16 +25,21 @@ ARM, with their SHA-256 sums and the commands that install them. With a deb:
 curl -fLO https://fleet.example.org/download/packages/htc-zygote_1.2.3-1_amd64.deb
 echo 'SHA256  htc-zygote_1.2.3-1_amd64.deb' | sha256sum -c
 sudo apt install ./htc-zygote_1.2.3-1_amd64.deb
-sudo htc-zygote install -service https://fleet.example.org -release-keys /usr/share/htc-zygote/release-keys
+printf '%s\n' KEY... | sudo /usr/sbin/htc-zygote install -service https://fleet.example.org -release-keys -
 sudo htc-zygote enroll
 ```
 
 With an RPM, `sudo dnf install ./htc-zygote-1.2.3-1.x86_64.rpm` takes the place
-of `apt`. The package installs the program, the units and the release keys of
-its release, and starts nothing. `htc-zygote install` keeps the service and the
-keys, then enables and starts `htc-zygote.service`. `enroll` shows the address
-and the code. To upgrade, install the newer package; the running agent is
-reloaded, and containers keep running.
+of `apt`. The package installs the program and the units, and starts nothing.
+`htc-zygote install` keeps the service and the release keys that the service
+trusts, then enables and starts `htc-zygote.service`. `enroll` shows the
+address and the code. To upgrade, install the newer package; the running agent
+is reloaded, and containers keep running.
+
+On a machine that has the installer's kind of installation, `install` from the
+package removes the installer's program, command, guard and units, as `remove`
+does, and keeps the settings, the state and the enrollment. The installer's
+program, run while the package is there, says to run the package's instead.
 
 | `sudo htc-zygote ...` | |
 |---|---|
