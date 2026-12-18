@@ -332,7 +332,7 @@ func checkBuilds(cfg *config.Config) error {
 	} else {
 		fmt.Printf("update to htc-zygote %s, epoch %d\n", u.Version, u.Epoch)
 	}
-	pkgs, err := set.Packages()
+	pkgs, err := set.Packages(cfg.Keys())
 	for _, p := range pkgs {
 		fmt.Printf("package %s  %s\n", p.Name, p.SHA256)
 	}

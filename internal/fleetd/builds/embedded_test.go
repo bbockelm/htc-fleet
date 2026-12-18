@@ -66,10 +66,24 @@ func TestEmbedded_Update(t *testing.T) {
 	if err := matches(&u, all); err != nil {
 		t.Error(err)
 	}
-	text := os.Getenv("FLEETD_TEST_RELEASE_KEY")
-	if text == "" {
+	pub := testKey(t)
+	if pub == nil {
 		t.Log("FLEETD_TEST_RELEASE_KEY is not set, so the signature was not checked")
 		return
+	}
+	if _, err := s.Update([]*mldsa.PublicKey{pub}); err != nil {
+		t.Error(err)
+	}
+}
+
+// testKey reads FLEETD_TEST_RELEASE_KEY: the public key that signed the
+// update, as htc-release keygen writes it, or the name of its file. It is nil
+// if the variable is not set.
+func testKey(t *testing.T) *mldsa.PublicKey {
+	t.Helper()
+	text := os.Getenv("FLEETD_TEST_RELEASE_KEY")
+	if text == "" {
+		return nil
 	}
 	if !strings.Contains(text, ":") {
 		data, err := os.ReadFile(text) //nolint:gosec // whoever runs the test names the file
@@ -82,38 +96,21 @@ func TestEmbedded_Update(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Update([]*mldsa.PublicKey{pub}); err != nil {
-		t.Error(err)
-	}
+	return pub
 }
 
 // FLEETD_TEST_ZYGOTE_DIR is the directory that the image copies to
 // /usr/share/htc-fleet/zygote: the builds, update.json, and the packages in
 // PackagesDir. There must be a deb and an rpm for each build, of the version
-// that update.json names.
+// that update.json names, and FLEETD_TEST_RELEASE_KEY must have signed it.
 func TestEmbedded_Packages(t *testing.T) {
 	dir := os.Getenv("FLEETD_TEST_ZYGOTE_DIR")
-	if dir == "" {
-		t.Skip("FLEETD_TEST_ZYGOTE_DIR is not set")
+	pub := testKey(t)
+	if dir == "" || pub == nil {
+		t.Skip("FLEETD_TEST_ZYGOTE_DIR or FLEETD_TEST_RELEASE_KEY is not set")
 	}
 	s := newSet(nil, dir)
-	e, all, err := s.readUpdate()
-	if err != nil || e == nil || len(all) != len(Arches) {
-		t.Fatalf("%v %d builds: %v", e, len(all), err)
-	}
-	var u release.Update
-	if err := json.Unmarshal(e.Payload, &u); err != nil {
-		t.Fatal(err)
-	}
-	if err := matches(&u, all); err != nil {
-		t.Error(err)
-	}
-	// As packaging/version.sh has it: v1.2.3-rc1 is 1.2.3-0.rc1.
-	version, _, _ := strings.Cut(strings.TrimPrefix(u.Version, "v"), "-")
-	if strings.Trim(version, "0123456789.") != "" {
-		version = "0.0.0"
-	}
-	pkgs, err := s.Packages()
+	pkgs, err := s.Packages([]*mldsa.PublicKey{pub})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,9 +118,6 @@ func TestEmbedded_Packages(t *testing.T) {
 	have := map[string]bool{}
 	for _, p := range pkgs {
 		have[p.Format+" "+p.Arch] = true
-		if !strings.HasPrefix(p.Version, version+"-") {
-			t.Errorf("%s is not of version %s, which update.json names", p.Name, u.Version)
-		}
 		f, err := os.Open(filepath.Join(dir, PackagesDir, p.Name)) //nolint:gosec // the test's own directory
 		if err != nil {
 			t.Fatal(err)

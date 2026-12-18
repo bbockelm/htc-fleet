@@ -2,14 +2,15 @@ package builds
 
 import (
 	"cmp"
+	"crypto/mldsa"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -53,11 +54,30 @@ func ParsePackageName(name string) *Package {
 	return nil
 }
 
+// PackageVersion is the version and release that packaging/version.sh gives
+// the packages built from a git describe: v1.2.3 is 1.2.3-1, v1.2.3-rc1 is
+// 1.2.3-0.rc1, and abc1234 is 0.0.0-0.abc1234.
+func PackageVersion(describe string) string {
+	v := strings.TrimPrefix(describe, "v")
+	tag, rest, _ := strings.Cut(v, "-")
+	if rest != "" {
+		rest = "-" + rest
+	}
+	if tag == "" || strings.Trim(tag, "0123456789.") != "" {
+		tag, rest = "0.0.0", "-"+v
+	}
+	if rest == "" {
+		return tag + "-1"
+	}
+	return tag + "-0" + strings.ReplaceAll(rest, "-", ".")
+}
+
 // Packages returns the packages in the directory PackagesDir beside the
-// builds, sorted by format and architecture. Builds that are compiled in have
-// none. Of two packages of the same format and architecture, neither is
-// returned.
-func (s *Set) Packages() ([]*Package, error) {
+// builds, sorted by format and architecture: those of the version that the
+// update names, if it is signed by a trusted key and names these builds.
+// Builds that are compiled in have none. Errors say what is not offered, and
+// why.
+func (s *Set) Packages(trusted []*mldsa.PublicKey) ([]*Package, error) {
 	all, dir, err := s.find()
 	if len(all) == 0 || dir == "" {
 		return nil, err
@@ -70,16 +90,29 @@ func (s *Set) Packages() ([]*Package, error) {
 	if err != nil {
 		return nil, err
 	}
+	var found []*Package
+	for _, e := range entries {
+		if p := ParsePackageName(e.Name()); p != nil {
+			found = append(found, p)
+		}
+	}
+	if len(found) == 0 {
+		return nil, nil
+	}
+	u, err := s.Update(trusted)
+	if err != nil || u == nil {
+		return nil, errors.Join(fmt.Errorf("the packages in %s are not offered without an update for the builds", dir), err)
+	}
+	want := PackageVersion(u.Version)
 	var out []*Package
 	var errs []error
-	seen := map[[2]string]int{}
-	for _, e := range entries {
-		p := ParsePackageName(e.Name())
-		if p == nil {
+	for _, p := range found {
+		if p.Version != want {
+			errs = append(errs, fmt.Errorf("%s is not offered: it is not of version %s, which the builds are (%s)", p.Name, want, u.Version))
 			continue
 		}
 		p.path = filepath.Join(dir, p.Name)
-		sum, err := s.sumFile(p.path)
+		sum, err := s.sumFile(p.path, false)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -88,15 +121,8 @@ func (s *Set) Packages() ([]*Package, error) {
 			continue // removed since
 		}
 		p.SHA256 = sum
-		seen[[2]string{p.Format, p.Arch}]++
 		out = append(out, p)
 	}
-	for _, k := range slices.SortedFunc(maps.Keys(seen), func(a, b [2]string) int { return cmp.Compare(a[0]+a[1], b[0]+b[1]) }) {
-		if seen[k] > 1 {
-			errs = append(errs, fmt.Errorf("%s has more than one %s package for %s; none of them is offered", dir, k[0], k[1]))
-		}
-	}
-	out = slices.DeleteFunc(out, func(p *Package) bool { return seen[[2]string{p.Format, p.Arch}] > 1 })
 	slices.SortFunc(out, func(a, b *Package) int {
 		return cmp.Or(cmp.Compare(a.Format, b.Format), cmp.Compare(a.Arch, b.Arch))
 	})
@@ -113,7 +139,7 @@ func (p *Package) ContentType() string {
 
 // Serve answers a GET or HEAD with the package.
 func (p *Package) Serve(w http.ResponseWriter, r *http.Request) error {
-	f, err := os.Open(p.path)
+	f, err := openRegular(p.path)
 	if err != nil {
 		return err
 	}

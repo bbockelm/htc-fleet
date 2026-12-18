@@ -662,16 +662,21 @@ sign-in, under the names that `make rpm deb` gives them:
 | deb | `htc-zygote_VERSION-RELEASE_amd64.deb` | `htc-zygote_VERSION-RELEASE_arm64.deb` |
 | RPM | `htc-zygote-VERSION-RELEASE.x86_64.rpm` | `htc-zygote-VERSION-RELEASE.aarch64.rpm` |
 
+Only packages of the version that `update.json` names are offered, and only
+while `update.json` is signed by a trusted key and names the builds; `v1.2.3`
+is `1.2.3-1`, and `v1.2.3-rc1` is `1.2.3-0.rc1`, as `packaging/version.sh`
+has it. Symbolic links and other files in the directory are not served. The
+service logs a package that it does not offer, and `htc-fleetd check` lists it.
+
 `/download/packages/SHA256SUMS` lists their SHA-256 sums, which the service
 computes when it starts and again when a file changes. The Add a machine page
-shows the commands that install them, with the sum of each. Other files in the
-directory are not served. Two packages of the same kind for the same
-architecture are both withheld, and `htc-fleetd check` says so.
+shows the commands that install them, with the sum of each and the release
+keys of `FLEET_RELEASE_KEYS`.
 
 The container holds the packages of its release in
 `/usr/share/htc-fleet/zygote/packages`. The `htc-fleetd` packages and the
 single-file build hold none; to offer them, put them in
-`FLEETD_ZYGOTE_DIR/packages`, beside the builds of the same version.
+`FLEETD_ZYGOTE_DIR/packages`.
 
 The packages are not signed. A machine checks a download against the sum on
 the page, which it gets from this service over HTTPS, as the installer does.

@@ -186,16 +186,21 @@ func (s *Set) sumBody(arch string, body []byte) string {
 
 // file describes a build on disk, or returns nil if there is none.
 func (s *Set) file(path, arch string) (*Build, error) {
-	sum, err := s.sumFile(path)
+	sum, err := s.sumFile(path, true)
 	if sum == "" || err != nil {
 		return nil, err
 	}
 	return &Build{Arch: arch, SHA256: sum, path: path}, nil
 }
 
-// sumFile returns the SHA-256 of a file, or "" if there is no file.
-func (s *Set) sumFile(path string) (string, error) {
-	fi, err := os.Stat(path)
+// sumFile returns the SHA-256 of a file, or "" if there is no file. With
+// follow false, a symbolic link is refused.
+func (s *Set) sumFile(path string, follow bool) (string, error) {
+	stat := os.Stat
+	if !follow {
+		stat = os.Lstat
+	}
+	fi, err := stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
@@ -210,7 +215,12 @@ func (s *Set) sumFile(path string) (string, error) {
 	if d, ok := s.digests[path]; ok && d.size == fi.Size() && d.mod.Equal(fi.ModTime()) {
 		return d.sum, nil
 	}
-	f, err := os.Open(path) //nolint:gosec // a file in the operator's directory
+	var f *os.File
+	if follow {
+		f, err = os.Open(path) //nolint:gosec // a file in the operator's directory
+	} else {
+		f, err = openRegular(path)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -222,6 +232,27 @@ func (s *Set) sumFile(path string) (string, error) {
 	d := digest{size: fi.Size(), mod: fi.ModTime(), sum: hex.EncodeToString(h.Sum(nil))}
 	s.digests[path] = d
 	return d.sum, nil
+}
+
+// openRegular opens a file that is not a symbolic link, and that is the file
+// that was looked at, should the name have been replaced in between.
+func openRegular(path string) (*os.File, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	f, err := os.Open(path) //nolint:gosec // checked above, and again below
+	if err != nil {
+		return nil, err
+	}
+	if after, err := f.Stat(); err != nil || !os.SameFile(before, after) {
+		_ = f.Close()
+		return nil, errors.Join(fmt.Errorf("%s changed while it was opened", path), err)
+	}
+	return f, nil
 }
 
 // Serve answers a GET or HEAD with the build.

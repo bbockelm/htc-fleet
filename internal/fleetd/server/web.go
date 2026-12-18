@@ -101,8 +101,10 @@ type webSessionInfo struct {
 	// Provider is where people sign in.
 	Provider string `json:"provider"`
 	Version  string `json:"version"`
-	// Service is the address that machines connect to.
-	Service string `json:"service"`
+	// Service is the address that machines connect to, and ReleaseKeys
+	// the keys that it trusts to sign releases.
+	Service     string   `json:"service"`
+	ReleaseKeys []string `json:"release_keys"`
 	// Install is the command that installs a machine, if there is one.
 	Install  string       `json:"install,omitempty"`
 	Arches   []string     `json:"arches,omitempty"`
@@ -121,7 +123,10 @@ type webPackage struct {
 }
 
 func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) {
-	out := webSessionInfo{Version: version.Version, Service: s.cfg.PublicURL}
+	out := webSessionInfo{Version: version.Version, Service: s.cfg.PublicURL, ReleaseKeys: []string{}}
+	for _, k := range s.cfg.Keys() {
+		out.ReleaseKeys = append(out.ReleaseKeys, release.FormatPublicKey(k))
+	}
 	if u, err := url.Parse(s.cfg.OIDC.Issuer); err == nil {
 		out.Provider = u.Hostname()
 	}

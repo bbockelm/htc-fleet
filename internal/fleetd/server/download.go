@@ -110,11 +110,23 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, _ *request) {
 // packagesPath is followed by a package's file name.
 const packagesPath = api.DownloadPath + builds.PackagesDir + "/"
 
-// packages returns the packages of htc-zygote that machines may install.
+// packages returns the packages of htc-zygote that machines may install. It
+// logs a problem when it is not the one it logged last.
 func (s *Server) packages() []*builds.Package {
-	all, err := s.builds.Packages()
+	all, err := s.builds.Packages(s.cfg.Keys())
+	problem := ""
 	if err != nil {
-		s.log.Error("reading the htc-zygote packages", "err", err)
+		problem = err.Error()
+	}
+	s.packagesMu.Lock()
+	defer s.packagesMu.Unlock()
+	if problem != s.packagesProblem {
+		if problem != "" {
+			s.log.Warn("some packages of htc-zygote are not offered", "err", err)
+		} else {
+			s.log.Info("the packages of htc-zygote are as they should be")
+		}
+		s.packagesProblem = problem
 	}
 	return all
 }

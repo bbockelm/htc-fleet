@@ -1,12 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,6 +16,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -427,6 +430,24 @@ type answered struct {
 	Length     int64
 }
 
+// lockedBuffer collects a log.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // fetch asks for a download as a machine would, naming another host.
 func fetch(t *testing.T, f *fleet, method, path, etag string) (answered, string) {
 	t.Helper()
@@ -505,16 +526,28 @@ func TestDownloads(t *testing.T) {
 	}
 }
 
-func TestDownloadPackages(t *testing.T) {
-	names := []string{"htc-zygote_1.2.3-1_amd64.deb", "htc-zygote_1.2.3-1_arm64.deb", "htc-zygote-1.2.3-1.x86_64.rpm", "htc-zygote-1.2.3-1.aarch64.rpm"}
-	var dir string
-	f := newFleet(t, func(f *fleet) {
+// packageNames are the packages that packageFleet offers.
+var packageNames = []string{"htc-zygote_1.2.3-1_amd64.deb", "htc-zygote_1.2.3-1_arm64.deb", "htc-zygote-1.2.3-1.x86_64.rpm", "htc-zygote-1.2.3-1.aarch64.rpm"}
+
+// packageFleet is a service with builds of v1.2.3 and their packages, a
+// package of an older version, and a file that is not a package. It trusts
+// two keys.
+func packageFleet(t *testing.T) (f *fleet, dir string, logs *lockedBuffer) {
+	t.Helper()
+	names := packageNames
+	logs = &lockedBuffer{}
+	other, _ := newKey(t)
+	f = newFleet(t, func(f *fleet) {
+		f.opts.Logger = slog.New(slog.NewTextHandler(logs, nil))
+		f.cfg.ReleaseKeys = append(f.cfg.ReleaseKeys, release.FormatPublicKey(other))
 		f.cfg.ZygoteDir = t.TempDir()
+		f.putUpdate("v1.2.3", f.key)
 		dir = filepath.Join(f.cfg.ZygoteDir, "packages")
 		if err := os.Mkdir(dir, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(f.cfg.ZygoteDir, "htc-zygote-linux-arm64"), []byte("arm build"), 0o600); err != nil {
+		// Left from an earlier version, so not offered.
+		if err := os.WriteFile(filepath.Join(dir, "htc-zygote_1.2.2-1_amd64.deb"), []byte("old"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range names {
@@ -527,10 +560,18 @@ func TestDownloadPackages(t *testing.T) {
 		}
 		f.opts.Installer = func(p InstallerParams) ([]byte, error) { return json.Marshal(p) }
 	})
-	digest := func(name string) string {
-		s := sha256.Sum256([]byte("package " + name))
-		return hex.EncodeToString(s[:])
-	}
+	return f, dir, logs
+}
+
+func packageDigest(name string) string {
+	s := sha256.Sum256([]byte("package " + name))
+	return hex.EncodeToString(s[:])
+}
+
+func TestDownloadPackages(t *testing.T) {
+	names := packageNames
+	f, _, _ := packageFleet(t)
+	digest := packageDigest
 	types := map[string]string{".deb": "application/vnd.debian.binary-package", ".rpm": "application/x-rpm"}
 	for _, name := range names {
 		resp, body := fetch(t, f, "GET", "/download/packages/"+name, "")
@@ -565,10 +606,58 @@ func TestDownloadPackages(t *testing.T) {
 		t.Errorf("POST: %d", resp.StatusCode)
 	}
 
+}
+
+// A package of another version, or a link, is not served. Each problem is
+// logged once, however often the packages are read.
+func TestDownloadPackagesRefused(t *testing.T) {
+	names := packageNames
+	f, dir, logs := packageFleet(t)
+	if resp, _ := fetch(t, f, "GET", "/download/packages/htc-zygote_1.2.2-1_amd64.deb", ""); resp.StatusCode != 404 {
+		t.Errorf("the old package: %d", resp.StatusCode)
+	}
+
+	for range 3 {
+		var s webSessionInfo
+		f.owner().get("/session", &s)
+	}
+	// The old package was found on every request, and logged once.
+	if n := strings.Count(logs.String(), "htc-zygote_1.2.2-1_amd64.deb is not offered"); n != 1 {
+		t.Errorf("logged %d times:\n%s", n, logs.String())
+	}
+	// A symbolic link is not followed.
+	if err := os.WriteFile(filepath.Join(f.cfg.ZygoteDir, "elsewhere"), []byte("package "+names[3]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, names[3])); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.cfg.ZygoteDir, "elsewhere"), filepath.Join(dir, names[3])); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := fetch(t, f, "GET", "/download/packages/"+names[3], ""); resp.StatusCode != 404 {
+		t.Errorf("a link: %d %q", resp.StatusCode, body)
+	}
+	if err := os.Remove(filepath.Join(dir, names[3])); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, names[3]), []byte("package "+names[3]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPackagesInTheSession(t *testing.T) {
+	names := packageNames
+	f, dir, _ := packageFleet(t)
+	digest := packageDigest
 	var s webSessionInfo
 	f.owner().get("/session", &s)
 	if s.Service != f.url || len(s.Packages) != 4 {
 		t.Fatalf("session = %+v", s)
+	}
+	// The keys are the service's, which the package does not know.
+	if want := f.cfg.ReleaseKeys; !slices.Equal(s.ReleaseKeys, want) || len(want) != 2 {
+		t.Errorf("release keys %v, want %v", s.ReleaseKeys, want)
 	}
 	if p := s.Packages[2]; p != (webPackage{Name: names[2], Format: "rpm", Arch: "amd64", Version: "1.2.3-1", SHA256: digest(names[2]),
 		URL: f.url + "/download/packages/" + names[2]}) {
