@@ -196,10 +196,17 @@ func (d *Device) do(ctx context.Context, method, u string, form url.Values, out 
 	return send(d.HTTP, req, out)
 }
 
-// send sends a request and reads a JSON answer, or returns *Error.
+// send sends a request and reads a JSON answer, or returns *Error. It follows
+// a redirect only to the same scheme, host and port: a request may carry a
+// token, which goes nowhere else.
 func send(c *http.Client, req *http.Request, out any) error {
 	req.Header.Set("Accept", "application/json")
-	resp, err := c.Do(req)
+	if c == nil {
+		c = http.DefaultClient
+	}
+	same := *c
+	same.CheckRedirect = sameOrigin
+	resp, err := same.Do(req)
 	if err != nil {
 		return err
 	}
@@ -218,6 +225,20 @@ func send(c *http.Client, req *http.Request, out any) error {
 		return err
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// ErrRedirect is returned for a redirect to another scheme, host or port.
+var ErrRedirect = errors.New("the service redirected to another address")
+
+func sameOrigin(req *http.Request, via []*http.Request) error {
+	first := via[0].URL
+	switch {
+	case len(via) >= 10:
+		return errors.New("the service redirected 10 times")
+	case req.URL.Scheme != first.Scheme || !strings.EqualFold(req.URL.Host, first.Host):
+		return fmt.Errorf("%w: %s", ErrRedirect, req.URL.Redacted())
+	}
+	return nil
 }
 
 // Reader reads machines with a login.
