@@ -595,7 +595,7 @@ case. In a release of format 2 the variables are HTCondor configuration names,
 such as `START`, and an `expr` is sent as written; it may refer to itself, as in
 `START = $(START) && (TARGET.WantDemo =?= true)`. Such a reference stands
 apart: it is not in a string or quoted name and touches no name, number, quote
-or other macro. A layer writes it as `($(START))`, and the value that HTCondor
+or other macro. An `expr` may not hold a comment. A layer writes it as `($(START))`, and the value that HTCondor
 reads from the layers must be an expression of at most 64 KiB. A value that
 staff or an owner type on a machine's page is read the same way. `SETTABLE_ATTRS_OWNER` lists the variables that a machine's owner may
 set, separated by commas or spaces; `*` matches any part of a name, and each

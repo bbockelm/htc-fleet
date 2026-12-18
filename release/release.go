@@ -480,10 +480,10 @@ func (v *Variable) checkConf(name, value string) error {
 	return nil
 }
 
-// checkExpr checks that value is a ClassAd expression, with $(MINUTE) and
-// $(HOUR) as numbers and a self-reference as (true), and that each macro in
-// it is a whole primary: outside a string or quoted name, and touching no
-// name, number, quote or other macro.
+// checkExpr checks that value is a ClassAd expression without comments, with
+// $(MINUTE) and $(HOUR) as numbers and a self-reference as (true), and that
+// each macro in it is a whole primary: outside a string or quoted name, and
+// touching no name, number, quote or other macro.
 func checkExpr(name, value string) error {
 	if err := checkMacros(value); err != nil {
 		return err
@@ -497,7 +497,8 @@ func checkExpr(name, value string) error {
 	return nil
 }
 
-// checkMacros checks where the macros of an expression stand.
+// checkMacros checks where the macros of an expression stand, and that it
+// holds no comment.
 func checkMacros(value string) error {
 	var quote byte
 	for i := 0; i < len(value); i++ {
@@ -513,6 +514,8 @@ func checkMacros(value string) error {
 		case quote != 0:
 		case c == '"' || c == '\'':
 			quote = c
+		case c == '/' && i+1 < len(value) && (value[i+1] == '/' || value[i+1] == '*'):
+			return fmt.Errorf("%q: an expression may not hold a comment", value)
 		case c == '$':
 			loc := macroRE.FindStringIndex(value[i:])
 			if loc == nil || loc[0] != 0 {

@@ -326,7 +326,8 @@ func TestExpressionMacros(t *testing.T) {
 	}
 	for _, value := range []string{
 		"($(START))", "!$(START)", "$(START)&&Memory > 2", "-$(MINUTE) < x", `"a\"b" == x && $(START)`,
-		"x == 'a b' || $(START)", "$(START) ? 1 : $(HOUR)",
+		"x == 'a b' || $(START)", "$(START) ? 1 : $(HOUR)", `x == "a//b" && $(START)`, "x == '/*' || $(START)",
+		"Memory / 2 > 1",
 	} {
 		if err := render(Layers{Machine: map[string]string{"START": value}}); err != nil {
 			t.Errorf("%s: %v", value, err)
@@ -336,6 +337,7 @@ func TestExpressionMacros(t *testing.T) {
 		"x$(START)", "$(START)x", "$(START)1", "1$(HOUR) > x", "a.$(START)", "$(START).a",
 		"$(START)$(START)", "$(START)(1)", "f()$(START)", "$(START)[0]", "x[0]$(START)",
 		`"$(START)"`, `true || "$(START)"`, `"\$(START)"`, "'$(START)'", `"a" == "b$(MINUTE)"`,
+		"($(START)) // c", "($(START)) /* c */", "true // x", `x == "*/" || /* $(START) */ false`,
 	} {
 		if err := render(Layers{Machine: map[string]string{"START": value}}); err == nil {
 			t.Errorf("%s: accepted", value)
