@@ -398,7 +398,8 @@ ZYGOTE_ALLOWED_ENVIRONMENT =
   or `GIT_`, in any case, whatever this setting says.
 - A process's `files` are not executable.
 - Each program, and every directory above it or above a config directory,
-  must belong to root and be writable by root alone.
+  must belong to root and be writable by root alone, and have no access
+  control entry that lets another user write to it or delete from it.
 
 A release that writes HTCondor's configuration controls what HTCondor runs as
 root. On a Mac, as with `ZYGOTE_ALLOW_DOCKER_SOCKET` on Linux, the release's

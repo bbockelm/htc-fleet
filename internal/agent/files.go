@@ -88,8 +88,9 @@ func makeDir(path string, mode fs.FileMode) error {
 
 // checkOwnedByRoot reports an error unless only root can change what path
 // leads to: no part of it is a symbolic link, and every directory above it
-// belongs to root and is writable by root alone. If whole is set, the same
-// goes for what path names. The links in systemLinks are followed.
+// belongs to root and is writable by root alone, by its mode and by any access
+// control list. If whole is set, the same goes for what path names. The links
+// in systemLinks are followed.
 func checkOwnedByRoot(path string, whole bool) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return fmt.Errorf("%s is not a clean absolute path", path)
@@ -121,6 +122,9 @@ func checkOwnedByRoot(path string, whole bool) error {
 		}
 		if info.Mode().Perm()&0o022 != 0 {
 			return fmt.Errorf("%s can be changed by users other than root", at)
+		}
+		if err := checkACL(at); err != nil {
+			return err
 		}
 	}
 	return nil
