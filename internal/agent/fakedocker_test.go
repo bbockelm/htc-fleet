@@ -27,6 +27,8 @@ type fakeDocker struct {
 	stuck      map[string]bool          // image: never idle
 	containers map[string]*fakeContainer
 	networks   map[string]docker.Network
+	// bridges are the bridges that networks name, by network.
+	bridges    map[string]string
 	readTime   time.Duration // how long the log takes to come
 	noStart    time.Duration // containers fail to start after this time, unless it is zero
 	createTime time.Duration // how long making a container takes, cancelled or not
@@ -51,12 +53,13 @@ type fakeContainer struct {
 	lines   []docker.LogLine
 	foreign bool
 	job     bool
+	bridge  string // the bridge it is on, if its network names one
 }
 
 func newFakeDocker() *fakeDocker {
 	return &fakeDocker{
 		images: map[string]bool{}, noPull: map[string]string{}, dies: map[string]time.Duration{}, stuck: map[string]bool{},
-		containers: map[string]*fakeContainer{}, networks: map[string]docker.Network{}, volumes: map[string]docker.Volume{},
+		containers: map[string]*fakeContainer{}, networks: map[string]docker.Network{}, bridges: map[string]string{}, volumes: map[string]docker.Volume{},
 		watchers: map[int]func(docker.Event){}, spoke: make(chan struct{}),
 	}
 }
@@ -263,6 +266,7 @@ func (s *session) Create(_ context.Context, name string, cfg *docker.ContainerCo
 		id = s.add(name, cfg.Labels, false)
 		c := s.containers[id]
 		c.cfg, c.foreign, c.State, c.Image = cfg, false, "created", cfg.Image
+		c.bridge = s.bridges[cfg.HostConfig.NetworkMode]
 		return nil
 	})
 }
@@ -471,6 +475,9 @@ func (s *session) CreateNetwork(_ context.Context, cfg *docker.NetworkConfig) er
 		}
 		s.did("network %s", cfg.Name)
 		s.networks[cfg.Name] = docker.Network{ID: "id-" + cfg.Name, Name: cfg.Name, Labels: cfg.Labels}
+		if b := cfg.Options["com.docker.network.bridge.name"]; b != "" {
+			s.bridges[cfg.Name] = b
+		}
 		return nil
 	})
 }
@@ -487,6 +494,7 @@ func (s *session) RemoveNetwork(_ context.Context, id string) error {
 		}
 		s.did("remove network %s", name)
 		delete(s.networks, name)
+		delete(s.bridges, name)
 		return nil
 	})
 }

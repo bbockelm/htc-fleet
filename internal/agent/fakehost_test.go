@@ -24,6 +24,8 @@ type fakeHost struct {
 	noLoad string // why rules cannot be loaded
 	// noLoadErr, if set, is the error of every load.
 	noLoadErr error
+	// holdRemove, if set, holds every deletion until it is closed.
+	holdRemove chan struct{}
 	// removes are the deletions of the table, and the components that ran
 	// during each, as in loads.
 	removes  [][]string
@@ -34,7 +36,8 @@ type fakeHost struct {
 }
 
 // fakeLoad is one load, and the components that ran during it, as
-// "name image".
+// "name image", or "name image on bridge" for one on a bridge that its
+// network names.
 type fakeLoad struct {
 	rules   *isolation.Rules
 	running []string
@@ -83,13 +86,17 @@ func (h *fakeHost) Load(r *isolation.Rules) error {
 	return nil
 }
 
-// running lists the containers that run, as "name image". h.docker.mu is
+// running lists the containers that run, as in fakeLoad. h.docker.mu is
 // held.
 func (h *fakeHost) running() []string {
 	var running []string
 	for _, c := range h.docker.containers {
 		if c.Running() {
-			running = append(running, c.Labels[labelComponent]+" "+c.Image)
+			r := c.Labels[labelComponent] + " " + c.Image
+			if c.bridge != "" {
+				r += " on " + c.bridge
+			}
+			running = append(running, r)
 		}
 	}
 	slices.Sort(running)
@@ -97,6 +104,12 @@ func (h *fakeHost) running() []string {
 }
 
 func (h *fakeHost) Remove(supersede []string) error {
+	h.docker.mu.Lock()
+	hold := h.holdRemove
+	h.docker.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
 	h.docker.mu.Lock()
 	defer h.docker.mu.Unlock()
 	if len(supersede) != 0 {
@@ -118,16 +131,17 @@ func (h *fakeHost) Has(r *isolation.Rules) (bool, error) {
 }
 
 // uncovered lists the loads and deletions of the table during which a
-// container ran on a bridge that the table left out. bridges maps an image,
-// without its digest, to the bridge it is on. h.docker.mu is held.
-func (h *fakeHost) uncovered(bridges map[string]string) []string {
+// container ran on one of the isolated bridges, and the table left that bridge
+// out. isolated are the bridges of the zones of the test's isolated releases;
+// what runs on any other bridge, or on none, is not the table's. h.docker.mu
+// is held.
+func (h *fakeHost) uncovered(isolated ...string) []string {
 	var out []string
 	check := func(what string, have, running []string) {
 		for _, r := range running {
-			for img, bridge := range bridges {
-				if strings.Contains(r, " "+img+"@") && !slices.Contains(have, bridge) {
-					out = append(out, fmt.Sprintf("%s without %s while %s ran", what, bridge, r))
-				}
+			_, bridge, on := strings.Cut(r, " on ")
+			if on && slices.Contains(isolated, bridge) && !slices.Contains(have, bridge) {
+				out = append(out, fmt.Sprintf("%s without %s while %s ran", what, bridge, r))
 			}
 		}
 	}
