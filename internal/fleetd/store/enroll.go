@@ -64,7 +64,9 @@ func (src *Source) full(ctx context.Context, t *sql.Tx, table, where string, per
 	return false, nil
 }
 
-const withoutHost = `NOT IN (SELECT client_id FROM hosts)`
+// withoutHost is the condition on a client that it is a machine's and has no
+// host. The client of people's command-line tools is no machine's.
+const withoutHost = `NOT IN (SELECT client_id FROM hosts UNION ALL SELECT '` + api.PersonClientID + `')`
 
 // clientsPerRequest is how many more clients without a host there may be than
 // open requests. A client asks as soon as it has registered, and is forgotten
@@ -214,7 +216,7 @@ func (s *Store) EnrollmentByUserCode(ctx context.Context, signature string) (*En
 	var machine string
 	var created, expires int64
 	err := s.conn(ctx).QueryRowContext(ctx, `SELECT signature, client_id, machine, source_ip, status, closed, created_at, expires_at
-		FROM device_codes WHERE user_signature = ?`, signature).Scan(&e.Signature, &e.ClientID, &machine, &e.SourceIP, &e.Status, &e.Closed, &created, &expires)
+		FROM device_codes WHERE user_signature = ? AND client_id != ?`, signature, api.PersonClientID).Scan(&e.Signature, &e.ClientID, &machine, &e.SourceIP, &e.Status, &e.Closed, &created, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

@@ -257,6 +257,17 @@ export interface Enrollment {
   machine_id?: string;
 }
 
+// ToolLogin is a command-line tool's request to read machines as the person.
+export interface ToolLogin {
+  code: string;
+  source_ip: string;
+  same_ip: boolean;
+  created_at: string;
+  expires_at: string;
+  state: 'open' | 'expired' | 'approved' | 'refused';
+  staff: boolean; // it would see every machine
+}
+
 export interface Approval {
   id: string;
   label: string;
@@ -516,6 +527,8 @@ export const api = {
   enrollment: (code: string) => call<Enrollment>('GET', `/enrollments/${id(code)}`),
   decideEnrollment: (code: string, accept: boolean, label: string) =>
     call<{ state: string; machine_id?: string }>('POST', `/enrollments/${id(code)}`, { accept, label }),
+  toolLogin: (code: string) => call<ToolLogin>('GET', `/tool-logins/${id(code)}`),
+  decideToolLogin: (code: string, accept: boolean) => call<{ state: ToolLogin['state'] }>('POST', `/tool-logins/${id(code)}`, { accept }),
   approvals: () => call<{ machines: Approval[] }>('GET', '/approvals').then((r) => r.machines),
   decideApproval: (m: string, approve: boolean) => call('POST', `/approvals/${id(m)}`, { approve }),
   grants: () => call<{ grants: Grant[] }>('GET', '/grants').then((r) => r.grants),

@@ -44,7 +44,7 @@ FILE is HTCondor configuration, or the JSON form of earlier releases if its
 name ends in .json or it starts with '{'. Without -config it is
 /etc/htc-fleetd/htc-fleetd.json if that exists and is not the sample that a
 package installed, unchanged, and otherwise /etc/htc-fleetd/htc-fleetd.conf.
-`
+` + toolUsage
 
 const (
 	defaultConfig = "/etc/htc-fleetd/htc-fleetd.conf"
@@ -138,6 +138,8 @@ func run(args []string) error {
 		return healthcheck(ctx, client, url)
 	case "demo":
 		return runDemo(ctx, fs, args[1:])
+	case "login", "logout", "machines", "status", "logs":
+		return newTool().run(ctx, fs, args[0], args[1:])
 	case "version", "-version", "--version":
 		fmt.Println("htc-fleetd", version.Version, version.Commit)
 		return nil

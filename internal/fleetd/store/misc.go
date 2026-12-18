@@ -79,7 +79,10 @@ func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string, sen
 // session reads the record of a session, or returns ErrNotFound. A row that
 // does not open is ended: it is of no use to anybody.
 func (s *Store) session(ctx context.Context, id string) (*sessionRecord, int64, int64, error) {
-	hash := secret.Hash(id)
+	return s.sessionByHash(ctx, secret.Hash(id))
+}
+
+func (s *Store) sessionByHash(ctx context.Context, hash string) (*sessionRecord, int64, int64, error) {
 	var data, dek []byte
 	var created, seen int64
 	err := s.db.QueryRowContext(ctx, `SELECT created_at, seen_at, data, data_dek FROM sessions WHERE id_hash = ?`, hash).
@@ -95,14 +98,24 @@ func (s *Store) session(ctx context.Context, id string) (*sessionRecord, int64, 
 		if s.sealer == nil {
 			return nil, 0, 0, err
 		}
-		return nil, 0, 0, errors.Join(ErrNotFound, s.EndSession(ctx, id))
+		return nil, 0, 0, errors.Join(ErrNotFound, s.endSession(ctx, hash))
 	}
 	return &rec, created, seen, nil
 }
 
 // Session returns the live session with an id, or ErrNotFound.
 func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Duration) (*Session, error) {
-	rec, created, seen, err := s.session(ctx, id)
+	return s.SessionByHash(ctx, SessionHash(id), idle, lifetime)
+}
+
+// SessionHash is what is stored of a session's id. It names the session to
+// what outlives the request, such as a command-line tool's access token, and
+// is no use as a cookie.
+func SessionHash(id string) string { return secret.Hash(id) }
+
+// SessionByHash is Session for the session with a SessionHash.
+func (s *Store) SessionByHash(ctx context.Context, hash string, idle, lifetime time.Duration) (*Session, error) {
+	rec, created, seen, err := s.sessionByHash(ctx, hash)
 	if err != nil {
 		return nil, err
 	}
@@ -110,11 +123,11 @@ func (s *Store) Session(ctx context.Context, id string, idle, lifetime time.Dura
 		CreatedAt: fromMillis(created), SeenAt: fromMillis(seen)}
 	now := s.now()
 	if now.Sub(sess.SeenAt) > idle || now.Sub(sess.CreatedAt) > lifetime {
-		return nil, errors.Join(ErrNotFound, s.EndSession(ctx, id))
+		return nil, errors.Join(ErrNotFound, s.endSession(ctx, hash))
 	}
 	if now.Sub(sess.SeenAt) >= time.Minute {
 		// Signing out or Prune may have ended it since it was read.
-		if err := execOne(ctx, s.db, ErrNotFound, `UPDATE sessions SET seen_at = ? WHERE id_hash = ?`, millis(now), secret.Hash(id)); err != nil {
+		if err := execOne(ctx, s.db, ErrNotFound, `UPDATE sessions SET seen_at = ? WHERE id_hash = ?`, millis(now), hash); err != nil {
 			return nil, err
 		}
 		sess.SeenAt = fromMillis(millis(now))
@@ -145,7 +158,11 @@ func (s *Store) SignOut(ctx context.Context, a Actor, id string) error {
 
 // EndSession forgets a session that has expired or is replaced.
 func (s *Store) EndSession(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id_hash = ?`, secret.Hash(id))
+	return s.endSession(ctx, secret.Hash(id))
+}
+
+func (s *Store) endSession(ctx context.Context, hash string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id_hash = ?`, hash)
 	return err
 }
 

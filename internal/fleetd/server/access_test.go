@@ -41,6 +41,10 @@ var rules = map[string]access{
 	"POST /api/v1/host/pool-token":            machine,
 	"POST /api/v1/host/audit":                 machine,
 	"POST /api/v1/host/logs":                  machine,
+	"GET /api/v1/machines":                    signedIn | byToken,
+	"GET /api/v1/machines/{id}":               ownerOrStaff | byToken,
+	"GET /api/v1/machines/{id}/logs":          ownerOrStaff | byToken,
+	"GET /api/v1/machines/{id}/logs/download": ownerOrStaff | byToken,
 	" /api/":                                  anyone,
 	"GET /web/v1/session":                     visitor,
 	"GET /web/v1/me":                          signedIn,
@@ -48,6 +52,8 @@ var rules = map[string]access{
 	"GET /web/v1/machines":                    signedIn,
 	"GET /web/v1/enrollments/{code}":          signedIn,
 	"POST /web/v1/enrollments/{code}":         signedIn,
+	"GET /web/v1/tool-logins/{code}":          signedIn,
+	"POST /web/v1/tool-logins/{code}":         signedIn,
 	"GET /web/v1/machines/{id}":               ownerOrStaff,
 	"GET /web/v1/machines/{id}/audit":         ownerOrStaff,
 	"GET /web/v1/machines/{id}/audit/export":  ownerOrStaff,
@@ -139,7 +145,7 @@ func TestAccess(t *testing.T) {
 			{"the owner", olive, open || rule == signedIn || rule == ownerOrStaff},
 			{"another owner", another, open || rule == signedIn},
 			{"an outsider", otto, open || rule == signedIn},
-			{"staff", stan, rule != machine && rule != anyMachine},
+			{"staff", stan, rule != machine && rule != anyMachine && rule&byToken == 0},
 		} {
 			if strings.HasSuffix(path, "/logout") && who.may {
 				continue // TestSignIn signs out

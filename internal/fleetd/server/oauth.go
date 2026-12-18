@@ -374,9 +374,9 @@ func (s *Server) oauthMetadata(w http.ResponseWriter, _ *http.Request, _ *reques
 		Issuer:                            issuer,
 		TokenEndpoint:                     issuer + tokenPath,
 		RegistrationEndpoint:              issuer + registerPath,
-		ScopesSupported:                   []string{api.ScopeHost},
+		ScopesSupported:                   []string{api.ScopeHost, api.ScopePerson},
 		GrantTypesSupported:               store.GrantTypes,
-		TokenEndpointAuthMethodsSupported: []string{store.AuthMethod},
+		TokenEndpointAuthMethodsSupported: []string{store.AuthMethod, "none"},
 		TokenEndpointAuthSigningAlgValuesSupported: []string{api.AssertionAlg},
 		RFC8628DeviceAuthorizationMetadata:         &oauth2.RFC8628DeviceAuthorizationMetadata{DeviceAuthorizationEndpoint: issuer + devicePath},
 	}, []string{}})
@@ -461,6 +461,10 @@ func (s *Server) oauthDevice(w http.ResponseWriter, r *http.Request, _ *request)
 	if !ok {
 		return
 	}
+	if fromTool(r) {
+		s.toolDevice(w, r)
+		return
+	}
 	ctx := r.Context()
 	req, err := s.oauth.NewRFC862DeviceAuthorizeRequest(ctx, r)
 	if err == nil && !req.GetRequestedScopes().HasOneOf(api.ScopeHost) {
@@ -500,6 +504,10 @@ func (s *Server) oauthDevice(w http.ResponseWriter, r *http.Request, _ *request)
 func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request, _ *request) {
 	client, ok := s.admit(w, r, maxTokenBody)
 	if !ok {
+		return
+	}
+	if fromTool(r) {
+		s.toolToken(w, r)
 		return
 	}
 	ctx, ip := r.Context(), s.clientIP(r)

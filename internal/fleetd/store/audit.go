@@ -71,6 +71,10 @@ var (
 	SignedOut     = Event{"fleet.session.ended", "signed out", true, Success}
 	SignInRefused = Event{"fleet.session.refused", "could not sign in", true, Denied}
 
+	ToolApproved = Event{"fleet.tool.approved", "let a command-line tool read machines as them", false, Success}
+	ToolRefused  = Event{"fleet.tool.refused", "refused a command-line tool's request to read machines as them", true, Success}
+	ToolToken    = Event{"fleet.tool.token", "gave a command-line tool an access token", true, Success}
+
 	AccessRefused    = Event{"fleet.access.refused", "was refused", true, Denied}
 	AssertionRefused = Event{"fleet.assertion.refused", "could not prove which machine it is", true, Denied}
 	RefusalsOmitted  = Event{"fleet.audit.omitted", "left refusals out of this log because there were too many", true, Success}
@@ -95,7 +99,8 @@ var Events = []Event{
 	MachineRequested, MachineAuthorized, MachineRefused, MachineRegistered, MachineApproved, MachineDenied, MachineLapsed, MachineRevoked,
 	MachineRenamed, MachineSuspended, MachineResumed, MachineProfile, MachineValues,
 	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn, EnrollGranted, EnrollGrantChanged, EnrollGrantWithdrawn,
-	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused, AccessRefused, AssertionRefused, RefusalsOmitted,
+	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused,
+	ToolApproved, ToolRefused, ToolToken, AccessRefused, AssertionRefused, RefusalsOmitted,
 	TokenMinted, UpdateFound, UpdateOffered, UpdateStopped, UpdateResumed, CommitAccepted, CommitRefused, JournalCut, TrailBroken, TrailTrimmed,
 }
 

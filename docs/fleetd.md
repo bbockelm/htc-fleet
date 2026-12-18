@@ -520,6 +520,37 @@ when it refused its configuration, rolled back, could not update htc-zygote,
 or a component failed. Past 20 lines at once, a machine gets 6 a minute; the
 next line says how many were left out.
 
+## Reading from the command line
+
+A person can read what they see on the pages from a command line, with
+`htc-fleetd`:
+
+```
+htc-fleetd login https://fleet.example.org
+htc-fleetd machines
+htc-fleetd status MACHINE
+htc-fleetd logs -tail 200 MACHINE COMPONENT
+```
+
+`login` prints a link and a code. The person opens the link in a browser where
+they are signed in, checks the code and allows the tool. The tool then has an
+access token that reads as that person: their own machines, or every machine
+for staff, as the pages decide at each request. It cannot change anything. The
+token lasts an hour, and ends sooner when the person signs out of the browser
+session that allowed it. It is kept in `htc-fleet/logins.json` in the person's
+configuration directory, readable only by them. `-json` prints what the API
+returns. `status` shows a release that the machine's allow settings hold back,
+and where each of its settings comes from, but not its allow policy.
+
+The service URL is `https`; `http` only to the same machine. The tool prints
+the control characters in what a machine sends as escapes such as `\x1b`.
+`logs -raw` prints log lines as sent, and only to a file or a pipe.
+
+The API is under `/api/v1/machines`, with scope `person`; see `api/person.go`.
+A host's token does not work there, nor a person's in the host API. The audit
+log records each tool that a person allows (`fleet.tool.approved`) or refuses
+(`fleet.tool.refused`), and each token it gets (`fleet.tool.token`).
+
 ## The repository
 
 ```

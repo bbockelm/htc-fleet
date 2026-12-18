@@ -81,6 +81,7 @@ func cleanStatus(s *api.Status) {
 	for i := range s.Components {
 		c := &s.Components[i]
 		c.Name, c.Image, c.State = cleanText(c.Name, maxField), cleanText(c.Image, maxField), cleanText(c.State, 40)
+		c.Program = cleanText(c.Program, maxField)
 		c.Error = cleanText(c.Error, maxMessage)
 	}
 	s.Settings = cleanSettings(s.Settings)
