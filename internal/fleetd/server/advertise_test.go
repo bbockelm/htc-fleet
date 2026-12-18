@@ -26,6 +26,7 @@ type sending struct {
 	collector string
 	cmd       commands.CommandType
 	ads       []*classad.ClassAd
+	at        time.Time
 }
 
 // fakeCollector records what it is sent.
@@ -33,20 +34,30 @@ type fakeCollector struct {
 	mu   sync.Mutex
 	got  []sending
 	down map[string]bool                 // collectors that cannot be reached
+	hang map[string]bool                 // collectors that never answer
 	fail map[commands.CommandType]string // the collector that refuses a command
 	// dials counts connections. As HTCondor's client does, a collector that
 	// is down is dialled again for each ad.
 	dials map[string]int
 }
 
-func (c *fakeCollector) send(_ context.Context, collector string, ads []*classad.ClassAd, cmd commands.CommandType) []error {
+func (c *fakeCollector) send(ctx context.Context, collector string, ads []*classad.ClassAd, cmd commands.CommandType) []error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.dials == nil {
 		c.dials = map[string]int{}
 	}
-	c.got = append(c.got, sending{collector, cmd, ads})
+	c.got = append(c.got, sending{collector, cmd, ads, time.Now()})
 	errs := make([]error, len(ads))
+	if c.hang[collector] {
+		c.mu.Unlock()
+		<-ctx.Done()
+		c.mu.Lock()
+		for i := range errs {
+			errs[i] = ctx.Err()
+		}
+		return errs
+	}
 	switch {
 	case c.down[collector]:
 		c.dials[collector] += len(ads)
@@ -80,6 +91,15 @@ func (c *fakeCollector) setDown(collector string, down bool) {
 		c.down = map[string]bool{}
 	}
 	c.down[collector] = down
+}
+
+func (c *fakeCollector) setHang(collector string, hang bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hang == nil {
+		c.hang = map[string]bool{}
+	}
+	c.hang[collector] = hang
 }
 
 func (c *fakeCollector) setFail(fail map[commands.CommandType]string) {
@@ -180,7 +200,7 @@ func testAdvertiser(f *fleet, c *fakeCollector, collectors ...string) *advertise
 		if err != nil {
 			f.t.Fatal(err)
 		}
-		a.targets = append(a.targets, &target{addr: addr.String(), sent: map[string]string{}, failing: true})
+		a.targets = append(a.targets, &target{addr: addr.String(), jobs: make(chan job, 1), sent: map[string]string{}, failing: true})
 	}
 	return a
 }
@@ -553,23 +573,12 @@ func checkSelfAd(t *testing.T, self *classad.ClassAd, url string) {
 }
 
 func TestAdvertisingRuns(t *testing.T) {
-	condorConfig := filepath.Join(t.TempDir(), "condor_config")
-	must(t, os.WriteFile(condorConfig, nil, 0o600))
-	// Reading HTCondor's configuration looks up the host's names, and the
-	// resolver must not be set up first in a bubble, which would keep it.
-	if _, err := (&config.Config{Audit: config.Audit{CondorConfig: condorConfig}}).HTCondor(); err != nil {
-		t.Fatal(err)
-	}
-	synctest.Test(t, func(t *testing.T) { testAdvertisingRuns(t, condorConfig) })
+	inBubble(t, testAdvertisingRuns)
 }
 
 func testAdvertisingRuns(t *testing.T, condorConfig string) {
 	c := &fakeCollector{}
-	f := newFleet(t, func(f *fleet) {
-		f.cfg.Advertise = config.Advertise{Collectors: []string{cmA}, Interval: config.Duration(5 * time.Minute)}
-		f.cfg.Audit.CondorConfig = condorConfig
-		f.opts.advertise = c.send
-	})
+	f := advertisingFleet(t, condorConfig, c, cmA)
 	synctest.Wait()
 	if ads := to(c.take(), cmA, commands.UPDATE_AD_GENERIC); len(ads) != 1 {
 		t.Fatalf("at the start, sent %d ads", len(ads))
@@ -642,4 +651,108 @@ func testAdvertisingRuns(t *testing.T, condorConfig string) {
 			t.Error("invalidated on stopping")
 		}
 	}
+}
+
+// inBubble runs test in a synctest bubble, with a configuration of HTCondor
+// to read.
+func inBubble(t *testing.T, test func(t *testing.T, condorConfig string)) {
+	condorConfig := filepath.Join(t.TempDir(), "condor_config")
+	must(t, os.WriteFile(condorConfig, nil, 0o600))
+	// Reading HTCondor's configuration looks up the host's names, and the
+	// resolver must not be set up first in a bubble, which would keep it.
+	if _, err := (&config.Config{Audit: config.Audit{CondorConfig: condorConfig}}).HTCondor(); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) { test(t, condorConfig) })
+}
+
+// advertisingFleet is a fleet that advertises to collectors through c.
+func advertisingFleet(t *testing.T, condorConfig string, c *fakeCollector, collectors ...string) *fleet {
+	return newFleet(t, func(f *fleet) {
+		f.cfg.Advertise = config.Advertise{Collectors: collectors, Interval: config.Duration(5 * time.Minute)}
+		f.cfg.Audit.CondorConfig = condorConfig
+		f.opts.advertise = c.send
+	})
+}
+
+// A collector that does not answer holds up no other.
+func TestSlowCollector(t *testing.T) {
+	inBubble(t, func(t *testing.T, condorConfig string) {
+		c := &fakeCollector{}
+		f := advertisingFleet(t, condorConfig, c, cmA, cmB)
+		h := f.joined(f.owner(), "one")
+		reportWith(f, h, nil)
+		time.Sleep(time.Minute)
+		adNamed(t, to(c.take(), cmB, commands.UPDATE_AD_GENERIC), h.Token.HostID)
+
+		// cmB stops answering, while it is sent a change.
+		c.setHang(cmB, true)
+		reportWith(f, h, func(s *api.Status) { s.OwnerPaused = true })
+		time.Sleep(advertiseGap + 5*time.Second)
+		got := c.take()
+		i := slices.IndexFunc(got, func(s sending) bool { return s.collector == cmA })
+		if i < 0 {
+			t.Fatal("the change was not sent")
+		}
+		sentAt := got[i].at
+		if st, _ := adNamed(t, got[i].ads, h.Token.HostID).EvaluateAttrString("FleetState"); st != "paused" {
+			t.Fatalf("sent %q", st)
+		}
+
+		// The next change reaches cmA as soon as one may, while cmB has
+		// not answered yet.
+		time.Sleep(time.Until(sentAt.Add(5 * time.Second)))
+		reportWith(f, h, nil)
+		time.Sleep(time.Until(sentAt.Add(advertiseGap + 5*time.Second)))
+		ads := to(c.take(), cmA, commands.UPDATE_AD_GENERIC)
+		if len(ads) == 0 {
+			t.Fatal("the next change was not sent")
+		}
+		if st, _ := adNamed(t, ads, h.Token.HostID).EvaluateAttrString("FleetState"); st != "running" {
+			t.Errorf("sent %q", st)
+		}
+		f.stop()
+	})
+}
+
+// A collector that is down is tried again after 30 seconds, then after twice
+// as long each time up to the interval, and from 30 seconds again once it
+// worked.
+func TestAdvertisingBackoff(t *testing.T) {
+	inBubble(t, func(t *testing.T, condorConfig string) {
+		c := &fakeCollector{}
+		c.setDown(cmA, true)
+		f := advertisingFleet(t, condorConfig, c, cmA)
+		synctest.Wait()
+		got := c.take()
+		if len(got) != 1 {
+			t.Fatalf("at the start, sent %d times", len(got))
+		}
+		start := got[0].at
+		// Then once again after 30s, 60s, 120s, 240s, and every 300s.
+		tries := []time.Duration{0, 30, 90, 210, 450, 750, 1050}
+		time.Sleep(time.Until(start.Add(1060 * time.Second)))
+		c.setDown(cmA, false)
+		// It works at the next try, and the full round after that is on time.
+		tries = append(tries, 1350, 1500)
+		time.Sleep(450 * time.Second)
+		c.setDown(cmA, true)
+		// The next full round fails, and the try after it comes 30s later.
+		tries = append(tries, 1800, 1830)
+		time.Sleep(340 * time.Second)
+
+		var at []time.Duration
+		for _, s := range append(got, c.take()...) {
+			if s.cmd == commands.UPDATE_AD_GENERIC && (len(at) == 0 || s.at.Sub(start) != at[len(at)-1]) {
+				at = append(at, s.at.Sub(start))
+			}
+		}
+		for i := range tries {
+			tries[i] *= time.Second
+		}
+		if !slices.Equal(at, tries) {
+			t.Errorf("tried at %v, want %v", at, tries)
+		}
+		f.stop()
+	})
 }

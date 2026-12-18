@@ -278,7 +278,8 @@ machine is revoked or stops matching, its ad is removed there. When
 htc-fleetd stops, the ads stay until they expire, after three times
 `UPDATE_INTERVAL`. The ads have no `MyAddress`. A collector that cannot be
 reached is tried again after 30 seconds, then after twice as long each time,
-up to `UPDATE_INTERVAL`.
+up to `UPDATE_INTERVAL`, and is sent every ad once it answers. A collector that
+is slow to answer holds up no other.
 
 htc-fleetd connects with HTCondor's `SEC_CLIENT_*` settings and offers only the
 token in `FLEETD.SEC_TOKEN_DIRECTORY`, which must be apart from

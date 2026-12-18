@@ -43,7 +43,7 @@ const (
 	// what was sent, so that a machine that fell silent is soon offline.
 	advertiseCheck = time.Minute
 	// advertiseLimit bounds the updates of one collector, and apart from
-	// them its invalidations.
+	// them its invalidations. A collector that takes long holds up no other.
 	advertiseLimit = time.Minute
 	// advertiseWarnEvery bounds the warnings while sending fails.
 	advertiseWarnEvery = 10 * time.Minute
@@ -71,17 +71,32 @@ type advertiser struct {
 	releases  map[string]*release.Release // releases that were opened, by digest
 	started   bool
 	lastRound time.Time // when the machines were last looked at
+	working   bool      // each collector has its worker
 }
 
-// target is one collector, and what it was sent.
+// target is one collector, and what it was sent. Its worker alone uses the
+// fields after jobs.
 type target struct {
 	addr      string // as config.Collector.String writes it
 	collector *htcondor.Collector
-	sent      map[string]string // the ad last sent of each machine, as hostAd's sig
-	failing   bool              // the last sending failed, or there was none
-	failures  int               // in a row
-	retryAt   time.Time
-	warnedAt  time.Time
+	jobs      chan job // the latest round's work that is not taken yet
+
+	job      *job              // the latest round's work
+	all      bool              // every ad is to be sent, as a round asked
+	sent     map[string]string // the ad last sent of each machine, as hostAd's sig
+	failing  bool              // the last sending failed, or there was none
+	failures int               // in a row
+	retryAt  time.Time
+	warnedAt time.Time
+}
+
+// job is a round's work at one collector.
+type job struct {
+	entries []hostEntry
+	self    *classad.ClassAd
+	all     bool     // send every ad, and not only the changed ones
+	known   bool     // the machines' pools are known
+	revoked []string // machines revoked lately, before htc-fleetd started
 }
 
 // applied is the configuration that a machine runs, as far as it matters
@@ -138,7 +153,7 @@ func newAdvertiser(s *Server, cfg *config.Config) (*advertiser, error) {
 			return nil, err
 		}
 		a.targets = append(a.targets, &target{addr: addr.String(), collector: htcondor.NewCollector(addr.String()).WithConfig(cc),
-			sent: map[string]string{}, failing: true})
+			jobs: make(chan job, 1), sent: map[string]string{}, failing: true})
 	}
 	if a.send == nil {
 		a.send = a.toCollector
@@ -181,8 +196,15 @@ func (s *Server) advertiseSoon() {
 }
 
 // run sends every ad each interval, and the changed ones soon after a change.
-// It ends with ctx, and leaves the ads to expire.
+// It ends with ctx, once each collector's worker has, and leaves the ads to
+// expire.
 func (a *advertiser) run(ctx context.Context) {
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	for _, t := range a.targets {
+		workers.Go(func() { a.work(ctx, t) })
+	}
+	a.working = true
 	full := time.NewTimer(0)
 	defer full.Stop()
 	check := time.NewTicker(advertiseCheck)
@@ -249,6 +271,7 @@ func (a *advertiser) round(ctx context.Context, all bool) {
 	}
 	counts := map[string]int{}
 	var entries []hostEntry
+	var revoked []string
 	active := map[string]bool{}
 	for _, h := range hosts {
 		asg := a.s.assignment(h)
@@ -258,11 +281,7 @@ func (a *advertiser) round(ctx context.Context, all bool) {
 			continue
 		}
 		if starting && h.State == store.StateRevoked && time.Since(h.RevokedAt) < a.lifetime() {
-			for _, t := range a.targets {
-				if _, ok := t.sent[h.ID]; !ok {
-					t.sent[h.ID] = "" // so that it is invalidated
-				}
-			}
+			revoked = append(revoked, h.ID)
 		}
 		if h.State != store.StateActive {
 			continue
@@ -278,23 +297,79 @@ func (a *advertiser) round(ctx context.Context, all bool) {
 		}
 	}
 	maps.DeleteFunc(a.applied, func(id string, _ applied) bool { return !active[id] })
-	self := a.s.selfAd(counts, len(entries), snap, a.lifetime())
-	var wg sync.WaitGroup
+	j := job{entries: entries, self: a.s.selfAd(counts, len(entries), snap, a.lifetime()), all: all, known: snap != nil,
+		revoked: revoked}
 	for _, t := range a.targets {
-		wg.Go(func() { a.roundTo(ctx, t, entries, self, all, snap != nil) })
+		if a.working {
+			give(t, j)
+		} else if a.take(t, j) {
+			// Without workers, as in tests, the round does their work.
+			a.roundTo(ctx, t)
+		}
 	}
-	wg.Wait()
 }
 
-// roundTo is a round's work at one collector.
-func (a *advertiser) roundTo(ctx context.Context, t *target, entries []hostEntry, self *classad.ClassAd, all, known bool) {
-	if time.Now().Before(t.retryAt) {
+// give hands a round's work to a collector's worker. Work that the worker has
+// not taken yet is replaced, but what it asked for is kept.
+func give(t *target, j job) {
+	select {
+	case old := <-t.jobs:
+		j.all = j.all || old.all
+		j.revoked = append(old.revoked, j.revoked...)
+	default:
+	}
+	t.jobs <- j // the worker only takes, so there is room
+}
+
+// work does a collector's part of each round, and tries a collector that is
+// down again when it is due, until ctx ends.
+func (a *advertiser) work(ctx context.Context, t *target) {
+	retry := time.NewTimer(0)
+	retry.Stop()
+	defer retry.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case j := <-t.jobs:
+			if !a.take(t, j) {
+				continue
+			}
+			retry.Stop()
+		case <-retry.C:
+		}
+		a.roundTo(ctx, t)
+		if wait := time.Until(t.retryAt); wait > 0 {
+			retry.Reset(wait)
+		}
+	}
+}
+
+// take makes j a collector's latest work, and reports whether to do it now:
+// not while the collector waits to be tried again.
+func (a *advertiser) take(t *target, j job) bool {
+	for _, id := range j.revoked {
+		if _, ok := t.sent[id]; !ok {
+			t.sent[id] = "" // so that it is invalidated
+		}
+	}
+	t.job, t.all = &j, t.all || j.all
+	return !time.Now().Before(t.retryAt)
+}
+
+// roundTo does the latest round's work at one collector: it sends the ads
+// that the collector should have and has not, and invalidates those that it
+// should no longer have. A collector that is down is sent everything again.
+func (a *advertiser) roundTo(ctx context.Context, t *target) {
+	j := t.job
+	if j == nil {
 		return
 	}
-	ads := []*classad.ClassAd{self}
+	all := t.all || t.failing
+	ads := []*classad.ClassAd{j.self}
 	var ids, sigs []string
 	keep := map[string]bool{}
-	for _, e := range entries {
+	for _, e := range j.entries {
 		if !e.to[t.addr] {
 			continue
 		}
@@ -305,7 +380,7 @@ func (a *advertiser) roundTo(ctx context.Context, t *target, entries []hostEntry
 		}
 	}
 	var gone []string
-	if known {
+	if j.known {
 		for id := range t.sent {
 			if !keep[id] {
 				gone = append(gone, id)
@@ -359,6 +434,9 @@ func (a *advertiser) roundTo(ctx context.Context, t *target, entries []hostEntry
 	}
 	if ctx.Err() == nil {
 		a.outcome(t, down, n, failed, first)
+		if !down {
+			t.all = false
+		}
 	}
 }
 
