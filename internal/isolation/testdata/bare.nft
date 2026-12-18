@@ -1,0 +1,38 @@
+table inet htc_zygote {}
+delete table inet htc_zygote
+table inet htc_zygote {
+	set blocked {
+		type ipv4_addr
+		flags interval
+		elements = { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 }
+	}
+
+	set gateways {
+		type ipv4_addr
+	}
+
+	chain from_zone {
+		ct state established,related accept
+		fib daddr type local reject with icmpx admin-prohibited
+		fib daddr type broadcast reject with icmpx admin-prohibited
+		fib daddr type multicast reject with icmpx admin-prohibited
+		ct status dnat reject with icmpx admin-prohibited
+		meta nfproto ipv6 drop
+		ip daddr @blocked reject with icmp admin-prohibited
+		ip daddr @gateways reject with icmp admin-prohibited
+		rt ip nexthop @gateways accept
+		reject with icmpx admin-prohibited
+	}
+
+	chain forward {
+		type filter hook forward priority -10; policy accept;
+		iifname "chtc-jobs0" jump from_zone
+		oifname "chtc-jobs0" ct state new drop
+	}
+
+	chain input {
+		type filter hook input priority -10; policy accept;
+		iifname "chtc-jobs0" ct state established,related accept
+		iifname "chtc-jobs0" reject
+	}
+}

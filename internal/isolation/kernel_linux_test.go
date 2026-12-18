@@ -1,0 +1,657 @@
+//go:build kernel && linux
+
+// The rules in the kernel: a host in a network namespace, with the bridges of
+// the jobs and the execution point, a LAN and a router behind it, as
+// spark/tests/firewall.sh builds them for the guard. Run as root:
+//
+//	go test -c -tags kernel -o isolation.test ./internal/isolation
+//	sudo ./isolation.test -test.v
+
+package isolation
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/nftables"
+	"github.com/google/nftables/expr"
+	"golang.org/x/sys/unix"
+)
+
+// world is the namespaces, by role, and their file descriptors.
+type world struct {
+	t      *testing.T // where failures go
+	root   *testing.T // what cleans up
+	prefix string
+	fds    map[string]int
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Skip("needs root, for network namespaces")
+	}
+	if _, err := exec.LookPath("ip"); err != nil {
+		t.Skip("needs ip, from iproute2")
+	}
+	return &world{t: t, root: t, prefix: fmt.Sprintf("htcz%d-", os.Getpid()), fds: map[string]int{}}
+}
+
+// run runs ip.
+func (w *world) run(args ...string) {
+	w.t.Helper()
+	if out, err := exec.CommandContext(context.Background(), "ip", args...).CombinedOutput(); err != nil { // #nosec G204 -- the test's own commands
+		w.t.Fatalf("ip %v: %v\n%s", args, err, out)
+	}
+}
+
+// ns makes a namespace with lo up.
+func (w *world) ns(role string) {
+	w.t.Helper()
+	name := w.prefix + role
+	w.run("netns", "add", name)
+	w.root.Cleanup(func() { _ = exec.CommandContext(context.Background(), "ip", "netns", "del", name).Run() }) // #nosec G204
+	fd, err := unix.Open(filepath.Join("/run/netns", name), unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.root.Cleanup(func() { _ = unix.Close(fd) })
+	w.fds[role] = fd
+	w.ip(role, "link", "set", "lo", "up")
+	// Interfaces made from here on use their IPv6 addresses at once.
+	w.run("netns", "exec", name, "sysctl", "-q", "-w", "net.ipv6.conf.default.accept_dad=0", "net.ipv6.conf.all.accept_dad=0")
+}
+
+func (w *world) ip(role string, args ...string) {
+	w.t.Helper()
+	w.run(append([]string{"-n", w.prefix + role}, args...)...)
+}
+
+// bridge makes a bridge on the host with an address.
+func (w *world) bridge(name, addr string) {
+	w.t.Helper()
+	w.ip("host", "link", "add", name, "type", "bridge")
+	w.ip("host", "addr", "add", addr, "dev", name)
+	w.ip("host", "link", "set", name, "up")
+}
+
+// attach makes a namespace with an address on one of the host's bridges.
+func (w *world) attach(role, bridge, addr, gateway string) {
+	w.t.Helper()
+	w.ns(role)
+	w.ip("host", "link", "add", "v"+role, "type", "veth", "peer", "name", "eth0", "netns", w.prefix+role)
+	w.ip("host", "link", "set", "v"+role, "master", bridge, "up")
+	w.ip(role, "addr", "add", addr, "dev", "eth0")
+	w.ip(role, "link", "set", "eth0", "up")
+	if gateway != "" {
+		w.ip(role, "route", "add", "default", "via", gateway)
+	}
+}
+
+// in runs f with its thread in a namespace; sockets it makes stay there.
+func in(fd int, f func() error) error {
+	runtime.LockOSThread()
+	self, err := unix.Open("/proc/thread-self/ns/net", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		runtime.UnlockOSThread()
+		return err
+	}
+	defer func() { _ = unix.Close(self) }()
+	if err := unix.Setns(fd, unix.CLONE_NEWNET); err != nil {
+		runtime.UnlockOSThread()
+		return err
+	}
+	ferr := f()
+	if err := unix.Setns(self, unix.CLONE_NEWNET); err == nil {
+		runtime.UnlockOSThread() // otherwise the thread ends with the goroutine
+	}
+	return ferr
+}
+
+// listen accepts TCP connections on a port, on every address of a namespace,
+// IPv4 and IPv6.
+func (w *world) listen(role string, ports ...int) {
+	w.t.Helper()
+	for _, port := range ports {
+		var l net.Listener
+		err := in(w.fds[role], func() (err error) {
+			l, err = (&net.ListenConfig{}).Listen(context.Background(), "tcp", fmt.Sprintf(":%d", port))
+			return err
+		})
+		if err != nil {
+			w.t.Fatalf("%s: %v", role, err)
+		}
+		w.root.Cleanup(func() { _ = l.Close() })
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				_ = c.Close()
+			}
+		}()
+	}
+}
+
+// reaches is whether a TCP connection from a namespace opens in a second.
+func (w *world) reaches(role, addr string, port int) bool {
+	var c net.Conn
+	err := in(w.fds[role], func() (err error) {
+		d := net.Dialer{Timeout: time.Second}
+		c, err = d.DialContext(context.Background(), "tcp", net.JoinHostPort(addr, fmt.Sprint(port)))
+		return err
+	})
+	if err == nil {
+		_ = c.Close()
+	}
+	return err == nil
+}
+
+func (w *world) try(what string, want bool, role, addr string, port int) {
+	w.t.Helper()
+	if got := w.reaches(role, addr, port); got != want {
+		w.t.Errorf("%s (%s to %s:%d): got %t, want %t", what, role, addr, port, got, want)
+	}
+}
+
+// build makes the host and its neighbours.
+func (w *world) build() {
+	w.ns("host")
+	w.run("netns", "exec", w.prefix+"host", "sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
+	// The jobs' and the execution point's bridges, as Docker makes them, and
+	// an earlier release's execution point that is still draining.
+	w.bridge("chtc-jobs0", "172.30.0.1/24")
+	w.attach("job", "chtc-jobs0", "172.30.0.2/24", "172.30.0.1")
+	w.bridge("htc-ep0", "172.31.0.1/24")
+	w.attach("ep", "htc-ep0", "172.31.0.2/24", "172.31.0.1")
+	w.bridge("chtc-ep0", "172.29.0.1/24")
+	w.attach("oldep", "chtc-ep0", "172.29.0.2/24", "172.29.0.1")
+	// The host's network uses public addresses. Its router leads to "the
+	// internet", 192.0.2.80, and to a private network further away. Replies
+	// to the bridges go back through the host, which Docker would masquerade.
+	w.bridge("lan0", "203.0.113.1/24")
+	w.attach("lan", "lan0", "203.0.113.50/24", "")
+	w.attach("router", "lan0", "203.0.113.254/24", "")
+	w.ip("router", "addr", "add", "192.0.2.80/32", "dev", "lo")
+	w.ip("router", "addr", "add", "10.1.2.3/32", "dev", "lo")
+	for _, role := range []string{"lan", "router"} {
+		w.ip(role, "route", "add", "172.16.0.0/12", "via", "203.0.113.1")
+	}
+	w.ip("host", "route", "add", "default", "via", "203.0.113.254")
+	// IPv6 on the jobs' bridge and the LAN
+	w.run("netns", "exec", w.prefix+"host", "sysctl", "-q", "-w", "net.ipv6.conf.all.forwarding=1")
+	w.ip("host", "addr", "add", "fd00:30::1/64", "dev", "chtc-jobs0", "nodad")
+	w.ip("job", "addr", "add", "fd00:30::2/64", "dev", "eth0", "nodad")
+	w.ip("job", "-6", "route", "add", "default", "via", "fd00:30::1")
+	w.ip("host", "addr", "add", "2001:db8:1::1/64", "dev", "lan0", "nodad")
+	w.ip("lan", "addr", "add", "2001:db8:1::50/64", "dev", "eth0", "nodad")
+	w.ip("lan", "-6", "route", "add", "fd00::/8", "via", "2001:db8:1::1")
+	for _, role := range []string{"lan", "router", "job", "ep", "oldep"} {
+		w.listen(role, 25, 53, 80, 9618)
+	}
+	w.listen("host", 53, 80)
+}
+
+// config is what the test changes between loads.
+type config struct {
+	mu        sync.Mutex
+	pool      []netip.Addr
+	open      []netip.Prefix
+	allow     []netip.Prefix
+	block     []netip.Prefix
+	resolvers string // a resolv.conf
+}
+
+func (c *config) spec(netns int, dir string) (*Spec, error) {
+	n, err := ReadNetwork(netns)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	conf := filepath.Join(dir, "resolv.conf")
+	if err := os.WriteFile(conf, []byte(c.resolvers), 0o600); err != nil {
+		return nil, err
+	}
+	allow := func() []Reach {
+		if len(c.allow) == 0 {
+			return nil
+		}
+		return []Reach{{Nets: c.allow}}
+	}
+	return &Spec{
+		Zones: []Zone{
+			{Name: "ep", Bridges: []string{"htc-ep0", "chtc-ep0"}, Reach: append([]Reach{
+				{Resolvers: true},
+				{Host: "pool.example", Addrs: c.pool, Ports: []Port{{"tcp", 9618}}},
+			}, allow()...)},
+			{Name: "jobs", Bridges: []string{"chtc-jobs0"}, Reach: append([]Reach{{Resolvers: true}}, allow()...)},
+		},
+		BlockNets:  c.block,
+		BlockPorts: []Port{{"tcp", 25}},
+		Resolvers:  ReadResolvers(conf),
+		Network:    n,
+		OpenNets:   c.open,
+		Supersede:  []string{"inet chtc_spark", "inet htc_ep"},
+	}, nil
+}
+
+func (c *config) set(f func(*config)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	f(c)
+}
+
+// keeper runs a Keeper and gives its reports.
+type keeper struct {
+	k       *Keeper
+	w       *Watcher
+	reports chan Status
+	fails   chan error
+	stop    context.CancelFunc
+	done    chan error
+	closed  bool
+}
+
+func startKeeper(t *testing.T, netns int, c *config) *keeper {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	w, err := Watch(ctx, netns)
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	kp := &keeper{w: w, reports: make(chan Status, 1000), fails: make(chan error, 1000), stop: stop, done: make(chan error, 1)}
+	kp.k = NewKeeper(&NFTables{NetNS: netns}, func(context.Context) (*Spec, error) { return c.spec(netns, dir) })
+	kp.k.Changes = w.Changes()
+	kp.k.Every = time.Minute // only news makes a pass here
+	kp.k.Report = func(s Status) { kp.reports <- s }
+	kp.k.Fail = func(err error) { kp.fails <- err }
+	go func() { kp.done <- kp.k.Run(ctx) }()
+	return kp
+}
+
+func (kp *keeper) close(t *testing.T) {
+	t.Helper()
+	if kp.closed {
+		return
+	}
+	kp.closed = true
+	kp.stop()
+	if err := <-kp.done; !errors.Is(err, context.Canceled) {
+		t.Errorf("Run returned %v", err)
+	}
+	kp.w.Close()
+}
+
+// loaded waits for a report of rules loaded that satisfy ok.
+func (kp *keeper) loaded(t *testing.T, what string, ok func(Status) bool) Status {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case s := <-kp.reports:
+			if s.Loaded && ok(s) {
+				return s
+			}
+		case err := <-kp.fails:
+			t.Fatalf("%s: %v", what, err)
+		case <-deadline:
+			t.Fatalf("%s: no load in 10 s", what)
+		}
+	}
+}
+
+// anyStatus is every report.
+func anyStatus(Status) bool { return true }
+
+func TestKernel(t *testing.T) {
+	w := newWorld(t)
+	w.build()
+	host := w.fds["host"]
+	cfg := &config{pool: []netip.Addr{netip.MustParseAddr("192.0.2.80")}}
+
+	t.Run("without the rules", func(t *testing.T) {
+		w.t = t
+		for _, from := range []string{"job", "ep", "oldep"} {
+			w.try("to the host", true, from, "172.30.0.1", 80)
+			w.try("to the host's LAN", true, from, "203.0.113.50", 80)
+		}
+		w.try("job to the internet", true, "job", "192.0.2.80", 80)
+		w.try("job to the execution point", true, "job", "172.31.0.2", 9618)
+		w.try("job to the LAN over IPv6", true, "job", "2001:db8:1::50", 80)
+	})
+
+	// An earlier release's table, which a load deletes
+	c, err := nftables.New(nftables.WithNetNSFd(host))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.AddTable(&nftables.Table{Name: "chtc_spark", Family: nftables.TableFamilyINet})
+	if err := c.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	dnat(t, host)
+
+	t.Run("without the rule for published ports", func(t *testing.T) {
+		w.t = t
+		spec, err := cfg.spec(host, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := Compile(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Chains[0].Rules = slices.DeleteFunc(r.Chains[0].Rules, func(x Rule) bool { return x.CtDNAT })
+		if err := (&NFTables{NetNS: host}).Load(r); err != nil {
+			t.Fatal(err)
+		}
+		w.try("job to a port the host publishes", true, "job", "203.0.113.1", 8080)
+		tables, err := c.ListTablesOfFamily(nftables.TableFamilyINet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(tables, func(x *nftables.Table) bool { return x.Name == "chtc_spark" }) {
+			t.Error("the earlier release's table is still there")
+		}
+	})
+
+	var kp *keeper
+	t.Cleanup(func() {
+		if kp != nil {
+			kp.close(t)
+		}
+	})
+	kp = startKeeper(t, host, cfg)
+	first := kp.loaded(t, "the first load", anyStatus)
+
+	t.Run("with them", func(t *testing.T) {
+		w.t = t
+		if got := first.Rules.BlockedText(); got != "10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,"+
+			"172.29.0.0/24,172.30.0.0/24,172.31.0.0/24,192.168.0.0/16,203.0.113.0/24,203.0.113.254/32,224.0.0.0/4" {
+			t.Errorf("blocked: %s", got)
+		}
+		for _, from := range []string{"job", "ep", "oldep"} {
+			w.try("to the internet", true, from, "192.0.2.80", 80)
+			w.try("to the host's bridge address", false, from, "172.30.0.1", 80)
+			w.try("to the host's LAN address", false, from, "203.0.113.1", 80)
+			w.try("to a neighbour on the LAN", false, from, "203.0.113.50", 80)
+			w.try("to the LAN's router itself", false, from, "203.0.113.254", 80)
+			w.try("to a private network further away", false, from, "10.1.2.3", 80)
+			w.try("to a mail server", false, from, "192.0.2.80", 25)
+		}
+		w.try("job to the execution point", false, "job", "172.31.0.2", 9618)
+		w.try("execution point to the job", false, "ep", "172.30.0.2", 80)
+		w.try("LAN to the job", false, "lan", "172.30.0.2", 80)
+		w.try("LAN to the execution point", false, "lan", "172.31.0.2", 9618)
+		w.try("job to the LAN over IPv6", false, "job", "2001:db8:1::50", 80)
+		w.try("host to its LAN", true, "host", "203.0.113.50", 80)
+		w.try("LAN to the host", true, "lan", "203.0.113.1", 80)
+	})
+
+	t.Run("ports the host publishes", func(t *testing.T) {
+		w.t = t
+		w.try("job to a port the host publishes", false, "job", "203.0.113.1", 8080)
+		w.try("job to where that port leads", true, "job", "192.0.2.80", 80)
+	})
+
+	// The keeper stops, as when the zygote is held up; the rules stay.
+	kp.close(t)
+	t.Run("a network, an address and a router while nothing follows", func(t *testing.T) {
+		w.t = t
+		w.ns("cafe")
+		w.ip("host", "link", "add", "eth2", "type", "veth", "peer", "name", "eth0", "netns", w.prefix+"cafe")
+		w.ip("host", "addr", "add", "198.51.100.1/24", "dev", "eth2")
+		w.ip("host", "link", "set", "eth2", "up")
+		w.ip("cafe", "addr", "add", "198.51.100.50/24", "dev", "eth0")
+		w.ip("cafe", "link", "set", "eth0", "up")
+		w.ip("cafe", "route", "add", "172.16.0.0/12", "via", "198.51.100.1")
+		w.listen("cafe", 80)
+		w.ip("host", "link", "add", "dummy0", "type", "dummy")
+		w.ip("host", "addr", "add", "198.18.7.7/32", "dev", "dummy0")
+		w.ip("host", "link", "set", "dummy0", "up")
+		for _, from := range []string{"job", "ep"} {
+			w.try("to a neighbour on the new network", false, from, "198.51.100.50", 80)
+			w.try("to the host's new address", false, from, "198.18.7.7", 80)
+			w.try("to the host's address on the new network", false, from, "198.51.100.1", 80)
+		}
+		w.try("job to the internet", true, "job", "192.0.2.80", 80)
+		w.ip("router", "addr", "add", "203.0.113.253/24", "dev", "eth0")
+		w.ip("host", "route", "replace", "default", "via", "203.0.113.253")
+		w.try("job to the internet, through a router not yet seen", false, "job", "192.0.2.80", 80)
+	})
+
+	kp = startKeeper(t, host, cfg)
+	t.Run("the router once it is seen", func(t *testing.T) {
+		w.t = t
+		s := kp.loaded(t, "the new router", func(s Status) bool {
+			return slices.Contains(s.Rules.Gateways, netip.MustParseAddr("203.0.113.253"))
+		})
+		w.try("job to the internet", true, "job", "192.0.2.80", 80)
+		if !slices.Contains(s.Rules.Blocked, netip.MustParsePrefix("198.51.100.0/24")) {
+			t.Errorf("the new network is not reported: %s", s.Rules.BlockedText())
+		}
+		w.try("job to the old router", false, "job", "203.0.113.254", 80)
+		w.try("job to a neighbour on the new network", false, "job", "198.51.100.50", 80)
+		w.ip("host", "route", "replace", "default", "via", "203.0.113.254")
+		kp.loaded(t, "the first router again", func(s Status) bool {
+			return !slices.Contains(s.Rules.Gateways, netip.MustParseAddr("203.0.113.253"))
+		})
+		w.try("job to the internet through the first router", true, "job", "192.0.2.80", 80)
+	})
+
+	t.Run("rules that something else changes", func(t *testing.T) {
+		w.t = t
+		c.FlushRuleset()
+		if err := c.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		kp.loaded(t, "after a flush", anyStatus)
+		w.try("job to a neighbour on the LAN, after the flush", false, "job", "203.0.113.50", 80)
+		w.try("job to the internet, after the flush", true, "job", "192.0.2.80", 80)
+
+		tbl := &nftables.Table{Name: Table, Family: nftables.TableFamilyINet}
+		rules, err := c.GetRules(tbl, &nftables.Chain{Name: chainForward, Table: tbl})
+		if err != nil || len(rules) == 0 {
+			t.Fatalf("the forward chain: %v, %d rules", err, len(rules))
+		}
+		if err := c.DelRule(rules[0]); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		kp.loaded(t, "after a rule was removed", anyStatus)
+		w.try("job to a neighbour on the LAN, after a rule was removed", false, "job", "203.0.113.50", 80)
+
+		gateways := &nftables.Set{Table: tbl, Name: setGateways, KeyType: nftables.TypeIPAddr}
+		if err := c.SetAddElements(gateways, []nftables.SetElement{{Key: []byte{203, 0, 113, 50}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		kp.loaded(t, "after an element was added", anyStatus)
+		w.try("job to a neighbour on the LAN, after an element was added", false, "job", "203.0.113.50", 80)
+	})
+
+	reload := func(t *testing.T, what string, f func(*config)) {
+		t.Helper()
+		cfg.set(f)
+		kp.k.Poke()
+		kp.loaded(t, what, anyStatus)
+	}
+	t.Run("the pool on the LAN", func(t *testing.T) {
+		w.t = t
+		reload(t, "the pool on the LAN, not open", func(c *config) { c.pool = []netip.Addr{netip.MustParseAddr("203.0.113.50")} })
+		w.try("execution point to the pool, which is not open", false, "ep", "203.0.113.50", 9618)
+		reload(t, "the pool on the LAN, open", func(c *config) { c.open = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")} })
+		w.try("execution point to the pool", true, "ep", "203.0.113.50", 9618)
+		w.try("earlier execution point to the pool", true, "oldep", "203.0.113.50", 9618)
+		w.try("execution point to the pool's other ports", false, "ep", "203.0.113.50", 80)
+		w.try("job to the pool", false, "job", "203.0.113.50", 9618)
+	})
+	t.Run("name servers", func(t *testing.T) {
+		w.t = t
+		reload(t, "the LAN's name server", func(c *config) { c.resolvers = "nameserver 203.0.113.50\nnameserver 127.0.0.53\n" })
+		w.try("job to the name server, DNS", true, "job", "203.0.113.50", 53)
+		w.try("job to the name server, anything else", false, "job", "203.0.113.50", 80)
+		reload(t, "a name server on the host", func(c *config) { c.resolvers = "nameserver 203.0.113.1\n" })
+		w.try("job to the host's name server, DNS", false, "job", "203.0.113.1", 53)
+		w.try("job to the host's name server, anything else", false, "job", "203.0.113.1", 80)
+	})
+	t.Run("allowed and blocked networks", func(t *testing.T) {
+		w.t = t
+		reload(t, "allow and block", func(c *config) {
+			c.allow = []netip.Prefix{netip.MustParsePrefix("10.1.2.0/24")}
+			c.block = []netip.Prefix{netip.MustParsePrefix("192.0.2.80/32")}
+		})
+		w.try("job to an allowed private network", true, "job", "10.1.2.3", 80)
+		w.try("job to a blocked address", false, "job", "192.0.2.80", 80)
+	})
+
+	t.Run("the same as nft makes from the text", func(t *testing.T) {
+		w.t = t
+		sameAsNFT(t, w, host)
+	})
+
+	kp.close(t)
+	kp = startKeeper(t, host, cfg)
+	t.Run("a later run keeps the rules it finds", func(t *testing.T) {
+		select {
+		case s := <-kp.reports:
+			if s.Loaded {
+				t.Error("the rules were loaded again")
+			}
+		case err := <-kp.fails:
+			t.Fatal(err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("no report in 10 s")
+		}
+	})
+}
+
+// sameAsNFT loads Text with nft in a namespace of its own and compares nft's
+// listing of both tables.
+func sameAsNFT(t *testing.T, w *world, host int) {
+	nft, err := exec.LookPath("nft")
+	if err != nil {
+		t.Skip("needs nft")
+	}
+	spec, err := (&config{
+		pool:      []netip.Addr{netip.MustParseAddr("192.0.2.80")},
+		allow:     []netip.Prefix{netip.MustParsePrefix("10.1.2.0/24"), netip.MustParsePrefix("192.0.2.0/25")},
+		block:     []netip.Prefix{netip.MustParsePrefix("10.0.0.0/9"), netip.MustParsePrefix("198.51.100.0/24")},
+		resolvers: "nameserver 203.0.113.50\nnameserver 192.0.2.53\n",
+	}).spec(host, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Compile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ns("a")
+	w.ns("b")
+	if err := (&NFTables{NetNS: w.fds["a"]}).Load(r); err != nil {
+		t.Fatal(err)
+	}
+	load := exec.CommandContext(t.Context(), "ip", "netns", "exec", w.prefix+"b", nft, "-f", "-") // #nosec G204
+	load.Stdin = bytes.NewBufferString(Text(r))
+	if out, err := load.CombinedOutput(); err != nil {
+		t.Fatalf("nft -f: %v\n%s\n%s", err, out, Text(r))
+	}
+	list := func(role string, args ...string) string {
+		out, err := exec.CommandContext(t.Context(), "ip", append([]string{"netns", "exec", w.prefix + role, nft}, args...)...).CombinedOutput() // #nosec G204
+		if err != nil {
+			t.Fatalf("nft list in %s: %v\n%s", role, err, out)
+		}
+		return string(out)
+	}
+	// nft sorts the elements it lists, but not those it shows with
+	// --debug=netlink, in a hash set's order.
+	noElements := func(s string) string {
+		var keep []string
+		for line := range strings.Lines(s) {
+			if !strings.HasPrefix(strings.TrimSpace(line), "element ") {
+				keep = append(keep, line)
+			}
+		}
+		return strings.Join(keep, "")
+	}
+	for _, args := range [][]string{{"list", "table", "inet", Table}, {"--debug=netlink", "list", "table", "inet", Table}} {
+		a, b := list("a", args...), list("b", args...)
+		if args[0] != "list" {
+			a, b = noElements(a), noElements(b)
+		}
+		if a != b {
+			t.Errorf("nft %v differs:\nloaded here:\n%s\nloaded by nft:\n%s", args, a, b)
+		}
+	}
+	for _, role := range []string{"a", "b"} {
+		has, err := (&NFTables{NetNS: w.fds[role]}).Has(r)
+		if err != nil || !has {
+			t.Errorf("Has in %s: %t, %v", role, has, err)
+		}
+	}
+	other := *spec
+	other.BlockPorts = nil
+	r2, err := Compile(&other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has, err := (&NFTables{NetNS: w.fds["a"]}).Has(r2); err != nil || has {
+		t.Errorf("Has with other rules: %t, %v", has, err)
+	}
+	if err := (&NFTables{NetNS: w.fds["a"]}).Remove(nil); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := (&NFTables{NetNS: w.fds["a"]}).Has(r); err != nil || has {
+		t.Errorf("Has after Remove: %t, %v", has, err)
+	}
+}
+
+// dnat sends the host's port 8080 to 192.0.2.80:80, which the jobs may
+// reach, as Docker does for a published port; only the rule for published
+// ports refuses it.
+func dnat(t *testing.T, host int) {
+	t.Helper()
+	c, err := nftables.New(nftables.WithNetNSFd(host))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tbl := c.AddTable(&nftables.Table{Name: "published", Family: nftables.TableFamilyIPv4})
+	pre := c.AddChain(&nftables.Chain{
+		Name: "pre", Table: tbl, Type: nftables.ChainTypeNAT,
+		Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityNATDest,
+	})
+	c.AddRule(&nftables.Rule{Table: tbl, Chain: pre, Exprs: []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binary.BigEndian.AppendUint16(nil, 8080)},
+		&expr.Immediate{Register: 1, Data: []byte{192, 0, 2, 80}},
+		&expr.Immediate{Register: 2, Data: binary.BigEndian.AppendUint16(nil, 80)},
+		&expr.NAT{Type: expr.NATTypeDestNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1, RegProtoMin: 2, Specified: true},
+	}})
+	if err := c.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
