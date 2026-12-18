@@ -21,7 +21,13 @@ var syncFile = (*os.File).Sync
 // writeFile replaces path in one step. The temporary file is made in tmpDir,
 // which must be on the same filesystem, so that nobody watching path's own
 // directory ever sees it.
-func writeFile(tmpDir, path string, data []byte, mode fs.FileMode) (err error) {
+func writeFile(tmpDir, path string, data []byte, mode fs.FileMode) error {
+	return writeOwned(tmpDir, path, data, mode, -1, -1)
+}
+
+// writeOwned is writeFile of a file that belongs to uid and gid, unless they
+// are -1.
+func writeOwned(tmpDir, path string, data []byte, mode fs.FileMode, uid, gid int) (err error) {
 	f, err := os.CreateTemp(tmpDir, ".new-")
 	if err != nil {
 		return err
@@ -34,6 +40,11 @@ func writeFile(tmpDir, path string, data []byte, mode fs.FileMode) (err error) {
 	}()
 	if _, err = f.Write(data); err != nil {
 		return err
+	}
+	if uid >= 0 {
+		if err = f.Chown(uid, gid); err != nil {
+			return err
+		}
 	}
 	if err = errors.Join(f.Chmod(mode), syncFile(f)); err != nil {
 		return err

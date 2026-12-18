@@ -355,13 +355,25 @@ func makeLog(path, account string) error {
 	if err := f.Close(); err != nil || account == "" {
 		return err
 	}
-	u, err := user.Lookup(account)
+	uid, gid, err := accountIDs(account)
 	if err != nil {
 		return err
 	}
-	uid, _ := strconv.Atoi(u.Uid)
-	gid, _ := strconv.Atoi(u.Gid)
 	return os.Chown(path, uid, gid)
+}
+
+// accountIDs are the user and group IDs of an account.
+var accountIDs = func(account string) (uid, gid int, err error) {
+	u, err := user.Lookup(account)
+	if err != nil {
+		return 0, 0, err
+	}
+	uid, err = strconv.Atoi(u.Uid)
+	if err != nil {
+		return 0, 0, err
+	}
+	gid, err = strconv.Atoi(u.Gid)
+	return uid, gid, err
 }
 
 // launchdPlist is the property list of a job. Launchd keeps it alive, and

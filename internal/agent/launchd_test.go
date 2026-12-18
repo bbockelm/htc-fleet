@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -379,4 +380,26 @@ func TestReleaseDirsOnlyWhatAProcessMayOwn(t *testing.T) {
 		t.Errorf("launchd: %v %v", ignored, err)
 	}
 	exist(false, false, true)
+}
+
+// writeOwned gives the file to the account before anybody can open it.
+func TestWriteOwned(t *testing.T) {
+	dir := t.TempDir()
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirGID := int(info.Sys().(*syscall.Stat_t).Gid) //nolint:forcetypeassert // on Unix
+	groups, _ := os.Getgroups()
+	i := slices.IndexFunc(groups, func(g int) bool { return g != dirGID })
+	if i < 0 {
+		t.Skip("the test's user is in no other group")
+	}
+	path := filepath.Join(dir, "token")
+	if err := writeOwned(dir, path, []byte("x"), 0o600, os.Getuid(), groups[i]); err != nil {
+		t.Fatal(err)
+	}
+	if info, err = os.Stat(path); err != nil || int(info.Sys().(*syscall.Stat_t).Gid) != groups[i] || info.Mode().Perm() != 0o600 { //nolint:forcetypeassert // on Unix
+		t.Errorf("%v %v", info, err)
+	}
 }

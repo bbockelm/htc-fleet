@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -270,6 +273,53 @@ func TestMacDirectoryMoves(t *testing.T) {
 		}
 		if _, err := os.Lstat(m.path("var/tokens.d")); err != nil {
 			t.Errorf("the token's directory, which did not move: %v", err)
+		}
+	})
+}
+
+// A process that runs as an account can read its token: the token and its
+// directory are the account's.
+func TestMacTokenOfAnAccount(t *testing.T) {
+	// A group of the test's other than its own, to see that it was given.
+	groups, _ := os.Getgroups()
+	gid := slices.IndexFunc(groups, func(g int) bool { return g != os.Getgid() })
+	if gid < 0 {
+		t.Skip("the test's user is in no other group")
+	}
+	gid = groups[gid]
+	defer func(was func(string) (int, int, error)) { accountIDs = was }(accountIDs)
+	accountIDs = func(account string) (int, int, error) {
+		if account != "_htcondor" {
+			return 0, 0, fmt.Errorf("no account %s", account)
+		}
+		return os.Getuid(), gid, nil
+	}
+	inMacWorld(t, func(t *testing.T, m *macWorld) {
+		m.fleet.PoolTokens(func() *api.PoolToken {
+			return &api.PoolToken{Token: "secret", Expires: time.Now().Add(10 * time.Hour)}
+		})
+		r := m.release("1")
+		r.Components[1].User = "_htcondor"
+		g := m.want(r)
+		m.start(0)
+		m.until("version 1", 10*time.Minute, func() bool { return m.runs("condor", "1") && m.settled(g) })
+		for path, mode := range map[string]os.FileMode{"var/tokens.d": 0o700, "var/tokens.d/pool": 0o600, "var/pool.d": 0o755} {
+			info, err := os.Stat(m.path(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, _ := info.Sys().(*syscall.Stat_t)
+			want := gid
+			if path == "var/pool.d" { // as made, below var
+				parent, err := os.Stat(m.path("var"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = int(parent.Sys().(*syscall.Stat_t).Gid) //nolint:forcetypeassert // on Unix
+			}
+			if int(st.Gid) != want || info.Mode().Perm() != mode {
+				t.Errorf("%s: group %d, mode %v; want %d, %v", path, st.Gid, info.Mode().Perm(), want, mode)
+			}
 		}
 	})
 }

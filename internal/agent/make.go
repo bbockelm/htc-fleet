@@ -307,9 +307,20 @@ func (m *maker) writeFiles(reload bool) error {
 	if c.TokenFile == "" {
 		return nil
 	}
+	uid, gid := -1, -1 // the token is root's
 	if c.IsProcess() {
 		if err := hostDir(tokenDir, 0o700, !reload); err != nil {
 			return err
+		}
+		// A process that runs as an account reads its token as that account.
+		if c.User != "" {
+			var err error
+			if uid, gid, err = accountIDs(c.User); err != nil {
+				return err
+			}
+			if err := os.Chown(tokenDir, uid, gid); err != nil {
+				return err
+			}
 		}
 	} else if err := makeDir(tokenDir, 0o755); err != nil {
 		return err
@@ -317,7 +328,7 @@ func (m *maker) writeFiles(reload bool) error {
 	if m.token == "" {
 		return nil
 	}
-	return writeFile(cmp.Or(tmp, tokenDir), filepath.Join(tokenDir, path.Base(c.TokenFile)), []byte(m.token+"\n"), 0o600)
+	return writeOwned(cmp.Or(tmp, tokenDir), filepath.Join(tokenDir, path.Base(c.TokenFile)), []byte(m.token+"\n"), 0o600, uid, gid)
 }
 
 // config is the create request.
