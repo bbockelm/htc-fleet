@@ -27,7 +27,7 @@ explains how the parts work together.
   jobs away for as long as it runs.
 - Jobs cannot see the owner's files, processes or containers. They cannot reach
   the machine or its local network, and nothing can connect to them. With
-  `job_network = nat` they reach the internet from the owner's address.
+  `HTC_EP_JOB_NETWORK = nat` they reach the internet from the owner's address.
 - Jobs share the machine's kernel and GPU driver. A flaw in either could let a
   job out.
 
@@ -35,28 +35,44 @@ The machine needs Linux on ARM, Docker 23 or later with the NVIDIA Container
 Toolkit, systemd, cgroup v2 and nftables. Jobs reach the internet only through a
 gateway: where the default route has none, as with some VPNs, they reach nothing.
 
-## Variables
+## Settings
+
+The releases' settings are HTCondor configuration, declared in
+[`release/variables.info`](release/variables.info). A profile sets them as an
+execution point's configuration would:
+
+```
+FLEET_RELEASE = chtc-spark/1.2
+START = $(START) && (TARGET.WantTestMachines =?= true)
+StartIdleTime = 2 * $(MINUTE)
+SETTABLE_ATTRS_OWNER = StartIdleTime
+```
 
 | | Default | |
 |---|---|---|
-| `pool` | `cm.chtc.wisc.edu` | The central manager |
-| `job_network` | `nat` | `nat`: the internet, but not this machine or its networks. `none`: nothing. `chtc-spark-vpn` has `vpn` and `none`, with `vpn` the default. |
-| `broker` | | `chtc-spark-vpn` only, required: the far end of the tunnel, such as `wss://ccb.example.org/ccb/tunnel` |
-| `idle_minutes` | 15 | Minutes without the owner before a job may start |
-| `owner_memory_mb` | 24576 | Memory that jobs are never offered |
-| `owner_disk_mb` | 102400 | Free disk space below which no job runs |
-| `start_free_mb` | 32768 | Free memory needed before a job starts |
-| `evict_free_mb` | 16384 | Free memory below which the job is asked to leave |
-| `hurry_free_mb` | 10240 | Free memory below which the startd kills the job |
-| `kill_free_mb` | 6144 | Free memory below which jobs are killed without the startd or Docker |
-| `allow_nets` | | Private or local networks that jobs may reach anyway |
-| `block_nets` | | More networks that jobs may not reach |
-| `default_image` | the release's own | The image for jobs that name none |
-| `only_jobs_with` | | If set, only jobs that set this attribute to true start here, such as `+WantTestMachines = true` |
+| `CONDOR_HOST` | `cm.chtc.wisc.edu` | The central manager |
+| `START` | `$(START)` | When a job may start. The release's own conditions apply as well. |
+| `HTC_EP_JOB_NETWORK` | `nat` | `nat`: the internet, but not this machine or its networks. `none`: nothing. `chtc-spark-vpn` has `vpn` and `none`, with `vpn` the default. |
+| `CCB_OUTBOUND_NEXT_HOP` | | `chtc-spark-vpn` only, required: the far end of the tunnel, such as `wss://ccb.example.org/ccb/tunnel` |
+| `StartIdleTime` | `15 * $(MINUTE)` | Seconds without the owner before a job may start |
+| `RESERVED_MEMORY` | 24576 | Memory, in MB, that jobs are never offered |
+| `RESERVED_DISK` | 102400 | Free disk space, in MB, below which no job runs |
+| `StartFreeMemory` | 32768 | Free memory, in MB, needed before a job starts |
+| `EvictFreeMemory` | 16384 | Free memory, in MB, below which the job is asked to leave |
+| `HurryFreeMemory` | 10240 | Free memory, in MB, below which the startd kills the job |
+| `KillFreeMemory` | 6144 | Free memory, in MB, below which jobs are killed without the startd or Docker |
+| `HTC_EP_ALLOWED_NETWORKS` | | Private or local networks that jobs may reach anyway |
+| `HTC_EP_BLOCKED_NETWORKS` | | More networks that jobs may not reach |
+| `DEFAULT_CONTAINER_IMAGE` | `"docker://` the release's own image `"` | The image for jobs that name none |
 
-Changes to `idle_minutes`, `block_nets` and the `_free_mb` thresholds take effect
-at once. The others replace the execution point's container once the running job
-has finished, or after four hours.
+htc-zygote writes the release's defaults, the profile's values and the machine's
+own values to `condor.d/30-defaults.conf`, `40-profile.conf` and
+`50-machine.conf`; `condor_config_val -v` in the `ep` container shows which one
+set a value. `90-release.conf` adds the release's own conditions to `START`.
+
+A change of a setting replaces the execution point's container once the running
+job has finished, or after four hours. Changes to `HTC_EP_ALLOWED_NETWORKS`,
+`HTC_EP_BLOCKED_NETWORKS` and `CONDOR_HOST` reach the firewall at once.
 
 ## On the machine
 

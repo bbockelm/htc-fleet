@@ -32,7 +32,7 @@ def say(text):
 
 
 def main():
-    setting = cs.settings("settings")
+    setting = cs.settings()
     sandbox = f"{cs.EXECUTE}/dir_0"
     name = f"HTCJob0_0__PID{os.getpid()}"
     shutil.rmtree(sandbox, ignore_errors=True)

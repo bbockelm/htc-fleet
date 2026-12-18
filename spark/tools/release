@@ -6,9 +6,14 @@
 Two releases come from the one source. chtc-spark offers the job networks nat and none.
 With --vpn it is chtc-spark-vpn, which offers vpn and none, and adds the vpn component,
 the network it drives and a broker in the execution point.
+
+The release's settings are declared in release/variables.info, in the format of HTCondor's
+param_info.in.
 """
 
 import argparse
+import ast
+import configparser
 import json
 import os
 import re
@@ -19,14 +24,62 @@ SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "release
 LIB = "/usr/local/lib/htc-ep/"
 
 
+def integer(text):
+    """An int setting's value as HTCondor's param_integer reads it: whole numbers with + - * and
+    parentheses, $(MINUTE) and $(HOUR)."""
+    text = re.sub(r"\$\((?i:minute)\)", "60", re.sub(r"\$\((?i:hour)\)", "3600", text))
+
+    def value(node):
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return -value(node.operand)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)):
+            left, right = value(node.left), value(node.right)
+            return left + right if isinstance(node.op, ast.Add) else left - right if isinstance(node.op, ast.Sub) else left * right
+        raise ValueError(f"{text!r} is not an integer")
+
+    return value(ast.parse(text, mode="eval").body)
+
+
+def variables(text):
+    """The declarations of variables.info, as release.json has them."""
+    info = configparser.ConfigParser(interpolation=None, comment_prefixes=("#",), empty_lines_in_values=False)
+    info.optionxform = str
+    info.read_string(text)
+    out = {}
+    for name in info.sections():
+        decl = dict(info[name])
+        unknown = set(decl) - {"default", "type", "pattern", "values", "range", "description"}
+        if unknown:
+            raise ValueError(f"{name}: unknown keys {sorted(unknown)}")
+        var = {"type": decl["type"], "description": decl.get("description", "")}
+        if "values" in decl:
+            if var["type"] != "string":
+                raise ValueError(f"{name}: values= needs type=string")
+            var["type"], var["enum"] = "enum", decl["values"].split(",")
+        if "pattern" in decl:
+            var["pattern"] = decl["pattern"]
+        if "range" in decl:
+            low, _, high = decl["range"].partition(",")
+            if low:
+                var["min"] = int(low)
+            if high:
+                var["max"] = int(high)
+        if "default" in decl:
+            var["default"] = str(integer(decl["default"])) if var["type"] == "int" else decl["default"]
+        out[name] = var
+    return out
+
+
 def add_vpn(release):
     """Turn chtc-spark into chtc-spark-vpn."""
     release["name"] += "-vpn"
     variables = release["variables"]
-    variables["job_network"].update(
+    variables["HTC_EP_JOB_NETWORK"].update(
         default="vpn", enum=["vpn", "none"],
-        description="What jobs can reach: vpn is what the broker's exit allows, from the exit's address")
-    variables["broker"] = {
+        description="What jobs can reach. vpn: what the broker's exit allows, from the exit's address. none: nothing.")
+    variables["CCB_OUTBOUND_NEXT_HOP"] = {
         "type": "string", "pattern": r"wss://[A-Za-z0-9._:/-]+",
         "description": "The broker at the other end of the tunnel, such as wss://ccb.example.org/ccb/tunnel"}
     parts = {c["name"]: c for c in release["components"]}
@@ -41,7 +94,8 @@ def add_vpn(release):
     ep = parts["ep"]
     ep["after"].append("vpn")
     ep["mounts"] += [sockets, dict(plugins, read_only=True)]
-    ep["files"].append({"path": "condor.d/15-vpn.conf", "template": "@ep.vpn.conf"})
+    files = ep["files"]
+    files.insert(next(i for i, f in enumerate(files) if "layer" in f), {"path": "condor.d/15-vpn.conf", "template": "@ep.vpn.conf"})
 
 
 def main():
@@ -62,6 +116,8 @@ def main():
 
     with open(os.path.join(SOURCE, "release.json"), encoding="utf-8") as f:
         release = json.loads(fill(f.read()))
+    with open(os.path.join(SOURCE, "variables.info"), encoding="utf-8") as f:
+        release["variables"] = variables(fill(f.read()))
     release["epoch"] = args.epoch
     if args.vpn:
         add_vpn(release)
@@ -70,7 +126,7 @@ def main():
         used = set()
         for component in release["components"]:
             texts = [component.get("apparmor", ""), component.get("seccomp", "")]
-            texts += [file["template"] for file in component.get("files", [])]
+            texts += [file.get("template", "") for file in component.get("files", [])]
             used.update(t[1:] for t in texts if t.startswith("@"))
         for name in used:
             with open(os.path.join(SOURCE, name), encoding="utf-8") as f, \

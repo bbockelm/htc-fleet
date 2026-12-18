@@ -131,8 +131,8 @@ output() { as_user cat "$1.out"; }
 said() { output "$1" | has -xF "$2" || { output "$1" >&2; die "job $1 did not say: $2"; }; }
 
 render() { # more -set options; the whole configuration of this test
-    "$work/htc-release" render -set pool=$cm -set idle_minutes=1 -set owner_memory_mb=1024 -set owner_disk_mb=1024 \
-        -set start_free_mb=2048 -set evict_free_mb=1500 -set hurry_free_mb=1200 -set kill_free_mb=1000 "$@" > "$rendered"
+    "$work/htc-release" render -set CONDOR_HOST=$cm -set StartIdleTime=60 -set RESERVED_MEMORY=1024 -set RESERVED_DISK=1024 \
+        -set StartFreeMemory=2048 -set EvictFreeMemory=1500 -set HurryFreeMemory=1200 -set KillFreeMemory=1000 "$@" > "$rendered"
 }
 
 step "Images, a registry and a release"
@@ -502,9 +502,9 @@ agent stop "$rendered" guard
 host 'nft list table inet htc_ep' | has 'chtc-jobs0' || die "the rules went away with the guard"
 ok "the rules outlive the guard"
 leaves "the guard stopped" 120; up; comes
-render -set owner_disk_mb=90000000 "$work/release"; agent configure "$rendered" ep
+render -set RESERVED_DISK=90000000 "$work/release"; agent configure "$rendered" ep
 leaves "the disk is full" 60; render "$work/release"; agent configure "$rendered" ep; comes
-render -set evict_free_mb=100000000 "$work/release"; agent configure "$rendered" ep
+render -set EvictFreeMemory=100000000 "$work/release"; agent configure "$rendered" ep
 leaves "memory is short" 60; render "$work/release"; agent configure "$rendered" ep; comes
 
 step "Memory runs out: jobs are killed without Docker, and queued again at once"
@@ -514,11 +514,11 @@ again() { [[ $(job "$long" NumShadowStarts) -gt $starts ]] && on_the_machine; }
 daemon=$(host 'pgrep -o dockerd')
 began=$SECONDS
 # Docker is stopped meanwhile, as if it were too busy to answer.
-host "cfg=/host/var/lib/spark-agent/ep/config
-    cp \$cfg/limits \$cfg/limits.good; sed 's/^KILL_FREE_MB=.*/KILL_FREE_MB=100000000/' \$cfg/limits > \$cfg/limits.new
-    kill -STOP $daemon; mv \$cfg/limits.new \$cfg/limits; sleep 3
+host "cfg=/host/var/lib/spark-agent/ep/config/condor.d
+    cp \$cfg/50-machine.conf \$cfg/50-machine.good; { cat \$cfg/50-machine.good; echo 'KillFreeMemory = 100000000'; } > \$cfg/50-machine.new
+    kill -STOP $daemon; mv \$cfg/50-machine.new \$cfg/50-machine.conf; sleep 3
     echo \"   processes left in jobs' containers: \$(cat /host/sys/fs/cgroup/htc.slice/htc-jobs.slice/*/cgroup.procs 2>/dev/null | wc -l)\"
-    mv \$cfg/limits.good \$cfg/limits; kill -CONT $daemon" | tee "$work/killed"
+    mv \$cfg/50-machine.good \$cfg/50-machine.conf; kill -CONT $daemon" | tee "$work/killed"
 grep -q ': 0$' "$work/killed" || die "a job's container survived"
 wait_for "the job to be queued again and restarted" 120 again
 echo "   took $((SECONDS - began)) s"
@@ -578,8 +578,8 @@ transfer_executable = false
 $runs")
 finish "$next" "on the new execution point"
 
-step "job_network = none"
-render -set job_network=none "$work/release"
+step "HTC_EP_JOB_NETWORK = none"
+render -set HTC_EP_JOB_NETWORK=none "$work/release"
 agent stop "$rendered" ep; up
 wait_for "the slot to say so" 120 attached none
 net_hosts
@@ -590,9 +590,9 @@ $probe")
 finish "$e" "with no network"; contained alone alpine
 said alone "reach internet: no"; said alone "interfaces=lo "
 
-step "job_network = vpn, with a VPN that fails: no job falls back to another network"
+step "HTC_EP_JOB_NETWORK = vpn, with a VPN that fails: no job falls back to another network"
 agent down "$rendered"
-render -set broker=wss://$cm/ccb/tunnel "$work/release-vpn"
+render -set CCB_OUTBOUND_NEXT_HOP=wss://$cm/ccb/tunnel "$work/release-vpn"
 host 'mkdir -p /host/run/htc-ep; echo > /host/run/htc-ep/test-gpu-pids'
 up
 fallback=$(submit fallback "universe = docker
@@ -607,7 +607,7 @@ ok "the machine did not join the pool"
 on_cm condor_rm "$fallback" >/dev/null || true
 agent down "$rendered"
 
-step "job_network = vpn, with a real broker at each end"
+step "HTC_EP_JOB_NETWORK = vpn, with a real broker at each end"
 if [[ -z ${CCB:-} ]]; then
     skip "the VPN, because CCB does not say where htc-ccb and htc-ccb-vpn are"
     echo "PASS"
@@ -652,7 +652,7 @@ exit_broker() {
 }
 exit_broker
 "$top/tools/release" --vpn --image "$with_vpn" --version test --epoch 1 "$work/release-real"
-render -set broker=wss://$cm/ccb/tunnel "$work/release-real"
+render -set CCB_OUTBOUND_NEXT_HOP=wss://$cm/ccb/tunnel "$work/release-real"
 up
 wait_for "the slot in the pool" 120 attached vpn
 gpu_procs ''; owner_paused False

@@ -1,7 +1,0 @@
-IDLE_MINUTES={{idle_minutes}}
-OWNER_DISK_MB={{owner_disk_mb}}
-START_FREE_MB={{start_free_mb}}
-EVICT_FREE_MB={{evict_free_mb}}
-HURRY_FREE_MB={{hurry_free_mb}}
-KILL_FREE_MB={{kill_free_mb}}
-ALLOW_NETS={{allow_nets}}

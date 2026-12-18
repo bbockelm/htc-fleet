@@ -236,7 +236,7 @@ def die_with_parent():
 
 
 def main(args):
-    setting = cs.settings("settings")
+    setting = cs.settings()
     if setting.get("JOB_NETWORK") not in cs.NETWORKS or not setting.get("IMAGE"):
         refuse("no settings")
     command, rest = (args[0], args[1:]) if args else ("", [])

@@ -31,7 +31,7 @@ def mem_available_mb():
 
 def floor_mb():
     try:
-        return int(cs.settings("limits")["KILL_FREE_MB"])
+        return int(cs.settings()["KILL_FREE_MB"])
     except (KeyError, ValueError):
         return 6144
 
