@@ -105,11 +105,11 @@ func run(args []string) error {
 		return install(ctx, f)
 	}
 	if args[0] == "run" && f.config == agent.ConfigFile {
-		// Once, from what an earlier version of install kept.
+		// From what an earlier version of install kept.
 		if done, err := agent.ConvertInstalled(); err != nil {
 			fmt.Fprintln(os.Stderr, "htc-zygote: warning: the settings of htc-zygote install could not be written to", agent.InstallConf+":", err)
-		} else if done {
-			fmt.Fprintln(os.Stderr, "htc-zygote: wrote", agent.ConfigFile, "and", agent.InstallConf, "from what htc-zygote install kept")
+		} else if done != "" {
+			fmt.Fprintln(os.Stderr, "htc-zygote: warning:", done)
 		}
 	}
 	cfg, err := settingsFor(args[0], func() (*agent.Config, error) { return agent.LoadConfig(f.config) }, func(err error) error {

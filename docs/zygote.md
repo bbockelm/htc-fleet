@@ -122,7 +122,10 @@ Earlier releases kept the settings in JSON. This release reads them as well:
   `htc-zygote.conf`, `config.d/00-install.conf` and the keys from them, and
   leaves `settings.json` for an earlier version. `install` also keeps writing
   `settings.json`, and a copy in `/etc/htc-zygote/config.json` where there is
-  no such file or only an earlier copy.
+  no such file or only an earlier copy. `00-install.conf` records the hash of
+  the `settings.json` it was written from; if an earlier version's `install`
+  changes `settings.json`, the next start writes `00-install.conf` again, with
+  a warning.
 - `/etc/htc-zygote/config.json`, if an administrator wrote it, is read in this
   release only, with a warning. Each setting it has wins over the
   configuration, and its `allow` replaces the whole policy: what it leaves out

@@ -250,7 +250,7 @@ func TestConfWithJSONFile(t *testing.T) {
 // same settings, and the JSON stays.
 func TestConvertInstalled(t *testing.T) {
 	w := newInstalledWorld(t)
-	if done, err := convertInstalled(w.p); done || err != nil {
+	if done, err := convertInstalled(w.p); done != "" || err != nil {
 		t.Fatalf("with nothing: %v %v", done, err)
 	}
 	if err := saveInstalled(filepath.Join(t.TempDir(), "x.json"), w.kept, "https://fleet.test", []string{w.mine, w.theirs}); err != nil {
@@ -260,7 +260,7 @@ func TestConvertInstalled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if done, err := convertInstalled(w.p); !done || err != nil {
+	if done, err := convertInstalled(w.p); done == "" || err != nil {
 		t.Fatalf("%v %v", done, err)
 	}
 	after, err := w.load()
@@ -280,7 +280,7 @@ func TestConvertInstalled(t *testing.T) {
 	if keys, _ := os.ReadDir(w.p.keys); len(keys) != 2 {
 		t.Errorf("keys: %v", keys)
 	}
-	if done, err := convertInstalled(w.p); done || err != nil {
+	if done, err := convertInstalled(w.p); done != "" || err != nil {
 		t.Errorf("again: %v %v", done, err)
 	}
 	// Install again with one key: the other's file goes, and a root file
@@ -301,6 +301,49 @@ func TestConvertInstalled(t *testing.T) {
 	}
 	if keys, _ := os.ReadDir(w.p.keys); len(keys) != 2 {
 		t.Errorf("keys: %v", keys)
+	}
+}
+
+// An earlier version's install, after an update is taken back, changes
+// settings.json; the next start writes InstallConf from it again.
+func TestConvertAfterRollback(t *testing.T) {
+	w := newInstalledWorld(t)
+	other := filepath.Join(t.TempDir(), "x.json")
+	if err := saveInstalled(other, w.kept, "https://fleet.test", []string{w.mine}); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := convertInstalled(w.p); done == "" || err != nil {
+		t.Fatalf("%q %v", done, err)
+	}
+	if err := saveInstalled(other, w.kept, "https://other.test", []string{w.theirs}); err != nil {
+		t.Fatal(err)
+	}
+	done, err := convertInstalled(w.p)
+	if err != nil || !strings.Contains(done, "again") || !strings.Contains(done, w.kept) {
+		t.Fatalf("%q %v", done, err)
+	}
+	c, err := w.load()
+	if err != nil || c.Service != "https://other.test" || !slices.Equal(c.ReleaseKeys, []string{w.theirs}) {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if done, err := convertInstalled(w.p); done != "" || err != nil {
+		t.Errorf("again: %q %v", done, err)
+	}
+
+	// An InstallConf that does not say what it was written from is left
+	// alone.
+	install := filepath.Join(w.p.dir, "00-install.conf")
+	if err := os.WriteFile(install, []byte("FLEETD_URL = https://mine.test\nFLEET_RELEASE_KEYS = "+w.mine+"\n"), 0o644); err != nil { //nolint:gosec // configuration, readable by all
+		t.Fatal(err)
+	}
+	if err := saveInstalled(other, w.kept, "https://third.test", []string{w.mine}); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := convertInstalled(w.p); done != "" || err != nil {
+		t.Errorf("an administrator's file: %q %v", done, err)
+	}
+	if c, err := w.load(); err != nil || c.Service != "https://mine.test" {
+		t.Errorf("%+v %v", c, err)
 	}
 }
 

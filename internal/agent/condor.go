@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"crypto/sha256"
 	_ "embed" // for the defaults
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -475,6 +477,14 @@ func writeInstallConf(p places, service string, keys []string) error {
 	}
 	text := "# Written by \"htc-zygote install\". Files after this one win over it.\n" +
 		knobURL + " = " + c.Service + "\n" + knobReleaseKeys + " = " + strings.Join(paths, ", ") + "\n"
+	var inst installed
+	kept, err := readInstalled(p.installed, &inst)
+	if err != nil {
+		return err
+	}
+	if kept != nil {
+		text += installedHashPrefix + installedHash(kept) + "\n"
+	}
 	if err := writeFile(p.dir, filepath.Join(p.dir, filepath.Base(InstallConf)), []byte(text), 0o644); err != nil {
 		return err
 	}
@@ -487,22 +497,54 @@ func writeInstallConf(p places, service string, keys []string) error {
 }
 
 // ConvertInstalled writes the configuration in HTCondor's language from what
-// an earlier release of install kept, once: when there is no ConfigFile and
-// settings.json is there. settings.json stays, for an earlier version. It
-// reports whether it wrote anything.
-func ConvertInstalled() (bool, error) { return convertInstalled(defaultPlaces(ConfigFile)) }
+// an earlier release of install kept: when there is no ConfigFile and
+// settings.json is there, and again when settings.json is not what InstallConf
+// was written from, as after an earlier version's install. settings.json
+// stays, for an earlier version. It says what it wrote, if anything.
+func ConvertInstalled() (string, error) { return convertInstalled(defaultPlaces(ConfigFile)) }
 
-func convertInstalled(p places) (bool, error) {
-	switch _, err := os.Lstat(p.conf); {
-	case err == nil:
-		return false, nil
-	case !errors.Is(err, fs.ErrNotExist):
-		return false, err
-	}
+func convertInstalled(p places) (string, error) {
 	var inst installed
 	kept, err := readInstalled(p.installed, &inst)
 	if err != nil || kept == nil || inst.Service == "" || len(inst.ReleaseKeys) == 0 {
-		return false, err
+		return "", err
 	}
-	return true, writeInstallConf(p, inst.Service, inst.ReleaseKeys)
+	install := filepath.Join(p.dir, filepath.Base(InstallConf))
+	switch _, err := os.Lstat(p.conf); {
+	case errors.Is(err, fs.ErrNotExist):
+		return "wrote " + p.conf + " and " + install + " from what htc-zygote install kept", writeInstallConf(p, inst.Service, inst.ReleaseKeys)
+	case err != nil:
+		return "", err
+	}
+	switch err := checkOwnedByRoot(install, true); {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("refusing the settings in %s: %w", install, err)
+	}
+	data, err := os.ReadFile(install) //nolint:gosec // checked above
+	if err != nil {
+		return "", err
+	}
+	var from string
+	for line := range strings.Lines(string(data)) {
+		if h, ok := strings.CutPrefix(strings.TrimSpace(line), installedHashPrefix); ok {
+			from = h
+		}
+	}
+	if from == "" || from == installedHash(kept) {
+		return "", nil
+	}
+	return "wrote " + install + " again: " + p.installed + " changed after it was written, as when an earlier version's install runs",
+		writeInstallConf(p, inst.Service, inst.ReleaseKeys)
+}
+
+// installedHashPrefix begins the line of InstallConf that names the
+// settings.json it was written from.
+const installedHashPrefix = "# Written from settings.json, sha256 "
+
+// installedHash is the hash of settings.json.
+func installedHash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
