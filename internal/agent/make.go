@@ -118,7 +118,7 @@ type maker struct {
 func (e *engine) newMaker(p *part) *maker {
 	m := &maker{
 		docker: e.docker, cfg: e.cfg, files: e.files, collector: e.collector, info: *e.info, store: e.store,
-		pull: e.pull, loadProfile: e.loadProfile, gpus: e.hasGPU(), part: p,
+		pull: e.pull, loadProfile: e.loadProfile, gpus: e.gpus, part: p,
 	}
 	if p.c.TokenFile != "" && e.tokens.valid() {
 		m.token = e.tokens.current.Token
@@ -162,7 +162,7 @@ func (m *maker) start(ctx context.Context, old *box) (id string, err error) {
 	if err != nil {
 		return "", err
 	}
-	rec := &record{Container: id, Files: reloadHash(c)}
+	rec := &record{Container: id, Files: reloadHash(c), NoGPUs: c.GPUs && !m.gpus}
 	if m.token != "" {
 		rec.Token = hash(m.token)
 	}
@@ -355,13 +355,14 @@ func networkConfig(n *release.Network, hash string) *docker.NetworkConfig {
 	return cfg
 }
 
-// hostHasGPU says whether the NVIDIA driver is loaded. Without it, Docker
-// refuses a container that asks for the GPUs.
-func hostHasGPU() bool {
-	if _, err := os.Stat("/dev/nvidiactl"); err == nil {
-		return true
-	}
-	gpus, _ := filepath.Glob("/proc/driver/nvidia/gpus/*")
+// hostHasGPU says whether the NVIDIA driver is loaded and has found a GPU.
+// Without it, Docker refuses a container that asks for the GPUs. /dev is not
+// looked at: htc-zygote runs with PrivateDevices.
+func hostHasGPU() bool { return gpusUnder("/") }
+
+// gpusUnder says whether root/proc/driver/nvidia/gpus lists a GPU.
+func gpusUnder(root string) bool {
+	gpus, _ := filepath.Glob(filepath.Join(root, "proc", "driver", "nvidia", "gpus", "*"))
 	return len(gpus) > 0
 }
 

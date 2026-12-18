@@ -95,6 +95,9 @@ type record struct {
 	Drain     *time.Time `json:"drain,omitempty"` // when draining began
 	Drained   bool       `json:"drained,omitempty"`
 	Leaving   bool       `json:"leaving,omitempty"` // this program is removing it
+	// NoGPUs: the component asks for the GPUs, and was made without them, as
+	// the host had none.
+	NoGPUs bool `json:"no_gpus,omitempty"`
 
 	seen    time.Time // running since, as far as this program saw
 	counted bool      // its exit is
@@ -134,8 +137,10 @@ type engine struct {
 	program *Program
 	// loadProfile loads an AppArmor profile and returns its name.
 	loadProfile func(ctx context.Context, component, text string) (string, error)
-	// hasGPU says whether components that ask for the GPUs get them.
+	// hasGPU says whether components that ask for the GPUs get them; gpus is
+	// what it said at the start of the step.
 	hasGPU  func() bool
+	gpus    bool
 	publish func(report)
 
 	wakeup  chan struct{}
@@ -451,6 +456,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	s := e.store.get()
 	d := e.decide(&s)
 	e.setGoal(d.goal)
+	e.gpus = e.hasGPU()
 	r := report{goal: d.goal, limit: d.limit}
 	r.isolation, _ = e.iso.trouble()
 	r.status = api.Status{
@@ -727,7 +733,13 @@ func (e *engine) keep(b *box) bool {
 	p := e.goal.plan.parts[b.name]
 	// A component that was told to drain takes no more work, so it is replaced
 	// even if it is wanted again.
-	return p != nil && p.hash == b.spec && e.record(b).Drain == nil
+	return p != nil && p.hash == b.spec && e.record(b).Drain == nil && !e.lacksGPUs(b)
+}
+
+// lacksGPUs reports whether a container was made without the GPUs it asks
+// for, which the host has now, as after its driver loaded late.
+func (e *engine) lacksGPUs(b *box) bool {
+	return e.gpus && e.record(b).NoGPUs
 }
 
 // retire removes the containers and networks that are not wanted as they are,
@@ -1243,6 +1255,9 @@ func (e *engine) ensureComponent(ctx context.Context, p *part, v *view) {
 	}
 	v.set(name, "starting", "")
 	e.log.Info("starting", "component", name, "image", p.c.Image)
+	if p.c.GPUs && !e.gpus {
+		e.log.Warn("starting without the GPUs: this machine has none", "component", name)
+	}
 	if label := p.c.JobLabel; label != "" && !slices.Contains(e.store.get().JobLabels, label) {
 		// On disk before there can be anything to clean up.
 		if err := e.store.update(func(s *State) { s.JobLabels = addOnce(s.JobLabels, label) }); err != nil {
@@ -1506,6 +1521,9 @@ func (e *engine) statuses(d *decision, v *view, problem string) []api.ComponentS
 			if problem != "" {
 				st.State, st.Error = "failed", problem
 			}
+		}
+		if b := v.box(name); b != nil && b.Running() && e.lacksGPUs(b) && st.Error == "" {
+			st.Error = name + " started without the GPUs"
 		}
 		st.Image = images[name]
 		st.Since = time.Now().UTC().Truncate(time.Second)
