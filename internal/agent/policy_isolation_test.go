@@ -542,7 +542,7 @@ func TestIsolationSpecOfTwoReleases(t *testing.T) {
 	b.Isolation.Supersedes = []string{"inet htc_other"}
 	names := map[string][]netip.Addr{"cm.test": {netip.MustParseAddr("10.0.0.5")}, "cm2.test": {netip.MustParseAddr("10.0.0.7")}}
 	want := &isolated{key: "a", supersede: true, releases: []isolatedRelease{{"a", a}, {"b", b}, {"c", c}}}
-	spec, err := specOf(want, names, isolation.Network{Gateways: []netip.Addr{netip.MustParseAddr("192.168.1.1")}}, nil)
+	spec, err := specOf(want, names, isolation.Network{Gateways: []isolation.Gateway{{Interface: "eth0", Addr: netip.MustParseAddr("192.168.1.1")}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

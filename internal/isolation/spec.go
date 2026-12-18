@@ -9,7 +9,9 @@
 // 2001::/32), the networks of Block, or the host's gateways themselves; and
 // nothing outside opens a connection into the bridge. A packet leaves only
 // when the route it takes leads to one of the host's gateways: an IPv4
-// gateway, or an IPv6 one through the interface it is on. A network the host
+// gateway, or an IPv6 one through the interface it is on. A gateway reached
+// through a zone's bridge does not count, nor, for IPv4, does its address
+// through any interface. A network the host
 // is directly on is refused, even one it joined a moment ago, and without an
 // IPv6 gateway nothing leaves over IPv6. Each zone has its exceptions
 // (Reach), accepted before any of that but after the refusal of the host
@@ -118,8 +120,9 @@ func ParsePorts(list []string) ([]Port, error) {
 
 // Network is what the rules need of the host's routes.
 type Network struct {
-	// Gateways are every IPv4 gateway of every route, in every table.
-	Gateways []netip.Addr
+	// Gateways are every IPv4 gateway of every route, in every table, with
+	// the interface it is reached through.
+	Gateways []Gateway
 	// Gateways6 are every IPv6 gateway of every route, in every table, with
 	// the interface it is reached through.
 	Gateways6 []Gateway
@@ -133,8 +136,8 @@ type Network struct {
 	BareDefault bool
 }
 
-// Gateway is an IPv6 gateway and the interface it is reached through. Its
-// address is often link-local, the same on every network.
+// Gateway is a gateway and the interface it is reached through. An IPv6
+// gateway's address is often link-local, the same on every network.
 type Gateway struct {
 	Interface string
 	Addr      netip.Addr

@@ -149,7 +149,7 @@ func networkOf(routes []route, names map[int32]string) Network {
 		for _, g := range r.gateways {
 			switch {
 			case v4:
-				n.Gateways = append(n.Gateways, g.addr)
+				n.Gateways = append(n.Gateways, Gateway{Interface: names[g.ifindex], Addr: g.addr})
 			case names[g.ifindex] != "":
 				n.Gateways6 = append(n.Gateways6, Gateway{Interface: names[g.ifindex], Addr: g.addr})
 			}
@@ -166,7 +166,7 @@ func networkOf(routes []route, names map[int32]string) Network {
 			n.OnLink = append(n.OnLink, r.dst)
 		}
 	}
-	n.Gateways = uniqueAddrs(n.Gateways)
+	n.Gateways = uniqueGateways4(n.Gateways)
 	n.Gateways6 = uniqueGateways(n.Gateways6)
 	slices.SortFunc(n.OnLink, comparePrefix)
 	n.OnLink = slices.Compact(n.OnLink)

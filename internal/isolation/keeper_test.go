@@ -70,7 +70,7 @@ func (in *inputs) spec(context.Context) (*Spec, error) {
 	}
 	return &Spec{
 		Zones:   []Zone{{Name: "jobs", Bridges: []string{"chtc-jobs0"}}},
-		Network: Network{Gateways: []netip.Addr{netip.MustParseAddr(in.gateway)}},
+		Network: Network{Gateways: []Gateway{{Interface: "eth0", Addr: netip.MustParseAddr(in.gateway)}}},
 	}, nil
 }
 

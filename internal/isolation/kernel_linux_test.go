@@ -713,6 +713,11 @@ func TestKernel(t *testing.T) {
 		}
 	})
 
+	t.Run("a gateway on a zone's bridge", func(t *testing.T) {
+		w.t = t
+		bridgeGateways(t, w, cfg, kp)
+	})
+
 	t.Run("broadcast and multicast", func(t *testing.T) {
 		w.t = t
 		broadcastAndMulticast(t, w, reload)
@@ -777,6 +782,36 @@ func broadcastAndMulticast(t *testing.T, w *world, reload func(*testing.T, strin
 		t.Error("job to a multicast group: heard")
 	}
 	reload(t, "the LAN closed again", func(c *config) { c.allow = nil })
+}
+
+// bridgeGateways: a route through a container on the execution point's
+// bridge takes no zone there, IPv4 or IPv6.
+func bridgeGateways(t *testing.T, w *world, cfg *config, kp *keeper) {
+	w.ip("ep", "addr", "add", "198.18.77.1/32", "dev", "lo")
+	w.ip("ep", "addr", "add", "2001:db8:77::1/128", "dev", "lo")
+	w.ip("host", "route", "add", "198.18.77.0/24", "via", "172.31.0.2", "dev", "htc-ep0")
+	w.ip("host", "-6", "route", "add", "2001:db8:77::/64", "via", "fd00:31::2", "dev", "htc-ep0")
+	// A change of its own, so that the load waited for is one made after
+	// both routes
+	extra := netip.MustParsePrefix("198.51.100.99/32")
+	cfg.set(func(c *config) { c.block = append(c.block, extra) })
+	kp.k.Poke()
+	s := kp.loaded(t, "routes through the execution point", func(s Status) bool { return slices.Contains(s.Rules.Blocked, extra) })
+	if slices.Contains(s.Rules.Gateways, netip.MustParseAddr("172.31.0.2")) ||
+		slices.ContainsFunc(s.Rules.Gateways6, func(g Gateway) bool { return g.Interface == "htc-ep0" }) {
+		t.Errorf("gateways on the execution point's bridge: %v %v", s.Rules.Gateways, s.Rules.Gateways6)
+	}
+	for _, a := range []string{"198.18.77.1", "2001:db8:77::1"} {
+		w.try("host through the execution point", true, "host", a, 80)
+		w.try("job through the execution point", false, "job", a, 80)
+	}
+	w.ip("host", "route", "del", "198.18.77.0/24", "via", "172.31.0.2", "dev", "htc-ep0")
+	w.ip("host", "-6", "route", "del", "2001:db8:77::/64", "via", "fd00:31::2", "dev", "htc-ep0")
+	w.ip("ep", "addr", "del", "198.18.77.1/32", "dev", "lo")
+	w.ip("ep", "addr", "del", "2001:db8:77::1/128", "dev", "lo")
+	cfg.set(func(c *config) { c.block = slices.DeleteFunc(c.block, func(p netip.Prefix) bool { return p == extra }) })
+	kp.k.Poke()
+	kp.loaded(t, "no routes through the execution point", func(s Status) bool { return !slices.Contains(s.Rules.Blocked, extra) })
 }
 
 // withThem checks what the first rules the Keeper loads refuse and let

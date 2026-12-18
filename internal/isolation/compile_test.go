@@ -37,7 +37,7 @@ func sparkSpec() *Spec {
 		Resolvers: []netip.Addr{addr("203.0.113.53"), addr("127.0.0.53"), addr("2001:db8::53"), addr("::1"),
 			addr("fe80::53%lan0"), addr("::ffff:192.0.2.53")},
 		Network: Network{
-			Gateways:  []netip.Addr{addr("203.0.113.254")},
+			Gateways:  []Gateway{{"lan0", addr("203.0.113.254")}},
 			Gateways6: []Gateway{{"lan0", addr("fe80::1")}, {"lan0", addr("2001:db8:1::fe")}, {"lan0", addr("fe80::1")}},
 			OnLink:    []netip.Prefix{pfx("203.0.113.0/24"), pfx("172.30.0.0/24"), pfx("2001:db8:1::/64")},
 		},
@@ -251,6 +251,35 @@ func TestIPv4Only(t *testing.T) {
 	}
 	if len(r.Gateways6) != 0 || r.BlockedText6() != "::/128,::1/128,::ffff:0.0.0.0/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,2002::/16,fc00::/7,fe80::/10,fec0::/10,ff00::/8" {
 		t.Errorf("Gateways6 %v, BlockedText6 %s", r.Gateways6, r.BlockedText6())
+	}
+}
+
+// TestGatewaysOnBridges: a gateway reached through a zone's bridge is no
+// gateway, nor is an IPv4 one with its address on another interface.
+func TestGatewaysOnBridges(t *testing.T) {
+	spec := sparkSpec()
+	spec.Network.Gateways = append(spec.Network.Gateways,
+		Gateway{"htc-ep0", addr("172.31.0.2")}, Gateway{"lan0", addr("172.31.0.2")}, Gateway{"chtc-jobs0", addr("172.30.0.2")})
+	spec.Network.Gateways6 = append(spec.Network.Gateways6,
+		Gateway{"htc-ep0", addr("fd00:31::2")}, Gateway{"chtc-ep0", addr("fe80::1")}, Gateway{"lan0", addr("fd00:31::2")})
+	r, err := Compile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := Compile(sparkSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want6 := append(slices.Clone(want.Gateways6), Gateway{"lan0", addr("fd00:31::2")})
+	slices.SortFunc(want6, compareGateway)
+	if !slices.Equal(r.Gateways, want.Gateways) || !slices.Equal(r.Gateways6, want6) {
+		t.Errorf("Gateways %v, Gateways6 %v", r.Gateways, r.Gateways6)
+	}
+	for _, s := range r.Sets {
+		if s.Name == setGateways && !slices.Equal(s.Elements, points(want.Gateways)) ||
+			s.Name == setGateways6 && !slices.Equal(s.Gateways, want6) {
+			t.Errorf("set %s: %v %v", s.Name, s.Elements, s.Gateways)
+		}
 	}
 }
 

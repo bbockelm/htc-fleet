@@ -50,13 +50,14 @@ func oif(i uint32) []byte { return binary.NativeEndian.AppendUint32(nil, i) }
 func TestNetworkOf(t *testing.T) {
 	const universe, host = 0, 254
 	msgs := [][]byte{
-		// default via 203.0.113.254
-		routeMsg(t, afInet, 0, universe, rtnUnicast, []netlink.Attribute{{Type: rtaGateway, Data: ipBytes("203.0.113.254")}}),
+		// default via 203.0.113.254 dev lan0 (2)
+		routeMsg(t, afInet, 0, universe, rtnUnicast, []netlink.Attribute{
+			{Type: rtaGateway, Data: ipBytes("203.0.113.254")}, {Type: rtaOif, Data: oif(2)}}),
 		// 203.0.113.0/24 dev lan0 scope link
 		routeMsg(t, afInet, 24, scopeLink, rtnUnicast, []netlink.Attribute{{Type: rtaDst, Data: ipBytes("203.0.113.0")}}),
 		// 172.30.0.0/24 dev chtc-jobs0, with the host bits set
 		routeMsg(t, afInet, 24, scopeLink, rtnUnicast, []netlink.Attribute{{Type: rtaDst, Data: ipBytes("172.30.0.9")}}),
-		// 10.9.0.0/16 over two gateways
+		// 10.9.0.0/16 over 203.0.113.2 on lan0 and 203.0.113.3 on eth1
 		routeMsg(t, afInet, 16, universe, rtnUnicast, []netlink.Attribute{
 			{Type: rtaDst, Data: ipBytes("10.9.0.0")},
 			{Type: rtaMultpath, Data: multipath(t, "203.0.113.2", "203.0.113.3")},
@@ -99,7 +100,7 @@ func TestNetworkOf(t *testing.T) {
 		t.Error("a short message was read")
 	}
 	n := networkOf(routes, map[int32]string{2: "lan0", 3: "eth1"})
-	if want := []netip.Addr{addr("203.0.113.2"), addr("203.0.113.3"), addr("203.0.113.254")}; !slices.Equal(n.Gateways, want) {
+	if want := []Gateway{{"lan0", addr("203.0.113.2")}, {"eth1", addr("203.0.113.3")}, {"lan0", addr("203.0.113.254")}}; !slices.Equal(n.Gateways, want) {
 		t.Errorf("Gateways = %v, want %v", n.Gateways, want)
 	}
 	if want := []Gateway{{"lan0", addr("fe80::1")}, {"lan0", addr("fe80::2")}, {"eth1", addr("fe80::3")}}; !slices.Equal(n.Gateways6, want) {

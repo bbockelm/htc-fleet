@@ -189,7 +189,14 @@ func Compile(spec *Spec) (*Rules, error) {
 	if err != nil {
 		bad("block: %w", err)
 	}
-	r := &Rules{Gateways: uniqueAddrs(spec.Network.Gateways), Gateways6: uniqueGateways(spec.Network.Gateways6)}
+	bridges := map[string]bool{}
+	for _, z := range spec.Zones {
+		for _, b := range z.Bridges {
+			bridges[b] = true
+		}
+	}
+	r := &Rules{Gateways: uniqueAddrs(addrsOf(offBridges(spec.Network.Gateways, bridges))),
+		Gateways6: uniqueGateways(offBridges(spec.Network.Gateways6, bridges))}
 	gateways6 := make([]netip.Addr, len(r.Gateways6))
 	for i, g := range r.Gateways6 {
 		gateways6[i] = g.Addr
@@ -497,6 +504,45 @@ func uniqueAddrs6(in []netip.Addr) []netip.Addr {
 	return slices.Compact(out)
 }
 
+// offBridges leaves out the gateways reached through the bridges and, as the
+// IPv4 set has no interfaces, the IPv4 gateways with the address of one.
+func offBridges(gateways []Gateway, bridges map[string]bool) []Gateway {
+	on := map[netip.Addr]bool{}
+	for _, g := range gateways {
+		if a := g.Addr.Unmap(); bridges[g.Interface] && a.Is4() {
+			on[a] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(gateways), func(g Gateway) bool {
+		return bridges[g.Interface] || on[g.Addr.Unmap()]
+	})
+}
+
+func addrsOf(gateways []Gateway) []netip.Addr {
+	out := make([]netip.Addr, len(gateways))
+	for i, g := range gateways {
+		out[i] = g.Addr
+	}
+	return out
+}
+
+// uniqueGateways4 keeps the IPv4 gateways, sorted by address and interface,
+// once each.
+func uniqueGateways4(in []Gateway) []Gateway {
+	var out []Gateway
+	for _, g := range in {
+		if a := g.Addr.Unmap(); a.Is4() {
+			out = append(out, Gateway{Interface: g.Interface, Addr: a})
+		}
+	}
+	slices.SortFunc(out, compareGateway)
+	return slices.Compact(out)
+}
+
+func compareGateway(a, b Gateway) int {
+	return cmp.Or(a.Addr.Compare(b.Addr), cmp.Compare(a.Interface, b.Interface))
+}
+
 // uniqueGateways keeps the IPv6 gateways, other than IPv4-mapped ones, whose
 // interface is named, sorted by address and interface, once each. A gateway
 // left out refuses what would go through it.
@@ -507,9 +553,7 @@ func uniqueGateways(in []Gateway) []Gateway {
 			out = append(out, Gateway{Interface: g.Interface, Addr: g.Addr.WithZone("")})
 		}
 	}
-	slices.SortFunc(out, func(a, b Gateway) int {
-		return cmp.Or(a.Addr.Compare(b.Addr), cmp.Compare(a.Interface, b.Interface))
-	})
+	slices.SortFunc(out, compareGateway)
 	return slices.Compact(out)
 }
 
