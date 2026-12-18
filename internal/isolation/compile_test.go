@@ -85,7 +85,7 @@ func TestSparkText(t *testing.T) {
 		"172.30.0.0/24,192.168.0.0/16,198.51.100.7/32,203.0.113.0/24,203.0.113.254/32,224.0.0.0/4"; got != want {
 		t.Errorf("BlockedText:\n got %s\nwant %s", got, want)
 	}
-	if got, want := r.BlockedText6(), "::/128,::1/128,::ffff:0.0.0.0/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,"+
+	if got, want := r.BlockedText6(), "::/96,::ffff:0.0.0.0/96,::ffff:0:0:0/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,"+
 		"2001:db8:1::/64,2001:db8:1::fe/128,2001:db8:bad::/48,2002::/16,fc00::/7,fe80::/10,fe80::1/128,fec0::/10,ff00::/8"; got != want {
 		t.Errorf("BlockedText6:\n got %s\nwant %s", got, want)
 	}
@@ -249,7 +249,7 @@ func TestIPv4Only(t *testing.T) {
 			t.Errorf("set %s", s.Name)
 		}
 	}
-	if len(r.Gateways6) != 0 || r.BlockedText6() != "::/128,::1/128,::ffff:0.0.0.0/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,2002::/16,fc00::/7,fe80::/10,fec0::/10,ff00::/8" {
+	if len(r.Gateways6) != 0 || r.BlockedText6() != "::/96,::ffff:0.0.0.0/96,::ffff:0:0:0/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,2002::/16,fc00::/7,fe80::/10,fec0::/10,ff00::/8" {
 		t.Errorf("Gateways6 %v, BlockedText6 %s", r.Gateways6, r.BlockedText6())
 	}
 }

@@ -27,17 +27,18 @@ var Baseline = []netip.Prefix{
 	netip.MustParsePrefix("224.0.0.0/4"),
 }
 
-// Baseline6 are the IPv6 ranges never reached from a zone: unspecified,
-// loopback, unique local, link-local, site-local and multicast, and the
-// prefixes that embed IPv4 addresses (mapped, NAT64, 6to4 and Teredo).
+// Baseline6 are the IPv6 ranges never reached from a zone: unique local,
+// link-local, site-local and multicast, and the prefixes that embed IPv4
+// addresses (IPv4-compatible, which holds unspecified and loopback, mapped,
+// translated, NAT64, 6to4 and Teredo).
 var Baseline6 = []netip.Prefix{
-	netip.MustParsePrefix("::/128"),
-	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("::/96"),
 	netip.MustParsePrefix("fc00::/7"),
 	netip.MustParsePrefix("fe80::/10"),
 	netip.MustParsePrefix("fec0::/10"),
 	netip.MustParsePrefix("ff00::/8"),
 	netip.MustParsePrefix("::ffff:0:0/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
 	netip.MustParsePrefix("2002::/16"),

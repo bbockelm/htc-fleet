@@ -14,7 +14,7 @@ table inet htc_zygote {
 	set blocked6 {
 		type ipv6_addr
 		flags interval
-		elements = { ::/127, ::ffff:0.0.0.0/96, 64:ff9b::/96, 64:ff9b:1::/48, 2001::/32, 2001:db8:bad::/48, 2002::/16, fc00::/7, fe80::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff }
+		elements = { ::/96, ::ffff:0.0.0.0/96, ::ffff:0:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48, 2001::/32, 2001:db8:bad::/48, 2002::/16, fc00::/7, fe80::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff }
 	}
 
 	set gateways {

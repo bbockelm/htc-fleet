@@ -410,8 +410,9 @@ func (w *world) build() {
 }
 
 // embedded are addresses in the fixed IPv6 ranges that a gateway may lead
-// to: NAT64, 6to4 and Teredo forms of 10.1.2.3, and a site-local one.
-var embedded = []string{"64:ff9b::a01:203/128", "64:ff9b:1::a01:203/128", "2002:a01:203::1/128", "2001::a01:203/128", "fec0::3/128"}
+// to: IPv4-compatible, translated, NAT64, 6to4 and Teredo forms of
+// 10.1.2.3, and a site-local one.
+var embedded = []string{"::a01:203/128", "::ffff:0:a01:203/128", "64:ff9b::a01:203/128", "64:ff9b:1::a01:203/128", "2002:a01:203::1/128", "2001::a01:203/128", "fec0::3/128"}
 
 // config is what the test changes between loads.
 type config struct {
@@ -842,7 +843,7 @@ func withThem(t *testing.T, w *world, first Status) {
 		"172.29.0.0/24,172.30.0.0/24,172.31.0.0/24,192.168.0.0/16,203.0.113.0/24,203.0.113.254/32,224.0.0.0/4" {
 		t.Errorf("blocked: %s", got)
 	}
-	if got := first.Rules.BlockedText6(); got != "::/128,::1/128,::ffff:0.0.0.0/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,"+
+	if got := first.Rules.BlockedText6(); got != "::/96,::ffff:0.0.0.0/96,::ffff:0:0:0/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,"+
 		"2001:db8:1::/64,2001:db8:1::fe/128,2002::/16,fc00::/7,fd00:29::/64,fd00:30::/64,fd00:31::/64,"+
 		"fe80::/10,fe80::1/128,fec0::/10,ff00::/8" {
 		t.Errorf("blocked over IPv6: %s", got)
