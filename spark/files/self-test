@@ -60,7 +60,7 @@ def main():
             sys.exit("self-test: a job's container survived being killed")
         say({"fuse": ".sif images are mounted with FUSE", "unpacked": ".sif images are unpacked for each job",
              "no": ".sif images do not work here"}[found["SIF"]])
-        if "--gpus" in (cs.read(cs.LIB + "/gpu-args") or "") and found["GPU"] != "yes":
+        if any(a.startswith("--gpus") for a in cs.gpu_args()) and found["GPU"] != "yes":
             sys.exit("self-test: a job's container does not see the GPU")
         print(f"HasSIF = {found['SIF'] != 'no'}\nSifMethod = \"{found['SIF']}\"")
     finally:

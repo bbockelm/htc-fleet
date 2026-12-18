@@ -60,7 +60,9 @@ first. `self-test` finds out which when `ep` starts, with a container made the
 way a job's is, and also that such a container can be killed.
 
 **The GPU** goes to the job through `--gpus all`, so that it gets the driver's
-libraries as well as the devices.
+libraries as well as the devices. On a machine without a GPU, the containers
+start without one, nobody counts as using it, and the machine takes
+interruptible jobs that request no GPU.
 
 ## The owner's activity
 

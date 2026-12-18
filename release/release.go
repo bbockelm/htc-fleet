@@ -84,7 +84,7 @@ type Component struct {
 	Env     map[string]string `json:"env,omitempty"` // values are templates
 	CapAdd  []string          `json:"cap_add,omitempty"`
 	Devices []string          `json:"devices,omitempty"`
-	GPUs    bool              `json:"gpus,omitempty"`
+	GPUs    bool              `json:"gpus,omitempty"` // the host's GPUs, if it has any
 	HostPID bool              `json:"host_pid,omitempty"`
 	Mounts  []Mount           `json:"mounts,omitempty"`
 	Tmpfs   []string          `json:"tmpfs,omitempty"`

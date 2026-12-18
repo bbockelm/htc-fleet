@@ -24,6 +24,93 @@ func running(w *world) {
 	w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
 }
 
+// A component that asks for the GPUs gets them on a host that has some, and
+// starts without them on one that has none.
+func TestGPUsWhereThereAreSome(t *testing.T) {
+	for _, gpu := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gpu=%v", gpu), func(t *testing.T) {
+			inWorld(t, func(t *testing.T, w *world) {
+				w.docker.gpu = gpu
+				w.cfg.Allow.GPUs = true
+				r := sample("1")
+				r.Components[1].GPUs = true
+				g := w.want(r)
+				w.start(0)
+				w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+				w.docker.mu.Lock()
+				defer w.docker.mu.Unlock()
+				if got := len(w.docker.running("ep").cfg.HostConfig.DeviceRequests) > 0; got != gpu {
+					t.Errorf("the ep has the GPUs: %v", got)
+				}
+				for _, c := range w.fleet.Status().Components {
+					if c.Error != "" {
+						t.Errorf("%s: %s", c.Name, c.Error)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A component that started without the GPUs is replaced, drained first, once
+// the host has some, and says so meanwhile.
+func TestGPUsThatComeLater(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.cfg.Allow.GPUs = true
+		r := sample("1")
+		r.Components[1].GPUs = true
+		g := w.want(r)
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.job()
+		w.docker.mu.Lock()
+		w.docker.gpu = true // the driver has loaded
+		w.docker.mu.Unlock()
+		w.until("the problem while ep drains", time.Minute, func() bool {
+			c := w.docker.running("ep")
+			return c != nil && c.drained && len(c.cfg.HostConfig.DeviceRequests) == 0 &&
+				w.component("ep").Error == "ep started without the GPUs"
+		})
+		w.finishJobs()
+		w.until("ep with the GPUs", 10*time.Minute, func() bool {
+			c := w.docker.running("ep")
+			return c != nil && len(c.cfg.HostConfig.DeviceRequests) > 0 && w.component("ep").Error == ""
+		})
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		if !slices.Contains(w.docker.log, "stop ep drained=true") {
+			t.Errorf("ep was not drained: %s", strings.Join(w.docker.log, ", "))
+		}
+	})
+}
+
+func TestHostHasGPU(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "dev"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	// Without PrivateDevices, the driver's device; with it, nothing in /dev.
+	if err := os.WriteFile(filepath.Join(root, "dev", "nvidiactl"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if gpusUnder(root) {
+		t.Error("a GPU without one in /proc")
+	}
+	gpus := filepath.Join(root, "proc", "driver", "nvidia", "gpus")
+	if err := os.MkdirAll(gpus, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if gpusUnder(root) {
+		t.Error("a GPU where the driver lists none")
+	}
+	if err := os.Mkdir(filepath.Join(gpus, "0000:01:00.0"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if !gpusUnder(root) {
+		t.Error("no GPU where the driver lists one")
+	}
+}
+
 func TestRunsARelease(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)

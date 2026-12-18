@@ -65,6 +65,8 @@ type Options struct {
 
 	// isolation replaces what the isolator uses of the host, for tests.
 	isolation func(*isolator)
+	// hasGPU replaces the look for the host's GPUs, for tests.
+	hasGPU func() bool
 }
 
 // ErrRunning means that another agent has the state directory.
@@ -167,6 +169,9 @@ func (a *Agent) build(opts Options) error {
 	a.engine.publish = a.publish
 	if opts.isolation != nil {
 		opts.isolation(a.engine.iso)
+	}
+	if opts.hasGPU != nil {
+		a.engine.hasGPU = opts.hasGPU
 	}
 	if opts.Program != nil {
 		a.engine.program = opts.Program

@@ -37,6 +37,13 @@ def read(path):
         return None
 
 
+def gpu_args():
+    """The options that give a job's container the GPU, if this container has one."""
+    if not os.path.exists("/dev/nvidiactl"):
+        return []
+    return (read(LIB + "/gpu-args") or "").split()
+
+
 def log(name, text):
     """Add a line to one of the logs that "logs" forwards. What cannot be written is dropped."""
     try:

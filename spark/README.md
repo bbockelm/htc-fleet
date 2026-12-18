@@ -99,10 +99,11 @@ authorization.
 
 The machine advertises `IsDesktop`, `BackfillSlot`, `HasSIF`, `SifMethod`
 (`fuse` or `unpacked`), `JobNetwork` and `JobsReason`, which says why it takes
-jobs or does not. It runs jobs that request a GPU and set
-`+is_resumable = true`. Jobs also need `requirements = (Arch == "aarch64")` and
-software built for ARM. The GPU shares the machine's memory, so
-`request_memory` should cover CPU and GPU memory together.
+jobs or does not. It runs jobs that set `+is_resumable = true` and request a
+GPU, or, on a machine without a GPU, any jobs that set it. On a DGX Spark,
+jobs also need `requirements = (Arch == "aarch64")` and software built for
+ARM, and the GPU shares the machine's memory, so `request_memory` should cover
+CPU and GPU memory together.
 
 Plain, `docker` and `container` universe jobs work, the last with `docker://`
 and `.sif` images. These do not work: images in private registries, images in

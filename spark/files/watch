@@ -8,6 +8,7 @@ runs next to HTCondor can be read by jobs through file transfer.
 import glob
 import os
 import re
+import shutil
 import subprocess
 import time
 
@@ -56,8 +57,16 @@ def our_pids():
     return pids
 
 
+def gpu_on_host():
+    """Whether the machine has an NVIDIA GPU, whether or not this container was given it."""
+    return bool(glob.glob("/proc/driver/nvidia/gpus/*")) or os.path.exists("/host/dev/nvidiactl")
+
+
 def owner_gpu_procs():
     """How many processes outside our slice are using the GPU; None if unknown."""
+    if shutil.which("nvidia-smi") is None:
+        # Without the tool, nobody can be seen on a GPU that is there.
+        return None if gpu_on_host() else 0
     out = run(["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"])
     ours = our_pids()
     if out is None or ours is None:

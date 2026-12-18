@@ -14,6 +14,7 @@ class GpuProcs(unittest.TestCase):
 
     def count(self, output, ours=None, alive=lambda p: True):
         with mock.patch.object(watch, "run", return_value=output), \
+                mock.patch.object(watch.shutil, "which", return_value="/usr/bin/nvidia-smi"), \
                 mock.patch.object(watch, "our_pids", return_value=self.ours if ours is None else ours[0]), \
                 mock.patch.object(watch.os.path, "exists", side_effect=alive):
             return watch.owner_gpu_procs()
@@ -32,6 +33,25 @@ class GpuProcs(unittest.TestCase):
 
     def test_a_failed_query_is_unknown_not_zero(self):
         self.assertIsNone(self.count(None))
+
+    def test_nobody_uses_a_gpu_that_is_not_there(self):
+        with mock.patch.object(watch.shutil, "which", return_value=None), \
+                mock.patch.object(watch, "gpu_on_host", return_value=False), \
+                mock.patch.object(watch, "run", return_value=None) as ran:
+            self.assertEqual(watch.owner_gpu_procs(), 0)
+        ran.assert_not_called()
+
+    def test_a_gpu_that_cannot_be_asked_is_unknown(self):
+        with mock.patch.object(watch.shutil, "which", return_value=None), \
+                mock.patch.object(watch, "gpu_on_host", return_value=True):
+            self.assertIsNone(watch.owner_gpu_procs())
+
+    def test_the_hosts_gpu_is_seen_from_its_driver_or_device(self):
+        for gpus, device, here in (([], False, False), (["/proc/driver/nvidia/gpus/0000:01:00.0"], False, True),
+                                   ([], True, True)):
+            with mock.patch.object(watch.glob, "glob", return_value=gpus), \
+                    mock.patch.object(watch.os.path, "exists", side_effect=lambda p, d=device: d and p == "/host/dev/nvidiactl"):
+                self.assertEqual(watch.gpu_on_host(), here, (gpus, device))
 
     def test_an_unreadable_slice_is_unknown(self):
         self.assertIsNone(self.count("10\n", ours=(None,)))
