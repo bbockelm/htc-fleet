@@ -233,10 +233,15 @@ func exprs(r Rule, sets map[string]*nftables.Set) []expr.Any {
 	var out []expr.Any
 	add := func(e ...expr.Any) { out = append(out, e...) }
 	cmpEq := func(data []byte) *expr.Cmp { return &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: data} }
-	bits := func(mask uint32) []expr.Any {
+	// bits matches any of mask's bits, or, with none, none of them.
+	bits := func(mask uint32, none bool) []expr.Any {
+		op := expr.CmpOpNeq
+		if none {
+			op = expr.CmpOpEq
+		}
 		return []expr.Any{
 			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: native32(mask), Xor: native32(0)},
-			&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: native32(0)},
+			&expr.Cmp{Op: op, Register: 1, Data: native32(0)},
 		}
 	}
 	lookup := func(name string) *expr.Lookup {
@@ -254,11 +259,15 @@ func exprs(r Rule, sets map[string]*nftables.Set) []expr.Any {
 	}
 	if r.CtState != 0 {
 		add(&expr.Ct{Register: 1, Key: expr.CtKeySTATE})
-		add(bits(uint32(r.CtState))...)
+		add(bits(uint32(r.CtState), false)...)
+	}
+	if r.CtNot != 0 {
+		add(&expr.Ct{Register: 1, Key: expr.CtKeySTATE})
+		add(bits(uint32(r.CtNot), true)...)
 	}
 	if r.CtDNAT {
 		add(&expr.Ct{Register: 1, Key: expr.CtKeySTATUS})
-		add(bits(ipsDstNAT)...)
+		add(bits(ipsDstNAT, false)...)
 	}
 	if r.FibType != 0 {
 		add(&expr.Fib{Register: 1, FlagDADDR: true, ResultADDRTYPE: true}, cmpEq(native32(uint32(r.FibType))))

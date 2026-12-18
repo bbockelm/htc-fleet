@@ -85,16 +85,10 @@ func (r Rule) String() string {
 		add("oifname %q", r.OIf)
 	}
 	if r.CtState != 0 {
-		var states []string
-		for _, s := range []struct {
-			bit  CtState
-			name string
-		}{{CtEstablished, "established"}, {CtRelated, "related"}, {CtNew, "new"}} {
-			if r.CtState&s.bit != 0 {
-				states = append(states, s.name)
-			}
-		}
-		add("ct state %s", strings.Join(states, ","))
+		add("ct state %s", r.CtState)
+	}
+	if r.CtNot != 0 {
+		add("ct state ! %s", r.CtNot)
 	}
 	if r.CtDNAT {
 		add("ct status dnat")
@@ -151,4 +145,18 @@ func (r Rule) String() string {
 		add("reject")
 	}
 	return strings.Join(parts, " ")
+}
+
+// String gives the states as nft lists them, "established,related".
+func (c CtState) String() string {
+	var states []string
+	for _, s := range []struct {
+		bit  CtState
+		name string
+	}{{CtEstablished, "established"}, {CtRelated, "related"}, {CtNew, "new"}} {
+		if c&s.bit != 0 {
+			states = append(states, s.name)
+		}
+	}
+	return strings.Join(states, ",")
 }

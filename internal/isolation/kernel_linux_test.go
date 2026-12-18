@@ -614,6 +614,11 @@ func TestKernel(t *testing.T) {
 		w.try("job to where that port leads", true, "job", "192.0.2.80", 80)
 	})
 
+	t.Run("untracked into a bridge", func(t *testing.T) {
+		w.t = t
+		untracked(t, w)
+	})
+
 	// The keeper stops, as when the zygote is held up; the rules stay.
 	kp.close(t)
 	t.Run("a network, an address and a router while nothing follows", func(t *testing.T) {
@@ -782,6 +787,22 @@ func broadcastAndMulticast(t *testing.T, w *world, reload func(*testing.T, strin
 		t.Error("job to a multicast group: heard")
 	}
 	reload(t, "the LAN closed again", func(c *config) { c.allow = nil })
+}
+
+// untracked: what conntrack does not follow does not enter a bridge from
+// outside either.
+func untracked(t *testing.T, w *world) {
+	runNFT(t, w, "host", "add table inet notrack_test")
+	runNFT(t, w, "host", "add chain inet notrack_test pre { type filter hook prerouting priority raw; }")
+	runNFT(t, w, "host", "add rule inet notrack_test pre ip daddr 172.30.0.2 notrack")
+	defer runNFT(t, w, "host", "delete table inet notrack_test")
+	l := w.udpListen("job", 9996, "")
+	if w.heard(l, "lan", "172.30.0.2", 9996) {
+		t.Error("LAN to the job, untracked: heard")
+	}
+	if !w.heard(l, "job", "127.0.0.1", 9996) {
+		t.Error("the job does not hear itself")
+	}
 }
 
 // bridgeGateways: a route through a container on the execution point's

@@ -122,6 +122,7 @@ type Chain struct {
 type Rule struct {
 	IIf, OIf string  // meta iifname / oifname
 	CtState  CtState // ct state, any of these
+	CtNot    CtState // ct state, none of these
 	CtDNAT   bool    // ct status dnat
 	FibType  AddrType
 	// ND is an ICMPv6 type, NDSolicit or NDAdvert, with ip6 hoplimit 255.
@@ -296,7 +297,7 @@ func Compile(spec *Spec) (*Rules, error) {
 			Rule{IIf: b, ND: NDAdvert, Verdict: Verdict{Kind: Accept}})
 	}
 	for _, b := range r.Bridges {
-		forward.Rules = append(forward.Rules, Rule{OIf: b, CtState: CtNew, Verdict: Verdict{Kind: Drop}})
+		forward.Rules = append(forward.Rules, Rule{OIf: b, CtNot: CtEstablished | CtRelated, Verdict: Verdict{Kind: Drop}})
 		input.Rules = append(input.Rules, Rule{IIf: b, Verdict: Verdict{Kind: RejectPort}})
 	}
 	r.Chains = append(append([]Chain{zone}, reaches...), forward, input)

@@ -153,6 +153,16 @@ func TestExprs(t *testing.T) {
 			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: n32(8), Xor: zero},
 			&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: zero},
 			&expr.Verdict{Kind: expr.VerdictDrop}},
+	}, {
+		// ct state ! established,related:
+		// [ ct load state => reg 1 ] [ bitwise reg 1 = ( reg 1 & 0x00000006 ) ^ 0x00000000 ]
+		// [ cmp eq reg 1 0x00000000 ] [ immediate reg 0 drop ]
+		Rule{OIf: "htc-ep0", CtNot: CtEstablished | CtRelated, Verdict: Verdict{Kind: Drop}},
+		[]expr.Any{meta(expr.MetaKeyOIFNAME), eq([]byte("htc-ep0\x00\x00\x00\x00\x00\x00\x00\x00\x00")...),
+			&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
+			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: n32(6), Xor: zero},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: zero},
+			&expr.Verdict{Kind: expr.VerdictDrop}},
 	}} {
 		if got := exprs(tc.rule, sets); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s:\n got %s\nwant %s", tc.rule, exprList(got), exprList(tc.want))

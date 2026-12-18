@@ -39,7 +39,7 @@ table inet htc_zygote {
 	chain forward {
 		type filter hook forward priority -10; policy accept;
 		iifname "chtc-jobs0" jump from_zone
-		oifname "chtc-jobs0" ct state new drop
+		oifname "chtc-jobs0" ct state ! established,related drop
 	}
 
 	chain input {

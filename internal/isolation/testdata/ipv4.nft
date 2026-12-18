@@ -90,9 +90,9 @@ table inet htc_zygote {
 		iifname "htc-ep0" jump from_zone
 		iifname "chtc-ep0" jump from_zone
 		iifname "chtc-jobs0" jump from_zone
-		oifname "htc-ep0" ct state new drop
-		oifname "chtc-ep0" ct state new drop
-		oifname "chtc-jobs0" ct state new drop
+		oifname "htc-ep0" ct state ! established,related drop
+		oifname "chtc-ep0" ct state ! established,related drop
+		oifname "chtc-jobs0" ct state ! established,related drop
 	}
 
 	chain input {
