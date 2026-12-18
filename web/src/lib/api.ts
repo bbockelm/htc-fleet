@@ -366,6 +366,7 @@ export interface ProfileChange {
   problems: Problem[];
   waiting: Problem[];
   unused: string[];
+  held?: string;
 }
 
 export interface Impact {

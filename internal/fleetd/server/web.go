@@ -172,8 +172,10 @@ func (s *Server) describe(h *store.Host, a *assignment) webState {
 		return webState{"awaiting", "busy", "Waiting for staff approval."}
 	case a == nil:
 		return webState{"unknown", "busy", "There is no valid configuration yet. The machine keeps running its current software."}
-	case !a.ok():
+	case !a.fits():
 		return webState{"attention", "bad", "Its settings do not fit its profile: " + a.why() + ". It keeps its previous configuration."}
+	case !a.ok():
+		return webState{"attention", "bad", "It keeps its previous configuration: " + a.refusal(a.releaseName()) + "."}
 	case h.SeenAt.IsZero():
 		return webState{"new", "busy", "Not connected yet."}
 	case time.Since(h.SeenAt) > offlineAfter:
@@ -231,7 +233,7 @@ func display(name, principal string) string {
 
 func (s *Server) assignment(h *store.Host) *assignment {
 	if snap := s.snapshot(); snap != nil {
-		return assign(snap, h.Profile, h.Values)
+		return assign(snap, h.Profile, h.Values, reported(h))
 	}
 	return nil
 }
@@ -684,7 +686,7 @@ func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *req
 			if h.State != store.StateActive {
 				continue
 			}
-			if a := assign(snap, h.Profile, h.Values); !a.ok() {
+			if a := assign(snap, h.Profile, h.Values, reported(h)); !a.ok() {
 				held = append(held, webImpact{ID: h.ID, Label: h.Label, Problem: a.why()})
 			}
 		}

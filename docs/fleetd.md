@@ -558,7 +558,13 @@ htc-fleetd check-repo -key release.pub /path/to/repository
 
 Staff can also have the Configuration page report what a branch would change.
 A machine whose own values do not fit a new commit keeps its previous
-configuration until somebody changes them.
+configuration until somebody changes them. So does a machine whose `allow`, as
+it last reported it, refuses the release of its new configuration, from a
+commit or from a change of its profile: the Configuration page, the preview
+of a branch and the machine's page say what it refuses, and the log has a
+warning for each such machine when a commit is accepted. It gets the release
+once it reports an `allow` that takes it. A machine that has not reported its
+`allow` is not held.
 
 A machine's page shows where each of its settings comes from, and what its
 `allow` lets a release do, as the machine reported them. Versions of

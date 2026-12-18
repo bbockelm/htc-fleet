@@ -109,7 +109,7 @@ type webFile struct {
 
 // rendered is the release as the host will run it.
 func rendered(a *assignment) ([]webRendered, *webIsolation, error) {
-	if a == nil || a.Release == nil || !a.ok() {
+	if a == nil || a.Release == nil || !a.fits() {
 		return nil, nil, nil
 	}
 	r, err := a.Release.Render(a.Values)
@@ -422,7 +422,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 		s.webFail(w, r, err)
 		return
 	}
-	before := assign(snap, h.Profile, h.Values)
+	before := assign(snap, h.Profile, h.Values, reported(h))
 	if before.Profile == nil {
 		webError(w, http.StatusConflict, "no_profile", "The machine needs a profile first.")
 		return
@@ -449,7 +449,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	// The change must not bring a problem of its own. One that was there
 	// before may stay, so that several can be put right one at a time.
-	after := assign(snap, h.Profile, own)
+	after := assign(snap, h.Profile, own, reported(h))
 	for _, p := range after.Problems {
 		_, touched := in.Changes[p.Variable]
 		same := slices.ContainsFunc(before.Problems, func(b fleetrepo.Problem) bool { return b == p })
@@ -457,7 +457,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 			bad = append(bad, p)
 		}
 	}
-	if len(bad) == 0 && after.ok() {
+	if len(bad) == 0 && after.fits() {
 		if _, err := after.Release.Render(after.Values); err != nil {
 			bad = append(bad, fleetrepo.Problem{Reason: err.Error()})
 		}
@@ -485,6 +485,9 @@ type webProfileChange struct {
 	Problems    []webProblem `json:"problems"` // that stop the change unless removed
 	Waiting     []webProblem `json:"waiting"`  // values that the host will wait for
 	Unused      []string     `json:"unused"`
+	// Held says why the host's own settings refuse the release, so that it
+	// would keep its previous configuration.
+	Held string `json:"held,omitempty"`
 }
 
 type webDiff struct {
@@ -498,11 +501,14 @@ func (s *Server) profileChange(h *store.Host, snap *fleetrepo.Snapshot, profile 
 	for _, n := range remove {
 		delete(own, n)
 	}
-	old, next := assign(snap, h.Profile, h.Values), assign(snap, profile, own)
+	old, next := assign(snap, h.Profile, h.Values, reported(h)), assign(snap, profile, own, reported(h))
 	out := &webProfileChange{Profile: profile, From: old.releaseName(), To: next.releaseName(), Values: []webDiff{},
 		Problems: []webProblem{}, Waiting: []webProblem{}, Unused: append([]string{}, next.Unused...)}
 	if next.Profile != nil {
 		out.Description = next.Profile.Description
+	}
+	if next.fits() {
+		out.Held = next.refusal(next.releaseName())
 	}
 	for _, p := range next.Problems {
 		if p.Missing {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -273,8 +274,10 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	cleanStatus(&st)
 	var happened []hostEvent
+	var allowChanged bool
 	err := s.store.SaveStatus(r.Context(), q.host.ID, &st, func(old *api.Status) []string {
 		happened = events(old, &st)
+		allowChanged = old == nil || !reflect.DeepEqual(allowOf(old), allowOf(&st))
 		texts := make([]string, len(happened))
 		for i, e := range happened {
 			texts[i] = e.Text
@@ -290,11 +293,22 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	s.logEvents(r.Context(), q.host, st.Machine.Hostname, happened)
+	if allowChanged {
+		s.hub.changed(q.host.ID) // what it should run may differ now
+	}
 	if st.UpdateError != "" {
 		s.updateSoon()
 	}
 	s.advertiseSoon()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// allowOf is the policy that a host reported, and where it is.
+func allowOf(st *api.Status) *api.Settings {
+	if st.Settings == nil || st.Settings.Allow == nil {
+		return nil
+	}
+	return &api.Settings{File: st.Settings.File, Origins: map[string]string{"allow": st.Settings.Origins["allow"]}, Allow: st.Settings.Allow}
 }
 
 // hostEvent is a change in what a host reports. Bad ones are logged as

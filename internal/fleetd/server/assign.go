@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -30,15 +31,25 @@ type assignment struct {
 	Problems []fleetrepo.Problem
 	// ProfileGone is set if the profile is not in the configuration.
 	ProfileGone bool
+	// Refusals are what the host's allow settings, as it reported them, do
+	// not allow in the release; RefusedBy names those settings.
+	Refusals  []string
+	RefusedBy string
 }
 
+// fits reports whether the profile, the release and the values go together.
+func (a *assignment) fits() bool { return !a.ProfileGone && len(a.Problems) == 0 }
+
 // ok reports whether the assignment can be sent to the host.
-func (a *assignment) ok() bool { return !a.ProfileGone && len(a.Problems) == 0 }
+func (a *assignment) ok() bool { return a.fits() && len(a.Refusals) == 0 }
 
 // why says what is wrong, in one sentence.
 func (a *assignment) why() string {
 	if a.ProfileGone {
 		return "its profile no longer exists"
+	}
+	if len(a.Problems) == 0 {
+		return a.refusal("it")
 	}
 	parts := make([]string, len(a.Problems))
 	for i, p := range a.Problems {
@@ -47,8 +58,25 @@ func (a *assignment) why() string {
 	return strings.Join(parts, "; ")
 }
 
-// assign applies a profile to a host's values.
-func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value) *assignment {
+// refusal says why the host's settings refuse the release, called what.
+func (a *assignment) refusal(what string) string {
+	if len(a.Refusals) == 0 {
+		return ""
+	}
+	return truncate(a.RefusedBy+" refuse "+what+": "+strings.Join(a.Refusals, "; "), maxMessage)
+}
+
+// reported is what a host last said about its settings, or nil.
+func reported(h *store.Host) *api.Settings {
+	if h.Status == nil {
+		return nil
+	}
+	return h.Status.Settings
+}
+
+// assign applies a profile to a host's values, and checks the release against
+// the settings that the host reported, if it did.
+func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value, settings *api.Settings) *assignment {
 	a := &assignment{Values: map[string]string{}}
 	if profile == "" {
 		return a
@@ -69,7 +97,32 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 		a.Values[name] = v.Value
 	}
 	a.Problems = fleetrepo.Problems(a.Release.Release, a.Values)
+	if len(a.Problems) == 0 {
+		a.Refusals, a.RefusedBy = refusals(a.Release, a.Values, settings)
+	}
 	return a
+}
+
+// refusals lists what a host's allow settings do not allow in a release with
+// values, and names those settings. A host that did not report them refuses
+// nothing here.
+func refusals(r *fleetrepo.Release, values map[string]string, settings *api.Settings) ([]string, string) {
+	if settings == nil || settings.Allow == nil {
+		return nil, ""
+	}
+	full, err := r.Render(values)
+	if err != nil {
+		return nil, "" // what is wrong with the values is found elsewhere
+	}
+	var out []string
+	for _, err := range settings.Allow.Refusals(full, nil) {
+		out = append(out, err.Error())
+	}
+	by := "its built-in allow settings"
+	if settings.Origins["allow"] == api.FromFile {
+		by = "its allow settings in " + cmp.Or(settings.File, "its settings file")
+	}
+	return out, by
 }
 
 // desired is the assignment as the host receives it.
@@ -110,7 +163,7 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 	if snap == nil {
 		return nil, "", errUnavailable
 	}
-	if a := assign(snap, h.Profile, h.Values); a.ok() {
+	if a := assign(snap, h.Profile, h.Values, reported(h)); a.ok() {
 		return a.desired(h.Suspended, s.offer(h)), snap.Commit, nil
 	}
 	last, err := s.store.LastDesired(ctx, h.ID)
@@ -148,13 +201,13 @@ func impacts(old, next *fleetrepo.Snapshot, hosts []*store.Host) (out []impact) 
 		i := impact{Host: h}
 		var before string
 		if old != nil {
-			a := assign(old, h.Profile, h.Values)
+			a := assign(old, h.Profile, h.Values, reported(h))
 			i.From = a.releaseName()
 			if a.ok() {
 				before = a.desired(false, nil).Generation
 			}
 		}
-		a := assign(next, h.Profile, h.Values)
+		a := assign(next, h.Profile, h.Values, reported(h))
 		i.To = a.releaseName()
 		if a.ok() {
 			i.Changed = a.desired(false, nil).Generation != before

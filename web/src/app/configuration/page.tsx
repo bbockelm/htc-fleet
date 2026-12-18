@@ -76,7 +76,7 @@ function InForce({ configuration: c }: { configuration: Configuration }) {
       )}
       {!!c.held?.length && (
         <Card title="Machines on a previous configuration">
-          <p className="mb-2 text-sm">Their values do not fit their profile, so they keep their previous configuration.</p>
+          <p className="mb-2 text-sm">They keep their previous configuration until the problem is fixed.</p>
           <Impacts list={c.held} prefix="held" label="Machines on a previous configuration" />
         </Card>
       )}

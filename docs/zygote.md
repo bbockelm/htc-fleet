@@ -102,6 +102,9 @@ only what it lists is allowed.
   release that has isolation, so a machine with `required` runs nothing.
   Versions from before `isolation` refuse settings that have it.
 
+The service does not assign a release that the reported `allow` refuses; the
+machine keeps what it has, and the service shows why.
+
 Docker is reached at `/run/docker.sock`, and the agent's containers are named
 `htc-...`. The directories are under [Files](#files).
 `docker_socket_path`, `state_dir`, `run_dir` and `container_prefix` are no

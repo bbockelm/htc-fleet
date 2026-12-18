@@ -178,12 +178,12 @@ func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
 	if err != nil {
 		return err
 	}
-	changed, held := 0, 0
+	changed, held := 0, []impact{}
 	for _, i := range impacts(s.snapshot(), snap, hosts) {
-		if i.Problem != "" {
-			held++
-		} else {
+		if i.Problem == "" {
 			changed++
+		} else {
+			held = append(held, i)
 		}
 	}
 	names := make([]store.ReleaseName, 0, len(snap.Releases))
@@ -191,16 +191,20 @@ func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
 		names = append(names, store.ReleaseName{Digest: r.Digest, Name: r.Name, Version: r.Version})
 	}
 	detail := fmt.Sprintf("%s: %s changed", snap.Commit, count(changed, "machine"))
-	if held > 0 {
-		detail += fmt.Sprintf(", %s kept on the previous configuration", count(held, "machine"))
+	if len(held) > 0 {
+		detail += fmt.Sprintf(", %s kept on the previous configuration", count(len(held), "machine"))
 	}
 	if err := s.store.SaveConfiguration(ctx, snap.Commit, snap.Files, names, detail+".",
-		store.Fields{"Commit": snap.Commit, "Changed": changed, "Held": held}); err != nil {
+		store.Fields{"Commit": snap.Commit, "Changed": changed, "Held": len(held)}); err != nil {
 		return err
 	}
 	s.snap.Store(snap)
 	s.setSync(func(i *syncState) { i.BadCommit, i.BadReason, i.Since = "", "", time.Now() })
-	s.log.Info("accepted a commit", "commit", snap.Commit, "changed", changed, "held", held)
+	s.log.Info("accepted a commit", "commit", snap.Commit, "changed", changed, "held", len(held))
+	for _, i := range held {
+		s.log.Warn("a machine keeps its previous configuration", "commit", snap.Commit, "host", i.Host.ID, "label", i.Host.Label,
+			"problem", i.Problem)
+	}
 	s.warnDefaultProfile(snap)
 	s.hub.allChanged()
 	s.updateSoon()
