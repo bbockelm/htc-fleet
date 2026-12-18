@@ -1,6 +1,6 @@
-// Package release defines what a fleet host runs: a signed set of container
-// definitions and configuration templates, plus the per-host values that fill
-// them in.
+// Package release defines what a fleet host runs: a signed set of container or
+// process definitions and configuration templates, plus the per-host values
+// that fill them in.
 //
 // The release is signed by a key the web service never holds. The service
 // chooses which release a host runs and supplies values for the variables the
@@ -48,6 +48,10 @@ type Release struct {
 	// OfflineLimitHours is how long a host keeps running without reaching the
 	// service. Zero means 168 hours.
 	OfflineLimitHours int `json:"offline_limit_hours,omitempty"`
+
+	// Platform is the one platform that the release is for, such as
+	// "darwin/arm64". Empty means Linux on any architecture; see RunsOn.
+	Platform string `json:"platform,omitempty"`
 
 	Variables  map[string]Variable `json:"variables,omitempty"`
 	Networks   []Network           `json:"networks,omitempty"`
@@ -110,17 +114,24 @@ type Network struct {
 	After   string            `json:"after,omitempty"` // the component that provides the driver
 }
 
-// Component is one long-running container. All capabilities are dropped except
-// CapAdd, and no-new-privileges is always set.
+// Component is one long-running container, or a process on a host without
+// Docker. In a container all capabilities are dropped except CapAdd, and
+// no-new-privileges is always set.
+//
+// A process has only Name, Kind, Program, Command, User, After, Env, ConfigDir,
+// Files, TokenFile, Reload, Drain, Idle and the two time limits. Its program is
+// already installed on the host: a release never brings one.
 type Component struct {
 	Name    string   `json:"name"`
-	Image   string   `json:"image"` // pinned by digest
+	Kind    string   `json:"kind,omitempty"`    // KindContainer if empty
+	Image   string   `json:"image,omitempty"`   // container: pinned by digest
+	Program string   `json:"program,omitempty"` // process: an absolute path; Command holds its arguments
 	Command []string `json:"command,omitempty"`
-	User    string   `json:"user,omitempty"`
+	User    string   `json:"user,omitempty"`  // process: an account of the host; root if empty
 	After   []string `json:"after,omitempty"` // components that must be running first
 
-	Network string            `json:"network"`       // "none", "bridge", "host" or the name of a Network
-	Env     map[string]string `json:"env,omitempty"` // values are templates
+	Network string            `json:"network,omitempty"` // "none", "bridge", "host" or the name of a Network
+	Env     map[string]string `json:"env,omitempty"`     // values are templates
 	CapAdd  []string          `json:"cap_add,omitempty"`
 	Devices []string          `json:"devices,omitempty"`
 	GPUs    bool              `json:"gpus,omitempty"` // the host's GPUs, if it has any
@@ -138,6 +149,7 @@ type Component struct {
 
 	// Files are rendered into one directory, mounted read-only at ConfigDir.
 	// They are replaced by rename, so the container sees each change whole.
+	// For a process ConfigDir is the directory itself, and holds nothing else.
 	ConfigDir string `json:"config_dir,omitempty"`
 	Files     []File `json:"files,omitempty"`
 
@@ -145,6 +157,9 @@ type Component struct {
 	// directory holds nothing else.
 	TokenFile string `json:"token_file,omitempty"`
 
+	// Reload, Drain and Idle name a program of the host by its absolute path if
+	// the component is a process.
+	//
 	// Reload is run in the container after a change that touches only files
 	// marked Reload, or the token. Any other change replaces the container.
 	Reload []string `json:"reload,omitempty"`
@@ -284,10 +299,11 @@ func (r *Release) Validate() error {
 		networks[n.Name] = true
 	}
 	for _, c := range r.Components {
-		if !networks[c.Network] {
+		if !c.IsProcess() && !networks[c.Network] {
 			bad("component %s: unknown network %q", c.Name, c.Network)
 		}
 	}
+	errs = append(errs, r.validatePlatform()...)
 	if r.Isolation != nil {
 		for _, err := range r.validateIsolation() {
 			bad("isolation: %w", err)
@@ -298,9 +314,7 @@ func (r *Release) Validate() error {
 
 func (c *Component) validate(r *Release) (errs []error) {
 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
-	if !digestRE.MatchString(c.Image) {
-		bad("image %q is not pinned by digest", c.Image)
-	}
+	errs = append(errs, c.validateKind()...)
 	for _, m := range c.Mounts {
 		switch {
 		case m.Type != "bind" && m.Type != "volume":

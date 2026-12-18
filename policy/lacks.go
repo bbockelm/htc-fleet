@@ -59,6 +59,8 @@ func (p *Policy) Lacks(base *Policy) []string {
 		out = append(out, "isolation without required")
 	}
 	add("isolation.open_nets", missing(base.Isolation.OpenNets, func(n string) bool { return slices.Contains(p.Isolation.OpenNets, n) }))
+	add("programs", missing(base.Programs, func(n string) bool { return slices.Contains(p.Programs, n) }))
+	add("config_dirs", missing(base.ConfigDirs, func(n string) bool { return slices.Contains(p.ConfigDirs, n) }))
 	return out
 }
 

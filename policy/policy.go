@@ -40,6 +40,12 @@ type Policy struct {
 	NetworkDrivers []string `json:"network_drivers,omitempty"`
 	// Isolation is what a release must do about isolated networks.
 	Isolation Isolation `json:"isolation,omitzero"`
+	// Programs are the programs of the host that a process may run, or run
+	// as its reload, drain or idle command, spelled exactly.
+	Programs []string `json:"programs,omitempty"`
+	// ConfigDirs are the directories of the host that a process may own
+	// whole: its config_dir, and the directory of its token_file.
+	ConfigDirs []string `json:"config_dirs,omitempty"`
 }
 
 // Bind is a host path that containers may see, with everything below it.
@@ -74,6 +80,9 @@ func (p *Policy) Validate() error {
 		if !filepath.IsAbs(b.Path) || filepath.Clean(b.Path) != b.Path {
 			return fmt.Errorf("allow.binds has %q, which is not a clean absolute path", b.Path)
 		}
+	}
+	if err := p.validateProcesses(); err != nil {
+		return err
 	}
 	return p.Isolation.validate()
 }
@@ -111,6 +120,9 @@ func (p *Policy) Refusals(r *release.Release, source func(release.Mount) error) 
 }
 
 func (p *Policy) checkComponent(c *release.Component, source func(release.Mount) error) (errs []error) {
+	if c.IsProcess() {
+		return p.checkProcess(c)
+	}
 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	if repo := Repository(c.Image); !p.AllowsImage(repo) {
 		bad("image %s is not allowed", repo)
