@@ -1,0 +1,13 @@
+# HTCondor security settings of htc-fleetd's audit journal reader (audit.read_address in
+# htc-fleetd.json), read with the subsystem name FLEETD. htcondor-auditd reads the journal with a
+# READ token for auditd@chtc.wisc.edu signed with the pool key below.
+TRUST_DOMAIN = cm.chtc.wisc.edu
+SEC_PASSWORD_DIRECTORY = /etc/htc-fleetd/pool
+
+SEC_DEFAULT_AUTHENTICATION = REQUIRED
+SEC_DEFAULT_AUTHENTICATION_METHODS = TOKEN
+SEC_DEFAULT_ENCRYPTION = REQUIRED
+SEC_DEFAULT_INTEGRITY = REQUIRED
+
+ALLOW_READ = auditd@chtc.wisc.edu
+ALLOW_AUDIT = auditd@chtc.wisc.edu

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -121,6 +122,18 @@ func (s *Store) UseKeys(ctx context.Context, kekFile string, keys []seal.Signing
 	return setup, err
 }
 
+// KeySettings name the settings of the keys in errors, as the configuration
+// does. Those left empty are named as in the JSON form.
+type KeySettings struct {
+	KEKFile     string // database.kek_file
+	IssuerKey   string // pool_tokens.signing_key_file
+	SigningKeys string // database.signing_key_files
+}
+
+func (k KeySettings) kekFile() string     { return cmp.Or(k.KEKFile, "database.kek_file") }
+func (k KeySettings) issuerKey() string   { return cmp.Or(k.IssuerKey, "pool_tokens.signing_key_file") }
+func (k KeySettings) signingKeys() string { return cmp.Or(k.SigningKeys, "database.signing_key_files") }
+
 // resetHint is how to start over when the KEK is lost.
 const resetHint = "To start over, losing every session, sign-in in flight and request in progress, stop the service and run " +
 	"sqlite3 fleet.db '" + resetSQL + "'"
@@ -157,12 +170,12 @@ func (s *Store) resolveKEK(ctx context.Context, t *sql.Tx, kekFile string, keys 
 		if len(wraps) > 0 && len(salt) == 0 {
 			// The KEK was made under the signing keys. One derived from the
 			// file would be a second.
-			return nil, nil, fmt.Errorf("database.kek_file is set, but this database's KEK was made under the signing keys "+
-				"(%s) and cannot come from a file: remove database.kek_file", names(setup.WrappedUnder))
+			return nil, nil, fmt.Errorf("%s is set, but this database's KEK was made under the signing keys "+
+				"(%s) and cannot come from a file: remove %s", s.Settings.kekFile(), names(setup.WrappedUnder), s.Settings.kekFile())
 		}
 		fileKey, err := seal.LoadKEKFile(kekFile)
 		if err != nil {
-			return nil, nil, fmt.Errorf("database.kek_file: %w", err)
+			return nil, nil, fmt.Errorf("%s: %w", s.Settings.kekFile(), err)
 		}
 		defer clear(fileKey)
 		if len(salt) == 0 {
@@ -180,9 +193,9 @@ func (s *Store) resolveKEK(ctx context.Context, t *sql.Tx, kekFile string, keys 
 		}
 		defer clear(kek)
 		if wrapped != nil && subtle.ConstantTimeCompare(wrapped, kek) != 1 {
-			return nil, nil, fmt.Errorf("database.kek_file %s does not give the KEK that this database is encrypted under "+
-				"(the signing keys hold another): restore the original file, or remove database.kek_file to open the database "+
-				"with the signing keys", kekFile)
+			return nil, nil, fmt.Errorf("%s %s does not give the KEK that this database is encrypted under "+
+				"(the signing keys hold another): restore the original file, or remove %s to open the database "+
+				"with the signing keys", s.Settings.kekFile(), kekFile, s.Settings.kekFile())
 		}
 		setup.Source = "file"
 
@@ -190,18 +203,19 @@ func (s *Store) resolveKEK(ctx context.Context, t *sql.Tx, kekFile string, keys 
 		kek, setup.Source = wrapped, "signing_keys"
 
 	case len(wraps) > 0:
-		hint := "Make one of those keys available again, as pool_tokens.signing_key_file or in database.signing_key_files"
+		hint := fmt.Sprintf("Make one of those keys available again, as %s or in %s", s.Settings.issuerKey(), s.Settings.signingKeys())
 		if len(salt) > 0 {
-			hint += ", or set database.kek_file to the file that this database was first encrypted with"
+			hint += ", or set " + s.Settings.kekFile() + " to the file that this database was first encrypted with"
 		}
 		return nil, nil, fmt.Errorf("this database's KEK is kept under the signing keys %s, and none of the available ones (%s) "+
 			"opens it; refusing to start rather than make a new KEK, under which nothing encrypted could be read. %s. %s",
 			names(setup.WrappedUnder), names(keyNames(keys)), hint, resetHint)
 
 	case len(salt) > 0:
-		return nil, nil, fmt.Errorf("this database was encrypted with database.kek_file, which is no longer set, and its KEK "+
-			"is kept under no signing key; refusing to start rather than make a new KEK. Set database.kek_file to the "+
-			"original file; started so once with a signing key available, the file can then be removed. %s", resetHint)
+		return nil, nil, fmt.Errorf("this database was encrypted with %s, which is no longer set, and its KEK "+
+			"is kept under no signing key; refusing to start rather than make a new KEK. Set %s to the "+
+			"original file; started so once with a signing key available, the file can then be removed. %s",
+			s.Settings.kekFile(), s.Settings.kekFile(), resetHint)
 
 	case len(keys) == 0:
 		if err := noSealedRows(ctx, t); err != nil {
@@ -268,8 +282,8 @@ func (s *Store) checkKEK(ctx context.Context, t *sql.Tx, sealer *seal.Sealer, se
 			return nil
 		}
 		if setup.Source == "file" {
-			return fmt.Errorf("database.kek_file %s does not give the KEK that this database is encrypted under (it does not open "+
-				"the key check); refusing to start. Restore the original file. %s", kekFile, resetHint)
+			return fmt.Errorf("%s %s does not give the KEK that this database is encrypted under (it does not open "+
+				"the key check); refusing to start. Restore the original file. %s", s.Settings.kekFile(), kekFile, resetHint)
 		}
 		return fmt.Errorf("the KEK that the signing keys hold does not open this database's key check; refusing to start. %s", resetHint)
 	case !errors.Is(err, sql.ErrNoRows):

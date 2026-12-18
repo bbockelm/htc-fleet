@@ -32,6 +32,19 @@ type withRemoved struct {
 func (w *withRemoved) config() *Config {
 	c := w.Config
 	c.Git, c.Enrollment, c.Audit = w.Git.Git, w.Enrollment.Enrollment, w.Audit.Audit
+	for _, name := range w.removed() {
+		c.warnings = append(c.warnings, fmt.Sprintf("%s is no longer a setting and is ignored; remove it", name))
+	}
+	if c.DefaultProfile != "" {
+		c.warnings = append(c.warnings, "default_profile has moved to fleet.json in the fleet repository; "+
+			"this file's value is used only while fleet.json has none. Remove it here once fleet.json has it")
+	}
+	return &c
+}
+
+// removed are the settings that the file has but are no longer read.
+func (w *withRemoved) removed() []string {
+	var out []string
 	for _, r := range []struct {
 		name  string
 		given json.RawMessage
@@ -45,12 +58,8 @@ func (w *withRemoved) config() *Config {
 		{"audit.journal_files", w.Audit.JournalFiles},
 	} {
 		if r.given != nil {
-			c.warnings = append(c.warnings, fmt.Sprintf("%s is no longer a setting and is ignored; remove it", r.name))
+			out = append(out, r.name)
 		}
 	}
-	if c.DefaultProfile != "" {
-		c.warnings = append(c.warnings, "default_profile has moved to fleet.json in the fleet repository; "+
-			"this file's value is used only while fleet.json has none. Remove it here once fleet.json has it")
-	}
-	return &c
+	return out
 }

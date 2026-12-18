@@ -37,6 +37,9 @@ type Store struct {
 	audited chan struct{}
 	sealer  *seal.Sealer // nil if nothing is encrypted; set by UseKeys
 
+	// Settings name the settings of the keys in UseKeys's errors.
+	Settings KeySettings
+
 	maxContacts int
 }
 

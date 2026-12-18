@@ -158,8 +158,10 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	}
 	s := &Server{
 		cfg: cfg, log: opts.Logger, installer: opts.Installer,
-		repo:     &fleetrepo.Repo{Config: cfg.Git, TempDir: filepath.Join(cfg.DataDir, "tmp")},
-		oidc:     &oidcProvider{cfg: cfg.OIDC, client: &http.Client{Timeout: 30 * time.Second}},
+		repo: &fleetrepo.Repo{Config: cfg.Git, TempDir: filepath.Join(cfg.DataDir, "tmp"),
+			TokenSetting: cfg.Setting("git.token_file")},
+		oidc: &oidcProvider{cfg: cfg.OIDC, secretSetting: cfg.Setting("oidc.client_secret_file"),
+			client: &http.Client{Timeout: 30 * time.Second}},
 		hub:      newHub(),
 		https:    strings.HasPrefix(cfg.PublicURL, "https://"),
 		poll:     cmp.Or(opts.PollInterval, repoPollInterval),
@@ -250,7 +252,11 @@ func (s *Server) open(ctx context.Context) error {
 		return err
 	}
 	if s.cfg.Audit.ReadAddress != "" {
-		if s.reader, err = newAuditReader(s.cfg.Audit.CondorConfig, s.journal.journal); err != nil {
+		cc, err := s.cfg.HTCondor()
+		if err != nil {
+			return err
+		}
+		if s.reader, err = newAuditReader(cc, s.journal.journal); err != nil {
 			return err
 		}
 	}
@@ -291,7 +297,7 @@ func (s *Server) Run(ctx context.Context, ln net.Listener) error {
 	if s.reader != nil {
 		var err error
 		if readers, err = (&net.ListenConfig{}).Listen(ctx, "tcp", s.cfg.Audit.ReadAddress); err != nil {
-			return errors.Join(fmt.Errorf("audit.read_address: %w", err), s.Close())
+			return errors.Join(fmt.Errorf("%s: %w", s.cfg.Setting("audit.read_address"), err), s.Close())
 		}
 	}
 	srv := &http.Server{

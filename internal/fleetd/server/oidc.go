@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -43,9 +44,10 @@ type oidcEndpoints struct {
 // reads who they are from the userinfo endpoint. Groups that userinfo lacks are
 // taken from the ID token, where some providers put them.
 type oidcProvider struct {
-	cfg       config.OIDC
-	client    *http.Client
-	discovery singleflight.Group
+	cfg           config.OIDC
+	secretSetting string // names cfg.ClientSecretFile in errors
+	client        *http.Client
+	discovery     singleflight.Group
 
 	mu       sync.Mutex
 	ep       *oidcEndpoints
@@ -145,7 +147,7 @@ func (p *oidcProvider) oauth2Config(ep *oidcEndpoints, redirect string) (*oauth2
 	if p.cfg.ClientSecretFile != "" {
 		var err error
 		if c.ClientSecret, err = config.ReadSecret(p.cfg.ClientSecretFile); err != nil {
-			return nil, fmt.Errorf("oidc.client_secret_file: %w", err)
+			return nil, fmt.Errorf("%s: %w", cmp.Or(p.secretSetting, "oidc.client_secret_file"), err)
 		}
 	}
 	return c, nil

@@ -117,8 +117,12 @@ jobs:
       - run: make fleetd GOOS=linux GOARCH=amd64
       - run: make fleetd-files GOOS=linux GOARCH=amd64
       - run: make rpm deb PKG_ARCH=amd64
+      - name: Download the previous release's packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/previous-packages.sh dist/previous
       - name: Install, start and remove the packages
-        run: .github/scripts/package-tests.sh dist/packages
+        run: .github/scripts/package-tests.sh dist/packages dist/previous
       - name: Build the container
         run: docker build -t htc-fleetd:test .
       - run: docker run --rm htc-fleetd:test version

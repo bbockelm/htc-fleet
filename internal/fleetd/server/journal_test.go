@@ -15,8 +15,11 @@ import (
 
 	"github.com/htcondor/cedar/security"
 	"github.com/htcondor/golang-htcondor/audit"
+	condorconfig "github.com/htcondor/golang-htcondor/config"
 
+	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // journaled returns the events in the journal by the number of their entry.
@@ -206,11 +209,63 @@ SEC_DEFAULT_AUTHENTICATION_METHODS = IDTOKENS
 ALLOW_READ = *
 `
 
+// fleetdConf is the rest of a configuration of htc-fleetd in HTCondor's
+// language, for the audit reader's settings to be part of.
+func fleetdConf(t *testing.T) string {
+	t.Helper()
+	k, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return `FLEETD_URL = https://fleet.example.org
+SPOOL = data
+FLEETD_OAUTH2_ISSUER = https://idp.example.org
+FLEETD_OAUTH2_CLIENT_ID = x
+FLEETD_STAFF_GROUPS = s
+FLEETD_REPOSITORY = /repo
+FLEETD_COMMAND_LISTEN_ADDR = 127.0.0.1:0
+FLEET_RELEASE_KEYS = ` + release.FormatPublicKey(k.PublicKey()) + "\n"
+}
+
+// auditConfig is the audit reader's configuration, given as the file
+// audit.condor_config of the JSON form, or as part of the condor form.
+func auditConfig(t *testing.T, condorForm bool, text string) *condorconfig.Config {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := &config.Config{Audit: config.Audit{CondorConfig: filepath.Join(dir, "condor_config")}}
+	if condorForm {
+		text = fleetdConf(t) + text
+		cfg.Audit.CondorConfig = filepath.Join(dir, "htc-fleetd.conf")
+	}
+	if err := os.WriteFile(cfg.Audit.CondorConfig, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if condorForm {
+		var err error
+		if cfg, err = config.Load(cfg.Audit.CondorConfig); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckAuditReader(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cc, err := cfg.HTCondor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cc
+}
+
 func TestAuditRead(t *testing.T) {
-	for name, c := range map[string]struct{ config, may, not string }{
-		"ALLOW_AUDIT":             {"ALLOW_AUDIT = auditor@pool\nALLOW_DAEMON = daemon@pool\n", "auditor@pool", "daemon@pool"},
-		"ALLOW_AUDIT_FLEETD":      {"ALLOW_AUDIT_FLEETD = auditor@pool\nALLOW_AUDIT = other@pool\n", "auditor@pool", "other@pool"},
-		"without it, the daemons": {"ALLOW_DAEMON = daemon@pool\n", "daemon@pool", "auditor@pool"},
+	for name, c := range map[string]struct {
+		config, may, not string
+		condorForm       bool
+	}{
+		"ALLOW_AUDIT":             {"ALLOW_AUDIT = auditor@pool\nALLOW_DAEMON = daemon@pool\n", "auditor@pool", "daemon@pool", false},
+		"ALLOW_AUDIT_FLEETD":      {"ALLOW_AUDIT_FLEETD = auditor@pool\nALLOW_AUDIT = other@pool\n", "auditor@pool", "other@pool", false},
+		"without it, the daemons": {"ALLOW_DAEMON = daemon@pool\n", "daemon@pool", "auditor@pool", false},
+		"htc-fleetd.conf":         {"ALLOW_AUDIT_FLEETD = auditor@pool\nALLOW_AUDIT = other@pool\n", "auditor@pool", "other@pool", true},
+		"htc-fleetd.conf, scoped": {"FLEETD.ALLOW_AUDIT = auditor@pool\nALLOW_DAEMON = daemon@pool\n", "auditor@pool", "daemon@pool", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFleet(t)
@@ -218,11 +273,7 @@ func TestAuditRead(t *testing.T) {
 			if err := f.srv.journal.sync(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			file := filepath.Join(t.TempDir(), "condor_config")
-			if err := os.WriteFile(file, []byte(htcondorConfig+c.config), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			r, err := newAuditReader(file, f.srv.journal.journal)
+			r, err := newAuditReader(auditConfig(t, c.condorForm, htcondorConfig+c.config), f.srv.journal.journal)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -270,7 +321,9 @@ func TestAuditReadSettings(t *testing.T) {
 	if f.srv.reader != nil {
 		t.Error("the journal is served")
 	}
-	if _, err := newAuditReader(filepath.Join(t.TempDir(), "none"), f.srv.journal.journal); err == nil {
-		t.Error("started without HTCondor's configuration")
+	cfg := &config.Config{Audit: config.Audit{ReadAddress: ":9618", CondorConfig: filepath.Join(t.TempDir(), "none")}}
+	if err := CheckAuditReader(cfg); err == nil || !strings.Contains(err.Error(), "audit.condor_config") {
+		t.Errorf("checked without HTCondor's configuration: %v", err)
 	}
+
 }
