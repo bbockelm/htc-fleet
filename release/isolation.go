@@ -44,9 +44,8 @@ type Reach struct {
 	// Resolvers allows DNS, TCP and UDP port 53, to the host's IPv4 resolvers.
 	Resolvers bool `json:"resolvers,omitempty"`
 	// Host is a DNS name, not an address, that the host looks up (IPv4).
-	// Ports is then required. When the host makes the rules, an address the
-	// name resolves to that lies in a blocked range is used only if it is
-	// inside the open_nets of the host's policy.
+	// Ports is then required. Its addresses are reachable on those ports
+	// wherever they are, on a network the host is on included.
 	Host string `json:"host,omitempty"`
 	// Nets is a comma-separated list of IPv4 networks. Without Ports, every
 	// port is allowed. Each must lie inside the open_nets of the host's

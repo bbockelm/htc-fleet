@@ -32,8 +32,15 @@ type Watcher struct{}
 // Watch fails: there is no netlink.
 func Watch(context.Context, int) (*Watcher, error) { return nil, errLinux }
 
+// Follow fails: there is no netlink.
+func Follow(int) func(context.Context) (Changes, error) {
+	return func(context.Context) (Changes, error) { return nil, errLinux }
+}
+
 // Changes never gets news.
 func (*Watcher) Changes() <-chan struct{} { return nil }
+
+var _ Changes = (*Watcher)(nil)
 
 // Err is why it does not follow.
 func (*Watcher) Err() error { return errLinux }

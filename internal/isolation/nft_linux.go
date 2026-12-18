@@ -91,7 +91,7 @@ func (n *NFTables) Remove(supersede []string) error {
 }
 
 // Has lists the table as the kernel has it and compares it with the rules:
-// every chain, rule, set and element, and nothing else. The superseded
+// its flags and every chain, rule, set and element, and nothing else. The superseded
 // tables are not looked at.
 func (n *NFTables) Has(r *Rules) (bool, error) {
 	d, err := n.Diff(r)
@@ -116,7 +116,7 @@ func (l *listing) diff(want *listing) string {
 	for _, part := range []struct {
 		what      string
 		got, want []string
-	}{{"set", l.Sets, want.Sets}, {"chain", l.Chains, want.Chains}, {"rule", l.Rules, want.Rules}} {
+	}{{"table", l.Table, want.Table}, {"set", l.Sets, want.Sets}, {"chain", l.Chains, want.Chains}, {"rule", l.Rules, want.Rules}} {
 		for i := range max(len(part.got), len(part.want)) {
 			g, w := "(none)", "(none)"
 			if i < len(part.got) {
@@ -286,13 +286,17 @@ func exprs(r Rule, sets map[string]*nftables.Set) []expr.Any {
 // listing is a table as compared: what the kernel says of each set, chain
 // and rule, in its order.
 type listing struct {
+	Table  []string // its flags: a dormant table is in the kernel but does nothing
 	Sets   []string
 	Chains []string
 	Rules  []string
 }
 
+// tableText is what is compared of the table itself.
+func tableText(t *nftables.Table) string { return fmt.Sprintf("flags=%#x", t.Flags) }
+
 func listingOf(b *built) *listing {
-	l := &listing{}
+	l := &listing{Table: []string{tableText(table())}}
 	for i, s := range b.sets {
 		l.Sets = append(l.Sets, setText(s, b.elements[i]))
 	}
@@ -315,11 +319,12 @@ func (n *NFTables) listing() (*listing, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listing tables: %w", err)
 	}
-	if !slices.ContainsFunc(tables, func(t *nftables.Table) bool { return t.Name == Table }) {
+	i := slices.IndexFunc(tables, func(t *nftables.Table) bool { return t.Name == Table })
+	if i < 0 {
 		return nil, nil
 	}
 	t := table()
-	l := &listing{}
+	l := &listing{Table: []string{tableText(tables[i])}}
 	sets, err := c.GetSets(t)
 	if err != nil {
 		return nil, fmt.Errorf("listing sets: %w", err)

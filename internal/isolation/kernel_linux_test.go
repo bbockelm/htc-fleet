@@ -15,6 +15,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -102,6 +104,23 @@ func (w *world) attach(role, bridge, addr, gateway string) {
 	}
 }
 
+// mac is an interface's hardware address.
+func (w *world) mac(role, name string) string {
+	w.t.Helper()
+	var hw string
+	err := in(w.fds[role], func() error {
+		i, err := net.InterfaceByName(name)
+		if err == nil {
+			hw = i.HardwareAddr.String()
+		}
+		return err
+	})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return hw
+}
+
 // in runs f with its thread in a namespace; sockets it makes stay there.
 func in(fd int, f func() error) error {
 	runtime.LockOSThread()
@@ -169,6 +188,200 @@ func (w *world) try(what string, want bool, role, addr string, port int) {
 	}
 }
 
+// silent is whether a UDP datagram from a namespace gets no answer at all in
+// a second: dropped, not refused. Nothing listens for it, so whatever it
+// reaches answers with an ICMP error, as a reject does. (A TCP SYN would not
+// tell: an ICMP error that comes back while connect still holds the socket
+// is only a soft error, and the dial times out either way.)
+func (w *world) silent(role, addr string, port int) bool {
+	err := in(w.fds[role], func() error {
+		c, err := (&net.Dialer{}).DialContext(context.Background(), "udp", net.JoinHostPort(addr, fmt.Sprint(port)))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = c.Close() }()
+		if _, err := c.Write([]byte("hello")); err != nil {
+			return err
+		}
+		if err := c.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			return err
+		}
+		_, err = c.Read(make([]byte, 16))
+		return err
+	})
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// dial opens a TCP connection from a namespace.
+func (w *world) dial(role, addr string, port int) net.Conn {
+	w.t.Helper()
+	var c net.Conn
+	err := in(w.fds[role], func() (err error) {
+		d := net.Dialer{Timeout: time.Second}
+		c, err = d.DialContext(context.Background(), "tcp", net.JoinHostPort(addr, fmt.Sprint(port)))
+		return err
+	})
+	if err != nil {
+		w.t.Fatalf("%s to %s:%d: %v", role, addr, port, err)
+	}
+	return c
+}
+
+// echo answers what each connection to a port sends.
+func (w *world) echo(role string, port int) {
+	w.t.Helper()
+	var l net.Listener
+	err := in(w.fds[role], func() (err error) {
+		l, err = (&net.ListenConfig{}).Listen(context.Background(), "tcp", fmt.Sprintf(":%d", port))
+		return err
+	})
+	if err != nil {
+		w.t.Fatalf("%s: %v", role, err)
+	}
+	w.root.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				_, _ = io.Copy(c, c)
+			}()
+		}
+	}()
+}
+
+// echoes is whether a byte sent on a connection comes back in a second.
+func echoes(c net.Conn) bool {
+	_ = c.SetDeadline(time.Now().Add(time.Second))
+	if _, err := c.Write([]byte{'x'}); err != nil {
+		return false
+	}
+	b := make([]byte, 1)
+	_, err := io.ReadFull(c, b)
+	return err == nil
+}
+
+// udpListen receives UDP datagrams on a port in a namespace; group, if set,
+// is a multicast group joined on eth0.
+func (w *world) udpListen(role string, port int, group string) *net.UDPConn {
+	w.t.Helper()
+	var c *net.UDPConn
+	err := in(w.fds[role], func() error {
+		if group == "" {
+			l, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp4", fmt.Sprintf(":%d", port))
+			if err == nil {
+				c = l.(*net.UDPConn)
+			}
+			return err
+		}
+		ifi, err := net.InterfaceByName("eth0")
+		if err != nil {
+			return err
+		}
+		c, err = net.ListenMulticastUDP("udp4", ifi, &net.UDPAddr{IP: net.ParseIP(group), Port: port})
+		return err
+	})
+	if err != nil {
+		w.t.Fatalf("%s: %v", role, err)
+	}
+	w.root.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// heard sends a datagram from a namespace and says whether the listener got
+// it in a second.
+func (w *world) heard(l *net.UDPConn, role, addr string, port int) bool {
+	w.t.Helper()
+	msg := fmt.Sprintf("%s-%d", role, time.Now().UnixNano())
+	err := in(w.fds[role], func() error {
+		c, err := (&net.Dialer{}).DialContext(context.Background(), "udp4", net.JoinHostPort(addr, fmt.Sprint(port)))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = c.Close() }()
+		raw, err := c.(*net.UDPConn).SyscallConn()
+		if err != nil {
+			return err
+		}
+		var serr error
+		if err := raw.Control(func(fd uintptr) {
+			serr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_TTL, 8)
+		}); err != nil {
+			return err
+		}
+		if serr != nil {
+			return serr
+		}
+		_, err = c.Write([]byte(msg))
+		return err
+	})
+	if err != nil {
+		w.t.Fatalf("sending from %s: %v", role, err)
+	}
+	b := make([]byte, 100)
+	for {
+		_ = l.SetReadDeadline(time.Now().Add(time.Second))
+		n, err := l.Read(b)
+		if err != nil {
+			return false
+		}
+		if string(b[:n]) == msg {
+			return true
+		}
+	}
+}
+
+// mroute makes the host a multicast router for a group, from each source on
+// its interface to the LAN, as a multicast routing daemon would.
+func (w *world) mroute(group string, sources map[string]string) {
+	w.t.Helper()
+	const mrtInit, mrtAddVif, mrtAddMFC, viffUseIfindex = 200, 202, 204, 0x8
+	var fd int
+	err := in(w.fds["host"], func() error {
+		var err error
+		if fd, err = unix.Socket(unix.AF_INET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.IPPROTO_IGMP); err != nil {
+			return err
+		}
+		if err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, mrtInit, 1); err != nil {
+			return fmt.Errorf("MRT_INIT: %w", err)
+		}
+		vifs := map[string]uint16{}
+		for _, name := range append([]string{"lan0"}, slices.Sorted(maps.Keys(sources))...) {
+			ifi, err := net.InterfaceByName(name)
+			if err != nil {
+				return err
+			}
+			vifs[name] = uint16(len(vifs)) // #nosec G115 -- a few
+			vif := make([]byte, 16)        // struct vifctl
+			binary.NativeEndian.PutUint16(vif[0:], vifs[name])
+			vif[2], vif[3] = viffUseIfindex, 1                        // flags, threshold
+			binary.NativeEndian.PutUint32(vif[8:], uint32(ifi.Index)) // #nosec G115
+			if err := unix.SetsockoptString(fd, unix.IPPROTO_IP, mrtAddVif, string(vif)); err != nil {
+				return fmt.Errorf("MRT_ADD_VIF %s: %w", name, err)
+			}
+		}
+		for dev, src := range sources {
+			mfc := make([]byte, 60) // struct mfcctl
+			copy(mfc[0:], netip.MustParseAddr(src).AsSlice())
+			copy(mfc[4:], netip.MustParseAddr(group).AsSlice())
+			binary.NativeEndian.PutUint16(mfc[8:], vifs[dev])
+			mfc[10+vifs["lan0"]] = 1 // out to the LAN
+			if err := unix.SetsockoptString(fd, unix.IPPROTO_IP, mrtAddMFC, string(mfc)); err != nil {
+				return fmt.Errorf("MRT_ADD_MFC %s: %w", src, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.root.Cleanup(func() { _ = unix.Close(fd) })
+}
+
 // build makes the host and its neighbours.
 func (w *world) build() {
 	w.ns("host")
@@ -201,9 +414,15 @@ func (w *world) build() {
 	w.ip("host", "addr", "add", "2001:db8:1::1/64", "dev", "lan0", "nodad")
 	w.ip("lan", "addr", "add", "2001:db8:1::50/64", "dev", "eth0", "nodad")
 	w.ip("lan", "-6", "route", "add", "fd00::/8", "via", "2001:db8:1::1")
+	// The input chain refuses neighbour discovery from a bridge, so without
+	// these the job's IPv6 packets never leave it and the forward chain's
+	// IPv6 rule is never met.
+	w.ip("job", "-6", "neigh", "replace", "fd00:30::1", "lladdr", w.mac("host", "chtc-jobs0"), "dev", "eth0", "nud", "permanent")
+	w.ip("host", "-6", "neigh", "replace", "fd00:30::2", "lladdr", w.mac("job", "eth0"), "dev", "chtc-jobs0", "nud", "permanent")
 	for _, role := range []string{"lan", "router", "job", "ep", "oldep"} {
 		w.listen(role, 25, 53, 80, 9618)
 	}
+	w.echo("router", 7)
 	w.listen("host", 53, 80)
 }
 
@@ -211,7 +430,6 @@ func (w *world) build() {
 type config struct {
 	mu        sync.Mutex
 	pool      []netip.Addr
-	open      []netip.Prefix
 	allow     []netip.Prefix
 	block     []netip.Prefix
 	resolvers string // a resolv.conf
@@ -246,7 +464,6 @@ func (c *config) spec(netns int, dir string) (*Spec, error) {
 		BlockPorts: []Port{{"tcp", 25}},
 		Resolvers:  ReadResolvers(conf),
 		Network:    n,
-		OpenNets:   c.open,
 		Supersede:  []string{"inet chtc_spark", "inet htc_ep"},
 	}, nil
 }
@@ -260,7 +477,6 @@ func (c *config) set(f func(*config)) {
 // keeper runs a Keeper and gives its reports.
 type keeper struct {
 	k       *Keeper
-	w       *Watcher
 	reports chan Status
 	fails   chan error
 	stop    context.CancelFunc
@@ -271,15 +487,10 @@ type keeper struct {
 func startKeeper(t *testing.T, netns int, c *config) *keeper {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
-	w, err := Watch(ctx, netns)
-	if err != nil {
-		stop()
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
-	kp := &keeper{w: w, reports: make(chan Status, 1000), fails: make(chan error, 1000), stop: stop, done: make(chan error, 1)}
+	kp := &keeper{reports: make(chan Status, 1000), fails: make(chan error, 1000), stop: stop, done: make(chan error, 1)}
 	kp.k = NewKeeper(&NFTables{NetNS: netns}, func(context.Context) (*Spec, error) { return c.spec(netns, dir) })
-	kp.k.Changes = w.Changes()
+	kp.k.Watch = Follow(netns)
 	kp.k.Every = time.Minute // only news makes a pass here
 	kp.k.Report = func(s Status) { kp.reports <- s }
 	kp.k.Fail = func(err error) { kp.fails <- err }
@@ -297,7 +508,6 @@ func (kp *keeper) close(t *testing.T) {
 	if err := <-kp.done; !errors.Is(err, context.Canceled) {
 		t.Errorf("Run returned %v", err)
 	}
-	kp.w.Close()
 }
 
 // loaded waits for a report of rules loaded that satisfy ok.
@@ -336,6 +546,9 @@ func TestKernel(t *testing.T) {
 		w.try("job to the internet", true, "job", "192.0.2.80", 80)
 		w.try("job to the execution point", true, "job", "172.31.0.2", 9618)
 		w.try("job to the LAN over IPv6", true, "job", "2001:db8:1::50", 80)
+		if w.silent("job", "2001:db8:1::50", 9) {
+			t.Error("a datagram to a closed port on the LAN gets no answer")
+		}
 	})
 
 	// An earlier release's table, which a load deletes
@@ -402,8 +615,22 @@ func TestKernel(t *testing.T) {
 		w.try("LAN to the job", false, "lan", "172.30.0.2", 80)
 		w.try("LAN to the execution point", false, "lan", "172.31.0.2", 9618)
 		w.try("job to the LAN over IPv6", false, "job", "2001:db8:1::50", 80)
+		// Dropped at once, not refused by the last rule.
+		if !w.silent("job", "2001:db8:1::50", 9) {
+			t.Error("IPv6 from the job is refused, not dropped")
+		}
+		// fib daddr type local: a packet from a bridge to one of the host's
+		// addresses is delivered to the host and meets the input chain, not
+		// forward, so no test here can tell whether that rule is there. It
+		// stays, as in the guard, for whatever route makes forward see one.
+		w.try("job to the host's other address", false, "job", "203.0.113.1", 80)
 		w.try("host to its LAN", true, "host", "203.0.113.50", 80)
 		w.try("LAN to the host", true, "lan", "203.0.113.1", 80)
+		// The host opens connections into the bridges, and the replies come
+		// back through the input chain's established/related rule.
+		w.try("host to the job", true, "host", "172.30.0.2", 80)
+		w.try("host to the execution point", true, "host", "172.31.0.2", 9618)
+		w.try("host to the earlier execution point", true, "host", "172.29.0.2", 80)
 	})
 
 	t.Run("ports the host publishes", func(t *testing.T) {
@@ -490,6 +717,12 @@ func TestKernel(t *testing.T) {
 		}
 		kp.loaded(t, "after an element was added", anyStatus)
 		w.try("job to a neighbour on the LAN, after an element was added", false, "job", "203.0.113.50", 80)
+
+		// A dormant table is in the kernel but its chains are off the hooks.
+		runNFT(t, w, "host", "add", "table", "inet", Table, "{ flags dormant; }")
+		kp.loaded(t, "after the table was made dormant", anyStatus)
+		w.try("job to a neighbour on the LAN, after the table was made dormant", false, "job", "203.0.113.50", 80)
+		w.try("job to the host, after the table was made dormant", false, "job", "172.30.0.1", 80)
 	})
 
 	reload := func(t *testing.T, what string, f func(*config)) {
@@ -500,9 +733,9 @@ func TestKernel(t *testing.T) {
 	}
 	t.Run("the pool on the LAN", func(t *testing.T) {
 		w.t = t
-		reload(t, "the pool on the LAN, not open", func(c *config) { c.pool = []netip.Addr{netip.MustParseAddr("203.0.113.50")} })
-		w.try("execution point to the pool, which is not open", false, "ep", "203.0.113.50", 9618)
-		reload(t, "the pool on the LAN, open", func(c *config) { c.open = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")} })
+		// As spark/tests/firewall.sh: the pool's port, and nothing else, from
+		// the execution point only, though the LAN is refused.
+		reload(t, "the pool on the LAN", func(c *config) { c.pool = []netip.Addr{netip.MustParseAddr("203.0.113.50")} })
 		w.try("execution point to the pool", true, "ep", "203.0.113.50", 9618)
 		w.try("earlier execution point to the pool", true, "oldep", "203.0.113.50", 9618)
 		w.try("execution point to the pool's other ports", false, "ep", "203.0.113.50", 80)
@@ -519,12 +752,27 @@ func TestKernel(t *testing.T) {
 	})
 	t.Run("allowed and blocked networks", func(t *testing.T) {
 		w.t = t
+		// A connection open before the address is blocked stays open, as
+		// from_zone accepts what is established first.
+		c := w.dial("job", "192.0.2.80", 7)
+		defer func() { _ = c.Close() }()
+		if !echoes(c) {
+			t.Fatal("the connection to the echo port does not work")
+		}
 		reload(t, "allow and block", func(c *config) {
 			c.allow = []netip.Prefix{netip.MustParsePrefix("10.1.2.0/24")}
 			c.block = []netip.Prefix{netip.MustParsePrefix("192.0.2.80/32")}
 		})
 		w.try("job to an allowed private network", true, "job", "10.1.2.3", 80)
 		w.try("job to a blocked address", false, "job", "192.0.2.80", 80)
+		if !echoes(c) {
+			t.Error("a connection open before its address was blocked was cut")
+		}
+	})
+
+	t.Run("broadcast and multicast", func(t *testing.T) {
+		w.t = t
+		broadcastAndMulticast(t, w, reload)
 	})
 
 	t.Run("the same as nft makes from the text", func(t *testing.T) {
@@ -546,6 +794,43 @@ func TestKernel(t *testing.T) {
 			t.Fatal("no report in 10 s")
 		}
 	})
+}
+
+// broadcastAndMulticast: the host forwards directed broadcast and one
+// multicast group, and the jobs may reach the LAN and the group, so only fib
+// daddr type broadcast and multicast refuse them.
+func broadcastAndMulticast(t *testing.T, w *world, reload func(*testing.T, string, func(*config))) {
+	// The host forwards directed broadcast and one multicast group, and
+	// the jobs may reach the LAN and the group, so only fib daddr type
+	// broadcast and multicast refuse them. The café, on no bridge,
+	// shows that the host does forward them.
+	for _, dev := range []string{"all", "chtc-jobs0", "eth2"} {
+		w.run("netns", "exec", w.prefix+"host", "sysctl", "-q", "-w", "net.ipv4.conf."+dev+".bc_forwarding=1")
+	}
+	w.ip("cafe", "route", "add", "203.0.113.0/24", "via", "198.51.100.1")
+	w.ip("cafe", "route", "add", "224.0.0.0/4", "dev", "eth0")
+	w.ip("job", "route", "add", "224.0.0.0/4", "dev", "eth0")
+	w.mroute("239.1.2.3", map[string]string{"chtc-jobs0": "172.30.0.2", "eth2": "198.51.100.50"})
+	reload(t, "the LAN and the group open", func(c *config) {
+		c.allow = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("239.0.0.0/8")}
+		c.block = nil
+	})
+	bcast := w.udpListen("lan", 9998, "")
+	if !w.heard(bcast, "cafe", "203.0.113.255", 9998) {
+		t.Fatal("the host does not forward directed broadcast")
+	}
+	if w.heard(bcast, "job", "203.0.113.255", 9998) {
+		t.Error("job to the LAN's broadcast address: heard")
+	}
+	w.try("job to the LAN, now open", true, "job", "203.0.113.50", 80)
+	mcast := w.udpListen("lan", 9997, "239.1.2.3")
+	if !w.heard(mcast, "cafe", "239.1.2.3", 9997) {
+		t.Fatal("the host does not forward the multicast group")
+	}
+	if w.heard(mcast, "job", "239.1.2.3", 9997) {
+		t.Error("job to a multicast group: heard")
+	}
+	reload(t, "the LAN closed again", func(c *config) { c.allow = nil })
 }
 
 // sameAsNFT loads Text with nft in a namespace of its own and compares nft's
@@ -611,6 +896,10 @@ func sameAsNFT(t *testing.T, w *world, host int) {
 			t.Errorf("Has in %s: %t, %v", role, has, err)
 		}
 	}
+	runNFT(t, w, "b", "add", "table", "inet", Table, "{ flags dormant; }")
+	if d, err := (&NFTables{NetNS: w.fds["b"]}).Diff(r); err != nil || !strings.HasPrefix(d, "table 1:") {
+		t.Errorf("a dormant table: %q, %v", d, err)
+	}
 	other := *spec
 	other.BlockPorts = nil
 	r2, err := Compile(&other)
@@ -626,6 +915,45 @@ func sameAsNFT(t *testing.T, w *world, host int) {
 	if has, err := (&NFTables{NetNS: w.fds["a"]}).Has(r); err != nil || has {
 		t.Errorf("Has after Remove: %t, %v", has, err)
 	}
+}
+
+// runNFT runs nft in a namespace.
+func runNFT(t *testing.T, w *world, role string, args ...string) {
+	t.Helper()
+	path, err := exec.LookPath("nft")
+	if err != nil {
+		t.Skip("needs nft")
+	}
+	out, err := exec.CommandContext(t.Context(), "ip", append([]string{"netns", "exec", w.prefix + role, path}, args...)...).CombinedOutput() // #nosec G204
+	if err != nil {
+		t.Fatalf("nft %v: %v\n%s", args, err, out)
+	}
+}
+
+// TestWatcherStops: a Watcher whose socket fails stops, closes Changes and
+// says why.
+func TestWatcherStops(t *testing.T) {
+	w := newWorld(t)
+	w.ns("watch")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	watcher, err := Watch(ctx, w.fds["watch"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = watcher.conns[0].Close()
+	deadline := time.After(10 * time.Second)
+	for open := true; open; {
+		select {
+		case _, open = <-watcher.Changes():
+		case <-deadline:
+			t.Fatal("Changes is not closed")
+		}
+	}
+	if watcher.Err() == nil {
+		t.Error("no error")
+	}
+	watcher.Close()
 }
 
 // dnat sends the host's port 8080 to 192.0.2.80:80, which the jobs may

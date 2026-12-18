@@ -85,7 +85,9 @@ type run struct {
 	k       *Keeper
 	kernel  *fakeKernel
 	in      *inputs
-	changes chan struct{}
+	changes chan struct{} // the current subscription's
+	subs    int           // how many subscriptions were made
+	subErr  error         // what the next subscription fails with
 	stop    context.CancelFunc
 	done    chan error
 
@@ -96,9 +98,18 @@ type run struct {
 
 func start(t *testing.T, kernel *fakeKernel) *run {
 	t.Helper()
-	r := &run{kernel: kernel, in: &inputs{gateway: "192.0.2.1"}, changes: make(chan struct{}, 1), done: make(chan error, 1)}
+	r := &run{kernel: kernel, in: &inputs{gateway: "192.0.2.1"}, done: make(chan error, 1)}
 	r.k = NewKeeper(kernel, r.in.spec)
-	r.k.Changes = r.changes
+	r.k.Watch = func(context.Context) (Changes, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.subErr != nil {
+			return nil, r.subErr
+		}
+		r.subs++
+		r.changes = make(chan struct{}, 1)
+		return &fakeSub{c: r.changes}, nil
+	}
 	r.k.Report = func(s Status) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -137,9 +148,19 @@ func (r *run) last() Status {
 }
 
 func (r *run) news() {
-	r.changes <- struct{}{}
+	r.mu.Lock()
+	c := r.changes
+	r.mu.Unlock()
+	c <- struct{}{}
 	synctest.Wait()
 }
+
+// fakeSub is a subscription whose channel the test closes.
+type fakeSub struct{ c chan struct{} }
+
+func (f *fakeSub) Changes() <-chan struct{} { return f.c }
+func (f *fakeSub) Err() error               { return errors.New("recvmsg: EBADF") }
+func (f *fakeSub) Close()                   {}
 
 func TestKeeperLoadsAndFollows(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -273,23 +294,73 @@ func TestKeeperReadFailures(t *testing.T) {
 	})
 }
 
-func TestKeeperWithoutNews(t *testing.T) {
+// TestKeeperWhenNewsStops: a subscription that stops withdraws the report,
+// as the guard does when it cannot read its sockets, until the next tick
+// subscribes again and looks.
+func TestKeeperWhenNewsStops(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		kernel := &fakeKernel{}
 		r := start(t, kernel)
 		defer r.end(t)
+		r.mu.Lock()
 		close(r.changes)
+		r.mu.Unlock()
 		synctest.Wait()
-		r.in.mu.Lock()
-		calls := r.in.calls
-		r.in.mu.Unlock()
-		if calls != 1 {
-			t.Errorf("a closed channel made passes: %d", calls)
+		reports, fails := r.counts()
+		if reports != 1 || fails != 1 {
+			t.Fatalf("after news stopped: %d reports, %d failures", reports, fails)
 		}
+		r.mu.Lock()
+		last := r.fails[0]
+		r.mu.Unlock()
+		if !strings.Contains(last.Error(), "no longer followed") || !strings.Contains(last.Error(), "EBADF") {
+			t.Errorf("the failure: %v", last)
+		}
+
+		// A subscription that cannot be made is a failure too.
+		r.mu.Lock()
+		r.subErr = errors.New("EPERM")
+		r.mu.Unlock()
 		time.Sleep(Check)
 		synctest.Wait()
-		if n, _ := r.counts(); n != 2 {
-			t.Errorf("no pass at the tick once news stopped: %d reports", n)
+		if reports, fails := r.counts(); reports != 1 || fails != 2 {
+			t.Errorf("without a subscription: %d reports, %d failures", reports, fails)
+		}
+
+		r.mu.Lock()
+		r.subErr = nil
+		r.mu.Unlock()
+		time.Sleep(Check)
+		synctest.Wait()
+		r.mu.Lock()
+		subs := r.subs
+		r.mu.Unlock()
+		if reports, _ := r.counts(); reports != 2 || subs != 2 {
+			t.Errorf("at the tick: %d reports, %d subscriptions", reports, subs)
+		}
+		r.news()
+		if reports, _ := r.counts(); reports != 3 {
+			t.Errorf("news on the new subscription made no pass: %d reports", reports)
+		}
+	})
+}
+
+func TestKeeperWithoutWatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kernel := &fakeKernel{}
+		k := NewKeeper(kernel, (&inputs{gateway: "192.0.2.1"}).spec)
+		reports := 0
+		k.Report = func(Status) { reports++ }
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- k.Run(ctx) }()
+		synctest.Wait()
+		time.Sleep(Check)
+		synctest.Wait()
+		stop()
+		<-done
+		if reports != 2 {
+			t.Errorf("%d reports, want one at the start and one at the tick", reports)
 		}
 	})
 }

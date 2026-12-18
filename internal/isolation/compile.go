@@ -54,8 +54,6 @@ type Rules struct {
 	Bridges  []string
 	Blocked  []netip.Prefix
 	Gateways []netip.Addr
-	// Dropped says which addresses of a Reach.Host were left out, and why.
-	Dropped []string
 }
 
 // Set is a named set of IPv4 addresses. An interval set holds ranges; any
@@ -180,12 +178,11 @@ func Compile(spec *Spec) (*Rules, error) {
 				bridges = append(bridges, b)
 			}
 		}
-		chain, sets, dropped, err := compileReach(z, spec, r.Blocked)
+		chain, sets, err := compileReach(z, spec)
 		if err != nil {
 			bad("zone %s: %w", z.Name, err)
 			continue
 		}
-		r.Dropped = append(r.Dropped, dropped...)
 		r.Bridges = append(r.Bridges, bridges...)
 		if len(chain.Rules) == 0 {
 			continue
@@ -239,7 +236,7 @@ func Compile(spec *Spec) (*Rules, error) {
 }
 
 // compileReach makes a zone's chain of exceptions and the sets it uses.
-func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, sets []Set, dropped []string, err error) {
+func compileReach(z *Zone, spec *Spec) (chain Chain, sets []Set, err error) {
 	chain.Name = "reach_" + z.Name
 	for j, x := range z.Reach {
 		kinds := 0
@@ -249,11 +246,11 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 			}
 		}
 		if kinds != 1 {
-			return chain, nil, nil, fmt.Errorf("reach %d: needs exactly one of resolvers, host and nets", j+1)
+			return chain, nil, fmt.Errorf("reach %d: needs exactly one of resolvers, host and nets", j+1)
 		}
 		for _, p := range x.Ports {
 			if err := checkPort(p); err != nil {
-				return chain, nil, nil, fmt.Errorf("reach %d: %w", j+1, err)
+				return chain, nil, fmt.Errorf("reach %d: %w", j+1, err)
 			}
 		}
 		set := Set{Name: fmt.Sprintf("%s_%d", chain.Name, j+1)}
@@ -261,7 +258,7 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 		switch {
 		case x.Resolvers:
 			if len(ports) > 0 {
-				return chain, nil, nil, fmt.Errorf("reach %d: resolvers takes no ports", j+1)
+				return chain, nil, fmt.Errorf("reach %d: resolvers takes no ports", j+1)
 			}
 			var addrs []netip.Addr
 			for _, a := range spec.Resolvers {
@@ -276,23 +273,14 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 		case x.Nets != nil:
 			nets, err := ipv4Nets(x.Nets)
 			if err != nil {
-				return chain, nil, nil, fmt.Errorf("reach %d: %w", j+1, err)
+				return chain, nil, fmt.Errorf("reach %d: %w", j+1, err)
 			}
 			set.Interval = true
 			set.Elements = merge(nets)
 		default:
-			var addrs []netip.Addr
-			for _, a := range x.Addrs {
-				a = a.Unmap()
-				switch {
-				case !a.Is4():
-				case inAny(a, refused) && !inAny(a, spec.OpenNets):
-					dropped = append(dropped, fmt.Sprintf("zone %s: %s is %s, which is refused and not open", z.Name, x.Host, a))
-				default:
-					addrs = append(addrs, a)
-				}
-			}
-			set.Elements = points(uniqueAddrs(addrs))
+			// As the guard's pool rule: on its ports, wherever the
+			// addresses are, a network the host is on included.
+			set.Elements = points(uniqueAddrs(x.Addrs))
 		}
 		if len(set.Elements) == 0 {
 			continue // it opens nothing
@@ -305,7 +293,7 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 			chain.Rules = append(chain.Rules, Rule{DAddr: set.Name, Port: p, Verdict: Verdict{Kind: Accept}})
 		}
 	}
-	return chain, sets, dropped, nil
+	return chain, sets, nil
 }
 
 func checkPort(p Port) error {
@@ -356,10 +344,6 @@ func (r *Rules) BlockedText() string {
 		out[i] = p.String()
 	}
 	return strings.Join(out, ",")
-}
-
-func inAny(a netip.Addr, nets []netip.Prefix) bool {
-	return slices.ContainsFunc(nets, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
 // uniqueAddrs keeps the IPv4 addresses, sorted, once each.

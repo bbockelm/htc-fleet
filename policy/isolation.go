@@ -17,8 +17,8 @@ type Isolation struct {
 	// a component with the Docker socket starts.
 	Required bool `json:"required,omitempty"`
 	// OpenNets are the IPv4 networks that a zone may be opened to. Every
-	// network a release's zones reach must lie inside one of them, and so must
-	// an address in a blocked range that a zone's host resolves to.
+	// network a release's zones reach must lie inside one of them. A zone's
+	// host is not bound by them.
 	OpenNets []string `json:"open_nets,omitempty"`
 }
 

@@ -27,20 +27,32 @@ type Status struct {
 // Check is how often a Keeper looks again without being told to.
 const Check = 5 * time.Second
 
+// Changes says that the routes or the table may have changed. *Watcher is
+// one.
+type Changes interface {
+	// Changes gets a value after news; it is closed when following stops.
+	Changes() <-chan struct{}
+	// Err says why following stopped.
+	Err() error
+	// Close stops following and waits until it has.
+	Close()
+}
+
 // Keeper keeps the rules loaded: it makes them again and compares them with
-// the kernel's table at once when Changes says something changed, and every
-// Every otherwise, and loads them when they differ.
+// the kernel's table at once when there is news, and every Every otherwise,
+// and loads them when they differ.
 type Keeper struct {
 	Kernel Kernel
 	// Inputs gives what the rules are made from now. It is called for every
 	// pass, so it should not wait long: look names up elsewhere and Poke when
 	// they change.
 	Inputs func(context.Context) (*Spec, error)
-	// Changes, from Watch, says that the routes or the table may have
-	// changed. It must be open before Run starts, so that no change between
-	// a subscription and the first look goes unseen. nil, or once it is
-	// closed: Every only.
-	Changes <-chan struct{}
+	// Watch subscribes to news, as Watch does. Run calls it before its first
+	// pass, so that no change between the subscription and the first look
+	// goes unseen. When following stops, the pass fails, as the guard
+	// withdraws its report when it cannot read its sockets, and at the next
+	// tick Run subscribes again before it looks. nil: Every only.
+	Watch func(context.Context) (Changes, error)
 	// Every is the time between passes without news; Check if zero.
 	Every time.Duration
 	// Report is called after each pass that leaves the kernel with the
@@ -73,11 +85,25 @@ func (k *Keeper) Run(ctx context.Context) error {
 	}
 	tick := time.NewTicker(every)
 	defer tick.Stop()
-	changes := k.Changes
+	var sub Changes
+	defer func() {
+		if sub != nil {
+			sub.Close()
+		}
+	}()
 	var last *Rules
 	for {
 		var err error
-		last, err = k.pass(ctx, last)
+		if k.Watch != nil && sub == nil {
+			if sub, err = k.Watch(ctx); err != nil {
+				sub = nil
+				err = fmt.Errorf("isolation: following changes: %w", err)
+				k.fail(err)
+			}
+		}
+		if err == nil {
+			last, err = k.pass(ctx, last)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -86,8 +112,8 @@ func (k *Keeper) Run(ctx context.Context) error {
 		quiet := err != nil
 		for wait := true; wait; {
 			var news <-chan struct{}
-			if !quiet {
-				news = changes
+			if sub != nil && !quiet {
+				news = sub.Changes()
 			}
 			select {
 			case <-ctx.Done():
@@ -95,11 +121,18 @@ func (k *Keeper) Run(ctx context.Context) error {
 			case <-tick.C:
 				wait = false
 			case _, ok := <-news:
-				if !ok {
-					changes = nil
+				if ok {
+					wait = false
 					continue
 				}
-				wait = false
+				err := sub.Err()
+				if err == nil {
+					err = errors.New("it stopped")
+				}
+				sub.Close()
+				sub = nil
+				k.fail(fmt.Errorf("isolation: changes are no longer followed: %w", err))
+				quiet = true
 			case <-k.poke:
 				wait = false
 			}

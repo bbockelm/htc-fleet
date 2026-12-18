@@ -54,14 +54,16 @@ func ReadNetwork(netns int) (Network, error) {
 // Watcher follows what can change the rules: the kernel's links, IPv4
 // addresses and routes, and changes to the table. Changes gets a value,
 // without waiting for a reader, after each batch of news; values do not
-// queue. Notifications that the kernel could not deliver count as news.
+// queue. Notifications that the kernel could not deliver count as news. When
+// a socket fails, the Watcher stops and closes Changes; Err says why.
 type Watcher struct {
-	changes chan struct{}
-	conns   []*netlink.Conn
-	stop    context.CancelFunc
-	done    sync.WaitGroup
-	mu      sync.Mutex
-	err     error
+	changes  chan struct{}
+	conns    []*netlink.Conn
+	stop     context.CancelFunc
+	done     sync.WaitGroup
+	finished chan struct{}
+	mu       sync.Mutex
+	err      error
 }
 
 // From linux/rtnetlink.h and linux/netfilter/nfnetlink.h.
@@ -96,7 +98,7 @@ func Watch(ctx context.Context, netns int) (*Watcher, error) {
 		return nil, fmt.Errorf("following nftables: %w", err)
 	}
 	ctx, stop := context.WithCancel(ctx)
-	w := &Watcher{changes: make(chan struct{}, 1), conns: []*netlink.Conn{routes, tables}, stop: stop}
+	w := &Watcher{changes: make(chan struct{}, 1), conns: []*netlink.Conn{routes, tables}, stop: stop, finished: make(chan struct{})}
 	for _, c := range w.conns {
 		bigBuffer(c)
 	}
@@ -110,10 +112,26 @@ func Watch(ctx context.Context, netns int) (*Watcher, error) {
 	}()
 	go w.read(ctx, routes, func([]netlink.Message) bool { return true })
 	go w.read(ctx, tables, ownTable())
+	go func() {
+		w.done.Wait()
+		close(w.changes)
+		close(w.finished)
+	}()
 	return w, nil
 }
 
-// Changes is where news comes.
+// Follow is Watch for Keeper.Watch.
+func Follow(netns int) func(context.Context) (Changes, error) {
+	return func(ctx context.Context) (Changes, error) {
+		w, err := Watch(ctx, netns)
+		if err != nil {
+			return nil, err
+		}
+		return w, nil
+	}
+}
+
+// Changes is where news comes. It is closed once the Watcher has stopped.
 func (w *Watcher) Changes() <-chan struct{} { return w.changes }
 
 // Err says why the Watcher stopped following, once it has.
@@ -127,7 +145,7 @@ func (w *Watcher) Err() error {
 // returned.
 func (w *Watcher) Close() {
 	w.stop()
-	w.done.Wait()
+	<-w.finished
 }
 
 func (w *Watcher) news() {
@@ -151,8 +169,7 @@ func (w *Watcher) read(ctx context.Context, c *netlink.Conn, relevant func([]net
 			w.mu.Lock()
 			w.err = err
 			w.mu.Unlock()
-			w.news()
-			w.stop()
+			w.stop() // and Changes is closed
 			return
 		case relevant(msgs):
 			w.news()
