@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -63,9 +64,9 @@ type Config struct {
 
 // Where a setting came from.
 const (
-	FromFile    = "file"    // the settings file
-	FromState   = "state"   // what htc-zygote install kept
-	FromDefault = "default" // neither has it
+	FromFile    = api.FromFile    // the settings file
+	FromState   = api.FromInstall // what htc-zygote install kept
+	FromDefault = api.FromDefault // neither has it
 )
 
 // Settings are the names of the settings, in order.
@@ -86,6 +87,11 @@ func (c *Config) File() string { return c.file }
 // Origins say where each setting came from: FromFile, FromState or
 // FromDefault.
 func (c *Config) Origins() map[string]string { return maps.Clone(c.origins) }
+
+// Report is what the service is told about the settings.
+func (c *Config) Report() *api.Settings {
+	return &api.Settings{File: c.file, Origins: c.Origins(), Allow: c.Allow}
+}
 
 func (c *Config) sendsLogs() bool { return c.SendLogs == nil || *c.SendLogs }
 

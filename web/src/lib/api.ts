@@ -232,8 +232,16 @@ export interface Machine extends MachineSummary {
   trail_at: string | null;
   docker_problem: string;
   send_problem: string;
+  host_settings: HostSettings | null;
   profiles?: string[];
   staff: boolean;
+}
+
+/** What a machine said about its own settings. */
+export interface HostSettings {
+  origins: { name: string; from: string }[];
+  allow: Record<string, unknown> | null;
+  allow_lacks?: string;
 }
 
 export interface Enrollment {

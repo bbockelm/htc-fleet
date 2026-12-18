@@ -560,6 +560,11 @@ Staff can also have the Configuration page report what a branch would change.
 A machine whose own values do not fit a new commit keeps its previous
 configuration until somebody changes them.
 
+A machine's page shows where each of its settings comes from, and what its
+`allow` lets a release do, as the machine reported them. Versions of
+htc-zygote before this one do not report them. A policy with more than 128
+entries in a list, or entries that are too long, is not kept.
+
 The Configuration page lists the machines whose last report refused their
 configuration or rolled it back, each with the commit that assigned it. In
 htc-fleetd's log, the line about the refusal names that commit too.

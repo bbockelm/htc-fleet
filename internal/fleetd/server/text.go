@@ -1,12 +1,14 @@
 package server
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/policy"
 )
 
 // What a host says is shown to people, so it is cut to size and stripped of
@@ -81,4 +83,54 @@ func cleanStatus(s *api.Status) {
 		c.Name, c.Image, c.State = cleanText(c.Name, maxField), cleanText(c.Image, maxField), cleanText(c.State, 40)
 		c.Error = cleanText(c.Error, maxMessage)
 	}
+	s.Settings = cleanSettings(s.Settings)
+}
+
+// Bounds of what a host says about its settings.
+const (
+	maxOrigins      = 32
+	maxAllowEntries = 128 // in each list of the policy
+)
+
+func cleanSettings(in *api.Settings) *api.Settings {
+	if in == nil {
+		return nil
+	}
+	out := &api.Settings{File: cleanText(in.File, maxField), AllowLacks: cleanText(in.AllowLacks, maxMessage)}
+	for _, name := range slices.Sorted(maps.Keys(in.Origins)) {
+		if len(out.Origins) == maxOrigins {
+			break
+		}
+		if out.Origins == nil {
+			out.Origins = map[string]string{}
+		}
+		out.Origins[cleanText(name, 40)] = cleanText(in.Origins[name], 40)
+	}
+	if in.Allow != nil && faithful(in.Allow) {
+		out.Allow = in.Allow
+	}
+	return out
+}
+
+// faithful reports whether a policy can be kept and shown as it is: the
+// service checks releases against it, so it is not kept at all if it would
+// have to be cut or cleaned.
+func faithful(p *policy.Policy) bool {
+	lists := [][]string{p.Images, p.Capabilities, p.Devices, p.NetworkDrivers, p.Isolation.OpenNets}
+	paths := make([]string, len(p.Binds))
+	for i, b := range p.Binds {
+		paths[i] = b.Path
+	}
+	lists = append(lists, paths)
+	for _, l := range lists {
+		if len(l) > maxAllowEntries {
+			return false
+		}
+		for _, v := range l {
+			if cleanText(v, maxField) != v {
+				return false
+			}
+		}
+	}
+	return true
 }

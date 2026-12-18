@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/mldsa"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/policy"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -249,11 +251,14 @@ type webMachineInfo struct {
 	TrailAt   *time.Time     `json:"trail_at"` // when a record of its audit trail last came
 	// DockerProblem and SendProblem are what the machine said about itself
 	// in its last report.
-	DockerProblem string     `json:"docker_problem"`
-	SendProblem   string     `json:"send_problem"`
-	Events        []webEvent `json:"events"`
-	Profiles      []string   `json:"profiles,omitempty"` // for staff
-	Staff         bool       `json:"staff"`
+	DockerProblem string `json:"docker_problem"`
+	SendProblem   string `json:"send_problem"`
+	// HostSettings is what the machine said about its own settings; nil if it
+	// said nothing.
+	HostSettings *webHostSettings `json:"host_settings"`
+	Events       []webEvent       `json:"events"`
+	Profiles     []string         `json:"profiles,omitempty"` // for staff
+	Staff        bool             `json:"staff"`
 }
 
 const historyLength = 50
@@ -292,6 +297,7 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 		out.Components = append(out.Components, h.Status.Components...)
 		out.ReportedAt = timeOrNil(h.StatusAt)
 		out.DockerProblem, out.SendProblem = h.Status.DockerProblem, h.Status.SendProblem
+		out.HostSettings = hostSettings(h.Status.Settings)
 		if off := h.Status.Time.Sub(h.StatusAt); !h.Status.Time.IsZero() && off.Abs() > 2*time.Minute {
 			out.ClockOff = int(off / time.Second)
 		}
@@ -337,6 +343,47 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 		out.Events = append(out.Events, webEvent{e.At, e.Text})
 	}
 	return out, err
+}
+
+// webHostSettings is what a machine said about its own settings.
+type webHostSettings struct {
+	Origins    []webOrigin    `json:"origins"`
+	Allow      *policy.Policy `json:"allow"` // nil if the machine did not say
+	AllowLacks string         `json:"allow_lacks,omitempty"`
+}
+
+// webOrigin is where one setting comes from.
+type webOrigin struct {
+	Name string `json:"name"`
+	From string `json:"from"` // as a sentence ends
+}
+
+func hostSettings(in *api.Settings) *webHostSettings {
+	if in == nil {
+		return nil
+	}
+	out := &webHostSettings{Origins: []webOrigin{}, Allow: in.Allow, AllowLacks: in.AllowLacks}
+	for _, name := range sortedKeys(in.Origins) {
+		out.Origins = append(out.Origins, webOrigin{name, originText(name, in.Origins[name], in.File)})
+	}
+	return out
+}
+
+// originText says where a setting comes from.
+func originText(name, from, file string) string {
+	switch from {
+	case api.FromFile:
+		text := "from " + cmp.Or(file, "the settings file")
+		if name == "allow" {
+			text += " (replaces the built-in policy)"
+		}
+		return text
+	case api.FromInstall:
+		return "from htc-zygote install"
+	case api.FromDefault:
+		return "built-in default"
+	}
+	return from
 }
 
 func webProblems(problems []fleetrepo.Problem) []webProblem {
