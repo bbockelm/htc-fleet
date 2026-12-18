@@ -1,13 +1,13 @@
 import type { Machine } from '@/lib/api';
 import { Notice } from './ui';
 
-/** What the machine said in its last report keeps it from working as it should. */
+/** Problems the machine reported in its last status. */
 export function HostProblems({ machine: m }: { machine: Pick<Machine, 'docker_problem' | 'send_problem'> }) {
   if (!m.docker_problem && !m.send_problem) return null;
   return (
-    <Notice tone="bad" title="In its last report">
-      {m.docker_problem && <p className="break-words">It could not use Docker: {m.docker_problem}</p>}
-      {m.send_problem && <p className="break-words">It could not send its audit trail or logs: {m.send_problem}</p>}
+    <Notice tone="bad" title="Reported by the machine">
+      {m.docker_problem && <p className="break-words">Docker: {m.docker_problem}</p>}
+      {m.send_problem && <p className="break-words">Sending audit trail and logs: {m.send_problem}</p>}
     </Notice>
   );
 }

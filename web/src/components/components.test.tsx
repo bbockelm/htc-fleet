@@ -155,8 +155,8 @@ describe('CopyLine', () => {
 describe('HostProblems', () => {
   it('shows what the machine reported', () => {
     render(<HostProblems machine={{ docker_problem: 'cannot reach Docker', send_problem: 'the service answered: busy' }} />);
-    expect(screen.getByRole('alert')).toHaveTextContent('It could not use Docker: cannot reach Docker');
-    expect(screen.getByRole('alert')).toHaveTextContent('It could not send its audit trail or logs: the service answered: busy');
+    expect(screen.getByRole('alert')).toHaveTextContent('Docker: cannot reach Docker');
+    expect(screen.getByRole('alert')).toHaveTextContent('Sending audit trail and logs: the service answered: busy');
   });
 
   it('shows nothing without problems', () => {
