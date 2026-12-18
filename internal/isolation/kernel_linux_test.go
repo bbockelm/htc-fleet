@@ -76,6 +76,10 @@ func (w *world) ns(role string) {
 	w.ip(role, "link", "set", "lo", "up")
 	// Interfaces made from here on use their IPv6 addresses at once.
 	w.run("netns", "exec", name, "sysctl", "-q", "-w", "net.ipv6.conf.default.accept_dad=0", "net.ipv6.conf.all.accept_dad=0")
+	// A namespace's IPv4 settings start as the machine's. Loose reverse-path
+	// filtering everywhere, as Ubuntu sets it, so that the test does not
+	// depend on the machine it runs on.
+	w.run("netns", "exec", name, "sysctl", "-q", "-w", "net.ipv4.conf.all.rp_filter=2", "net.ipv4.conf.default.rp_filter=2")
 }
 
 func (w *world) ip(role string, args ...string) {
@@ -829,6 +833,9 @@ func broadcastAndMulticast(t *testing.T, w *world, reload func(*testing.T, strin
 		w.run("netns", "exec", w.prefix+"host", "sysctl", "-q", "-w", "net.ipv4.conf."+dev+".bc_forwarding=1")
 	}
 	w.ip("cafe", "route", "add", "203.0.113.0/24", "via", "198.51.100.1")
+	// Without a route back, the LAN's reverse-path filter drops what the
+	// café sends as a martian.
+	w.ip("lan", "route", "add", "198.51.100.0/24", "via", "203.0.113.1")
 	w.ip("cafe", "route", "add", "224.0.0.0/4", "dev", "eth0")
 	w.ip("job", "route", "add", "224.0.0.0/4", "dev", "eth0")
 	w.mroute("239.1.2.3", map[string]string{"chtc-jobs0": "172.30.0.2", "eth2": "198.51.100.50"})

@@ -396,7 +396,9 @@ func TestKeeperWithoutWatch(t *testing.T) {
 		time.Sleep(Check)
 		synctest.Wait()
 		stop()
-		<-done
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run returned %v", err)
+		}
 		if reports != 2 {
 			t.Errorf("%d reports, want one at the start and one at the tick", reports)
 		}
