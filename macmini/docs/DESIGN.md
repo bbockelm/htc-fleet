@@ -52,7 +52,7 @@ The profile, `sandbox/job.sb`, denies everything it does not name:
 - **Devices:** two IOKit clients, both for the GPU.
 - **Network:** none unless `proxy` is set, not even to the Mac itself. Unix sockets work inside the job's directory. One local port can be opened for the job's own server.
 
-The wrapper is signed with the hardened runtime, so a job's `DYLD_` variables have no effect on it.
+The wrapper is signed with the hardened runtime, so a job's `DYLD_` variables have no effect on it. The guard checks this when it starts and before each job, by running the wrapper with `DYLD_` variables. Where they reach it, as when System Integrity Protection is off, the guard does not start or refuses the job, and the Mac takes no jobs.
 
 Three things HTCondor offers to jobs run outside the wrapper, and are off: user-supplied transfer plugins, pre and post commands, and `condor_ssh_to_job`. Chirp is off too. HTCondor itself transfers files by URL, outside the sandbox, as `_htcjob1`.
 
