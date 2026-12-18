@@ -733,3 +733,34 @@ func TestIsolationTableDeletionRetried(t *testing.T) {
 		w.until("version 2 without the table", 10*time.Minute, func() bool { return w.runs("ep", "2") && w.host.rules == nil })
 	})
 }
+
+// TestIsolationDeletionFailureIsNotTheNextOnes: a deletion of the table that
+// failed does not count against the isolation of a release that comes next,
+// however long its hosts take to look up.
+func TestIsolationDeletionFailureIsNotTheNextOnes(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		g := w.want(isolatedSample("1"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.docker.mu.Lock()
+		w.host.noRemove = "busy"
+		w.host.names["cm3.test"] = []netip.Addr{netip.MustParseAddr("10.0.0.8")}
+		w.host.slow["cm3.test"] = 3 * time.Minute
+		w.docker.mu.Unlock()
+		plain := isolatedSample("2")
+		plain.Isolation = nil
+		g = w.want(plain)
+		w.until("version 2 with the deletion failing", 10*time.Minute, func() bool {
+			return w.runs("ep", "2") && w.settled(g) && strings.Contains(w.fleet.Status().IsolationProblem, "busy")
+		})
+		v3 := isolatedSample("3")
+		v3.Isolation.Zones[0].Reach[1].Host = "cm3.test"
+		w.want(v3)
+		w.until("version 3 or a rollback", 15*time.Minute, func() bool {
+			return w.fleet.Status().RolledBack || w.runs("ep", "3") && strings.Contains(isolation.Text(w.host.rules), "10.0.0.8")
+		})
+		if st := w.fleet.Status(); st.RolledBack {
+			t.Errorf("rolled back: %s", st.Refused)
+		}
+	})
+}

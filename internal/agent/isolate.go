@@ -159,6 +159,11 @@ func (i *isolator) set(want *isolated) {
 		i.mu.Unlock()
 		return
 	}
+	if i.want == nil && want != nil {
+		// A deletion that failed is not tried again: the table is loaded
+		// anew. Its failure is not the new isolation's.
+		i.problem, i.impossible, i.since = "", false, time.Time{}
+	}
 	i.want, i.gen, i.clear = want, i.gen+1, want == nil
 	i.mu.Unlock()
 	notify(i.changed)
