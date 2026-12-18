@@ -61,8 +61,8 @@ func TestPlanLayers(t *testing.T) {
 		texts = append(texts, f.Template)
 	}
 	want := []string{
-		"# Written by htc-zygote: the release's defaults.\nSTART = $(START)\nStartIdleTime = 900\n",
-		"# Written by htc-zygote: the values of the machine's profile.\nSTART = $(START) && (TARGET.WantDemo =?= true)\nStartIdleTime = 120\n",
+		"# Written by htc-zygote: the release's defaults.\nSTART = ($(START))\nStartIdleTime = 900\n",
+		"# Written by htc-zygote: the values of the machine's profile.\nSTART = ($(START)) && (TARGET.WantDemo =?= true)\nStartIdleTime = 120\n",
 		"# Written by htc-zygote: the machine's own values.\nStartIdleTime = 300\n",
 	}
 	if !slices.Equal(texts, want) {

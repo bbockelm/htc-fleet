@@ -97,7 +97,7 @@ func TestFormatConfGoesToHostsThatReadIt(t *testing.T) {
 			layers = append(layers, file.Text)
 		}
 	}
-	if len(layers) != 3 || !strings.HasSuffix(layers[1], "START = $(START) && (TARGET.WantDemo =?= true)\nStartIdleTime = 120\n") ||
+	if len(layers) != 3 || !strings.HasSuffix(layers[1], "START = ($(START)) && (TARGET.WantDemo =?= true)\nStartIdleTime = 120\n") ||
 		!strings.HasSuffix(layers[2], "\nStartIdleTime = 300\n") {
 		t.Errorf("layers: %q", layers)
 	}

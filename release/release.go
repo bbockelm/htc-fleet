@@ -481,24 +481,140 @@ func (v *Variable) checkConf(name, value string) error {
 }
 
 // checkExpr checks that value is a ClassAd expression, with $(MINUTE) and
-// $(HOUR) as numbers and a self-reference as true.
-func checkExpr(value string) error {
-	text := macroRE.ReplaceAllStringFunc(value, func(m string) string {
+// $(HOUR) as numbers and a self-reference as (true), and that each macro in
+// it is a whole primary: outside a string or quoted name, and touching no
+// name, number, quote or other macro.
+func checkExpr(name, value string) error {
+	if err := checkMacros(value); err != nil {
+		return err
+	}
+	if strings.TrimSpace(value) == "" {
+		return errors.New("an expression may not be empty")
+	}
+	if _, err := parser.ParseExpr(expand(name, value, "true")); err != nil {
+		return fmt.Errorf("%q is not a ClassAd expression: %w", value, err)
+	}
+	return nil
+}
+
+// checkMacros checks where the macros of an expression stand.
+func checkMacros(value string) error {
+	var quote byte
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case quote != 0 && c == '\\' && i+1 < len(value) && value[i+1] == '$',
+			quote != 0 && c == '$':
+			return fmt.Errorf("%q: a macro may not be inside a string or a quoted name", value)
+		case quote != 0 && c == '\\':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote != 0:
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '$':
+			loc := macroRE.FindStringIndex(value[i:])
+			if loc == nil || loc[0] != 0 {
+				continue
+			}
+			end := i + loc[1]
+			if i > 0 && strings.IndexByte(gluesBefore, value[i-1]) >= 0 || end < len(value) && strings.IndexByte(gluesAfter, value[end]) >= 0 {
+				return fmt.Errorf("%q: %s must stand apart from names, numbers, quotes and other macros", value, value[i:end])
+			}
+			i = end - 1
+		}
+	}
+	return nil
+}
+
+// A macro may not follow or precede these, which would join it to the token
+// next to it.
+const (
+	nameChars   = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_."
+	gluesBefore = nameChars + `"')]$`
+	gluesAfter  = nameChars + `"'([$`
+)
+
+// expand is value with $(MINUTE) and $(HOUR) as numbers and each reference
+// to name as (prior), as HTCondor reads value assigned to name after prior.
+func expand(name, value, prior string) string {
+	return macroRE.ReplaceAllStringFunc(value, func(m string) string {
 		switch ref := m[2 : len(m)-1]; {
 		case strings.EqualFold(ref, "MINUTE"):
 			return "60"
 		case strings.EqualFold(ref, "HOUR"):
 			return "3600"
+		case strings.EqualFold(ref, name):
+			return "(" + prior + ")"
 		}
-		return "true"
+		return m
 	})
-	if strings.TrimSpace(text) == "" {
-		return errors.New("an expression may not be empty")
+}
+
+// selfRefs counts the references of value to name.
+func selfRefs(name, value string) (n int) {
+	for _, m := range macroRE.FindAllStringSubmatch(value, -1) {
+		if strings.EqualFold(m[1], name) {
+			n++
+		}
 	}
-	if _, err := parser.ParseExpr(text); err != nil {
-		return fmt.Errorf("%q is not a ClassAd expression: %w", value, err)
+	return n
+}
+
+// maxComposed bounds an expression as HTCondor reads it from the layers.
+const maxComposed = 64 << 10
+
+// checkComposed checks an expression variable as HTCondor reads it from the
+// layers in order, defaults, profile and machine: each reference to itself is
+// the value of the layers below, in parentheses, and true below the lowest.
+func (r *Release) checkComposed(l Layers) (errs []error) {
+	for _, name := range slices.Sorted(maps.Keys(r.Variables)) {
+		v := r.Variables[name]
+		if v.Type != TypeExpr {
+			continue
+		}
+		var values []string
+		if v.Default != nil {
+			values = append(values, *v.Default)
+		}
+		for _, layer := range []map[string]string{l.Profile, l.Machine} {
+			if value, ok := layer[name]; ok {
+				values = append(values, value)
+			}
+		}
+		composed := "true"
+		for _, value := range values {
+			if len(value)+selfRefs(name, value)*(len(composed)+2) > maxComposed {
+				errs = append(errs, fmt.Errorf("variable %s: its layers come to more than %d bytes", name, maxComposed))
+				composed = ""
+				break
+			}
+			composed = expand(name, value, composed)
+		}
+		if composed == "" {
+			continue
+		}
+		if _, err := parser.ParseExpr(composed); err != nil {
+			errs = append(errs, fmt.Errorf("variable %s: its layers come to %q, which is not a ClassAd expression: %w", name, composed, err))
+		}
 	}
-	return nil
+	return errs
+}
+
+// written is values as a layer writes them: each reference of a value to its
+// own variable in parentheses.
+func written(values map[string]string) map[string]string {
+	out := make(map[string]string, len(values))
+	for name, value := range values {
+		out[name] = macroRE.ReplaceAllStringFunc(value, func(m string) string {
+			if strings.EqualFold(m[2:len(m)-1], name) {
+				return "(" + m + ")"
+			}
+			return m
+		})
+	}
+	return out
 }
 
 // macroRE finds HTCondor's macros and $ functions.
@@ -548,7 +664,7 @@ func (v *Variable) CheckAs(format int, name, value string) error {
 		if format != FormatConf {
 			return fmt.Errorf("type %q", v.Type)
 		}
-		return checkExpr(value)
+		return checkExpr(name, value)
 	case "enum":
 		if !slices.Contains(v.Enum, value) {
 			return fmt.Errorf("%q is not one of %s", value, strings.Join(v.Enum, ", "))
@@ -604,6 +720,9 @@ func (r *Release) RenderLayers(l Layers) (*Release, error) {
 	if r.Format == Format && len(l.Machine) > 0 {
 		errs = append(errs, fmt.Errorf("format %d has no layers; its values are one map", Format))
 	}
+	if r.Format == FormatConf && len(errs) == 0 {
+		errs = r.checkComposed(l)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
@@ -627,11 +746,11 @@ func (r *Release) RenderLayers(l Layers) (*Release, error) {
 						defaults[name] = *v.Default
 					}
 				}
-				f.Template = layerText("the release's defaults", defaults)
+				f.Template = layerText("the release's defaults", written(defaults))
 			case LayerProfile:
-				f.Template = layerText("the values of the machine's profile", r.reloading(l.Profile, f.Reload))
+				f.Template = layerText("the values of the machine's profile", written(r.reloading(l.Profile, f.Reload)))
 			case LayerMachine:
-				f.Template = layerText("the machine's own values", r.reloading(l.Machine, f.Reload))
+				f.Template = layerText("the machine's own values", written(r.reloading(l.Machine, f.Reload)))
 			default:
 				f.Template = fill(f.Template)
 			}

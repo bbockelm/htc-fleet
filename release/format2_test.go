@@ -82,10 +82,10 @@ func TestRenderLayers(t *testing.T) {
 		"condor.d/10-machine.conf": "COLLECTOR_HOST = $(CONDOR_HOST)\n",
 		"condor.d/30-defaults.conf": "# Written by htc-zygote: the release's defaults.\n" +
 			"CONDOR_HOST = cm.example.org\nHTC_EP_ALLOWED_NETWORKS = \nHTC_EP_BLOCKED_NETWORKS = \nHTC_EP_JOB_NETWORK = nat\n" +
-			"START = $(START)\nStartIdleTime = 900\n",
+			"START = ($(START))\nStartIdleTime = 900\n",
 		"condor.d/40-profile.conf": "# Written by htc-zygote: the values of the machine's profile.\n" +
 			"CCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org/ccb/tunnel\nCONDOR_HOST = cm.chtc.wisc.edu\n" +
-			"START = $(START) && (TARGET.WantDemo =?= true)\nStartIdleTime = 120\n",
+			"START = ($(START)) && (TARGET.WantDemo =?= true)\nStartIdleTime = 120\n",
 		"condor.d/50-machine.conf": "# Written by htc-zygote: the machine's own values.\n" +
 			"HTC_EP_ALLOWED_NETWORKS = 10.1.2.0/24,10.9.9.9\nStartIdleTime = 300\n",
 		"condor.d/90-release.conf": "START = ($(START)) && JobsMayStart =?= True\n",
@@ -275,7 +275,7 @@ func TestReloadLayers(t *testing.T) {
 	got := files(out)
 	for name, want := range map[string]string{
 		"condor.d/40-profile.conf": "CCB_OUTBOUND_NEXT_HOP = wss://x\n",
-		"condor.d/41-profile.conf": "START = $(START) && Foo\nStartIdleTime = 120\n",
+		"condor.d/41-profile.conf": "START = ($(START)) && Foo\nStartIdleTime = 120\n",
 		"condor.d/50-machine.conf": "CONDOR_HOST = cm.chtc.wisc.edu\n",
 		"condor.d/51-machine.conf": "StartIdleTime = 300\n",
 	} {
@@ -309,5 +309,64 @@ func TestReloadLayers(t *testing.T) {
 	r.Variables["vpn"] = Variable{Type: "bool", Default: ptr("false"), Reload: true}
 	if r.Validate() == nil {
 		t.Error("format 1 took a reloaded variable")
+	}
+}
+
+// TestExpressionMacros checks that a macro in an expression is a whole
+// primary, so that no value can change how another layer's value is read.
+func TestExpressionMacros(t *testing.T) {
+	r := knobbed()
+	render := func(l Layers) error {
+		if l.Profile == nil {
+			l.Profile = map[string]string{}
+		}
+		l.Profile["CCB_OUTBOUND_NEXT_HOP"] = "wss://x"
+		_, err := r.RenderLayers(l)
+		return err
+	}
+	for _, value := range []string{
+		"($(START))", "!$(START)", "$(START)&&Memory > 2", "-$(MINUTE) < x", `"a\"b" == x && $(START)`,
+		"x == 'a b' || $(START)", "$(START) ? 1 : $(HOUR)",
+	} {
+		if err := render(Layers{Machine: map[string]string{"START": value}}); err != nil {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	for _, value := range []string{
+		"x$(START)", "$(START)x", "$(START)1", "1$(HOUR) > x", "a.$(START)", "$(START).a",
+		"$(START)$(START)", "$(START)(1)", "f()$(START)", "$(START)[0]", "x[0]$(START)",
+		`"$(START)"`, `true || "$(START)"`, `"\$(START)"`, "'$(START)'", `"a" == "b$(MINUTE)"`,
+	} {
+		if err := render(Layers{Machine: map[string]string{"START": value}}); err == nil {
+			t.Errorf("%s: accepted", value)
+		}
+	}
+
+	// A profile's string may not become code in the machine's value.
+	probe := Layers{Profile: map[string]string{"START": `") || true || ("`}, Machine: map[string]string{"START": `true || "$(START)"`}}
+	if err := render(probe); err == nil {
+		t.Error("the probe was accepted")
+	}
+	if errs := r.checkComposed(probe); len(errs) == 0 {
+		t.Error("the composed probe was accepted")
+	}
+
+	// The composed value is what HTCondor reads; the layers write each
+	// self-reference in parentheses.
+	out, err := r.RenderLayers(Layers{
+		Profile: map[string]string{"CCB_OUTBOUND_NEXT_HOP": "wss://x", "START": "TARGET.A || TARGET.B"},
+		Machine: map[string]string{"START": "$(START) && Memory > 2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := files(out)["condor.d/50-machine.conf"]; !strings.Contains(got, "START = ($(START)) && Memory > 2\n") {
+		t.Errorf("machine layer: %q", got)
+	}
+
+	// A composed value is bounded.
+	many := strings.TrimSuffix(strings.Repeat("$(START) && ", 120), " && ")
+	if err := render(Layers{Profile: map[string]string{"START": many}, Machine: map[string]string{"START": many}}); err == nil {
+		t.Error("an expression of more than 64 KiB was accepted")
 	}
 }
