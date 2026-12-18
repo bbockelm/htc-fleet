@@ -16,93 +16,6 @@ import (
 	"github.com/bbockelm/htc-fleet/release"
 )
 
-func TestRepository(t *testing.T) {
-	for ref, want := range map[string]string{
-		"busybox@sha256:00":                  "docker.io/library/busybox",
-		"busybox:1@sha256:00":                "docker.io/library/busybox",
-		"htcondor/execute":                   "docker.io/htcondor/execute",
-		"docker.io/busybox":                  "docker.io/library/busybox",
-		"index.docker.io/htcondor/execute:1": "docker.io/htcondor/execute",
-		"localhost/a":                        "localhost/a",
-		"localhost:5000/a:2@sha256:00":       "localhost:5000/a",
-		"ghcr.io/a/b":                        "ghcr.io/a/b",
-	} {
-		if got := repository(ref); got != want {
-			t.Errorf("%s: got %s, want %s", ref, got, want)
-		}
-	}
-	if got := pinned("localhost:5000/a:2@sha256:00"); got != "localhost:5000/a@sha256:00" {
-		t.Errorf("got %s", got)
-	}
-}
-
-func TestAllowedImages(t *testing.T) {
-	p := Policy{Images: []string{"ghcr.io/org/one", "ghcr.io/team/", "htcondor/"}}
-	for repo, want := range map[string]bool{
-		"ghcr.io/org/one": true, "ghcr.io/org/one2": false, "ghcr.io/org/one/two": false,
-		"ghcr.io/team/x": true, "ghcr.io/team/x/y": true, "ghcr.io/teammate/x": false,
-		"htcondor/execute": true, "evil.io/htcondor/execute": false,
-	} {
-		if got := p.allowsImage(repository(repo + "@sha256:00")); got != want {
-			t.Errorf("%s: %t", repo, got)
-		}
-	}
-}
-
-func TestPolicyOnComponents(t *testing.T) {
-	p := Policy{
-		Images: []string{"reg.test/"}, CustomProfiles: true, Capabilities: []string{"CAP_NET_ADMIN"},
-		Devices: []string{"/dev/fuse"}, Binds: []Bind{{Path: "/usr"}, {Path: "/htc-test", Writable: true}},
-	}
-	for name, c := range map[string]struct {
-		change func(*release.Component)
-		reason string // empty if it is allowed
-	}{
-		"nothing":            {func(*release.Component) {}, ""},
-		"capability":         {func(c *release.Component) { c.CapAdd = []string{"net_admin"} }, ""},
-		"another capability": {func(c *release.Component) { c.CapAdd = []string{"SYS_ADMIN"} }, "capability SYS_ADMIN"},
-		"every capability":   {func(c *release.Component) { c.CapAdd = []string{"ALL"} }, "capability ALL"},
-		"device":             {func(c *release.Component) { c.Devices = []string{"/dev/fuse"} }, ""},
-		"device elsewhere":   {func(c *release.Component) { c.Devices = []string{"/dev/sda:/dev/fuse"} }, "device"},
-		"docker socket":      {func(c *release.Component) { c.DockerSocket = true }, "control of Docker"},
-		"host network":       {func(c *release.Component) { c.Network = "host" }, "own network"},
-		"gpus":               {func(c *release.Component) { c.GPUs = true }, "the GPU"},
-		"cgroups":            {func(c *release.Component) { c.WritableCgroup = true }, "cgroups"},
-		"seccomp":            {func(c *release.Component) { c.Seccomp = `{"defaultAction":"SCMP_ACT_ERRNO"}` }, ""},
-		"no seccomp":         {func(c *release.Component) { c.Seccomp = "unconfined" }, "not a JSON object"},
-		"null seccomp":       {func(c *release.Component) { c.Seccomp = "null" }, "not a JSON object"},
-		"job label alone":    {func(c *release.Component) { c.JobLabel = "com.docker.compose.project" }, "job_label without"},
-		"read below": {func(c *release.Component) {
-			c.Mounts = []release.Mount{{Type: "bind", Source: "/usr/bin", Target: "/x", ReadOnly: true}}
-		}, ""},
-		"write below": {func(c *release.Component) {
-			c.Mounts = []release.Mount{{Type: "bind", Source: "/usr/bin", Target: "/x"}}
-		}, "writing to"},
-		"write allowed": {func(c *release.Component) {
-			c.Mounts = []release.Mount{{Type: "bind", Source: "/htc-test/new", Target: "/x"}}
-		}, ""},
-		"beside": {func(c *release.Component) {
-			c.Mounts = []release.Mount{{Type: "bind", Source: "/usrlocal", Target: "/x", ReadOnly: true}}
-		}, "reading /usrlocal"},
-	} {
-		comp := release.Component{Name: "c", Image: image("x"), Network: "bridge"}
-		c.change(&comp)
-		err := p.check(&release.Release{Components: []release.Component{comp}})
-		if (err == nil) != (c.reason == "") || err != nil && !strings.Contains(err.Error(), c.reason) {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-	for driver, ok := range map[string]bool{"bridge": true, "macvlan": false, "host": false, "htc": true} {
-		n := release.Network{Name: "n", Driver: driver, After: "c"}
-		if err := p.check(&release.Release{Networks: []release.Network{n}}); (err == nil) != ok {
-			t.Errorf("driver %s: %v", driver, err)
-		}
-	}
-	if err := p.check(&release.Release{Networks: []release.Network{{Name: "n", Driver: "htc"}}}); err == nil {
-		t.Error("took a driver that nobody provides")
-	}
-}
-
 // trustedDir makes a directory that no other user can change. The usual one for
 // temporary files often does not do, since everybody can write to /tmp.
 func trustedDir(t *testing.T) string {
@@ -123,6 +36,12 @@ func trustedDir(t *testing.T) string {
 	}
 	t.Fatal("others can change the home directory and the one for temporary files; set TMPDIR to another")
 	return ""
+}
+
+func TestPinned(t *testing.T) {
+	if got := pinned("localhost:5000/a:2@sha256:00"); got != "localhost:5000/a@sha256:00" {
+		t.Errorf("got %s", got)
+	}
 }
 
 // Nobody but root can decide what a bind source means.
@@ -146,7 +65,7 @@ func TestBindSources(t *testing.T) {
 		"link": false, "link/sub": false,
 	} {
 		m := release.Mount{Type: "bind", Source: filepath.Join(root, source), ReadOnly: true}
-		if err := p.checkBind(m); (err == nil) != ok {
+		if err := checkBind(&p, m); (err == nil) != ok {
 			t.Errorf("%s: %v", source, err)
 		}
 	}
@@ -497,7 +416,7 @@ func TestDefaultPolicyAllowsSparkBinds(t *testing.T) {
 					continue
 				}
 				binds++
-				if !p.allowsBind(m) {
+				if !p.AllowsBind(m) {
 					t.Errorf("%s: %s binds %s (read-only %t), which the default policy does not allow", file, c.Name, m.Source, m.ReadOnly)
 				}
 			}
@@ -535,7 +454,7 @@ func TestDefaultPolicyAllowsReleasedImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if image := "ghcr.io/bbockelm/" + string(m[1]); !p.allowsImage(image) {
+	if image := "ghcr.io/bbockelm/" + string(m[1]); !p.AllowsImage(image) {
 		t.Errorf("the default policy does not allow %s, the image the release workflow publishes", image)
 	}
 }

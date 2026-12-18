@@ -78,7 +78,7 @@ setting in effect came from: the file, `htc-zygote install`, or the default.
 
 `service` and `release_keys` must come from the file or from `install`. The
 values above of the three settings after them are the defaults. Without `allow`, the default in
-[`default-policy.json`](../internal/agent/default-policy.json) applies; with it,
+[`policy/default.json`](../policy/default.json) applies; with it,
 only what it lists is allowed.
 
 - An image entry that ends in `/` allows every repository below it.

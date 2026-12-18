@@ -1,11 +1,8 @@
 package agent
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/mldsa"
-	_ "embed" // for the default policy
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -92,17 +89,6 @@ func (c *Config) Origins() map[string]string { return maps.Clone(c.origins) }
 
 func (c *Config) sendsLogs() bool { return c.SendLogs == nil || *c.SendLogs }
 
-//go:embed default-policy.json
-var defaultPolicy []byte
-
-// DefaultPolicy is what a machine allows whose settings do not say.
-func DefaultPolicy() (*Policy, error) {
-	var p Policy
-	dec := json.NewDecoder(bytes.NewReader(defaultPolicy))
-	dec.DisallowUnknownFields()
-	return &p, dec.Decode(&p)
-}
-
 // DefaultPaths are settings that say only where things are.
 func DefaultPaths() *Config {
 	return &Config{stateDir: stateDir, runDir: runDir, containerPrefix: containerPrefix}
@@ -143,5 +129,5 @@ func (c *Config) complete() error {
 			return err
 		}
 	}
-	return c.Allow.validate()
+	return c.Allow.Validate()
 }

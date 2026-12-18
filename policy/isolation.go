@@ -1,4 +1,4 @@
-package agent
+package policy
 
 import (
 	"errors"
@@ -9,8 +9,8 @@ import (
 	"github.com/bbockelm/htc-fleet/release"
 )
 
-// IsolationPolicy is what the administrator asks of a release's isolation.
-type IsolationPolicy struct {
+// Isolation is what the administrator asks of a release's isolation.
+type Isolation struct {
 	// Required refuses a release without isolation, with a network outside its
 	// zones, or with a component on Docker's own bridge network or the
 	// machine's. It covers the release's own networks, not the containers that
@@ -22,7 +22,7 @@ type IsolationPolicy struct {
 	OpenNets []string `json:"open_nets,omitempty"`
 }
 
-func (p *IsolationPolicy) validate() error {
+func (p *Isolation) validate() error {
 	for _, n := range p.OpenNets {
 		if prefix, err := netip.ParsePrefix(n); err != nil || !prefix.Addr().Is4() || prefix.Masked() != prefix {
 			return fmt.Errorf("allow.isolation.open_nets has %q, which is not an IPv4 network such as 10.1.2.0/24", n)
@@ -32,7 +32,7 @@ func (p *IsolationPolicy) validate() error {
 }
 
 // check reports what in a rendered release the policy does not allow.
-func (p *IsolationPolicy) check(r *release.Release) (errs []error) {
+func (p *Isolation) check(r *release.Release) (errs []error) {
 	iso := r.Isolation
 	if p.Required {
 		if iso == nil {
