@@ -13,7 +13,7 @@ require (
 	authelia.com/provider/oauth2 v0.4.7
 	github.com/PelicanPlatform/classad v0.55.0
 	github.com/htcondor/cedar v0.7.27
-	github.com/htcondor/golang-htcondor v0.38.0
+	github.com/htcondor/golang-htcondor v0.39.0
 	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
