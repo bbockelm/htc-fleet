@@ -39,6 +39,7 @@ type Agent struct {
 
 	kick     chan struct{} // makes the sync loop try now
 	changed  chan struct{} // the status is worth reporting
+	problems chan struct{} // DockerProblem or SendProblem changed
 	enrolled sync.Mutex    // held during an interactive enrollment
 
 	mu      sync.Mutex
@@ -100,7 +101,7 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	hidden := &secrets{}
 	a := &Agent{
 		cfg: cfg, log: opts.Log, secrets: hidden,
-		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), updated: make(chan struct{}),
+		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), problems: make(chan struct{}, 1), updated: make(chan struct{}),
 	}
 	a.fleet = newFleet(cfg.Service, opts.Transport, key, hidden, func() bool { return a.store.get().HostID != "" })
 	if a.store, err = openStore(cfg.stateDir); err != nil {
@@ -131,6 +132,7 @@ func (a *Agent) build(opts Options) error {
 		return err
 	}
 	a.sender.refused = a.refusedBy
+	a.sender.changed = func() { notify(a.problems) }
 	a.sender.admitted = func() bool {
 		s := a.store.get()
 		return s.HostID != "" && !s.Revoked
@@ -230,6 +232,9 @@ func (a *Agent) publish(r report) {
 	defer a.mu.Unlock()
 	if !reflect.DeepEqual(a.last.status, r.status) {
 		notify(a.changed)
+	}
+	if r.docker != a.last.docker {
+		notify(a.problems)
 	}
 	a.last = r
 }
@@ -536,20 +541,20 @@ func (a *Agent) setPaused(paused bool, who string) error {
 	return err
 }
 
-// reportLoop sends the status when it changes, and every five minutes.
+// problemsEvery is how often a change of DockerProblem or SendProblem alone
+// may bring a report. Either can come and go with each attempt.
+const problemsEvery = time.Minute
+
+// reportLoop sends the status when it changes, and every five minutes. The
+// counts of what waits to be sent go with each report, and bring none.
 func (a *Agent) reportLoop(ctx context.Context) {
 	var b backoff
 	machine := describeMachine()
+	var problemsAt time.Time // when a change of the problems last brought a report
 	for {
 		wait := 5 * time.Minute
 		if s := a.store.get(); s.HostID != "" && !s.Revoked {
-			a.mu.Lock()
-			st := a.last.status
-			a.mu.Unlock()
-			st.Machine, st.Time = machine, time.Now().UTC()
-			if st.Components == nil {
-				st.Components = []api.ComponentStatus{}
-			}
+			st := a.status(machine)
 			if err := a.fleet.report(ctx, &st); err != nil {
 				a.refusedBy(err)
 				wait = b.next()
@@ -558,19 +563,59 @@ func (a *Agent) reportLoop(ctx context.Context) {
 			}
 		}
 		// Changes come in bursts.
-		if !sleep(ctx, time.Second) {
+		if !sleep(ctx, time.Second) || !a.nextReport(ctx, wait, &problemsAt) {
 			return
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-a.changed:
-			timer.Stop()
-		case <-timer.C:
 		}
 	}
+}
+
+// nextReport waits until the next report is due. It returns false when ctx
+// ends.
+func (a *Agent) nextReport(ctx context.Context, wait time.Duration, problemsAt *time.Time) bool {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	var later *time.Timer
+	defer func() {
+		if later != nil {
+			later.Stop()
+		}
+	}()
+	var soon <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-a.changed:
+			return true
+		case <-timer.C:
+			return true
+		case <-a.problems:
+			if d := problemsEvery - time.Since(*problemsAt); d > 0 {
+				if later == nil {
+					later = time.NewTimer(d)
+					soon = later.C
+				}
+				continue
+			}
+		case <-soon:
+		}
+		*problemsAt = time.Now()
+		return true
+	}
+}
+
+// status is the report to send now.
+func (a *Agent) status(machine api.Machine) api.Status {
+	a.mu.Lock()
+	st, docker := a.last.status, a.last.docker
+	a.mu.Unlock()
+	st.Machine, st.Time = machine, time.Now().UTC()
+	if st.Components == nil {
+		st.Components = []api.ComponentStatus{}
+	}
+	st.DockerProblem = docker
+	st.AuditWaiting, st.LogsWaiting, st.SendProblem = a.sender.state()
+	return st
 }
 
 // PublicKey returns this host's public key, making the key if there is none.

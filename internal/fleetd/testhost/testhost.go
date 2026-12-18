@@ -301,7 +301,12 @@ func (h *Host) Report(ctx context.Context, s *api.Status) error {
 	if err != nil {
 		return err
 	}
-	_, err = h.do(ctx, http.MethodPost, api.StatusPath, "application/json", body, h.Token.AccessToken, nil)
+	return h.ReportJSON(ctx, body)
+}
+
+// ReportJSON sends a report as it is written, as an older host may.
+func (h *Host) ReportJSON(ctx context.Context, body []byte) error {
+	_, err := h.do(ctx, http.MethodPost, api.StatusPath, "application/json", body, h.Token.AccessToken, nil)
 	return err
 }
 

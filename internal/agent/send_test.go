@@ -628,3 +628,66 @@ func TestSpoolForgets(tt *testing.T) {
 		t.Error("kept a source that is gone", err)
 	}
 }
+
+// Docker's problem and sending's go to the service, but neither they nor the
+// counts of what waits to be sent bring a report each time they change.
+func TestLocalProblemsReported(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		time.Sleep(time.Minute)
+		if st := w.fleet.Status(); st.DockerProblem != "" || st.SendProblem != "" {
+			t.Errorf("problems when there are none: %+v", st)
+		}
+		// talk says a line every five seconds for a while, and returns how
+		// many reports came meanwhile.
+		talk := func(d time.Duration) int {
+			before := w.fleet.Reports()
+			for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(5 * time.Second) {
+				w.docker.say("ep", "line")
+			}
+			return w.fleet.Reports() - before
+		}
+
+		w.fleet.Trouble(func(string) fleettest.Trouble { return fleettest.Trouble{Status: http.StatusServiceUnavailable} })
+		w.docker.say("ep", "first")
+		w.until("the send problem", time.Minute, func() bool {
+			st := w.fleet.Status()
+			return st.SendProblem == "the service answered: trouble"
+		})
+		// Five minutes apart, and once at the start.
+		if n := talk(30 * time.Minute); n > 8 {
+			t.Errorf("%d reports in 30 minutes while lines wait", n)
+		}
+		if st := w.fleet.Status(); st.LogsWaiting < 300 {
+			t.Errorf("%d lines wait", st.LogsWaiting)
+		}
+
+		// Every other batch fails, so the problem comes and goes with each.
+		var batches int
+		w.fleet.Trouble(func(string) fleettest.Trouble {
+			batches++
+			if batches%2 == 0 {
+				return fleettest.Trouble{Status: http.StatusInternalServerError, Keep: true}
+			}
+			return fleettest.Trouble{}
+		})
+		if n := talk(30 * time.Minute); n > 40 {
+			t.Errorf("%d reports in 30 minutes while the problem comes and goes", n)
+		}
+
+		w.fleet.Trouble(nil)
+		w.until("no send problem", 10*time.Minute, func() bool {
+			st := w.fleet.Status()
+			return st.SendProblem == "" && st.LogsWaiting == 0 && st.AuditWaiting == 0
+		})
+
+		w.docker.mu.Lock()
+		w.docker.down = true
+		w.docker.mu.Unlock()
+		w.until("the Docker problem", time.Minute, func() bool { return w.fleet.Status().DockerProblem == "cannot reach Docker" })
+		w.docker.mu.Lock()
+		w.docker.down = false
+		w.docker.mu.Unlock()
+		w.until("no Docker problem", time.Minute, func() bool { return w.fleet.Status().DockerProblem == "" })
+	})
+}

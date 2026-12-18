@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { AuditLog } from '@/components/AuditLog';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DataTable } from '@/components/DataTable';
+import { HostProblems } from '@/components/HostProblems';
 import { LogViewer } from '@/components/LogViewer';
 import { MachineFactsList } from '@/components/MachineFactsList';
 import { PersonName } from '@/components/Person';
@@ -39,6 +40,7 @@ function Details({ machine: m }: { machine: Machine }) {
         {m.paused && m.state.key !== 'paused' && <p>Its owner paused it, on the machine.</p>}
         {m.clock_off !== 0 && <p>Its clock is wrong by about {Math.round(Math.abs(m.clock_off) / 60)} minutes. It cannot get tokens until that is put right.</p>}
       </Notice>
+      {!revoked && <HostProblems machine={m} />}
 
       {m.settings.length > 0 && (
         <Card title="Settings">

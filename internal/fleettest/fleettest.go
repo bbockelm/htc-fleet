@@ -112,6 +112,13 @@ func (s *Server) Status() *api.Status {
 	return &s.statuses[len(s.statuses)-1]
 }
 
+// Reports counts the reports that have come.
+func (s *Server) Reports() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.statuses)
+}
+
 // Problems returns what hosts did that they should not have.
 func (s *Server) Problems() []string {
 	s.mu.Lock()

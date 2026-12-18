@@ -230,6 +230,8 @@ export interface Machine extends MachineSummary {
   sends_logs: boolean | null;
   logs: { name: string; bytes: number; last: string | null }[];
   trail_at: string | null;
+  docker_problem: string;
+  send_problem: string;
   profiles?: string[];
   staff: boolean;
 }

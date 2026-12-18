@@ -182,7 +182,9 @@ type Desired struct {
 }
 
 // Status is a host's report, sent on every change and at least every five
-// minutes.
+// minutes. A change of DockerProblem or SendProblem is sent at most once a
+// minute, and the counts of what waits to be sent are sent with the next
+// report.
 type Status struct {
 	Generation    string            `json:"generation"`               // last one fully applied
 	ReleaseDigest string            `json:"release_digest,omitempty"` // of the release now running
@@ -196,6 +198,12 @@ type Status struct {
 	Components    []ComponentStatus `json:"components"`
 	Machine       Machine           `json:"machine"`
 	Time          time.Time         `json:"time"`
+
+	// Problems on the host itself. An older host sends none of them.
+	DockerProblem string `json:"docker_problem,omitempty"` // why Docker cannot be used
+	SendProblem   string `json:"send_problem,omitempty"`   // why the audit trail and logs do not reach the service
+	AuditWaiting  int64  `json:"audit_waiting,omitempty"`  // records of the audit trail that the service lacks
+	LogsWaiting   int64  `json:"logs_waiting,omitempty"`   // lines of logs that wait to be sent
 }
 
 // Values for Status.SelfUpdate.

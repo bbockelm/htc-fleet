@@ -247,9 +247,13 @@ type webMachineInfo struct {
 	SendsLogs *bool          `json:"sends_logs"`
 	Logs      []webLogSource `json:"logs"`
 	TrailAt   *time.Time     `json:"trail_at"` // when a record of its audit trail last came
-	Events    []webEvent     `json:"events"`
-	Profiles  []string       `json:"profiles,omitempty"` // for staff
-	Staff     bool           `json:"staff"`
+	// DockerProblem and SendProblem are what the machine said about itself
+	// in its last report.
+	DockerProblem string     `json:"docker_problem"`
+	SendProblem   string     `json:"send_problem"`
+	Events        []webEvent `json:"events"`
+	Profiles      []string   `json:"profiles,omitempty"` // for staff
+	Staff         bool       `json:"staff"`
 }
 
 const historyLength = 50
@@ -287,6 +291,7 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 	if h.Status != nil {
 		out.Components = append(out.Components, h.Status.Components...)
 		out.ReportedAt = timeOrNil(h.StatusAt)
+		out.DockerProblem, out.SendProblem = h.Status.DockerProblem, h.Status.SendProblem
 		if off := h.Status.Time.Sub(h.StatusAt); !h.Status.Time.IsZero() && off.Abs() > 2*time.Minute {
 			out.ClockOff = int(off / time.Second)
 		}
