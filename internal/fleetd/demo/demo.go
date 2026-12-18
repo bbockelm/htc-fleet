@@ -40,10 +40,13 @@ type Options struct {
 	PublicURL string
 	ReadyFile string // gets a Ready, in JSON, once everything is up
 	ZygoteDir string
-	Machines  int // pretend ones
-	Installer func(server.InstallerParams) ([]byte, error)
-	Out       io.Writer
-	Logger    *slog.Logger
+	// ReleaseKeys are files of other release keys to trust, such as the
+	// one that signed the update beside the builds.
+	ReleaseKeys []string
+	Machines    int // pretend ones
+	Installer   func(server.InstallerParams) ([]byte, error)
+	Out         io.Writer
+	Logger      *slog.Logger
 }
 
 // Ready is what a test needs to know about a running demo.
@@ -121,7 +124,7 @@ func Run(ctx context.Context, o Options) error {
 		OIDC: config.OIDC{Issuer: issuer, ClientID: "htc-fleetd-demo", ClientSecretFile: secretFile,
 			StaffGroups: []string{"fleet-staff"}, EnrollGroups: []string{"fleet-members"}},
 		Git:         config.Git{Repository: repo},
-		ReleaseKeys: []string{pub},
+		ReleaseKeys: append([]string{pub}, o.ReleaseKeys...),
 		PoolTokens:  config.PoolTokens{Enabled: true, SigningKeyFile: poolKey, TrustDomain: "fleet-demo.test"},
 		ZygoteDir:   o.ZygoteDir,
 	}

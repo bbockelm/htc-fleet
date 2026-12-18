@@ -534,7 +534,7 @@ var packageNames = []string{"htc-zygote_1.2.3-1_amd64.deb", "htc-zygote_1.2.3-1_
 // packageFleet is a service with builds of v1.2.3 and their packages, a
 // package of an older version, and a file that is not a package. It trusts
 // two keys.
-func packageFleet(t *testing.T) (f *fleet, dir string, logs *lockedBuffer) {
+func packageFleet(t *testing.T, change ...func(*fleet)) (f *fleet, dir string, logs *lockedBuffer) {
 	t.Helper()
 	names := packageNames
 	logs = &lockedBuffer{}
@@ -561,6 +561,9 @@ func packageFleet(t *testing.T) (f *fleet, dir string, logs *lockedBuffer) {
 			t.Fatal(err)
 		}
 		f.opts.Installer = func(p InstallerParams) ([]byte, error) { return json.Marshal(p) }
+		for _, c := range change {
+			c(f)
+		}
 	})
 	return f, dir, logs
 }

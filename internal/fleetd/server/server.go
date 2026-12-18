@@ -49,6 +49,12 @@ type Options struct {
 	enrollment *enrollmentLimits
 	// advertise replaces the sending of ads to the collectors in tests.
 	advertise sendAds
+	// tools replace the programs that write the repository's indexes,
+	// releasePackageKey the key that signs RPMs of releases, and
+	// repoKeyBits the size of a new repository key, in tests.
+	tools             *repoTools
+	releasePackageKey []byte
+	repoKeyBits       int
 }
 
 // These are fixed.
@@ -100,6 +106,11 @@ type Server struct {
 	poll       time.Duration // between checks of the repository
 	enroll     enrollmentLimits
 	sendAds    sendAds // if not nil, replaces the advertiser's sending
+
+	pkgRepo           *repository // nil if there is none
+	tools             *repoTools
+	releasePackageKey []byte
+	repoKeyBits       int
 
 	snap atomic.Pointer[fleetrepo.Snapshot]
 	told sync.Map // the generation last saved for each host
@@ -174,11 +185,13 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 			TokenSetting: cfg.Setting("git.token_file")},
 		oidc: &oidcProvider{cfg: cfg.OIDC, secretSetting: cfg.Setting("oidc.client_secret_file"),
 			client: &http.Client{Timeout: 30 * time.Second}},
-		hub:      newHub(),
-		https:    strings.HasPrefix(cfg.PublicURL, "https://"),
-		poll:     cmp.Or(opts.PollInterval, repoPollInterval),
-		enroll:   enroll,
-		sendAds:  opts.advertise,
+		hub:     newHub(),
+		https:   strings.HasPrefix(cfg.PublicURL, "https://"),
+		poll:    cmp.Or(opts.PollInterval, repoPollInterval),
+		enroll:  enroll,
+		sendAds: opts.advertise,
+
+		tools: opts.tools, releasePackageKey: opts.releasePackageKey, repoKeyBits: opts.repoKeyBits,
 		prompt:   make(chan struct{}, 1),
 		stopping: make(chan struct{}),
 
@@ -265,6 +278,9 @@ func (s *Server) open(ctx context.Context) error {
 		return err
 	}
 	s.oauth = newAuthServer(s, key)
+	if err := s.openRepository(ctx); err != nil {
+		return err
+	}
 	lim := s.cfg.Logs
 	if s.logs, err = logstore.Open(filepath.Join(s.cfg.DataDir, "logs"), logstore.Limits{PerHost: int64(lim.PerMachineMB) << 20,
 		Total: int64(lim.TotalMB) << 20, Keep: lim.Keep.D()}, nil); err != nil {
@@ -304,7 +320,7 @@ func (s *Server) Close() error {
 	if s.journal != nil {
 		err = s.journal.close()
 	}
-	return errors.Join(err, s.store.Close())
+	return errors.Join(err, s.closeRepository(), s.store.Close())
 }
 
 // shutdownTime is how long requests in progress have to finish.

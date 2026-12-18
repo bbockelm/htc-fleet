@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/pkgrepo"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
@@ -66,6 +67,10 @@ func (s *Server) routes() []route {
 		{"GET", "/install.sh", anyone, s.installScript},
 		{"GET", api.DownloadPath + "{file}", anyone, s.download},
 		{"GET", packagesPath + "{file}", anyone, s.downloadPackage},
+		{"GET", releaseKeysPath, anyone, s.releaseKeys},
+		{"GET", pkgrepo.Path + "{file}", anyone, s.repoFile},
+		{"GET", pkgrepo.Path + pkgrepo.RPMDir + "/{rpm...}", anyone, s.repoContent},
+		{"GET", pkgrepo.Path + pkgrepo.DebDir + "/{deb...}", anyone, s.repoContent},
 		{"POST", "/webhook/git", anyone, s.webhook},
 
 		{"GET", api.MetadataPath, anyone, s.oauthMetadata},
