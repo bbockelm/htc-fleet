@@ -55,6 +55,7 @@ SETTABLE_ATTRS_OWNER = StartIdleTime
 | `HTC_EP_JOB_NETWORK` | `nat` | `nat`: the internet, but not this machine or its networks. `none`: nothing. `chtc-spark-vpn` has `vpn` and `none`, with `vpn` the default. |
 | `CCB_OUTBOUND_NEXT_HOP` | | `chtc-spark-vpn` only, required: the far end of the tunnel, such as `wss://ccb.example.org/ccb/tunnel` |
 | `StartIdleTime` | `15 * $(MINUTE)` | Seconds without the owner before a job may start |
+| `DrainRetirement` | 14280 | Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on; at most 14280 |
 | `RESERVED_MEMORY` | 24576 | Memory, in MB, that jobs are never offered |
 | `RESERVED_DISK` | 102400 | Free disk space, in MB, below which no job runs |
 | `StartFreeMemory` | 32768 | Free memory, in MB, needed before a job starts |
@@ -70,8 +71,8 @@ own values to `condor.d/30-defaults.conf`, `40-profile.conf` and
 `50-machine.conf` (and `41-` and `51-`, below); `condor_config_val -v` in the `ep` container shows which one
 set a value. `90-release.conf` adds the release's own conditions to `START`.
 
-Settings marked `reload=true` in `variables.info` (`START`, `StartIdleTime`, the
-`*FreeMemory` thresholds and the two network lists) are written to
+Settings marked `reload=true` in `variables.info` (`START`, `StartIdleTime`,
+`DrainRetirement`, the `*FreeMemory` thresholds and the two network lists) are written to
 `41-profile.conf` and `51-machine.conf`, and a change of them takes effect at
 once. A change of any other setting replaces the execution point's container
 once the running job has finished, or after four hours. `CONDOR_HOST` and the

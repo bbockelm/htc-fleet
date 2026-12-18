@@ -70,9 +70,12 @@ class Release(unittest.TestCase):
     def test_a_drain_ends_before_the_ep_is_stopped(self):
         _, release = self.write("r")
         limit = next(c["drain_limit_seconds"] for c in release["components"] if c["name"] == "ep")
+        retirement = release["variables"]["DrainRetirement"]
+        self.assertEqual((retirement["default"], retirement["max"], retirement.get("reload")), (str(limit - 120), limit - 120, True))
         with open(os.path.join(TOP, "release", "ep.policy.conf"), encoding="utf-8") as f:
-            retirement = int(re.search(r"^DrainRetirement = (\d+)$", f.read(), re.M).group(1))
-        self.assertEqual(retirement, limit - 120)
+            policy = f.read()
+        self.assertNotRegex(policy, r"(?m)^DrainRetirement\s*=")
+        self.assertIn("$(DrainRetirement)", policy)
 
     def test_the_settings_are_htcondor_configuration(self):
         for flags in ([], ["--vpn"]):
@@ -93,7 +96,7 @@ class Release(unittest.TestCase):
                               (None, False)])
             # What reloaded in place before reloads still; the rest replaces the container.
             self.assertEqual(sorted(n for n, v in variables.items() if v.get("reload")),
-                             ["EvictFreeMemory", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS", "HurryFreeMemory",
+                             ["DrainRetirement", "EvictFreeMemory", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS", "HurryFreeMemory",
                               "KillFreeMemory", "START", "StartFreeMemory", "StartIdleTime"])
             # Only the guard's file, which is not HTCondor's, has values filled in.
             for name in os.listdir(out):

@@ -23,6 +23,13 @@ type=int
 range=60,86400
 description=Seconds without the owner before a job may start
 
+[DrainRetirement]
+reload=true
+default=14280
+type=int
+range=0,14280
+description=Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on, unless the owner needs the machine. At most 2 minutes less than the ep component's drain_limit_seconds.
+
 [RESERVED_MEMORY]
 default=24576
 type=int
