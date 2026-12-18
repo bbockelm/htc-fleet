@@ -363,6 +363,14 @@ func (r *Repo) indexDebs(ctx context.Context, pool, dir string, names []string) 
 	if err := r.FTPArchive(ctx, dir); err != nil {
 		return err
 	}
+	// apt-ftparchive leaves out, with a warning, a file that it cannot read.
+	packages, err := os.ReadFile(filepath.Join(dir, "Packages")) //nolint:gosec // what apt-ftparchive wrote
+	if err != nil {
+		return err
+	}
+	if n := bytes.Count(append([]byte("\n"), packages...), []byte("\nFilename: ")); n != len(names) {
+		return fmt.Errorf("Packages lists %d packages of the %d there are", n, len(names))
+	}
 	release, err := os.ReadFile(filepath.Join(dir, "Release")) //nolint:gosec // what apt-ftparchive wrote
 	if err != nil {
 		return err

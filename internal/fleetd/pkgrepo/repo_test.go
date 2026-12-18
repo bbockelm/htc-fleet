@@ -53,7 +53,12 @@ func fakeRepo(t *testing.T) *Repo {
 			return os.WriteFile(filepath.Join(dir, "repodata", "repomd.xml"), []byte(listing(t, dir, ".rpm")), 0o600)
 		},
 		FTPArchive: func(_ context.Context, dir string) error {
-			return os.WriteFile(filepath.Join(dir, "Release"), []byte("Origin: htc-fleet\n"+listing(t, dir, ".deb")), 0o600)
+			var packages strings.Builder
+			for name := range strings.Lines(listing(t, dir, ".deb")) {
+				packages.WriteString("Package: htc-zygote\nFilename: ./" + name + "\n")
+			}
+			return errors.Join(os.WriteFile(filepath.Join(dir, "Packages"), []byte(packages.String()), 0o600),
+				os.WriteFile(filepath.Join(dir, "Release"), []byte("Origin: htc-fleet\n"+listing(t, dir, ".deb")), 0o600))
 		},
 	}
 }
@@ -253,6 +258,15 @@ func TestBuildWithoutTools(t *testing.T) {
 	r.FTPArchive = nil
 	if x, err := r.Build(t.Context(), pkgs); x != nil || err != nil {
 		t.Errorf("no tools: %+v, %v", x, err)
+	}
+	// A package that the tool left out keeps the index from being used.
+	r = fakeRepo(t)
+	r.FTPArchive = func(_ context.Context, dir string) error {
+		return errors.Join(os.WriteFile(filepath.Join(dir, "Packages"), nil, 0o600), os.WriteFile(filepath.Join(dir, "Release"), nil, 0o600))
+	}
+	x, err = r.Build(t.Context(), pkgs)
+	if err == nil || !strings.Contains(err.Error(), "Packages lists 0 packages of the 1 there are") || x.Deb {
+		t.Errorf("index %+v, %v", x, err)
 	}
 	// What failed is said, and the rest is served.
 	r = fakeRepo(t)
