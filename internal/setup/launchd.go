@@ -28,8 +28,9 @@ const (
 	MacReleaseKeys = "/usr/local/share/htc-zygote/release-keys"
 )
 
-func daemonFile(binary string) string {
-	return strings.ReplaceAll(launchDaemon, "@BINARY@", binary)
+// daemonFile is the LaunchDaemon, which runs localBinary.
+func daemonFile() string {
+	return strings.ReplaceAll(launchDaemon, "@BINARY@", localBinary)
 }
 
 // applyOnMac puts the program in place as p says, makes sure that only root
@@ -48,7 +49,7 @@ func (h *host) applyOnMac(ctx context.Context, p plan) error {
 		if err := h.installLocally(); err != nil {
 			return err
 		}
-		if before != nil && string(before) != daemonFile(localBinary) && h.launchctl(ctx, "print", daemonTarget) == nil {
+		if before != nil && string(before) != daemonFile() && h.launchctl(ctx, "print", daemonTarget) == nil {
 			fmt.Printf("%s has changed. It takes effect when htc-zygote starts again, which stops the components:\n"+
 				"  sudo launchctl kickstart -k %s\n", daemonPlist, daemonTarget)
 		}

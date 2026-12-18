@@ -153,7 +153,7 @@ func units(binary, guardLine, writable string) map[string]string {
 
 func localFiles(mac bool) map[string]string {
 	if mac {
-		return map[string]string{daemonPlist: daemonFile(localBinary)}
+		return map[string]string{daemonPlist: daemonFile()}
 	}
 	files := map[string]string{localGuard: guard}
 	for name, text := range units(localBinary, "ExecStartPre=/bin/sh "+localGuard+"\n", "ReadWritePaths="+localDir+"\n") {
@@ -178,7 +178,7 @@ func replace(path string, data []byte, mode fs.FileMode) error {
 // the program: PackagedBinary, or on a Mac localBinary.
 func PackageFiles(root string) error {
 	if onMac {
-		return replace(filepath.Join(root, daemonPlist), []byte(daemonFile(localBinary)), 0o644)
+		return replace(filepath.Join(root, daemonPlist), []byte(daemonFile()), 0o644)
 	}
 	for name, text := range units(PackagedBinary, "", "") {
 		if err := replace(filepath.Join(root, packagedUnits, name), []byte(text), 0o644); err != nil {

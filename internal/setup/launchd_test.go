@@ -118,7 +118,7 @@ func TestMacInstallLocally(t *testing.T) {
 	if !slices.Contains(m.checked, localDir) || !slices.Contains(m.checked, localBinary) {
 		t.Errorf("checked %v", m.checked)
 	}
-	if data, err := os.ReadFile(m.path(daemonPlist)); err != nil || string(data) != daemonFile(localBinary) {
+	if data, err := os.ReadFile(m.path(daemonPlist)); err != nil || string(data) != daemonFile() {
 		t.Errorf("%s: %v", daemonPlist, err)
 	}
 	if target, err := os.Readlink(m.path(macCommand)); err != nil || target != localBinary {
