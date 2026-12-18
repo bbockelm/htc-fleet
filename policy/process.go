@@ -2,11 +2,15 @@ package policy
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 
 	"github.com/bbockelm/htc-fleet/release"
 )
+
+var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func (p *Policy) validateProcesses() error {
 	for name, paths := range map[string][]string{"programs": p.Programs, "config_dirs": p.ConfigDirs} {
@@ -14,6 +18,21 @@ func (p *Policy) validateProcesses() error {
 			if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 				return fmt.Errorf("allow.%s has %q, which is not a clean absolute path", name, path)
 			}
+		}
+	}
+	for _, program := range p.Programs {
+		for _, dir := range p.ConfigDirs {
+			if release.Below(program, dir) {
+				return fmt.Errorf("allow.programs has %s, which lies in %s of allow.config_dirs", program, dir)
+			}
+		}
+	}
+	for _, name := range p.Environment {
+		switch {
+		case !envNameRE.MatchString(name):
+			return fmt.Errorf("allow.environment has %q, which is not a name", name)
+		case release.RefusedEnv(name):
+			return fmt.Errorf("allow.environment has %s, which a process may never set", name)
 		}
 	}
 	return nil
@@ -25,6 +44,19 @@ func (p *Policy) checkProcess(c *release.Component) (errs []error) {
 	for _, program := range c.HostPrograms() {
 		if !slices.Contains(p.Programs, program) {
 			errs = append(errs, fmt.Errorf("running %s is not allowed", program))
+		}
+		for _, dir := range p.ConfigDirs {
+			if release.Below(program, dir) {
+				errs = append(errs, fmt.Errorf("running %s is not allowed: it lies in %s", program, dir))
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Env)) {
+		switch {
+		case release.RefusedEnv(name):
+			errs = append(errs, fmt.Errorf("setting %s is never allowed", name))
+		case !slices.Contains(p.Environment, name):
+			errs = append(errs, fmt.Errorf("setting %s is not allowed", name))
 		}
 	}
 	for _, dir := range c.HostDirs() {

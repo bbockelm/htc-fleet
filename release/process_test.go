@@ -69,6 +69,21 @@ func TestProcesses(t *testing.T) {
 		},
 		"config dir below another's": func(r *Release) { r.Components[0].ConfigDir = "/private/var/htc-mac/pool.d/guard" },
 		"config dir above another's": func(r *Release) { r.Components[0].ConfigDir = "/private/var/htc-mac" },
+		"executable file": func(r *Release) {
+			r.Components[1].Files = append(r.Components[1].Files, File{Path: "run", Template: "#!/bin/sh\n", Executable: true})
+		},
+		"DYLD_ variable":     func(r *Release) { r.Components[0].Env = map[string]string{"DYLD_INSERT_LIBRARIES": "/x.dylib"} },
+		"PATH":               func(r *Release) { r.Components[0].Env = map[string]string{"PATH": "/tmp"} },
+		"BASH_ENV":           func(r *Release) { r.Components[0].Env = map[string]string{"BASH_ENV": "/tmp/x"} },
+		"lower-case LD_":     func(r *Release) { r.Components[0].Env = map[string]string{"ld_preload": "/x.so"} },
+		"PYTHON variable":    func(r *Release) { r.Components[0].Env = map[string]string{"PYTHONSTARTUP": "/x.py"} },
+		"program in its dir": func(r *Release) { r.Components[1].Program = "/private/var/htc-mac/pool.d/start" },
+		"program in another's dir": func(r *Release) {
+			r.Components[0].Program = "/private/var/htc-mac/tokens.d/pool"
+		},
+		"reload in a config dir": func(r *Release) { r.Components[1].Reload = []string{"/private/var/htc-mac/pool.d/r"} },
+		"drain in a config dir":  func(r *Release) { r.Components[1].Drain = []string{"/private/var/htc-mac/pool.d/d"} },
+		"idle in a config dir":   func(r *Release) { r.Components[1].Idle = []string{"/private/var/htc-mac/pool.d/i"} },
 	} {
 		r := mac()
 		change(r)
@@ -79,6 +94,8 @@ func TestProcesses(t *testing.T) {
 	r := mac()
 	r.Components[0].ConfigDir = "/private/var/htc-mac/guard.d"
 	r.Components[0].User = "_htcondor"
+	r.Components[0].Env = map[string]string{"CONDOR_CONFIG": "/private/var/htc-mac/condor_config", "LANG": "C"}
+	r.Components[1].Program = "/private/var/htc-mac/pool.dx/start" // beside a directory, not in it
 	if err := r.Validate(); err != nil {
 		t.Errorf("a directory of its own: %v", err)
 	}

@@ -46,6 +46,10 @@ type Policy struct {
 	// ConfigDirs are the directories of the host that a process may own
 	// whole: its config_dir, and the directory of its token_file.
 	ConfigDirs []string `json:"config_dirs,omitempty"`
+	// Environment names the variables of the environment that a process may
+	// set. Some, such as PATH and those that start with DYLD_, it may never
+	// set.
+	Environment []string `json:"environment,omitempty"`
 }
 
 // Bind is a host path that containers may see, with everything below it.

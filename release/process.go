@@ -5,6 +5,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -45,6 +46,28 @@ func (c *Component) HostDirs() []string {
 	return dirs
 }
 
+// refusedEnv names variables of the environment that change what a program
+// loads or runs. A process may not set them, whatever a machine allows.
+var refusedEnv = []string{
+	"PATH", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "CDPATH", "GLOBIGNORE",
+	"SHELL", "ZDOTDIR", "HOME", "TMPDIR", "OPENSSL_CONF", "OPENSSL_ENGINES", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
+	"JDK_JAVA_OPTIONS", "TCLLIBPATH", "GCONV_PATH", "LOCPATH", "NLSPATH",
+}
+
+// refusedEnvPrefixes start the names of more such variables.
+var refusedEnvPrefixes = []string{"DYLD_", "LD_", "PYTHON", "PERL5", "PERL_", "RUBY", "NODE_", "LUA_", "BASH_FUNC_", "MALLOC", "GIT_"}
+
+// RefusedEnv reports whether a process may never set the variable name, in
+// any case.
+func RefusedEnv(name string) bool {
+	upper := strings.ToUpper(name)
+	return slices.Contains(refusedEnv, upper) ||
+		slices.ContainsFunc(refusedEnvPrefixes, func(p string) bool { return strings.HasPrefix(upper, p) })
+}
+
+// Below reports whether path is dir or lies under it.
+func Below(path, dir string) bool { return path == dir || strings.HasPrefix(path, dir+"/") }
+
 // HostPrograms are the programs of the host that a process runs: Program and
 // the first word of Reload, Drain and Idle.
 func (c *Component) HostPrograms() []string {
@@ -83,11 +106,24 @@ func (r *Release) validatePlatform() (errs []error) {
 		}
 		for _, dir := range c.HostDirs() {
 			for other, name := range owner {
-				if dir == other || strings.HasPrefix(dir, other+"/") || strings.HasPrefix(other, dir+"/") {
+				if Below(dir, other) || Below(other, dir) {
 					bad("component %s: %s overlaps %s, which belongs to %s", c.Name, dir, other, name)
 				}
 			}
 			owner[dir] = c.Name
+		}
+	}
+	// What a release writes, a process of it may not run.
+	for _, c := range r.Components {
+		if !c.IsProcess() {
+			continue
+		}
+		for _, program := range c.HostPrograms() {
+			for dir, name := range owner {
+				if Below(program, dir) {
+					bad("component %s: %s lies in %s, which belongs to %s", c.Name, program, dir, name)
+				}
+			}
 		}
 	}
 	return errs
@@ -138,6 +174,16 @@ func (c *Component) validateProcess() (errs []error) {
 	}
 	if c.ConfigDir == "/" || c.TokenFile != "" && path.Dir(c.TokenFile) == "/" {
 		bad("a process cannot own /")
+	}
+	for _, f := range c.Files {
+		if f.Executable {
+			bad("file %s: a process's files are not executable", f.Path)
+		}
+	}
+	for name := range c.Env {
+		if RefusedEnv(name) {
+			bad("environment %s is not for a process", name)
+		}
 	}
 	return errs
 }

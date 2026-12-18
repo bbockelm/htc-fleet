@@ -312,8 +312,9 @@ func (f *fakeLaunchd) Run(_ context.Context, label string, cmd, env []string) (c
 	j := f.jobs[label]
 	name := componentOf(label)
 	f.hooks = append(f.hooks, name+": "+strings.Join(cmd, " "))
-	if !slices.Contains(env, "PATH=/usr/bin:/bin:/usr/sbin:/sbin") {
-		f.d.bad("%s ran without a PATH: %v", cmd[0], env)
+	if !slices.Contains(env, "PATH=/usr/bin:/bin:/usr/sbin:/sbin") ||
+		len(slices.DeleteFunc(slices.Clone(env), func(e string) bool { return !strings.HasPrefix(e, "PATH=") })) != 1 {
+		f.d.bad("%s ran without launchd's PATH alone: %v", cmd[0], env)
 	}
 	if info, err := os.Stat(cmd[0]); err != nil || info.Mode()&0o111 == 0 {
 		return 0, "", fmt.Errorf("fork/exec %s: no such file or directory", cmd[0])
@@ -357,7 +358,8 @@ func inMacWorld(t *testing.T, f func(*testing.T, *macWorld)) {
 		m := &macWorld{world: w, root: root}
 		w.mac = newFakeLaunchd(w.docker)
 		w.cfg.platform = "darwin/arm64"
-		w.cfg.Allow = &Policy{ConfigDirs: []string{m.path("var/pool.d"), m.path("var/tokens.d"), m.path("var/guard.d")}}
+		w.cfg.Allow = &Policy{ConfigDirs: []string{m.path("var/pool.d"), m.path("var/tokens.d"), m.path("var/guard.d")},
+			Environment: []string{"GUARD"}}
 		for _, p := range []string{"bin/guard", "bin/condor", "bin/condor-2", "libexec/reload", "libexec/drain", "libexec/idle"} {
 			w.cfg.Allow.Programs = append(w.cfg.Allow.Programs, m.path(p))
 			if err := os.MkdirAll(filepath.Dir(m.path(p)), 0o755); err != nil { //nolint:gosec // as /usr/bin is

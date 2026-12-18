@@ -75,27 +75,27 @@ if ! diskutil info "$(cat "$etc/volume" 2> /dev/null)" > /dev/null 2>&1; then
     diskutil info -plist "$disk" | plutil -extract VolumeUUID raw -o - - > "$etc/volume"
 fi
 
-# What htc-zygote may run, unless the administrator has settings of their own.
-settings=/etc/htc-zygote/config.json
-if [ ! -e "$settings" ]; then
-    install -d -o root -g wheel -m 755 /etc/htc-zygote
-    cat > "$settings" <<EOF
-{
-  "allow": {
-    "programs": ["/opt/htc-mac/bin/htc-mac", "/opt/htc-mac/libexec/start-condor", "/opt/htc-mac/libexec/reload-condor"],
-    "config_dirs": ["$var/pool.d", "$var/tokens.d"]
-  }
-}
+# What htc-zygote may run. The package owns this file and writes it on every
+# install; the administrator's files after it in config.d override it.
+install -d -o root -g wheel -m 755 /private/etc/htc-zygote /private/etc/htc-zygote/config.d
+conf=/private/etc/htc-zygote/config.d/10-mac.conf
+cat > "$conf.new" <<EOF
+# Written by the htc-mac package on every install. Files after this one win over it.
+ZYGOTE_ALLOWED_PROGRAMS = /opt/htc-mac/bin/htc-mac, /opt/htc-mac/libexec/start-condor, \\
+    /opt/htc-mac/libexec/reload-condor
+ZYGOTE_ALLOWED_CONFIG_DIRS = $var/pool.d, $var/tokens.d
+ZYGOTE_ALLOWED_ENVIRONMENT =
 EOF
-    chmod 644 "$settings"
-fi
+chown root:wheel "$conf.new"
+chmod 644 "$conf.new"
+mv -f "$conf.new" "$conf"
 
 # htc-zygote starts the guard and HTCondor, as its release says.
 for name in guard condor; do
     file=/Library/LaunchDaemons/edu.wisc.chtc.htc-mac.$name.plist
     [ ! -e "$file" ] || unlink "$file"
 done
-if [ -e /private/var/db/htc-zygote/settings.json ]; then
+if [ -e /private/etc/htc-zygote/htc-zygote.conf ] || [ -e /private/var/db/htc-zygote/settings.json ]; then
     /usr/local/lib/htc-zygote/htc-zygote install
 else
     echo "To set it up: sudo htc-zygote install -service URL -release-keys /usr/local/share/htc-zygote/release-keys"

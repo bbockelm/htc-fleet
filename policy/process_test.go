@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,8 +10,9 @@ import (
 
 func TestPolicyOnProcesses(t *testing.T) {
 	p := Policy{
-		Programs:   []string{"/opt/x/bin/x", "/opt/x/libexec/reload"},
-		ConfigDirs: []string{"/private/var/x/pool.d", "/private/var/x/tokens.d"},
+		Programs:    []string{"/opt/x/bin/x", "/opt/x/libexec/reload"},
+		ConfigDirs:  []string{"/private/var/x/pool.d", "/private/var/x/tokens.d"},
+		Environment: []string{"CONDOR_CONFIG"},
 	}
 	if err := p.Validate(); err != nil {
 		t.Fatal(err)
@@ -29,6 +31,12 @@ func TestPolicyOnProcesses(t *testing.T) {
 		"below a config dir": {func(c *release.Component) { c.ConfigDir = "/private/var/x/pool.d/sub" }, "owning /private/var/x/pool.d/sub"},
 		"another token dir":  {func(c *release.Component) { c.TokenFile = "/private/var/x/pool.d/token" }, ""},
 		"token elsewhere":    {func(c *release.Component) { c.TokenFile = "/etc/token" }, "owning /etc"},
+		"allowed variable":   {func(c *release.Component) { c.Env = map[string]string{"CONDOR_CONFIG": "/x"} }, ""},
+		"another variable":   {func(c *release.Component) { c.Env = map[string]string{"LANG": "C"} }, "setting LANG is not allowed"},
+		"variable in case":   {func(c *release.Component) { c.Env = map[string]string{"condor_config": "/x"} }, "setting condor_config"},
+		"DYLD_ variable": {func(c *release.Component) { c.Env = map[string]string{"DYLD_INSERT_LIBRARIES": "/x"} },
+			"setting DYLD_INSERT_LIBRARIES is never allowed"},
+		"program in a config dir": {func(c *release.Component) { c.Program = "/private/var/x/tokens.d/x" }, "it lies in /private/var/x/tokens.d"},
 	} {
 		comp := release.Component{Name: "c", Kind: release.KindProcess, Program: "/opt/x/bin/x",
 			ConfigDir: "/private/var/x/pool.d", TokenFile: "/private/var/x/tokens.d/pool",
@@ -39,15 +47,30 @@ func TestPolicyOnProcesses(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	for _, bad := range []Policy{{Programs: []string{"x"}}, {ConfigDirs: []string{"/a/../b"}}} {
+	// Listed or not, these a process may not do.
+	listed := p
+	listed.Programs = append(slices.Clone(p.Programs), "/private/var/x/pool.d/run")
+	listed.Environment = []string{"PATH", "DYLD_LIBRARY_PATH"}
+	comp := release.Component{Name: "c", Kind: release.KindProcess, Program: "/private/var/x/pool.d/run",
+		Env: map[string]string{"PATH": "/tmp", "DYLD_LIBRARY_PATH": "/tmp"}}
+	err := listed.Check(&release.Release{Platform: "darwin/arm64", Components: []release.Component{comp}}, nil)
+	for _, want := range []string{"running /private/var/x/pool.d/run is not allowed: it lies in", "setting PATH is never allowed",
+		"setting DYLD_LIBRARY_PATH is never allowed"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("listed: %v; want %q", err, want)
+		}
+	}
+	for _, bad := range []Policy{{Programs: []string{"x"}}, {ConfigDirs: []string{"/a/../b"}},
+		{Programs: []string{"/a/b/c"}, ConfigDirs: []string{"/a/b"}}, {Environment: []string{"A-B"}},
+		{Environment: []string{"PATH"}}, {Environment: []string{"Dyld_Insert_Libraries"}}} {
 		if bad.Validate() == nil {
 			t.Errorf("%+v: accepted", bad)
 		}
 	}
-	if got := (&Policy{}).Lacks(&p); strings.Join(got, "|") != "programs /opt/x/bin/x, /opt/x/libexec/reload|config_dirs /private/var/x/pool.d, /private/var/x/tokens.d" {
+	if got := (&Policy{}).Lacks(&p); strings.Join(got, "|") != "programs /opt/x/bin/x, /opt/x/libexec/reload|config_dirs /private/var/x/pool.d, /private/var/x/tokens.d|environment CONDOR_CONFIG" {
 		t.Errorf("lacks %q", got)
 	}
-	if def, err := Default(); err != nil || len(def.Programs)+len(def.ConfigDirs) > 0 {
+	if def, err := Default(); err != nil || len(def.Programs)+len(def.ConfigDirs)+len(def.Environment) > 0 {
 		t.Errorf("the default allows processes: %+v %v", def, err)
 	}
 }

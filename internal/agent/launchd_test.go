@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -333,5 +334,14 @@ func TestLaunchctl(t *testing.T) {
 	}
 	if list, err := p.Containers(t.Context(), labelComponent); err != nil || len(list) != 0 {
 		t.Errorf("left %v %v", list, err)
+	}
+}
+
+// The hooks run as root with launchd's PATH and the variables that a process
+// may set, whatever the job was given.
+func TestHookEnv(t *testing.T) {
+	got := hookEnv([]string{"CONDOR_CONFIG=/x", "PATH=/tmp", "DYLD_INSERT_LIBRARIES=/x.dylib", "BASH_ENV=/x"})
+	if want := []string{hookPath, "CONDOR_CONFIG=/x"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

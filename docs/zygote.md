@@ -112,6 +112,9 @@ ZYGOTE_SEND_LOGS = False
 | `ZYGOTE_ALLOWED_NETWORK_DRIVERS` | none | Network drivers besides `bridge` and those a component provides |
 | `ZYGOTE_REQUIRE_ISOLATION` | `False` | Refuse a release whose networks are not isolated |
 | `ZYGOTE_ALLOWED_OPEN_NETWORKS` | none | IPv4 and IPv6 networks that an isolated network may be opened to |
+| `ZYGOTE_ALLOWED_PROGRAMS` | none | Programs of the machine that a process may run; see [macOS](#macos) |
+| `ZYGOTE_ALLOWED_CONFIG_DIRS` | none | Directories of the machine that a process may own |
+| `ZYGOTE_ALLOWED_ENVIRONMENT` | none | Names of the environment that a process may set |
 | `ZYGOTE_SELF_UPDATE` | `True` | Take updates of htc-zygote from the service |
 | `ZYGOTE_SEND_LOGS` | `True` | Send logs to the service |
 | `ZYGOTE_LOG_BUFFER_MB` | `64` | Logs kept until the service has them, 4 to 65536 |
@@ -367,27 +370,42 @@ The first word of `reload`, `drain` and `idle` is an absolute path.
   them when the component goes away. No two components of a release may share
   them.
 - `reload`, `drain` and `idle` run on the host as root, with `env` and
-  `PATH=/usr/bin:/bin:/usr/sbin:/sbin` unless `env` sets it.
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
 - Output goes to `/private/var/run/htc-zygote/logs/edu.wisc.chtc.htc-fleet.COMPONENT.log`,
   which is cut short past 10 MB. `htc-zygote logs COMPONENT` shows it, and the
   service gets it as it gets a container's.
 
-`allow` has two lists for processes, both empty by default:
+Three settings of the policy are for processes, all empty by default. The
+package writes them to `/etc/htc-zygote/config.d/10-mac.conf` on every install
+and upgrade; a later file, such as `50-site.conf`, overrides them:
 
 ```
-"programs":    ["/opt/htc-mac/bin/htc-mac", "/opt/htc-mac/libexec/start-condor", "/opt/htc-mac/libexec/reload-condor"],
-"config_dirs": ["/private/var/htc-mac/pool.d", "/private/var/htc-mac/tokens.d"]
+ZYGOTE_ALLOWED_PROGRAMS = /opt/htc-mac/bin/htc-mac, /opt/htc-mac/libexec/start-condor, \
+    /opt/htc-mac/libexec/reload-condor
+ZYGOTE_ALLOWED_CONFIG_DIRS = /private/var/htc-mac/pool.d, /private/var/htc-mac/tokens.d
+ZYGOTE_ALLOWED_ENVIRONMENT =
 ```
 
-`programs` must hold each `program` and the first word of each `reload`,
-`drain` and `idle`, spelled exactly. `config_dirs` must hold each `config_dir`
-and the directory of each `token_file`. Each program, and every directory
-above it or above a config directory, must belong to root and be writable by
-root alone.
+- `ZYGOTE_ALLOWED_PROGRAMS` must hold each `program` and the first word of
+  each `reload`, `drain` and `idle`, spelled exactly. None may lie in a
+  directory of `ZYGOTE_ALLOWED_CONFIG_DIRS` or of the release.
+- `ZYGOTE_ALLOWED_CONFIG_DIRS` must hold each `config_dir` and the directory of
+  each `token_file`.
+- `ZYGOTE_ALLOWED_ENVIRONMENT` must hold each name in `env`. A process may
+  never set `PATH`, `IFS`, `ENV`, `BASH_ENV`, `HOME`, `TMPDIR`, `SHELL` and
+  other variables of the shells, or a name that starts with `DYLD_`, `LD_`,
+  `PYTHON`, `PERL5`, `PERL_`, `RUBY`, `NODE_`, `LUA_`, `BASH_FUNC_`, `MALLOC`
+  or `GIT_`, in any case, whatever this setting says.
+- A process's `files` are not executable.
+- Each program, and every directory above it or above a config directory,
+  must belong to root and be writable by root alone.
+
+A release that writes HTCondor's configuration controls what HTCondor runs as
+root. On a Mac, as with `ZYGOTE_ALLOW_DOCKER_SOCKET` on Linux, the release's
+signature is what protects the machine.
 
 The package `htc-mac-VERSION.pkg` installs htc-zygote, its LaunchDaemon, the
-release keys, `htc-mac` and HTCondor. If `/etc/htc-zygote/config.json` does
-not exist, it writes one with the `allow` above. Then:
+release keys, `htc-mac` and HTCondor, and writes `10-mac.conf`. Then:
 
 ```
 sudo htc-zygote install -service URL -release-keys /usr/local/share/htc-zygote/release-keys
@@ -401,7 +419,7 @@ agent and its components; `remove` stops both for good.
 
 | On a Mac | |
 |---|---|
-| `/etc/htc-zygote/config.json` | Settings |
+| `/etc/htc-zygote/htc-zygote.conf`, `config.d/` | Settings, as on Linux; `config.d/10-mac.conf` is the package's |
 | `/private/var/db/htc-zygote/` | As `/var/lib/htc-zygote/`, and the components' launchd jobs in `launchd/` |
 | `/private/var/run/htc-zygote/` | Control socket, and the components' output in `logs/` |
 | `/usr/local/lib/htc-zygote/htc-zygote` | Program |

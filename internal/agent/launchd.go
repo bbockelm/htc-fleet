@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // LaunchdPrefix starts the label of each launchd job that runs a process
@@ -330,13 +331,19 @@ func (p *processHost) Create(ctx context.Context, name string, cfg *docker.Conta
 	return j.ID, writeJSON(p.file(label, ".json"), j)
 }
 
-// hookEnv is the environment of the reload, drain and idle commands: the
-// process's own, with launchd's PATH if it has none.
+// hookPath is the PATH of the reload, drain and idle commands.
+const hookPath = "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
+
+// hookEnv is the environment of the reload, drain and idle commands: hookPath
+// and what of the process's own a process may set.
 func hookEnv(env []string) []string {
-	if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "PATH=") }) {
-		env = append(slices.Clone(env), "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
+	out := []string{hookPath}
+	for _, e := range env {
+		if name, _, _ := strings.Cut(e, "="); !release.RefusedEnv(name) {
+			out = append(out, e)
+		}
 	}
-	return env
+	return out
 }
 
 // makeLog makes an empty log that the account can write.
@@ -484,7 +491,7 @@ func (p *processHost) Remove(ctx context.Context, id string) error {
 	return os.Remove(p.file(j.Label, ".json"))
 }
 
-// Exec runs a command on the host as root, with the process's environment.
+// Exec runs a command on the host as root, with the environment of hookEnv.
 func (p *processHost) Exec(ctx context.Context, id string, cmd []string) (int, string, error) {
 	j, err := p.job(id)
 	if err != nil {
