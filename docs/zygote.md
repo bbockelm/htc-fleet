@@ -19,22 +19,34 @@ Run the same line again to upgrade.
 ### From a package
 
 The service's Add a machine page offers RPM and deb packages, for x86_64 and
-ARM, with their SHA-256 sums and the commands that install them. With a deb:
+ARM, from the service's own apt and dnf repository. With apt:
 
 ```
-curl -fLO https://fleet.example.org/download/packages/htc-zygote_1.2.3-1_amd64.deb
-echo 'SHA256  htc-zygote_1.2.3-1_amd64.deb' | sha256sum -c
-sudo apt install ./htc-zygote_1.2.3-1_amd64.deb
-printf '%s\n' KEY... | sudo /usr/sbin/htc-zygote install -service https://fleet.example.org -release-keys -
+sudo curl -fsSLo /etc/apt/sources.list.d/htc-fleet.sources https://fleet.example.org/repo/htc-fleet.sources
+sudo apt update && sudo apt install htc-zygote=1.2.3-1
+curl -fsS https://fleet.example.org/release-keys | sudo /usr/sbin/htc-zygote install -service https://fleet.example.org -release-keys -
 sudo htc-zygote enroll
 ```
 
-With an RPM, `sudo dnf install ./htc-zygote-1.2.3-1.x86_64.rpm` takes the place
-of `apt`. The package installs the program and the units, and starts nothing.
+With dnf, the first two lines are:
+
+```
+sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo https://fleet.example.org/repo/htc-fleet.repo
+sudo dnf install htc-zygote-1.2.3-1
+```
+
+apt and dnf check the repository's signature with the service's repository
+key, and dnf checks the RPM's with the key that signs releases' RPMs. Upgrades
+come with the system's own updates. A service without a repository offers
+the packages to download, with their SHA-256 sums; to upgrade, install the
+newer package.
+
+The package installs the program and the units, and starts nothing.
 `htc-zygote install` keeps the service and the release keys that the service
 trusts, then enables and starts `htc-zygote.service`. `enroll` shows the
-address and the code. To upgrade, install the newer package; the running agent
-is reloaded, and containers keep running.
+address and the code. On an upgrade the running agent is reloaded, and
+containers keep running. The package has the key that signs releases' RPMs in
+`/usr/share/htc-zygote/htc-fleet-packages.asc`.
 
 On a machine that has the installer's kind of installation, `install` from the
 package removes the installer's program, command, guard and units, as `remove`
@@ -319,7 +331,8 @@ previous version back.
 An update replaces the program only. If it expects another unit, slice or guard,
 it goes on with the old ones and reports that the installer must be run again.
 
-An agent from a package is left to the package manager.
+An agent from a package is left to the package manager, which upgrades it
+from the service's repository.
 
 ## Files
 

@@ -6,11 +6,16 @@
 2. Run the `Release` workflow by hand on `main`. This is a rehearsal: it builds
    everything, signs with a key made on the spot, and publishes nothing.
 3. `gh release create v1.2.3 --generate-notes`
-4. The workflow builds, then waits. Its summary shows the checksums of
-   `htc-zygote` and what changed in the Spark releases since the last signed one.
-   Read it, then approve `release-signing`.
-5. The workflow checks the signatures against `keys/ci.pub`, builds `htc-fleetd`
-   around the signed files, and attaches the results to the release.
+4. The workflow builds `htc-zygote` and its packages, then waits. Its summary
+   shows the checksums of `htc-zygote` and its packages, and what changed in the
+   Spark releases since the last signed one. Read it, then approve
+   `release-signing`.
+5. The signing job signs the RPMs, then the Spark releases and the update,
+   which lists every package of `htc-zygote` with its SHA-256 as signed.
+6. The workflow checks the signatures against `keys/ci.pub` and
+   `keys/htc-fleet-packages.asc`, builds `htc-fleetd` around the signed files,
+   installs `htc-zygote` from the image's repository with dnf and apt, and
+   attaches the results to the release.
 
 ## What a release has
 
@@ -18,7 +23,7 @@
 |---|---|
 | `htc-fleetd-VERSION-OS-ARCH.tar.gz` | One program, with the web interface and `htc-zygote` for hosts inside |
 | `htc-fleetd` RPM and deb | The same, with `htc-zygote` for hosts in `/usr/share/htc-fleet/zygote` |
-| `htc-zygote` RPM and deb | For hosts that a package manager looks after |
+| `htc-zygote` RPM and deb | For hosts that a package manager looks after; the RPMs are signed |
 | `chtc-spark-VERSION.json`, `chtc-spark-vpn-VERSION.json` | Signed releases for a fleet's configuration repository |
 | `SHA256SUMS` | Checksums |
 | `ghcr.io/bbockelm/htc-fleetd` | The web service as a container, with `htc-zygote` and its RPM and deb packages for hosts in `/usr/share/htc-fleet/zygote` |
@@ -27,21 +32,32 @@
 ## Signing
 
 The `release-signing` environment holds the key `keys/ci.pub` belongs to, as
-`RELEASE_SIGNING_KEY`. It has a required reviewer and admits only `v*` tags. The
-job that signs checks out no code and runs only `htc-release`.
+`RELEASE_SIGNING_KEY`, and the signing subkey of
+`keys/htc-fleet-packages.asc`, as `PACKAGE_SIGNING_KEY` (an armored export of
+the secret subkey) and `PACKAGE_SIGNING_PASSPHRASE`. Its primary key is held
+outside GitHub. The environment has a required reviewer and admits only `v*`
+tags. The job that signs checks out no code and runs only `rpmsign`, with
+`gpg` in a temporary `GNUPGHOME`, and `htc-release`.
+
+The rehearsal signs the RPMs with a key made on the spot, and builds
+`htc-fleetd` with it in place of `keys/htc-fleet-packages.asc`.
+
+To renew the signing subkey, add a new one to the primary key, replace
+`keys/htc-fleet-packages.asc` with the public key that has it, and put the
+subkey in `PACKAGE_SIGNING_KEY`. The `htc-zygote` package carries the public
+key, so machines get the new one with an upgrade.
 
 ## Building by hand
 
 ```
-make web zygote dev-update     # needs Node 24
-make fleetd                    # one file, for this machine: dist/single
-make fleetd-files GOOS=linux   # for packages: dist/files
-make rpm deb                   # dist/packages
-make stage-packages            # bin/zygote/packages, for the container
+make web zygote zygote-packages                # dist/packages; needs Node 24 and nfpm
+make dev-update UPDATE_PACKAGES=dist/packages  # an update that lists them
+make fleetd                                    # one file, for this machine: dist/single
+make fleetd-files GOOS=linux                   # for packages: dist/files
+make rpm deb PKG_NAMES=htc-fleetd              # dist/packages
+make stage-packages                            # bin/zygote/packages, for the container
 ```
 
-`stage-packages` wants the `htc-zygote` packages for both architectures:
-`make fleetd-files GOOS=linux GOARCH=arm64` and `make rpm deb PKG_ARCH=arm64`
-make them for ARM.
-
-`dev-update` signs with a key made on the spot, which no host trusts.
+`zygote-packages` makes the `htc-zygote` packages for both architectures;
+`stage-packages` wants them all. `dev-update` signs with a key made on the
+spot, which no host trusts, and leaves the RPMs unsigned.
