@@ -98,9 +98,9 @@ When `allow` in the file lacks entries of the built-in policy, `status` and
   isolation, if any network of it is not isolated, or if a component is on
   Docker's own `bridge` network or on the machine's network. This covers the
   release's own networks, not containers that a component with the Docker
-  socket starts. `open_nets` lists the IPv4 networks that an isolated network
-  may be opened to, by networks the release names or by a host name that
-  resolves into a blocked range; without it, none. The pool's central
+  socket starts. `open_nets` lists the IPv4 and IPv6 networks that an
+  isolated network may be opened to, by networks the release names or by a
+  host name that resolves into a blocked range; without it, none. The pool's central
   manager, on 9618/tcp only, is reachable wherever it is.
   Versions from before `isolation` refuse settings that have it.
 
@@ -186,7 +186,7 @@ line, each with the hash of the one before. Older files are compressed.
   its rules, the nftables table `inet htc_zygote`, before it makes any of the
   release's networks or starts any of its components. It keeps them as the
   routes, the name servers and the addresses of the zones' hosts change; it
-  looks the hosts up every 10 seconds, IPv4 only, and makes no rules for a
+  looks the hosts up every 10 seconds, IPv4 and IPv6, and makes no rules for a
   release before its hosts have been looked up.
 - The table isolates the zones of the release that runs and of every other
   release whose containers still run, as while jobs drain after a switch or a
@@ -206,8 +206,13 @@ line, each with the hash of the one before. Older files are compressed.
   cannot isolate at all, at once. Without a previous release, it waits.
 - While the rules are in place, `/run/htc-zygote/host/isolation` holds
   `Time` (seconds since boot, as `/proc/uptime`), `BlockedNets` and
-  `Gateways`, rewritten every 5 seconds. It is deleted while they are not,
-  and when nothing is isolated any more; it stays when htc-zygote stops.
+  `Gateways` (IPv4), and `BlockedNets6` and `Gateways6` (IPv6, each gateway
+  as `ADDRESS%INTERFACE`), rewritten every 5 seconds. It is deleted while
+  they are not, and when nothing is isolated any more; it stays when
+  htc-zygote stops.
+- Over IPv6, a zone's containers leave only through one of the host's IPv6
+  gateways, on the interface that leads to it. Without one, nothing leaves
+  over IPv6.
 
 A new release counts as good once every component has run for a minute without
 exiting. If a component fails three times before that, the previous release
