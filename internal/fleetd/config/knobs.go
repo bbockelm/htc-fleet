@@ -109,6 +109,15 @@ var (
 	knobCommandListen = condorconfig.DefineString("FLEETD_COMMAND_LISTEN_ADDR", "", condorconfig.Startup,
 		"Address on which HTCondor's audit collector may read the journal. Off if empty.")
 
+	knobAdvertise = condorconfig.DefineBool("FLEETD_ADVERTISE_HOSTS", false, condorconfig.Startup,
+		"Advertise each machine to the collectors of COLLECTOR_HOST.")
+	knobCollectorHost = condorconfig.DefineString("COLLECTOR_HOST", "", condorconfig.Startup,
+		"The collectors to advertise to. HTCondor's default is not used.")
+	knobUpdateInterval = condorconfig.DefineSeconds("UPDATE_INTERVAL", 5*time.Minute, condorconfig.Startup,
+		"How often every machine is advertised.")
+	knobTokenDirectory = condorconfig.DefineString("SEC_TOKEN_DIRECTORY", "", condorconfig.Startup,
+		"The directory of the token for the collectors, read only as FLEETD.SEC_TOKEN_DIRECTORY.")
+
 	knobLogsKeep = condorconfig.DefineSeconds("FLEETD_MACHINE_LOGS_KEEP", 14*day, condorconfig.Startup,
 		"How long machines' logs are kept.")
 	knobLogsMachineMB = condorconfig.DefineInt("FLEETD_MACHINE_LOGS_MACHINE_MB", 50, condorconfig.Startup,
@@ -135,5 +144,6 @@ var knobs = []knob{
 	knobKEKFile, knobDatabaseSigningKeys,
 	knobApprovalLifetime,
 	knobAuditKeepRoutine, knobAuditKeepPeople, knobAuditKeepMachines, knobAuditMachineMB, knobAuditTotalMB, knobCommandListen,
+	knobAdvertise, knobCollectorHost, knobUpdateInterval, knobTokenDirectory,
 	knobLogsKeep, knobLogsMachineMB, knobLogsTotalMB,
 }

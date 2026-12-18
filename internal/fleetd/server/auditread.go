@@ -28,6 +28,8 @@ func auditSecurity(cfg *condorconfig.Config) (*security.SecurityConfig, *authz.P
 	if err != nil {
 		return nil, nil, fmt.Errorf("the audit reader's security settings: %w", err)
 	}
+	// A server presents no token, and the token directory is the collectors'.
+	sec.Token, sec.TokenFile, sec.TokenDir = "", "", ""
 	current := func() *condorconfig.Config { return cfg }
 	sec.SciTokensMapper = htcondor.SciTokensMapper(current)
 	sec.TokenRevoked = htcondor.TokenRevocationCheck(current)

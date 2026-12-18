@@ -280,6 +280,7 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 	if st.UpdateError != "" {
 		s.updateSoon()
 	}
+	s.advertiseSoon()
 	w.WriteHeader(http.StatusNoContent)
 }
 

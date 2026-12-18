@@ -253,6 +253,67 @@ A token stays valid until it expires, also after its machine is revoked. The
 machine's page lists the identifiers of its tokens, for use in
 `SEC_TOKEN_REVOCATION_EXPR`.
 
+### Advertising machines
+
+Off by default. htc-fleetd can send an ad for each machine to the collectors of
+`COLLECTOR_HOST`, so that `condor_status` shows them. It needs
+`FLEETD_ADVERTISE_HOSTS` as well, because a central manager's own configuration
+sets `COLLECTOR_HOST`.
+
+| Setting | Default | |
+|---|---|---|
+| `FLEETD_ADVERTISE_HOSTS` | `False` | |
+| `COLLECTOR_HOST` | none | The collectors, as in HTCondor. HTCondor's default is not used |
+| `UPDATE_INTERVAL` | `5 * $(MINUTE)` | How often every ad is sent. A machine's ad is also sent about a minute at most after it changes |
+| `FLEETD.SEC_TOKEN_DIRECTORY` | none | The directory of htc-fleetd's token for the collectors. `SEC_TOKEN_DIRECTORY` alone is not used |
+
+A machine is advertised while it is enrolled, its configuration is valid, and
+its `pool` names one of the collectors, or it has no `pool`. Names are
+compared without case, and the port is 9618 unless given. When a machine is
+revoked or stops matching, its ad is removed, once. When htc-fleetd stops, the
+ads stay until they expire, after three times `UPDATE_INTERVAL`. The ads have
+no `MyAddress`.
+
+htc-fleetd connects with HTCondor's `SEC_CLIENT_*` settings and offers only the
+token in `FLEETD.SEC_TOKEN_DIRECTORY`, which must be apart from
+`SEC_PASSWORD_DIRECTORY`, `SPOOL` and `FLEETD_ZYGOTE_DIR`. Issue the token on
+the central manager, for an identity outside the machines' trust domain, and
+allow it only `DAEMON` at the collector:
+
+```
+condor_token_create -key POOL -identity fleetd@fleet-collector.example.org > token
+COLLECTOR.ALLOW_DAEMON = $(ALLOW_DAEMON), fleetd@fleet-collector.example.org
+```
+
+Leave `DAEMON` out of `FLEETD_POOL_TOKEN_AUTHZ`.
+
+The machines' ads have `MyType` `"HTCFleetHost"` and the machine's identifier
+for `Name`; htc-fleetd's own has `MyType` `"HTCFleetd"` and the host of
+`FLEETD_URL`. Every user of the pool
+can read them, so they leave out the owner, label and address. To list them:
+
+```
+condor_status -any -constraint 'MyType == "HTCFleetHost"' -af Name Machine FleetState FleetPool
+```
+
+| Attribute | Type | |
+|---|---|---|
+| `FleetState`, `FleetStateText` | string | As on the machine's page, such as `running` or `offline` |
+| `Machine` | string | The machine's host name |
+| `FleetProfile`, `FleetPool` | string | |
+| `FleetSuspended`, `FleetOwnerPaused`, `FleetRolledBack`, `FleetSendsLogs` | boolean | |
+| `FleetZygoteVersion`, `FleetProduct`, `FleetGPU`, `FleetArch`, `FleetOS` | string | |
+| `FleetReleaseDigest`, `FleetGeneration` | string | What it runs |
+| `FleetRefused`, `FleetSelfUpdate`, `FleetUpdateError` | string | |
+| `FleetFailedComponents` | string | Names, separated by commas |
+| `FleetDockerProblem`, `FleetSendProblem` | string | Problems the machine reports |
+| `FleetAuditWaiting`, `FleetLogsWaiting` | integer | Audit records and log lines not yet sent |
+| `FleetLastHeardFrom` | integer | Seconds since 1970 |
+
+An empty string is left out. htc-fleetd's ad has `FleetURL`, `FleetVersion`,
+`FleetCommit`, `FleetCommitTime`, `FleetHostsAdvertised` and a count of
+machines for each state, such as `FleetHostsRunning` and `FleetHostsRolledBack`.
+
 ### The database
 
 Sessions and sign-ins in flight are kept in the database encrypted: who the

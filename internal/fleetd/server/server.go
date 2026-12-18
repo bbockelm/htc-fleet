@@ -47,6 +47,8 @@ type Options struct {
 
 	// enrollment replaces the fixed limits of enrollment in tests.
 	enrollment *enrollmentLimits
+	// advertise replaces the sending of ads to the collectors in tests.
+	advertise sendAds
 }
 
 // These are fixed.
@@ -78,24 +80,26 @@ type InstallerBuild struct{ URL, SHA256 string }
 
 // Server is the fleet service.
 type Server struct {
-	cfg       *config.Config
-	log       *slog.Logger
-	store     *store.Store
-	journal   *journaler
-	logs      *logstore.Store
-	reader    *auditReader // nil if the journal is not served
-	repo      *fleetrepo.Repo
-	minter    *mint.Minter // nil if the service issues no pool tokens
-	oauth     *authServer
-	oidc      *oidcProvider
-	hub       *hub
-	builds    *builds.Set
-	installer func(InstallerParams) ([]byte, error)
-	pages     http.Handler
-	handler   http.Handler
-	https     bool
-	poll      time.Duration // between checks of the repository
-	enroll    enrollmentLimits
+	cfg        *config.Config
+	log        *slog.Logger
+	store      *store.Store
+	journal    *journaler
+	logs       *logstore.Store
+	reader     *auditReader // nil if the journal is not served
+	advertiser *advertiser  // nil if machines are not advertised
+	repo       *fleetrepo.Repo
+	minter     *mint.Minter // nil if the service issues no pool tokens
+	oauth      *authServer
+	oidc       *oidcProvider
+	hub        *hub
+	builds     *builds.Set
+	installer  func(InstallerParams) ([]byte, error)
+	pages      http.Handler
+	handler    http.Handler
+	https      bool
+	poll       time.Duration // between checks of the repository
+	enroll     enrollmentLimits
+	sendAds    sendAds // if not nil, replaces the advertiser's sending
 
 	snap atomic.Pointer[fleetrepo.Snapshot]
 	told sync.Map // the generation last saved for each host
@@ -166,6 +170,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		https:    strings.HasPrefix(cfg.PublicURL, "https://"),
 		poll:     cmp.Or(opts.PollInterval, repoPollInterval),
 		enroll:   enroll,
+		sendAds:  opts.advertise,
 		prompt:   make(chan struct{}, 1),
 		stopping: make(chan struct{}),
 
@@ -260,6 +265,12 @@ func (s *Server) open(ctx context.Context) error {
 			return err
 		}
 	}
+	if len(s.cfg.Advertise.Collectors) > 0 {
+		if s.advertiser, err = newAdvertiser(s, s.cfg); err != nil {
+			return err
+		}
+		s.hub.onChange = s.advertiseSoon
+	}
 	if err := s.loadConfiguration(ctx); err != nil {
 		return err
 	}
@@ -318,6 +329,11 @@ func (s *Server) Run(ctx context.Context, ln net.Listener) error {
 	if readers != nil {
 		s.log.Info("serving the audit journal", "address", readers.Addr().String())
 		wg.Go(func() { s.reader.serve(background, readers) })
+	}
+	if s.advertiser != nil {
+		s.log.Info("advertising machines", "collectors", strings.Join(s.cfg.Advertise.Collectors, ", "),
+			"interval", s.advertiser.interval.String())
+		wg.Go(func() { s.advertiser.run(background) })
 	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()

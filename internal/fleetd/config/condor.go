@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	condorconfig "github.com/htcondor/golang-htcondor/config"
 )
@@ -180,6 +181,7 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 		condor: cc,
 	}
 	r.poolTokens(c)
+	r.advertise(c)
 	c.warnings = slices.Concat(r.warnings, unknownKnobs(cc))
 	return c, errors.Join(r.errs...)
 }
@@ -237,6 +239,71 @@ func (r *reader) poolTokens(c *Config) {
 		}
 		c.Database.SigningKeyFiles = append(c.Database.SigningKeyFiles, k)
 	}
+}
+
+// tokenDirectory is the knob that names the directory of the token for the
+// collectors. Without FLEETD., SEC_TOKEN_DIRECTORY is the pool's setting, and
+// htc-fleetd does not use it.
+const tokenDirectory = Subsystem + ".SEC_TOKEN_DIRECTORY"
+
+// advertise reads where machines are advertised. Without
+// FLEETD_ADVERTISE_HOSTS, nothing is read: a pool's configuration that
+// htc-fleetd includes may set COLLECTOR_HOST for its own daemons.
+func (r *reader) advertise(c *Config) {
+	cc := r.cc
+	if !knobAdvertise.Get(cc) {
+		return
+	}
+	a := &c.Advertise
+	hosts := r.own(knobCollectorHost)
+	a.Collectors = SplitCollectors(hosts)
+	if len(a.Collectors) == 0 {
+		r.errs = append(r.errs, fmt.Errorf("%s needs %s", knobAdvertise.Name(), knobCollectorHost.Name()))
+	}
+	for _, h := range a.Collectors {
+		if _, err := CollectorAddress(h); err != nil {
+			r.errs = append(r.errs, fmt.Errorf("%s: %w", knobCollectorHost.Name(), err))
+		}
+	}
+	a.Interval = r.seconds(knobUpdateInterval)
+	if a.Interval < Duration(time.Second) {
+		r.errs = append(r.errs, fmt.Errorf("%s must be at least 1", knobUpdateInterval.Name()))
+	}
+	name := knobTokenDirectory.Name()
+	switch {
+	case scoped(cc, name):
+		a.TokenDir = strings.TrimSpace(knobTokenDirectory.Get(cc))
+	case configured(cc, name):
+		r.errs = append(r.errs, fmt.Errorf("the token for the collectors is read only from %s; "+
+			"%s without FLEETD. is the pool's, and htc-fleetd does not use it", tokenDirectory, name))
+	}
+	if a.TokenDir == "" {
+		return
+	}
+	for _, other := range []struct{ name, dir string }{
+		{knobPasswordDirectory.Name(), knobPasswordDirectory.Get(cc)}, {knobSpool.Name(), c.DataDir}, {knobZygoteDir.Name(), c.ZygoteDir},
+	} {
+		if overlap(a.TokenDir, other.dir) {
+			r.errs = append(r.errs, fmt.Errorf("%s must be a directory of its own, apart from %s", tokenDirectory, other.name))
+		}
+	}
+}
+
+// overlap reports whether one directory is the other or is inside it.
+func overlap(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	a, errA := filepath.Abs(a)
+	b, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return true
+	}
+	inside := func(x, y string) bool {
+		rel, err := filepath.Rel(y, x)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	return inside(a, b) || inside(b, a)
 }
 
 // unknownKnobs warns of settings that look like htc-fleetd's but are not.
