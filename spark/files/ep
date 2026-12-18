@@ -10,7 +10,20 @@ execute=/var/lib/htc-ep/execute
 sock=/var/run/docker.sock
 
 case ${1:-} in
-    drain) exec touch "$run/draining" ;;
+    drain)
+        touch "$run/draining"
+        # HTCondor drains the machine too, so that its slots say so and a running job
+        # keeps the retirement time that the policy gives it. The startd is asked at its
+        # own address, which needs no central manager. A second request is refused while
+        # the first goes on; the file above stops new jobs whatever happens here.
+        addr=$(head -n 1 "$(condor_config_val STARTD_ADDRESS_FILE)" 2>/dev/null)
+        if [[ $addr != '<'* ]]; then
+            echo "ep: the startd's address is not known, so HTCondor was not asked to drain" >&2
+        elif ! out=$(condor_drain -graceful -reason "the execution point is being replaced" "$addr" 2>&1) &&
+            [[ $out != *"already draining"* ]]; then
+            echo "ep: condor_drain: $out" >&2
+        fi
+        exit 0 ;;
     idle)
         # The startd learns of the drain within a few seconds.
         [[ -e $run/draining && $(($(date +%s) - $(stat -c %Y "$run/draining"))) -ge 15 ]] && ! pgrep -x condor_starter >/dev/null

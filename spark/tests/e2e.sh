@@ -528,8 +528,13 @@ docker logs spark-ep 2>&1 | grep '^memory: ' | tail -1 | sed 's/^/   | /'
 
 step "Draining"
 docker exec spark-ep /usr/local/lib/htc-ep/ep drain
+docker exec spark-ep /usr/local/lib/htc-ep/ep drain   # again, as htc-zygote may
+wait_for "the slots to say that they drain" 60 slots 'Draining =?= True'
 sleep 20
 on_the_machine || die "draining evicted the job"
+left=$(on_cm condor_status -constraint 'DynamicSlot =?= True' -af MaxJobRetirementTime)
+if ! [[ $left =~ ^[0-9]+$ ]] || ((left <= 14000)); then die "a draining job has $left s of retirement"; fi
+ok "the slots drain, and the job may stay ${left} s from its start"
 docker exec spark-ep /usr/local/lib/htc-ep/ep idle && die "idle with a job running"
 next=$(submit next "executable = /bin/true
 transfer_executable = false
