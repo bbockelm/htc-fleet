@@ -238,11 +238,43 @@ jobs:
           STRICT: '1'
           CCB: ${{ runner.temp }}/ccb
 
+  mac:
+    name: Mac host service and package
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+          cache-dependency-path: "**/go.sum"
+      - name: Build the linter (pinned in .github/tools)
+        run: |
+          (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/golangci/golangci-lint/v2/cmd/golangci-lint)
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Test what has code for macOS
+        run: go test -race -count=1 ./internal/agent/... ./internal/setup/... ./cmd/htc-zygote/... ./release/... ./policy/... ./macmini/...
+      # Without macmini, whose findings on macOS predate this job.
+      - name: Lint for macOS
+        run: go list -f '{{.Dir}}' ./... | grep -v /macmini/ | xargs golangci-lint run
+      - name: Build the unsigned package around a stand-in for HTCondor
+        run: |
+          condor=$RUNNER_TEMP/condor
+          mkdir -p "$condor/bin" "$condor/lib" "$condor/libexec" "$condor/sbin"
+          cp /usr/bin/true "$condor/sbin/condor_master"
+          make mac-pkg HTCONDOR="$condor" MAC_PKG=dist/htc-mac.pkg
+          pkgutil --payload-files dist/htc-mac.pkg > "$RUNNER_TEMP/payload"
+          for f in usr/local/lib/htc-zygote/htc-zygote usr/local/bin/htc-zygote Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist \
+            usr/local/share/htc-zygote/release-keys opt/htc-mac/bin/htc-mac opt/htc-mac/condor/sbin/condor_master; do
+            grep -qx "./$f" "$RUNNER_TEMP/payload" || { echo "::error::the package lacks /$f"; exit 1; }
+          done
+
   # The one check that a branch rule needs to require.
   ok:
     name: OK
     if: always()
-    needs: [lint, test, web, packages, browser, host, spark]
+    needs: [lint, test, web, packages, browser, host, spark, mac]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
