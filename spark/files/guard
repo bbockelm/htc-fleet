@@ -12,12 +12,17 @@ machine joins is out of reach before this hears of it. What this follows:
 - nftables' own notifications, so that rules that something else removes or changes
   are loaded again at once. This guard's own loads are told apart by the comment on
   the table, which is new each time.
-- every few seconds, the table as listed, the pool's address and the name servers,
-  which can change without a notification.
+- every few seconds, the pool's address and the name servers, which can change
+  without a notification.
+
+Each time, it compares the table as the kernel lists it with what it loaded, and loads
+the rules again if they differ; the report is written only when they match. One guard
+works at a time: another waits for its lock.
 """
 
 import collections
 import errno
+import fcntl
 import os
 import select
 import signal
@@ -32,6 +37,7 @@ import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
 firewall = cs.program("firewall")
 
 REPORT = os.path.join(os.environ.get("HTC_EP_SHARED", cs.SHARED), "guard")
+LOCK = REPORT + ".lock"
 CHECK = 5       # seconds between checks of the table, the settings and the name servers
 LOOKUP = 10     # seconds between lookups of the pool's addresses
 QUIET = 300     # seconds between repeats of the same complaint
@@ -163,14 +169,14 @@ class Guard:
             else:
                 out.add("check" if b"h" in data else "routes")
 
-    def apply(self, force, check):
-        """Work out the rules, and load them if they changed, if force, or if check and
-        the table is not as loaded. Whether they are in place."""
+    def apply(self):
+        """Work out the rules, and load them if they changed or if the kernel does not
+        list them as loaded. Whether they are in place."""
         try:
             with self.lock:
                 pool = list(self.pool)
             state = firewall.State(pool, firewall.routes())
-            if force or state != self.state or (check and firewall.listed() != self.listing):
+            if state != self.state or firewall.listed() != self.listing:
                 nonce = os.urandom(8).hex()
                 self.transactions.ours.append(f"{firewall.COMMENT} {nonce}")
                 self.listing = firewall.load(state, nonce)
@@ -187,14 +193,19 @@ class Guard:
             self.news, self.bare_default = news, state.bare_default
             self.said.pop("failed", None)
             return True
-        except (OSError, ValueError) as e:
-            self.state = self.listing = self.news = None
-            try:
-                os.unlink(REPORT)
-            except FileNotFoundError:
-                pass
-            self.complain("failed", f"the rules could not be loaded; no job may run: {e}")
+        except Exception as e:  # pylint: disable=broad-except
+            self.fail(e)
             return False
+
+    def fail(self, e):
+        """Withdraw the report: until a pass succeeds, no job may run."""
+        self.state = self.listing = self.news = None
+        try:
+            os.unlink(REPORT)
+        except OSError:
+            pass
+        what = str(e) if isinstance(e, (OSError, ValueError)) else f"{type(e).__name__}: {e}"
+        self.complain("failed", f"the rules could not be loaded; no job may run: {what}")
 
     def report(self, state):
         uptime = (cs.read("/proc/uptime") or "0").split()[0]
@@ -207,38 +218,51 @@ class Guard:
         signal.signal(signal.SIGHUP, self.hangup)
         threading.Thread(target=self.lookups, daemon=True).start()
         sockets = [s for s in (self.routes, self.tables, self.waker) if s]
-        changed, force, due, forced = True, True, 0.0, -1.0
+        changed, due, quiet_until = True, 0.0, 0.0
         while True:
-            # Loading again for something else's change waits for a second after the
-            # last time, so that two guards cannot take turns without end.
             now = time.monotonic()
-            at = now if changed else due
-            if force:
-                at = min(at, max(now, forced + 1))
-            for s in select.select(sockets, [], [], max(0.0, min(at, due) - now))[0]:
-                calls = self.drain(s)
-                changed |= bool(calls)
-                force |= "foreign" in calls
-                if "check" in calls:
-                    due = 0.0
-                if "foreign" in calls:
-                    self.complain("foreign", "something else changed the rules; loading them again", 60)
+            # After a socket could not be read, it is left alone until the next check, so
+            # that one that stays readable does not keep this busy.
+            watched = sockets if now >= quiet_until else [self.waker]
+            try:
+                wait = 0.0 if changed else max(0.0, due - now)
+                for s in select.select(watched, [], [], wait)[0]:
+                    calls = self.drain(s)
+                    changed |= bool(calls)
+                    if "check" in calls:
+                        due = 0.0
+                    if "foreign" in calls:
+                        self.complain("foreign", "something else changed the rules; loading them again", 60)
+            except Exception as e:  # pylint: disable=broad-except
+                self.fail(e)
+                quiet_until = due = time.monotonic() + CHECK
+                continue
             now = time.monotonic()
-            again = force and now >= forced + 1
-            check = now >= due
-            if changed or check or again:
-                if again:
-                    force, forced = False, now
-                ok = self.apply(again, check)
+            if changed or now >= due:
                 changed = False
-                if check or not ok:
+                self.apply()
+                if now >= due:
                     due = now + CHECK
+
+
+def take_over():
+    """Wait until no other guard runs. The lock goes with this process."""
+    lock = open(LOCK, "a", encoding="utf-8")  # pylint: disable=consider-using-with
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        say("another guard is at work; waiting for it to stop")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        say("the other guard has stopped; taking over")
+    return lock
 
 
 def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+    lock = take_over()
     Guard().run()
+    lock.close()
 
 
 if __name__ == "__main__":

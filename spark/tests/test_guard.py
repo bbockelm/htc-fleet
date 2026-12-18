@@ -1,8 +1,12 @@
-"""How the guard follows nftables' notifications. Run: python3 -m unittest discover tests
+"""How the guard follows nftables' notifications, and when it reports. Run: python3 -m unittest discover tests
 
 tests/firewall.sh runs it on a real kernel."""
+import os
 import struct
+import tempfile
+import threading
 import unittest
+from unittest import mock
 
 from loading import load
 from test_firewall import attribute, message
@@ -47,6 +51,70 @@ class Notifications(unittest.TestCase):
         self.assertFalse(self.t.read(nft(DELRULE, "htc_ep")))
         self.assertTrue(self.t.read(NEWGEN))
         self.assertFalse(self.t.read(NEWGEN))
+
+
+
+class FakeState:
+    def __init__(self, name):
+        self.name, self.gateways, self.bare_default = name, [], False
+
+    def __eq__(self, other):
+        return isinstance(other, FakeState) and other.name == self.name
+
+    def blocked(self):
+        return "10.0.0.0/8"
+
+
+class Passes(unittest.TestCase):
+    """Guard.apply, with the kernel left out."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.report = os.path.join(tmp.name, "guard")
+        patch = mock.patch.object(guard, "REPORT", self.report)
+        patch.start()
+        self.addCleanup(patch.stop)
+        g = guard.Guard.__new__(guard.Guard)
+        g.lock, g.pool, g.transactions, g.said = threading.Lock(), [], guard.Transactions(), {}
+        g.state, g.listing, g.news, g.bare_default = FakeState("a"), "as loaded", "old news", False
+        self.guard = g
+        self.fw = mock.patch.multiple(guard.firewall, routes=mock.DEFAULT, State=mock.DEFAULT, listed=mock.DEFAULT,
+                                      load=mock.DEFAULT)
+        self.mocks = self.fw.start()
+        self.addCleanup(self.fw.stop)
+        self.mocks["State"].return_value = FakeState("a")
+        self.mocks["load"].return_value = "loaded again"
+        with open(self.report, "w", encoding="utf-8") as f:
+            f.write("Time = 1\n")
+
+    def reported(self):
+        return os.path.exists(self.report) and "BlockedNets" in open(self.report, encoding="utf-8").read()
+
+    def test_the_report_is_refreshed_when_the_kernel_lists_what_was_loaded(self):
+        self.mocks["listed"].return_value = "as loaded"
+        self.assertTrue(self.guard.apply())
+        self.mocks["load"].assert_not_called()
+        self.assertTrue(self.reported())
+
+    def test_rules_that_changed_are_loaded_again_before_the_report(self):
+        self.mocks["listed"].return_value = "changed by something else"
+        self.assertTrue(self.guard.apply())
+        self.mocks["load"].assert_called_once()
+        self.assertEqual(self.guard.listing, "loaded again")
+        self.assertTrue(self.reported())
+
+    def test_rules_that_cannot_be_loaded_again_withdraw_the_report(self):
+        self.mocks["listed"].return_value = None
+        self.mocks["load"].side_effect = OSError("the rules were loaded but are not listed")
+        self.assertFalse(self.guard.apply())
+        self.assertFalse(os.path.exists(self.report))
+
+    def test_an_unexpected_error_withdraws_the_report_and_is_survived(self):
+        self.mocks["routes"].side_effect = TypeError("unexpected")
+        self.assertFalse(self.guard.apply())
+        self.assertFalse(os.path.exists(self.report))
+        self.assertIsNone(self.guard.state)
 
 
 if __name__ == "__main__":

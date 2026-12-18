@@ -39,6 +39,7 @@ masquerade() { # as Docker does
 masquerade
 for ns in lan router job ep oldep; do for p in 25 53 80 9618; do ip netns exec $ns nc -lk $p >/dev/null 2>&1 & done; done
 nc -lk 80 >/dev/null 2>&1 &
+nc -lk 53 >/dev/null 2>&1 &
 sleep 1
 failed=0
 pass() { echo "  ok      $1"; }
@@ -66,6 +67,12 @@ stop_guard() { kill -TERM -- -"$guard" 2>/dev/null || true; wait "$guard" 2>/dev
 pause_guard() { kill -STOP -- -"$guard"; }
 resume_guard() { kill -CONT -- -"$guard"; }
 table() { nft list table inet htc_ep 2>/dev/null; }
+loaded() { table | grep comment || true; }
+reported_at() { sed -n 's/^Time = //p' /run/htc-ep/guard 2>/dev/null; }
+checked() { # wait for the guard to compare the table with what it loaded, and report
+    local before; before=$(reported_at)
+    within 100 eval '[[ $(reported_at) != "$before" ]]'
+}
 
 echo "Without the firewall"
 for from in job ep oldep; do
@@ -77,10 +84,10 @@ try "job to the execution point" yes job 172.31.0.2 9618
 
 nft add table inet chtc_spark   # as an earlier release left it
 configure 192.0.2.80 "" ""
-start_guard
-/files/firewall   # loading twice must not stack
+/files/firewall; /files/firewall   # loading twice must not stack
 [[ $(table | grep -c 'jump from_container') == 1 ]] || fail "the rules stack"
 nft list tables | grep -q chtc_spark && fail "the earlier release's table is still there"
+start_guard
 echo "With it"
 for from in job ep oldep; do
     try "$from to the internet" yes $from 192.0.2.80 80
@@ -128,9 +135,9 @@ ip route replace default via 203.0.113.254
 within 20 reaches 192.0.2.80 80 || fail "back to the first router"
 
 echo "Rules that something else removes"
-comment=$(table | grep comment || true)
-sleep 2
-[[ $(table | grep comment || true) == "$comment" ]] && pass "the guard does not load the rules again on its own" ||
+comment=$(loaded)
+checked || fail "the guard checks the table"
+[[ $(loaded) == "$comment" ]] && pass "the guard does not load the rules again on its own" ||
     fail "the guard loads the rules again on its own"
 nft flush ruleset
 if within 10 table >/dev/null; then pass "the table is back within a second of a flush"; else fail "the table is back within a second of a flush"; fi
@@ -144,6 +151,21 @@ try "job to a neighbour on the LAN, after the rule was removed" no job 203.0.113
 nft add element inet htc_ep gateways '{ 203.0.113.50 }' 2>/dev/null || nft add element inet htc_ep blocked '{ 26.0.0.0/8 }' ||
     fail "an element can be added"
 if within 10 eval '! table | grep -q 203.0.113.50 && ! table | grep -q 26.0.0.0'; then pass "an added element is gone within a second"; else fail "an added element is gone within a second"; fi
+
+echo "A second guard"
+HTC_EP_SHARED=/run/htc-ep setsid /files/guard > /guard2.log 2>&1 &
+second=$!
+within 100 grep -q "another guard is at work" /guard2.log && pass "the second guard waits" || fail "the second guard waits"
+comment=$(loaded)
+checked || fail "the first guard checks the table"
+checked || fail "the first guard checks the table again"
+[[ $(loaded) == "$comment" ]] && pass "only one guard loads the rules" || fail "only one guard loads the rules"
+stop_guard
+cat /guard.log >> /guard2.log
+guard=$second
+if within 100 eval '[[ $(loaded) != "$comment" ]]'; then pass "the second guard takes over"; else fail "the second guard takes over"; fi
+checked && pass "the second guard reports" || fail "the second guard reports"
+mv /guard2.log /guard.log
 stop_guard
 table >/dev/null && pass "the rules stay when the guard stops" || fail "the rules stay when the guard stops"
 
@@ -158,6 +180,12 @@ mkdir -p /run/systemd/resolve; echo 'nameserver 203.0.113.50' > /run/systemd/res
 configure 192.0.2.80 "" ""; /files/firewall
 try "job to the name server, DNS" yes job 203.0.113.50 53
 try "job to the name server, anything else" no job 203.0.113.50 80
+echo "With a name server on the desktop itself"
+echo 'nameserver 203.0.113.1' > /run/systemd/resolve/resolv.conf
+configure 192.0.2.80 "" ""; /files/firewall
+# The desktop refuses whatever comes from the bridges, the name server included.
+try "job to the desktop's name server, DNS" no job 203.0.113.1 53
+try "job to the desktop's name server, anything else" no job 203.0.113.1 80
 echo "With allow_nets and block_nets"
 configure 192.0.2.80 10.1.2.0/24 192.0.2.80/32; /files/firewall
 try "job to an allowed private network" yes job 10.1.2.3 80
