@@ -200,3 +200,40 @@ func TestIsolationPolicySettings(t *testing.T) {
 		t.Errorf("the default policy requires isolation, or is unreadable: %v", err)
 	}
 }
+
+func TestLacks(t *testing.T) {
+	base := &Policy{
+		Images: []string{"ghcr.io/org/one", "ghcr.io/team/"}, DockerSocket: true, HostPID: true, GPUs: true,
+		Capabilities: []string{"CHOWN", "NET_ADMIN"}, Devices: []string{"/dev/net/tun"},
+		Binds:          []Bind{{Path: "/run/htc-ep", Writable: true}, {Path: "/var/lib/htc-ep", Writable: true}, {Path: "/etc/hostname"}},
+		NetworkDrivers: []string{"macvlan"}, Isolation: Isolation{OpenNets: []string{"10.0.0.0/8"}},
+	}
+	same := *base
+	if got := same.Lacks(base); len(got) != 0 {
+		t.Errorf("the same: %q", got)
+	}
+	wider := &Policy{Images: []string{"ghcr.io/"}, DockerSocket: true, HostPID: true, HostNetwork: true, GPUs: true,
+		Capabilities: []string{"cap_chown", "CAP_NET_ADMIN", "SYS_ADMIN"}, Devices: []string{"/dev/net/tun"},
+		Binds: []Bind{{Path: "/", Writable: true}}, NetworkDrivers: []string{"macvlan"}, Isolation: Isolation{OpenNets: []string{"10.0.0.0/8"}}}
+	if got := wider.Lacks(base); len(got) != 0 {
+		t.Errorf("wider: %q", got)
+	}
+	old := &Policy{Images: []string{"ghcr.io/org/one", "ghcr.io/team/x"}, DockerSocket: true,
+		Capabilities: []string{"CHOWN"}, Binds: []Bind{{Path: "/run/htc-ep"}, {Path: "/etc"}}, Isolation: Isolation{Required: true}}
+	want := []string{
+		"images ghcr.io/team/", "host_pid", "gpus", "capabilities NET_ADMIN", "devices /dev/net/tun",
+		"binds /run/htc-ep (writable), /var/lib/htc-ep (writable)", "network_drivers macvlan", "isolation without required",
+		"isolation.open_nets 10.0.0.0/8",
+	}
+	if got := old.Lacks(base); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// The default is what this version of htc-zygote allows.
+func TestDefault(t *testing.T) {
+	p, err := Default()
+	if err != nil || p.Validate() != nil || len(p.Images) == 0 {
+		t.Errorf("%+v %v", p, err)
+	}
+}

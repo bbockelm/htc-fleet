@@ -243,6 +243,47 @@ func TestSettingsFileWins(t *testing.T) {
 	}
 }
 
+// A copy of the built-in policy that is older than it is named as such, with
+// what it lacks.
+func TestAllowLacks(t *testing.T) {
+	w := newInstalledWorld(t)
+	if err := saveInstalled(w.path, w.kept, "https://fleet.test", []string{w.mine}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := w.load()
+	if err != nil || c.AllowLacks() != "" || c.Report().AllowLacks != "" {
+		t.Errorf("with the built-in policy: %q %v", c.AllowLacks(), err)
+	}
+	def, err := DefaultPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := *def
+	old.Binds = slices.DeleteFunc(slices.Clone(def.Binds), func(b Bind) bool { return strings.Contains(b.Path, "htc-ep") })
+	old.Capabilities = slices.DeleteFunc(slices.Clone(def.Capabilities), func(c string) bool { return c == "NET_ADMIN" })
+	for _, allow := range []*Policy{def, &old} {
+		text, err := json.Marshal(map[string]any{"allow": allow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.write(string(text))
+		if c, err = w.load(); err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if allow == &old {
+			want = "allow in " + w.path + " lacks these entries of the built-in policy: capabilities NET_ADMIN; " +
+				"binds /run/htc-ep (writable), /var/lib/htc-ep (writable). Releases that need them are refused."
+		}
+		if got := c.AllowLacks(); got != want {
+			t.Errorf("got  %q\nwant %q", got, want)
+		}
+		if got := c.Report(); got.AllowLacks != want || got.File != w.path || got.Origins["allow"] != FromFile {
+			t.Errorf("report = %+v", got)
+		}
+	}
+}
+
 // A removed setting is accepted with the value that is now fixed, and
 // refused with any other, before anything is touched.
 func TestRemovedPathSettings(t *testing.T) {

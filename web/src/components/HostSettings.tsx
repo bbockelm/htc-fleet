@@ -6,7 +6,7 @@ export function HostSettings({ settings: s }: { settings: Settings }) {
   return (
     <div className="space-y-3">
       {s.allow_lacks && (
-        <Notice tone="bad" title="Its allow settings lack entries of the built-in policy">
+        <Notice tone="bad">
           <p className="break-words">{s.allow_lacks}</p>
         </Notice>
       )}

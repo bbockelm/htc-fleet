@@ -90,6 +90,17 @@ func TestDescribeSettings(t *testing.T) {
 	}
 }
 
+func TestDescribeAllowLacks(t *testing.T) {
+	var out bytes.Buffer
+	lacks := "allow in /etc/htc-zygote/config.json lacks these entries of the built-in policy: binds /run/htc-ep (writable)."
+	describe(&out, &agent.Overview{Service: "https://fleet.test", Enrolled: true, Release: "r 1", AllowLacks: lacks,
+		Status: api.Status{Refused: "release r 2: this machine's settings do not allow it: guard: writing to /run/htc-ep is not allowed"}})
+	lines := strings.Split(out.String(), "\n")
+	if len(lines) < 3 || !strings.HasPrefix(lines[1], "Not applied: ") || lines[2] != lacks {
+		t.Errorf("got\n%s", out.String())
+	}
+}
+
 func TestDescribeAwaiting(t *testing.T) {
 	until := time.Date(2026, 12, 30, 9, 30, 0, 0, time.Local)
 	for _, c := range []struct {

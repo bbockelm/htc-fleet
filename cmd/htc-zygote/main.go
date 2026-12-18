@@ -390,6 +390,9 @@ func describe(w io.Writer, o *agent.Overview) {
 	if o.Status.Refused != "" {
 		say("Not applied: %s", o.Status.Refused)
 	}
+	if o.AllowLacks != "" {
+		say("%s", o.AllowLacks)
+	}
 	if o.Status.UpdateError != "" {
 		say("Update of htc-zygote: %s", o.Status.UpdateError)
 	}
@@ -561,6 +564,9 @@ func key(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
 
 func policy(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
 	if cfg.Origins()["allow"] == agent.FromFile {
+		if lacks := cfg.AllowLacks(); lacks != "" {
+			fmt.Fprintln(os.Stderr, lacks)
+		}
 		fmt.Fprintf(os.Stderr, "From allow in %s:\n", cfg.File())
 	} else {
 		fmt.Fprintf(os.Stderr, "The default; allow in %s would replace it:\n", agent.DefaultConfigPath)

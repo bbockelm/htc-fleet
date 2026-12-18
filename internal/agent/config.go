@@ -90,7 +90,25 @@ func (c *Config) Origins() map[string]string { return maps.Clone(c.origins) }
 
 // Report is what the service is told about the settings.
 func (c *Config) Report() *api.Settings {
-	return &api.Settings{File: c.file, Origins: c.Origins(), Allow: c.Allow}
+	return &api.Settings{File: c.file, Origins: c.Origins(), Allow: c.Allow, AllowLacks: c.AllowLacks()}
+}
+
+// AllowLacks says what allow lacks of the built-in policy, when it comes from
+// the settings file and lacks something. It is empty otherwise.
+func (c *Config) AllowLacks() string {
+	if c.origins["allow"] != FromFile || c.Allow == nil {
+		return ""
+	}
+	def, err := DefaultPolicy()
+	if err != nil {
+		return ""
+	}
+	lacks := c.Allow.Lacks(def)
+	if len(lacks) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("allow in %s lacks these entries of the built-in policy: %s. Releases that need them are refused.",
+		cmp.Or(c.file, DefaultConfigPath), strings.Join(lacks, "; "))
 }
 
 func (c *Config) sendsLogs() bool { return c.SendLogs == nil || *c.SendLogs }

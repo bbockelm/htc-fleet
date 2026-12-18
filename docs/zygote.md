@@ -80,6 +80,8 @@ setting in effect came from: the file, `htc-zygote install`, or the default.
 values above of the three settings after them are the defaults. Without `allow`, the default in
 [`policy/default.json`](../policy/default.json) applies; with it,
 only what it lists is allowed.
+When `allow` in the file lacks entries of the built-in policy, `status` and
+`policy` name them, and the service is told.
 
 - An image entry that ends in `/` allows every repository below it.
 - `docker_socket` is control of the whole machine. A release that has it could
