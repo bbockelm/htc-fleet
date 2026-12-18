@@ -133,21 +133,39 @@ func newIsolator(files *shared, log *slog.Logger, wake func()) *isolator {
 }
 
 // lookupHost gives the IPv4 and the IPv6 addresses of a name, sorted, IPv4
-// first, or none if they cannot be looked up in time. A family that has no
-// address, or whose lookup fails, adds none.
+// first. Each family is looked up at once, with lookupLimit of its own; one
+// that fails, has no address or is not looked up in time adds none.
 func lookupHost(ctx context.Context, host string) []netip.Addr {
-	ctx, cancel := context.WithTimeout(ctx, lookupLimit)
-	defer cancel()
-	var out []netip.Addr
-	for _, network := range []string{"ip4", "ip6"} {
-		found, _ := net.DefaultResolver.LookupNetIP(ctx, network, host)
-		for _, a := range found {
-			if a = a.Unmap(); a.Is4() == (network == "ip4") && a.Zone() == "" {
-				out = append(out, a)
+	return lookupFamilies(ctx, net.DefaultResolver, host)
+}
+
+// netResolver is the part of net.Resolver that lookupFamilies uses.
+type netResolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+func lookupFamilies(ctx context.Context, r netResolver, host string) []netip.Addr {
+	networks := []string{"ip4", "ip6"}
+	found := make([][]netip.Addr, len(networks))
+	var wg sync.WaitGroup
+	for n, network := range networks {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(ctx, lookupLimit)
+			defer cancel()
+			addrs, err := r.LookupNetIP(ctx, network, host)
+			if err != nil || ctx.Err() != nil {
+				return
 			}
-		}
+			for _, a := range addrs {
+				if a = a.Unmap(); a.Is4() == (network == "ip4") && a.Zone() == "" {
+					found[n] = append(found[n], a)
+				}
+			}
+		})
 	}
-	if ctx.Err() != nil {
+	wg.Wait()
+	out := slices.Concat(found...)
+	if len(out) == 0 {
 		return nil
 	}
 	slices.SortFunc(out, netip.Addr.Compare)
