@@ -90,8 +90,11 @@ func (h *host) packaged(ctx context.Context) bool {
 	return err != nil || h.owned(ctx, self) || h.exists(unit) && h.owned(ctx, unit)
 }
 
-// local reports whether the installer's kind of installation is here.
-func (h *host) local() bool { return h.exists(localReceipt) || h.exists(localBinary) }
+// local reports whether the installer's kind of installation, or a unit of
+// it, is here.
+func (h *host) local() bool {
+	return h.exists(localReceipt) || h.exists(localBinary) || h.exists(filepath.Join(localUnits, serviceUnit))
+}
 
 // SelfUpdate says whether this program may replace itself.
 func SelfUpdate(ctx context.Context, cfg *agent.Config) string {
@@ -253,10 +256,16 @@ func (h *host) apply(ctx context.Context, p plan) error {
 		}
 		fmt.Println("Replaced the installation by the installer with the package's.")
 	}
+	// A reload runs the program that is running again, so the package's
+	// program takes over only by a restart. Containers keep running.
+	start := "reload-or-restart" // starts it if it is not running
+	if p == planReplaceLocal {
+		start = "restart"
+	}
 	for _, args := range [][]string{
 		{"daemon-reload"},
 		{"enable", "--quiet", serviceUnit},
-		{"reload-or-restart", serviceUnit}, // starts it if it is not running
+		{start, serviceUnit},
 	} {
 		if err := h.systemctl(ctx, args...); err != nil {
 			return err

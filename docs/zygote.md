@@ -38,7 +38,8 @@ is reloaded, and containers keep running.
 
 On a machine that has the installer's kind of installation, `install` from the
 package removes the installer's program, command, guard and units, as `remove`
-does, and keeps the settings, the state and the enrollment. The installer's
+does, keeps the settings, the state and the enrollment, and restarts the
+agent as the package's program; containers keep running. The installer's
 program, run while the package is there, says to run the package's instead.
 
 | `sudo htc-zygote ...` | |

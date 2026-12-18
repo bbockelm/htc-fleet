@@ -96,7 +96,7 @@ func TestInstallFromThePackageReplacesTheInstallers(t *testing.T) {
 	if err := f.apply(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
-	want := append([][]string{{"disable", "--quiet", serviceUnit}}, started...)
+	want := [][]string{{"disable", "--quiet", serviceUnit}, {"daemon-reload"}, {"enable", "--quiet", serviceUnit}, {"restart", serviceUnit}}
 	if !slices.EqualFunc(f.calls, want, slices.Equal) {
 		t.Errorf("systemctl %v, want %v", f.calls, want)
 	}
@@ -117,6 +117,16 @@ func TestInstallFromThePackageReplacesTheInstallers(t *testing.T) {
 	// Once replaced, the next install has nothing to replace.
 	if p, err := f.plan(t.Context()); err != nil || p != planPackaged {
 		t.Errorf("again: %v %v", p, err)
+	}
+}
+
+// A unit that the installer left, as after a replacement that failed part
+// way, is still replaced: it would win over the package's.
+func TestInstallFromThePackageReplacesALeftUnit(t *testing.T) {
+	f := newHost(t, PackagedBinary, PackagedBinary, packagedUnit)
+	f.put(filepath.Join(localUnits, serviceUnit), "[Service]\n")
+	if p, err := f.plan(t.Context()); err != nil || p != planReplaceLocal {
+		t.Fatalf("%v %v", p, err)
 	}
 }
 
