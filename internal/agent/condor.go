@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/release"
@@ -107,7 +108,7 @@ func readChain(root string) (*condorconfig.Config, []string, error) {
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 			return fmt.Errorf("%s is not a clean absolute path", path)
 		}
-		if err := checkOwnedByRoot(path, true); err != nil {
+		if err := checkRootFile(path); err != nil {
 			return fmt.Errorf("refusing the settings in %s: %w", path, err)
 		}
 		f, err := os.Open(path) //nolint:gosec // checked above
@@ -121,9 +122,10 @@ func readChain(root string) (*condorconfig.Config, []string, error) {
 	if err := read(root); err != nil {
 		return nil, nil, err
 	}
-	scanned := map[string]bool{}
-	dirs := func() error {
-		list, _ := cc.Get("LOCAL_CONFIG_DIR")
+	// Each directory of LOCAL_CONFIG_DIR, then each file of
+	// LOCAL_CONFIG_FILE, and then each directory of LOCAL_CONFIG_DIR again if
+	// the files changed it, as HTCondor reads them.
+	dirs := func(list string) error {
 		pattern, ok := cc.Get("LOCAL_CONFIG_DIR_EXCLUDE_REGEXP")
 		if !ok {
 			pattern = excludeRE
@@ -133,10 +135,6 @@ func readChain(root string) (*condorconfig.Config, []string, error) {
 			return fmt.Errorf("LOCAL_CONFIG_DIR_EXCLUDE_REGEXP: %w", err)
 		}
 		for _, dir := range condorconfig.SplitConfigList(list) {
-			if scanned[dir] {
-				continue
-			}
-			scanned[dir] = true
 			if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 				return fmt.Errorf("LOCAL_CONFIG_DIR: %s is not a clean absolute path", dir)
 			}
@@ -161,20 +159,17 @@ func readChain(root string) (*condorconfig.Config, []string, error) {
 		}
 		return nil
 	}
-	if err := dirs(); err != nil {
+	firstDirs, _ := cc.Get("LOCAL_CONFIG_DIR")
+	if err := dirs(firstDirs); err != nil {
 		return nil, nil, err
 	}
-	list, _ := cc.Get("LOCAL_CONFIG_FILE")
-	if strings.HasSuffix(strings.TrimSpace(list), "|") {
-		return nil, nil, fmt.Errorf("LOCAL_CONFIG_FILE: %s is a command, which htc-zygote does not run", list)
+	if err := localFiles(cc, read); err != nil {
+		return nil, nil, err
 	}
-	for _, file := range condorconfig.SplitConfigList(list) {
-		if err := read(file); err != nil {
+	if list, _ := cc.Get("LOCAL_CONFIG_DIR"); list != firstDirs {
+		if err := dirs(list); err != nil {
 			return nil, nil, err
 		}
-	}
-	if err := dirs(); err != nil {
-		return nil, nil, err
 	}
 	for _, k := range cc.Keys() {
 		if raw, _ := cc.RawValue(k); functionRE.MatchString(raw) {
@@ -185,6 +180,34 @@ func readChain(root string) (*condorconfig.Config, []string, error) {
 	return cc, files, nil
 }
 
+// localFiles reads the files of LOCAL_CONFIG_FILE in order. When a file
+// changes the list, the files of the new list that are not yet read are read
+// in its order, as HTCondor does.
+func localFiles(cc *condorconfig.Config, read func(string) error) error {
+	list, _ := cc.Get("LOCAL_CONFIG_FILE")
+	var done []string
+	todo := condorconfig.SplitConfigList(list)
+	for len(todo) > 0 {
+		if strings.HasSuffix(strings.TrimSpace(list), "|") {
+			return fmt.Errorf("LOCAL_CONFIG_FILE: %s is a command, which htc-zygote does not run", list)
+		}
+		file := todo[0]
+		todo = todo[1:]
+		if err := read(file); err != nil {
+			return err
+		}
+		done = append(done, file)
+		if now, _ := cc.Get("LOCAL_CONFIG_FILE"); now != list {
+			list = now
+			todo = slices.DeleteFunc(condorconfig.SplitConfigList(list), func(f string) bool { return slices.Contains(done, f) })
+		}
+	}
+	if strings.HasSuffix(strings.TrimSpace(list), "|") {
+		return fmt.Errorf("LOCAL_CONFIG_FILE: %s is a command, which htc-zygote does not run", list)
+	}
+	return nil
+}
+
 // functionRE finds HTCondor's $ functions, such as $ENV(HOME).
 var functionRE = regexp.MustCompile(`\$[A-Za-z_]+\(`)
 
@@ -192,8 +215,10 @@ var functionRE = regexp.MustCompile(`\$[A-Za-z_]+\(`)
 // from.
 func (c *Config) fromConf(cc *condorconfig.Config) error {
 	get := func(name string) string {
-		v, _ := cc.Get(name)
-		return strings.TrimSpace(v)
+		if v := raw(cc, name); v != "" || !slices.Contains(scalarKnobs, name) {
+			return v
+		}
+		return builtIn(name)
 	}
 	var errs []error
 	c.Service = get(knobURL)
@@ -214,18 +239,50 @@ func (c *Config) fromConf(cc *condorconfig.Config) error {
 	errs = append(errs, err)
 	c.SendLogs = &b
 	n, err := condorconfig.ParseInteger(get(knobLogBuffer))
-	if err != nil || n < -1<<31 || n > 1<<31-1 {
+	switch {
+	case err != nil || n < -1<<31 || n > 1<<31-1:
 		errs = append(errs, fmt.Errorf("%s = %s is not an integer", knobLogBuffer, get(knobLogBuffer)))
+	default:
+		errs = append(errs, checkLogBuffer(int(n)))
 	}
 	c.LogBufferMB = int(n)
 	c.origins = map[string]string{}
 	for _, name := range Knobs {
 		c.origins[name] = api.FromDefault
-		if o, ok := cc.Origin(name); ok && o.Name != defaultsName {
+		if o, ok := cc.Origin(name); ok && o.Name != defaultsName && (raw(cc, name) != "" || !slices.Contains(scalarKnobs, name)) {
 			c.origins[name] = location(o)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// scalarKnobs are the settings that are True or False, or a number. As in
+// HTCondor, an empty value of one is its default; an empty list is a list of
+// nothing.
+var scalarKnobs = []string{knobDockerSocket, knobHostPID, knobHostNetwork, knobGPUs, knobCgroups, knobProfiles, knobIsolation,
+	knobSelfUpdate, knobSendLogs, knobLogBuffer}
+
+// builtInValues are the values of defaults.conf.
+var builtInValues = sync.OnceValue(func() map[string]string {
+	out := map[string]string{}
+	cc := newConf()
+	if err := cc.ReadSource(defaultsName, strings.NewReader(defaultsConf)); err != nil {
+		return out // readChain reports it
+	}
+	for _, name := range Knobs {
+		v, _ := cc.Get(name)
+		out[name] = strings.TrimSpace(v)
+	}
+	return out
+})
+
+// builtIn is the value of name in defaults.conf.
+func builtIn(name string) string { return builtInValues()[name] }
+
+// raw is the value of name in cc, trimmed.
+func raw(cc *condorconfig.Config, name string) string {
+	v, _ := cc.Get(name)
+	return strings.TrimSpace(v)
 }
 
 // location says where a setting was set: the file, and the line if it is
@@ -352,7 +409,7 @@ func readKeys(entries []string) ([]string, error) {
 		if !filepath.IsAbs(e) {
 			return nil, fmt.Errorf("%q is neither a key nor the absolute path of a file", e)
 		}
-		if err := checkOwnedByRoot(e, true); err != nil {
+		if err := checkRootFile(e); err != nil {
 			return nil, fmt.Errorf("refusing the keys in %s: %w", e, err)
 		}
 		data, err := os.ReadFile(e) //nolint:gosec // checked above
@@ -516,7 +573,7 @@ func convertInstalled(p places) (string, error) {
 	case err != nil:
 		return "", err
 	}
-	switch err := checkOwnedByRoot(install, true); {
+	switch err := checkRootFile(install); {
 	case errors.Is(err, fs.ErrNotExist):
 		return "", nil
 	case err != nil:

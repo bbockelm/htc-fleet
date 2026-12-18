@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/bbockelm/htc-fleet/policy"
@@ -166,11 +167,24 @@ func TestConfRefusals(t *testing.T) {
 		"a lenient boolean":  {"ZYGOTE_ALLOW_GPUS = yes\n", nil, "want True or False"},
 		"an expression":      {"ZYGOTE_ALLOW_GPUS = 1 == 1\n", nil, "want True or False"},
 		"a bad buffer":       {"ZYGOTE_LOG_BUFFER_MB = lots\n", nil, "not an integer"},
-		"a bad network":      {"ZYGOTE_ALLOWED_OPEN_NETWORKS = 10.1.2.3/24\n", nil, "not an IPv4 network"},
-		"a relative bind":    {"ZYGOTE_ALLOWED_BINDS = srv\n", nil, "not a clean absolute path"},
-		"a relative key":     {"FLEET_RELEASE_KEYS = keys/a.pub\n", nil, "neither a key nor"},
-		"no keys":            {"FLEET_RELEASE_KEYS =\n", nil, "no release keys"},
-		"plain http":         {"FLEETD_URL = http://fleet.test\n", nil, "not an https address"},
+		"no buffer":          {"ZYGOTE_LOG_BUFFER_MB = 0\n", nil, "at least 4"},
+		"a FIFO in the directory": {"", func(w *confWorld) {
+			if err := syscall.Mkfifo(filepath.Join(w.p.dir, "60-fifo.conf"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "not a regular file"},
+		"a FIFO of keys": {"", func(w *confWorld) {
+			fifo := filepath.Join(w.p.keys, "fifo.pub")
+			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			w.site("FLEET_RELEASE_KEYS = " + fifo + "\n")
+		}, "not a regular file"},
+		"a bad network":   {"ZYGOTE_ALLOWED_OPEN_NETWORKS = 10.1.2.3/24\n", nil, "not an IPv4 network"},
+		"a relative bind": {"ZYGOTE_ALLOWED_BINDS = srv\n", nil, "not a clean absolute path"},
+		"a relative key":  {"FLEET_RELEASE_KEYS = keys/a.pub\n", nil, "neither a key nor"},
+		"no keys":         {"FLEET_RELEASE_KEYS =\n", nil, "no release keys"},
+		"plain http":      {"FLEETD_URL = http://fleet.test\n", nil, "not an https address"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newConfWorld(t)
@@ -182,6 +196,59 @@ func TestConfRefusals(t *testing.T) {
 				t.Fatalf("err = %v, want one with %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// An empty value of a setting that is True or False, or a number, is its
+// default, as in HTCondor; an empty list is a list of nothing.
+func TestConfEmptyIsDefault(t *testing.T) {
+	w := newConfWorld(t)
+	w.site("ZYGOTE_ALLOW_GPUS =\nZYGOTE_LOG_BUFFER_MB =\nZYGOTE_SEND_LOGS = \nZYGOTE_ALLOWED_DEVICES =\n")
+	c, err := w.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := c.Origins()
+	if !c.Allow.GPUs || c.LogBufferMB != 64 || !c.sendsLogs() || len(c.Allow.Devices) != 0 ||
+		o[knobGPUs] != FromDefault || o[knobLogBuffer] != FromDefault || o[knobDevices] == FromDefault {
+		t.Errorf("%+v %v", c.Allow, o)
+	}
+}
+
+// LOCAL_CONFIG_DIR and LOCAL_CONFIG_FILE are read as HTCondor reads them: a
+// file of LOCAL_CONFIG_FILE that changes the list goes on with the files of
+// the new list that are not yet read, and one that changes LOCAL_CONFIG_DIR
+// has the whole new list read afterwards.
+func TestConfLocalRescan(t *testing.T) {
+	w := newConfWorld(t)
+	top := filepath.Dir(w.p.conf)
+	second := filepath.Join(top, "second.d")
+	if err := os.Mkdir(second, 0o755); err != nil { //nolint:gosec // configuration, readable by all
+		t.Fatal(err)
+	}
+	write := func(path, text string) {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	one, two, three := filepath.Join(top, "one.conf"), filepath.Join(top, "two.conf"), filepath.Join(top, "three.conf")
+	write(w.p.conf, "LOCAL_CONFIG_DIR = "+w.p.dir+"\nLOCAL_CONFIG_FILE = "+one+", "+two+"\n")
+	w.site("ZYGOTE_SEND_LOGS = False\n")
+	write(one, "ZYGOTE_SEND_LOGS = True\nLOCAL_CONFIG_FILE = "+one+", "+three+"\nLOCAL_CONFIG_DIR = "+w.p.dir+", "+second+"\n")
+	write(two, "ZYGOTE_ALLOW_GPUS = False\n")
+	write(three, "ZYGOTE_ALLOW_HOST_PID = False\n")
+	write(filepath.Join(second, "x.conf"), "ZYGOTE_LOG_BUFFER_MB = 32\n")
+	c, err := w.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	install, site := filepath.Join(w.p.dir, "00-install.conf"), filepath.Join(w.p.dir, "50-site.conf")
+	want := []string{w.p.conf, install, site, one, three, install, site, filepath.Join(second, "x.conf")}
+	if !slices.Equal(c.Files(), want) {
+		t.Errorf("files\n got %q\nwant %q", c.Files(), want)
+	}
+	if c.sendsLogs() || !c.Allow.GPUs || c.Allow.HostPID || c.LogBufferMB != 32 {
+		t.Errorf("%+v %+v", c, c.Allow)
 	}
 }
 

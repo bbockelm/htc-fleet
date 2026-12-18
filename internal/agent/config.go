@@ -163,8 +163,9 @@ func (c *Config) complete() error {
 	c.stateDir = cmp.Or(c.stateDir, stateDir)
 	c.runDir = cmp.Or(c.runDir, runDir)
 	c.containerPrefix = cmp.Or(c.containerPrefix, containerPrefix)
-	if c.LogBufferMB = cmp.Or(c.LogBufferMB, 64); c.LogBufferMB < 4 || c.LogBufferMB > 64<<10 {
-		return fmt.Errorf("the log buffer (ZYGOTE_LOG_BUFFER_MB) is %d; it must be at least 4 and at most 65536", c.LogBufferMB)
+	c.LogBufferMB = cmp.Or(c.LogBufferMB, 64)
+	if err := checkLogBuffer(c.LogBufferMB); err != nil {
+		return err
 	}
 	for _, p := range []string{c.stateDir, c.runDir} {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
@@ -179,6 +180,14 @@ func (c *Config) complete() error {
 	}
 	if err := c.Allow.Validate(); err != nil {
 		return err
+	}
+	return nil
+}
+
+// checkLogBuffer checks the size of the log buffer.
+func checkLogBuffer(mb int) error {
+	if mb < 4 || mb > 64<<10 {
+		return fmt.Errorf("the log buffer (ZYGOTE_LOG_BUFFER_MB) is %d; it must be at least 4 and at most 65536", mb)
 	}
 	return nil
 }

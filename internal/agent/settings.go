@@ -189,7 +189,7 @@ func (c *Config) applyJSON(jc *Config, given map[string]bool) {
 // readInstalled reads what install kept into v, and returns the file's
 // content. It is nil if there is no such file.
 func readInstalled(path string, v *installed) ([]byte, error) {
-	switch err := checkOwnedByRoot(path, true); {
+	switch err := checkRootFile(path); {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, nil
 	case err != nil:
@@ -214,7 +214,7 @@ func CheckFile(path string) error {
 // readSettingsFile reads the settings file, says which settings it has, and
 // returns its content. A file that is not there has none.
 func readSettingsFile(path string) (*Config, map[string]bool, []byte, error) {
-	if err := checkOwnedByRoot(path, true); errors.Is(err, fs.ErrNotExist) {
+	if err := checkRootFile(path); errors.Is(err, fs.ErrNotExist) {
 		return &Config{}, nil, nil, nil
 	} else if err != nil {
 		return nil, nil, nil, fmt.Errorf("refusing the settings in %s: %w", path, err)

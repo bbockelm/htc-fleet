@@ -37,11 +37,13 @@ defaults, [`internal/agent/defaults.conf`](../internal/agent/defaults.conf),
 then `/etc/htc-zygote/htc-zygote.conf`, then each file in its
 `LOCAL_CONFIG_DIR`, `/etc/htc-zygote/config.d`, in name order; a setting in a
 later file wins. `LOCAL_CONFIG_DIR_EXCLUDE_REGEXP` and `LOCAL_CONFIG_FILE` work
-as in HTCondor, and `ZYGOTE.NAME` wins over `NAME`. `include`, a
+as in HTCondor, and `ZYGOTE.NAME` wins over `NAME`. An empty value of a
+setting that is `True` or `False`, or a number, is its default, as in HTCondor;
+an empty list allows nothing. `include`, a
 `LOCAL_CONFIG_FILE` that is a command, and `$ENV()` and the other `$`
 functions are refused. The agent refuses to run, and stops all components, if
 any file it reads, or any directory above one, is not root's, can be changed by
-anybody but root, or is a symbolic link, or if a name that starts with
+anybody but root, or is a symbolic link, or if a file is not a regular file, or if a name that starts with
 `ZYGOTE_` is not a setting. One that starts with `FLEET_` or `FLEETD_` and is
 not a setting is named in a warning.
 `sudo htc-zygote status` lists the file and line of each setting in effect.

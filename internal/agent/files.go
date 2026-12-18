@@ -121,6 +121,22 @@ func checkOwnedByRoot(path string, whole bool) error {
 	return nil
 }
 
+// checkRootFile is checkOwnedByRoot of a whole path that must end in a
+// regular file, such as a file of settings: not a FIFO, device or directory.
+func checkRootFile(path string) error {
+	if err := checkOwnedByRoot(path, true); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	return nil
+}
+
 // makeBindSource makes the missing directories of a bind source whose nearest
 // existing parent only root can change.
 func makeBindSource(path string) error {
