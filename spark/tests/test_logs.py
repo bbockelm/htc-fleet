@@ -139,6 +139,21 @@ class FarEnd(unittest.TestCase):
             far_end.log.file.close()
 
 
+class VpnWaiting(unittest.TestCase):
+    def waiting(self, network, report, uptime=110):
+        settings = {"settings": {"JOB_NETWORK": network}}.get
+        with mock.patch.object(cs, "settings", side_effect=settings), mock.patch.object(cs, "read", return_value=report), \
+                mock.patch.object(cs, "uptime", return_value=uptime):
+            return cs.vpn_waiting()
+
+    def test_what_the_self_test_waits_for(self):
+        self.assertEqual(self.waiting("nat", None), "")
+        self.assertIn("not running", self.waiting("vpn", None))
+        self.assertIn("not running", self.waiting("vpn", "Time = 100\nConnected = True\n", uptime=200))
+        self.assertIn("not registered", self.waiting("vpn", "Time = 100\nConnected = False\n"))
+        self.assertEqual(self.waiting("vpn", "Time = 100\nConnected = True\n"), "")
+
+
 class Presence(unittest.TestCase):
     def test_one_line_when_the_owner_comes_and_goes(self):
         presence = watch.Presence()

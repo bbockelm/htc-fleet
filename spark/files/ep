@@ -76,10 +76,26 @@ if grep -qx JOB_NETWORK=vpn /etc/htc-ep/settings; then
     start   # without a startd so far: the self-test needs the network that htc-ccb carries
 fi
 
+vpn_waiting() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import htc_ep; print(htc_ep.vpn_waiting())' "$lib"; }
+# The self-test's job uses the VPN, so it waits for the VPN rather than for a timer.
+await_vpn() {
+    local why said='' next=0 hop
+    while why=$(vpn_waiting) && [[ -n $why ]]; do
+        [[ -z $stopping ]] || return 1
+        if [[ $why != "$said" || $SECONDS -ge $next ]]; then
+            hop=$(condor_config_val CCB_OUTBOUND_NEXT_HOP 2>/dev/null)
+            say "waiting for the VPN: $why${hop:+ ($hop)}"; said=$why; next=$((SECONDS + 300))
+        fi
+        sleep 1 & wait $!
+    done
+    [[ -z $said ]] || say "the VPN is ready"
+}
+
 # The startd is the last to start.
 pause=20
-until "$lib/self-test" > "$run/detected.new"; do
+until await_vpn && "$lib/self-test" > "$run/detected.new"; do
     [[ -z $stopping ]] || break
+    [[ -z $(vpn_waiting) ]] || continue   # the VPN went away during the test
     say "this machine is not ready for jobs; trying again in $pause s"
     sleep $pause & wait $!
     pause=$((pause < 150 ? pause * 2 : 300))

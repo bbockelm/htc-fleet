@@ -81,6 +81,18 @@ def blocked_networks():
     return nets(found.group(1)) if found else None
 
 
+def vpn_waiting():
+    """What jobs' VPN still waits for, or "" if it is ready or this machine has none."""
+    if settings("settings").get("JOB_NETWORK") != "vpn":
+        return ""
+    report = read(os.path.join(LOCAL, "vpn"))
+    if not fresh(report, 15):
+        return "the VPN's broker or its Docker driver is not running"
+    if not re.search(r"^Connected = True$", report, re.M):
+        return "the VPN's broker is not registered with the one at the other end"
+    return ""
+
+
 def nets(text):
     return [ipaddress.ip_network(n, strict=False) for n in text.split(",") if n]
 
