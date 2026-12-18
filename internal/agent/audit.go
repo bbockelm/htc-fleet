@@ -171,25 +171,26 @@ func (t *trail) settings(cfg *Config) {
 	details := map[string]any{"Names": changedNames(before, now), "Digest": hash(now)}
 	if first {
 		details["First"] = true
+	} else if !slices.ContainsFunc(slices.Collect(maps.Keys(before)), func(name string) bool { return slices.Contains(Knobs, name) }) {
+		details["Renamed"] = true // noted by a version that named settings as in config.json
 	}
 	t.record(auditConfigChanged, audit.AppEvent{Subject: "config", Details: details})
 }
 
-// digests returns a hash of each setting by name, and of each part of the
-// policy.
+// digests returns a hash of each setting, by the name of its knob.
 func (c *Config) digests() map[string]string {
 	out := map[string]string{}
-	add := func(prefix string, v any) {
-		var fields map[string]json.RawMessage
-		data, _ := json.Marshal(v)
-		_ = json.Unmarshal(data, &fields)
-		for name, value := range fields {
-			out[prefix+name] = hash(value)[:16]
+	add := func(name string, v any) { out[name] = hash(v)[:16] }
+	add(knobURL, c.Service)
+	add(knobReleaseKeys, c.ReleaseKeys)
+	if c.Allow != nil {
+		for _, kv := range policyConf(c.Allow) {
+			add(kv[0], kv[1])
 		}
 	}
-	add("", c)
-	delete(out, "allow")
-	add("allow.", c.Allow)
+	add(knobSelfUpdate, c.SelfUpdate)
+	add(knobSendLogs, c.SendLogs)
+	add(knobLogBuffer, c.LogBufferMB)
 	return out
 }
 

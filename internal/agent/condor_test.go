@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -300,5 +301,27 @@ func TestConvertInstalled(t *testing.T) {
 	}
 	if keys, _ := os.ReadDir(w.p.keys); len(keys) != 2 {
 		t.Errorf("keys: %v", keys)
+	}
+}
+
+// The audit trail names the settings that changed by their knobs.
+func TestAuditNamesKnobs(t *testing.T) {
+	p, err := defaultPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	c := &Config{Service: "https://fleet.example.org", Allow: p, SelfUpdate: &on, SendLogs: &on, LogBufferMB: 64}
+	before := c.digests()
+	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, slices.Sorted(slices.Values(Knobs))) {
+		t.Errorf("names %v", got)
+	}
+	changed := *p
+	changed.HostPID = !changed.HostPID
+	changed.Images = append(slices.Clone(changed.Images), "example.org/x")
+	c.Allow, c.LogBufferMB = &changed, 32
+	if got := slices.Sorted(slices.Values(changedNames(before, c.digests()))); !slices.Equal(got,
+		[]string{knobImages, knobHostPID, knobLogBuffer}) {
+		t.Errorf("changed %v", got)
 	}
 }
