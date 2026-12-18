@@ -52,6 +52,9 @@ const AuthMethod = "private_key_jwt"
 
 // GetClient returns the client with an id.
 func (o *OAuth) GetClient(ctx context.Context, id string) (oauth2.Client, error) {
+	if id == api.PersonClientID {
+		return personClient, nil
+	}
 	var raw []byte
 	err := o.s.conn(ctx).QueryRowContext(ctx, `SELECT public_key FROM clients WHERE id = ?`, id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -183,8 +186,8 @@ func (o *OAuth) RevokeAccessToken(ctx context.Context, requestID string) error {
 // person's approval counts while the host is there and not revoked, also if it
 // waits for staff: such a host gets its tokens, and the API holds it back until
 // they approve it. If the host is gone, staff turned it down or nobody approved
-// it in time.
-var statusColumn = fmt.Sprintf(`CASE WHEN d.status != %d THEN d.status ELSE
+// it in time. A command-line tool's code has no host.
+var statusColumn = fmt.Sprintf(`CASE WHEN d.status != %d OR d.client_id = '`+api.PersonClientID+`' THEN d.status ELSE
 	CASE WHEN (SELECT state FROM hosts WHERE client_id = d.client_id) IN ('%s', '%s') THEN %d ELSE %d END END`,
 	oauth2.DeviceAuthorizeStatusApproved, StateActive, StateAwaiting, oauth2.DeviceAuthorizeStatusApproved, oauth2.DeviceAuthorizeStatusDenied)
 

@@ -74,8 +74,8 @@ func TestMetadata(t *testing.T) {
 		"issuer": f.url, "registration_endpoint": f.url + "/oauth/register", "token_endpoint": f.url + "/oauth/token",
 		"device_authorization_endpoint": f.url + "/oauth/device",
 		"grant_types_supported":         []any{api.GrantDevice, api.GrantClientCredentials},
-		"response_types_supported":      []any{}, "scopes_supported": []any{"host"},
-		"token_endpoint_auth_methods_supported":            []any{"private_key_jwt"},
+		"response_types_supported":      []any{}, "scopes_supported": []any{"host", "person"},
+		"token_endpoint_auth_methods_supported":            []any{"private_key_jwt", "none"},
 		"token_endpoint_auth_signing_alg_values_supported": []any{"ML-DSA-87"},
 	}
 	a, _ := json.Marshal(got)

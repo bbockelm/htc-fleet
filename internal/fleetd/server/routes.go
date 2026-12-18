@@ -26,6 +26,10 @@ const (
 	signedIn            // any person
 	ownerOrStaff        // the machine's owner, or staff; {id} names the machine
 	staffOnly
+
+	// byToken goes with signedIn, ownerOrStaff or staffOnly on a route that a
+	// person reads with an access token instead of a session.
+	byToken access = 1 << 8
 )
 
 // webPrefix is where the web interface's own API is. It is not for hosts or
@@ -74,6 +78,10 @@ func (s *Server) routes() []route {
 		{"POST", api.PoolTokenPath, machine, s.apiPoolToken},
 		{"POST", api.AuditPath, machine, s.apiAudit},
 		{"POST", api.LogPath, machine, s.apiLogs},
+		{"GET", api.MachinesPath, signedIn | byToken, s.apiMachines},
+		{"GET", api.MachinesPath + "/{id}", ownerOrStaff | byToken, s.apiMachine},
+		{"GET", api.MachinesPath + "/{id}/logs", ownerOrStaff | byToken, s.apiMachineLogs},
+		{"GET", api.MachinesPath + "/{id}/logs/download", ownerOrStaff | byToken, s.apiMachineLogDownload},
 		{"", "/api/", anyone, s.apiNotFound},
 
 		{"GET", webPrefix + "/session", visitor, s.webSession},
@@ -82,6 +90,8 @@ func (s *Server) routes() []route {
 		{"GET", webPrefix + "/machines", signedIn, s.webMyMachines},
 		{"GET", webPrefix + "/enrollments/{code}", signedIn, s.webEnrollment},
 		{"POST", webPrefix + "/enrollments/{code}", signedIn, s.webDecideEnrollment},
+		{"GET", webPrefix + "/tool-logins/{code}", signedIn, s.webToolLogin},
+		{"POST", webPrefix + "/tool-logins/{code}", signedIn, s.webDecideToolLogin},
 		{"GET", webPrefix + "/machines/{id}", ownerOrStaff, s.webMachine},
 		{"GET", webPrefix + "/machines/{id}/audit", ownerOrStaff, s.webAudit},
 		{"GET", webPrefix + "/machines/{id}/audit/export", ownerOrStaff, s.webAuditExport},
@@ -141,12 +151,17 @@ func (rt route) check() error {
 	// signed in.
 	case rt.access == visitor && rt.method != http.MethodGet && rt.method != http.MethodHead:
 		return fmt.Errorf("route %s %s is for visitors, which may only read", rt.method, rt.path)
+	case rt.access&byToken != 0 && (rt.method != http.MethodGet || !slices.Contains([]access{signedIn, ownerOrStaff, staffOnly}, rt.access&^byToken)):
+		return fmt.Errorf("route %s %s is for people's tokens, which may only read", rt.method, rt.path)
 	}
 	return nil
 }
 
 // guard lets a request through to a route only if the route's rule allows it.
 func (s *Server) guard(rt route) http.HandlerFunc {
+	if rt.access&byToken != 0 {
+		return s.tokenGuard(rt)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := &request{peer: s.clientIP(r)}
 		if rt.access == machine || rt.access == anyMachine {

@@ -357,6 +357,9 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return err
 	}
+	if err := addPersonClient(ctx, db); err != nil {
+		return err
+	}
 	if err := wipe(ctx, db); err != nil {
 		return fmt.Errorf("wiping the sessions of an earlier version: %w", err)
 	}
@@ -553,7 +556,7 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			{`DELETE FROM hosts WHERE state = 'awaiting' AND created_at < ?`, now.Add(-keep.Approval)},
 			{`DELETE FROM access_tokens WHERE expires_at < ?`, now},
 			{`DELETE FROM used_assertions WHERE expires_at < ?`, now},
-			{`DELETE FROM clients WHERE created_at < ? AND id NOT IN (SELECT client_id FROM hosts) AND id NOT IN (SELECT client_id FROM device_codes)`,
+			{`DELETE FROM clients WHERE created_at < ? AND id ` + withoutHost + ` AND id NOT IN (SELECT client_id FROM device_codes)`,
 				now.Add(-keepRequests)},
 			{`DELETE FROM approval_lists WHERE expires_at < ?`, now.Add(-keepContacts)},
 			{`DELETE FROM contacts WHERE last_at < ? AND ` + unneeded, now.Add(-keepContacts)},
