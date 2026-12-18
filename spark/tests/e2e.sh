@@ -528,8 +528,14 @@ docker logs spark-ep 2>&1 | grep '^memory: ' | tail -1 | sed 's/^/   | /'
 
 step "Draining"
 docker exec spark-ep /usr/local/lib/htc-ep/ep drain
+again=$(docker exec spark-ep /usr/local/lib/htc-ep/ep drain 2>&1)   # again, as htc-zygote may
+[[ -z $again ]] || die "draining twice: $again"
+wait_for "the slots to say that they drain" 60 slots 'Draining =?= True'
 sleep 20
 on_the_machine || die "draining evicted the job"
+left=$(on_cm condor_status -constraint 'DynamicSlot =?= True' -af MaxJobRetirementTime)
+if ! [[ $left =~ ^[0-9]+$ ]] || ((left <= 14000)); then die "a draining job has $left s of retirement"; fi
+ok "the slots drain, and the job may stay ${left} s from its start"
 docker exec spark-ep /usr/local/lib/htc-ep/ep idle && die "idle with a job running"
 next=$(submit next "executable = /bin/true
 transfer_executable = false
@@ -539,6 +545,23 @@ wait_for "the machine to be idle" 60 docker exec spark-ep /usr/local/lib/htc-ep/
 sleep 15; job_is "$next" JobStatus 1 || die "a job started while draining"
 agent stop "$rendered" ep; up
 finish "$next" "after the container was replaced"
+
+step "Stopped while it drains, the execution point vacates its job"
+long=$(submit long "executable = /bin/sleep
+transfer_executable = false
+arguments = 3600
+$runs")
+comes
+docker exec spark-ep /usr/local/lib/htc-ep/ep drain
+wait_for "the slots to say that they drain" 60 slots 'Draining =?= True'
+logged ep '^ep: HTCondor drains the machine$'
+began=$SECONDS
+agent stop "$rendered" ep
+# Killed when the stop ran out, the job would stay running at the access point.
+wait_for "the job to be back in the queue" 30 left
+((SECONDS - began < 85)) || die "the execution point took $((SECONDS - began)) s to stop"
+on_cm condor_rm "$long" >/dev/null
+up
 
 step "The execution point is killed: its job goes, and the next one takes work"
 long=$(submit long "executable = /bin/sleep

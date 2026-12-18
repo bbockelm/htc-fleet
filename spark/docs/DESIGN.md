@@ -94,6 +94,15 @@ startd dies too, the access point waits out the job's lease, 40 minutes by
 default. Jobs are evicted and never suspended, because a suspended job keeps its
 memory.
 
+When htc-zygote replaces the execution point, `ep drain` drains the machine with
+`condor_drain -graceful`: its slots show `Draining = True`, no job starts, and a
+running job may go on until 2 minutes before the `ep` component's
+`drain_limit_seconds` (4 hours) from the start of the drain, or until the owner
+needs the machine. A job that sets a smaller `MaxJobRetirementTime` leaves sooner.
+When the execution point is stopped before that, as when the previous release
+returns or the machine is paused, the drain is cancelled and a running job has a
+minute to leave. `ep drain` writes what HTCondor answered to the container's log.
+
 ## Networks
 
 | | Can reach |
