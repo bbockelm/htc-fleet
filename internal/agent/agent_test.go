@@ -24,6 +24,29 @@ func running(w *world) {
 	w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
 }
 
+// A component that asks for the GPUs gets them on a host that has some, and
+// starts without them on one that has none.
+func TestGPUsWhereThereAreSome(t *testing.T) {
+	for _, gpu := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gpu=%v", gpu), func(t *testing.T) {
+			inWorld(t, func(t *testing.T, w *world) {
+				w.docker.gpu = gpu
+				w.cfg.Allow.GPUs = true
+				r := sample("1")
+				r.Components[1].GPUs = true
+				g := w.want(r)
+				w.start(0)
+				w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+				w.docker.mu.Lock()
+				defer w.docker.mu.Unlock()
+				if got := len(w.docker.running("ep").cfg.HostConfig.DeviceRequests) > 0; got != gpu {
+					t.Errorf("the ep has the GPUs: %v", got)
+				}
+			})
+		})
+	}
+}
+
 func TestRunsARelease(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)

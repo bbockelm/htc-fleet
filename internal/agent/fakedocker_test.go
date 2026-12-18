@@ -31,6 +31,7 @@ type fakeDocker struct {
 	noStart    time.Duration // containers fail to start after this time, unless it is zero
 	createTime time.Duration // how long making a container takes, cancelled or not
 	noReload   bool
+	gpu        bool   // the host has a GPU, which a container may ask for
 	noRemove   bool   // containers of jobs cannot be removed
 	noNetwork  string // why networks cannot be created
 	noStop     string // why containers cannot be stopped
@@ -254,6 +255,10 @@ func (s *session) Create(_ context.Context, name string, cfg *docker.ContainerCo
 		}
 		if n := cfg.HostConfig.NetworkMode; n != "bridge" && n != "host" && n != "none" && s.networks[n].ID == "" {
 			return notFound("network " + n)
+		}
+		if len(cfg.HostConfig.DeviceRequests) > 0 && !s.gpu {
+			return &docker.Error{Status: http.StatusInternalServerError,
+				Message: "failed to discover GPU vendor from CDI: no known GPU vendor found"}
 		}
 		id = s.add(name, cfg.Labels, false)
 		c := s.containers[id]

@@ -85,8 +85,7 @@ def confinement(for_apptainer):
            "--cgroup-parent=" + (cs.read(cs.LOCAL + "/cgroup-parent") or "").strip()]
     if for_apptainer:
         out += ["--security-opt", f"seccomp={cs.LIB}/seccomp.json", "--device=/dev/fuse", *apparmor()]
-    gpu = (cs.read(cs.LIB + "/gpu-args") or "").split()
-    return out + gpu
+    return out + cs.gpu_args()
 
 
 def create_command(args, setting):

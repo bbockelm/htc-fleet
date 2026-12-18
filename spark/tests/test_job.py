@@ -174,3 +174,16 @@ class Wrapper(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Gpu(unittest.TestCase):
+    def args(self, device):
+        with mock.patch.object(cs.os.path, "exists", side_effect=lambda p: device and p == "/dev/nvidiactl"), \
+                mock.patch.object(cs, "read", return_value="--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n"):
+            return docker.confinement(False)
+
+    def test_a_job_gets_the_gpu_of_its_execution_point(self):
+        self.assertIn("--gpus", self.args(True))
+
+    def test_without_a_gpu_a_job_asks_for_none(self):
+        self.assertNotIn("--gpus", self.args(False))

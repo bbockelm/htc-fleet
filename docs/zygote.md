@@ -87,6 +87,9 @@ When `allow` in the file lacks entries of the built-in policy, `status` and
 - `docker_socket` is control of the whole machine. A release that has it could
   go around everything else in the policy, so the signature is what protects the
   machine then.
+- A component that asks for the GPUs gets them where the machine has an
+  NVIDIA driver loaded (`/dev/nvidiactl` or `/proc/driver/nvidia/gpus`), and
+  starts without them where it has none.
 - `custom_profiles` allows seccomp and AppArmor profiles other than Docker's. An
   AppArmor profile must be named `htc-...` or `chtc-...`.
 - Every directory above a bind source must belong to root and be writable only

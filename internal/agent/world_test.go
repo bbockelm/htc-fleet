@@ -128,6 +128,11 @@ func (w *world) start(crashAt int) {
 	a, unlock, err := New(w.cfg, Options{
 		Docker: s, Transport: w, Program: w.program, Clock: func() time.Duration { return time.Since(w.boot) },
 		isolation: w.host.use,
+		hasGPU: func() bool {
+			w.docker.mu.Lock()
+			defer w.docker.mu.Unlock()
+			return w.docker.gpu
+		},
 		Log: slog.New(slog.NewTextHandler(w.t.Output(), &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 			if a.Key == slog.TimeKey {
 				return slog.String("t", time.Since(w.boot).Round(time.Second/10).String())

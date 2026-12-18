@@ -110,6 +110,7 @@ type maker struct {
 	store       *store
 	pull        func(context.Context, string) error
 	loadProfile func(ctx context.Context, component, text string) (string, error)
+	gpus        bool // the host has GPUs to give
 	part        *part
 	token       string // empty if there is none
 }
@@ -117,7 +118,7 @@ type maker struct {
 func (e *engine) newMaker(p *part) *maker {
 	m := &maker{
 		docker: e.docker, cfg: e.cfg, files: e.files, collector: e.collector, info: *e.info, store: e.store,
-		pull: e.pull, loadProfile: e.loadProfile, part: p,
+		pull: e.pull, loadProfile: e.loadProfile, gpus: e.hasGPU(), part: p,
 	}
 	if p.c.TokenFile != "" && e.tokens.valid() {
 		m.token = e.tokens.current.Token
@@ -322,7 +323,7 @@ func (m *maker) config(mounts []docker.Mount, profile string) *docker.ContainerC
 	for _, d := range c.Devices {
 		host.Devices = append(host.Devices, docker.Device{PathOnHost: d, PathInContainer: d, CgroupPermissions: "rwm"})
 	}
-	if c.GPUs {
+	if c.GPUs && m.gpus {
 		host.DeviceRequests = []docker.DeviceRequest{{Count: -1, Capabilities: [][]string{{"gpu"}}}}
 	}
 	for _, t := range c.Tmpfs {
@@ -352,6 +353,16 @@ func networkConfig(n *release.Network, hash string) *docker.NetworkConfig {
 		cfg.IPAM = &docker.IPAM{Config: []docker.IPAMConfig{{Subnet: n.Subnet, Gateway: n.Gateway}}}
 	}
 	return cfg
+}
+
+// hostHasGPU says whether the NVIDIA driver is loaded. Without it, Docker
+// refuses a container that asks for the GPUs.
+func hostHasGPU() bool {
+	if _, err := os.Stat("/dev/nvidiactl"); err == nil {
+		return true
+	}
+	gpus, _ := filepath.Glob("/proc/driver/nvidia/gpus/*")
+	return len(gpus) > 0
 }
 
 func noProfiles(context.Context, string, string) (string, error) {

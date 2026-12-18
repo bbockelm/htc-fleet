@@ -134,7 +134,9 @@ type engine struct {
 	program *Program
 	// loadProfile loads an AppArmor profile and returns its name.
 	loadProfile func(ctx context.Context, component, text string) (string, error)
-	publish     func(report)
+	// hasGPU says whether components that ask for the GPUs get them.
+	hasGPU  func() bool
+	publish func(report)
 
 	wakeup  chan struct{}
 	results chan func()
@@ -181,7 +183,7 @@ type report struct {
 func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, files *shared, log *slog.Logger, trail *trail) *engine {
 	e := &engine{
 		cfg: cfg, docker: d, fleet: f, store: st, offline: off, files: files, log: log, trail: trail,
-		program: &Program{mode: api.SelfUpdateOff}, loadProfile: noProfiles, publish: func(report) {},
+		program: &Program{mode: api.SelfUpdateOff}, loadProfile: noProfiles, hasGPU: hostHasGPU, publish: func(report) {},
 		wakeup: make(chan struct{}, 1), results: make(chan func()), ended: make(chan struct{}),
 		plans: map[*api.Desired]planned{}, busy: map[string]*work{}, records: map[string]*record{},
 		leaving:  map[string]time.Time{},
