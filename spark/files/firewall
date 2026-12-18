@@ -35,7 +35,7 @@ PRIVATE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "16
 # Netlink, from linux/netlink.h and linux/rtnetlink.h. The numbers are the kernel's, so
 # that this loads where the socket module lacks them, as on the machines that run the
 # unit tests.
-AF_NETLINK, NETLINK_ROUTE = 16, 0
+AF_NETLINK, NETLINK_ROUTE, SOCK_CLOEXEC = 16, 0, 0o2000000
 NLMSG_ERROR, NLMSG_DONE = 2, 3
 NLM_F_REQUEST, NLM_F_DUMP, NLM_F_DUMP_INTR = 0x1, 0x300, 0x10
 RTM_NEWROUTE, RTM_GETROUTE = 24, 26
@@ -93,7 +93,7 @@ def routes(family=socket.AF_INET):
     """Every route of a family, in every table, as the kernel has them now."""
     for _ in range(10):
         found, interrupted = [], False
-        with socket.socket(AF_NETLINK, socket.SOCK_RAW | socket.SOCK_CLOEXEC, NETLINK_ROUTE) as s:
+        with socket.socket(AF_NETLINK, socket.SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE) as s:
             s.bind((0, 0))
             request = struct.pack("=BBBBBBBBI", family, 0, 0, 0, 0, 0, 0, 0, 0)
             s.send(struct.pack("=IHHII", 16 + len(request), RTM_GETROUTE, NLM_F_REQUEST | NLM_F_DUMP, 1, 0) + request)
@@ -108,7 +108,9 @@ def routes(family=socket.AF_INET):
                         if error:
                             raise OSError(error, "listing the routes: " + os.strerror(error))
                         done = True
-                    elif kind == RTM_NEWROUTE:
+                    # A kernel without the family asked for, such as IPv6 when it is
+                    # turned off, answers with the routes of every family.
+                    elif kind == RTM_NEWROUTE and payload[:1] == bytes([family]):
                         found.append(route(payload))
         if not interrupted:
             return found

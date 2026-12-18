@@ -62,6 +62,19 @@ class Routes(unittest.TestCase):
         self.assertFalse(bare)
         self.assertTrue(firewall.network_state([self.parse(route(scope=firewall.RT_SCOPE_LINK))])[2])
 
+    def test_a_dump_keeps_only_the_family_asked_for(self):
+        # A kernel without IPv6 answers a request for IPv6 routes with every family's.
+        v4 = route(gateway="203.0.113.254")
+        v6 = struct.pack("=BBBBBBBBI", socket.AF_INET6, 0, 0, 0, 254, 3, 0, 1, 0) + \
+            attribute(firewall.RTA_GATEWAY, ipaddress.ip_address("2001:db8::1").packed)
+        answer = message(firewall.RTM_NEWROUTE, v4) + message(firewall.RTM_NEWROUTE, v6) + \
+            message(firewall.NLMSG_DONE, struct.pack("=i", 0))
+        fake = mock.MagicMock()
+        fake.__enter__.return_value.recv.return_value = answer
+        with mock.patch.object(firewall.socket, "socket", return_value=fake):
+            self.assertEqual([str(g) for *_, via in firewall.routes(socket.AF_INET6) for g in via], ["2001:db8::1"])
+            self.assertEqual([str(g) for *_, via in firewall.routes(socket.AF_INET) for g in via], ["203.0.113.254"])
+
     def test_messages_that_are_cut_short_are_not_read_past(self):
         whole = message(firewall.RTM_NEWROUTE, route(gateway="203.0.113.254"))
         self.assertEqual(len(list(firewall.messages(whole))), 1)
