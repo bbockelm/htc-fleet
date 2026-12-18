@@ -105,7 +105,7 @@ func (l launchctl) Job(ctx context.Context, label string) (launchdJob, error) {
 	if err != nil {
 		return launchdJob{}, err
 	}
-	return parsePrint(out)
+	return parsePrint(out), nil
 }
 
 func (launchctl) Run(ctx context.Context, _ string, cmd, env []string) (int, string, error) {
@@ -120,36 +120,47 @@ func (launchctl) Run(ctx context.Context, _ string, cmd, env []string) (int, str
 }
 
 // parsePrint reads what launchctl print says about a job: the lines one tab
-// in, such as "pid = 123".
-func parsePrint(out string) (launchdJob, error) {
+// in, such as "pid = 123" or "last exit code = 78: EX_CONFIG". A value that it
+// cannot read is left out, as if launchctl had not printed it.
+func parsePrint(out string) launchdJob {
 	j := launchdJob{Loaded: true}
 	for line := range strings.Lines(out) {
 		key, value, ok := strings.Cut(strings.TrimRight(line, "\n"), " = ")
 		if !ok || !strings.HasPrefix(key, "\t") || strings.HasPrefix(key, "\t\t") {
 			continue
 		}
-		var err error
 		switch strings.TrimPrefix(key, "\t") {
 		case "pid":
-			j.PID, err = strconv.Atoi(value)
+			if n, ok := leadingInt(value); ok {
+				j.PID = n
+			}
 		case "runs":
-			j.Runs, err = strconv.Atoi(value)
+			if n, ok := leadingInt(value); ok {
+				j.Runs = n
+			}
 		case "last exit code":
-			if value != "(never exited)" {
-				j.Exited = true
-				j.Exit, err = strconv.Atoi(value)
+			if n, ok := leadingInt(value); ok {
+				j.Exited, j.Exit = true, n
 			}
 		case "last terminating signal":
 			_, number, _ := strings.Cut(value, ": ")
-			j.Exited = true
-			j.Exit, err = strconv.Atoi(number)
-			j.Exit += 128
-		}
-		if err != nil {
-			return launchdJob{}, fmt.Errorf("launchctl print: %q: %w", strings.TrimSpace(line), err)
+			if n, ok := leadingInt(number); ok {
+				j.Exited, j.Exit = true, 128+n
+			}
 		}
 	}
-	return j, nil
+	return j
+}
+
+// leadingInt reads the number that starts s, before any ":" or space, as in
+// "78: EX_CONFIG".
+func leadingInt(s string) (int, bool) {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexAny(s, ": "); i >= 0 {
+		s = s[:i]
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
 }
 
 // processHost runs process components as launchd jobs, and shows them to the

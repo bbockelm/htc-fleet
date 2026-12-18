@@ -62,12 +62,21 @@ func TestParsePrint(t *testing.T) {
 		printExited:  {Loaded: true, Runs: 2, Exited: true, Exit: 3},
 		printKilled:  {Loaded: true, Runs: 1, Exited: true, Exit: 137},
 	} {
-		if got, err := parsePrint(out); err != nil || got != want {
-			t.Errorf("got %+v, %v; want %+v", got, err, want)
+		if got := parsePrint(out); got != want {
+			t.Errorf("got %+v; want %+v", got, want)
 		}
 	}
-	if _, err := parsePrint("x = {\n\tpid = many\n}\n"); err == nil {
-		t.Error("read a pid that is not a number")
+	// launchctl names the exit codes of sysexits.h.
+	for code, name := range map[int]string{64: "EX_USAGE", 69: "EX_UNAVAILABLE", 75: "EX_TEMPFAIL", 78: "EX_CONFIG"} {
+		out := fmt.Sprintf("x = {\n\truns = 4\n\tlast exit code = %d: %s\n}\n", code, name)
+		if got, want := parsePrint(out), (launchdJob{Loaded: true, Runs: 4, Exited: true, Exit: code}); got != want {
+			t.Errorf("%d: %s: got %+v; want %+v", code, name, got, want)
+		}
+	}
+	// What it cannot read it leaves out, and reads the rest.
+	out := "x = {\n\tpid = many\n\truns = 3\n\tlast exit code = soon\n\tlast terminating signal = Odd\n}\n"
+	if got, want := parsePrint(out), (launchdJob{Loaded: true, Runs: 3}); got != want {
+		t.Errorf("got %+v; want %+v", got, want)
 	}
 }
 
