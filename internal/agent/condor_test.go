@@ -266,7 +266,7 @@ func TestConfUnknownKnob(t *testing.T) {
 	}
 	for _, line := range []string{"ZYGOTE_ALLOW_GPU = False", "zygote_allow_gpu = False", "ZYGOTE.ZYGOTE_ALLOW_GPU = False"} {
 		w.site(line + "\n")
-		if _, err := w.load(); err == nil || !strings.Contains(err.Error(), line[:strings.Index(line, " ")]) || !strings.Contains(err.Error(), ":1") {
+		if _, err := w.load(); err == nil || !strings.Contains(err.Error(), strings.Fields(line)[0]) || !strings.Contains(err.Error(), ":1") {
 			t.Errorf("%s: %v", line, err)
 		}
 	}
