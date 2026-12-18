@@ -211,8 +211,17 @@ line, each with the hash of the one before. Older files are compressed.
   they are not, and when nothing is isolated any more; it stays when
   htc-zygote stops.
 - Over IPv6, a zone's containers leave only through one of the host's IPv6
-  gateways, on the interface that leads to it. Without one, nothing leaves
-  over IPv6.
+  gateways, on the interface that leads to it. Without one, only the zone's
+  exceptions (its hosts, the IPv6 name servers on port 53, its networks)
+  leave over IPv6. A gateway reached through a zone's bridge is not one of
+  the host's gateways, over IPv4 or IPv6.
+- Over IPv6, the networks refused are the fixed ranges, the networks the
+  host is directly on and the gateways. The site's other IPv6 networks, and
+  a NAT64 prefix of its own, are refused only if the release's `block` lists
+  them.
+- On a host that reaches IPv4 through DNS64, a zone's host resolves to
+  addresses in 64:ff9b::/96. They are refused unless they lie in `open_nets`
+  or the host is the pool.
 
 A new release counts as good once every component has run for a minute without
 exiting. If a component fails three times before that, the previous release

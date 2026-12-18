@@ -3,20 +3,21 @@
 //
 // From a zone's bridge nothing reaches the host (any of its addresses, and the
 // ports it publishes for containers), the IPv4 ranges 10/8, 172.16/12,
-// 192.168/16, 100.64/10, 169.254/16, 127/8 and 224/4, the IPv6 ranges ::/128,
-// ::1/128, fc00::/7, fe80::/10, fec0::/10 and ff00::/8 and those that embed
-// IPv4 addresses (::ffff:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48, 2002::/16 and
-// 2001::/32), the networks of Block, or the host's gateways themselves; and
-// nothing outside opens a connection into the bridge. A packet leaves only
-// when the route it takes leads to one of the host's gateways: an IPv4
-// gateway, or an IPv6 one through the interface it is on. A gateway reached
-// through a zone's bridge does not count, nor, for IPv4, does its address
-// through any interface. A network the host
-// is directly on is refused, even one it joined a moment ago, and without an
-// IPv6 gateway nothing leaves over IPv6. Each zone has its exceptions
-// (Reach), accepted before any of that but after the refusal of the host
-// itself. The input hook takes IPv6 neighbour solicitations and
-// advertisements with hop limit 255 from the bridges.
+// 192.168/16, 100.64/10, 169.254/16, 127/8 and 224/4, the IPv6 ranges
+// fc00::/7, fe80::/10, fec0::/10 and ff00::/8 and those that embed IPv4
+// addresses (::/96, ::ffff:0:0/96, ::ffff:0:0:0/96, 64:ff9b::/96,
+// 64:ff9b:1::/48, 2002::/16 and 2001::/32), a network the host is directly
+// on, even one it joined a moment ago, the networks of Block, or the host's
+// gateways themselves; and nothing outside opens a connection into the
+// bridge. Over IPv6, other networks of the site, and a NAT64 prefix of its
+// own, are refused only if Block has them. A packet leaves only when the
+// route it takes leads to one of the host's gateways: an IPv4 gateway, or an
+// IPv6 one through the interface it is on. A gateway reached through a
+// zone's bridge does not count, nor, for IPv4, does its address through any
+// interface. Each zone has its exceptions (Reach), accepted before any of
+// that but after the refusal of the host itself; without an IPv6 gateway,
+// they are all that leaves over IPv6. The input hook takes IPv6 neighbour
+// solicitations and advertisements with hop limit 255 from the bridges.
 //
 // Compile makes the rules from a Spec; Text prints them as nft reads them; on
 // Linux, NFTables loads them in one transaction and tells whether the kernel
