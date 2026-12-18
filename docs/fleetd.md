@@ -541,6 +541,10 @@ session that allowed it. It is kept in `htc-fleet/logins.json` in the person's
 configuration directory, readable only by them. `-json` prints what the API
 returns.
 
+The service URL is `https`; `http` only to the same machine. The tool prints
+the control characters in what a machine sends as escapes such as `\x1b`.
+`logs -raw` prints log lines as sent, and only to a file or a pipe.
+
 The API is under `/api/v1/machines`, with scope `person`; see `api/person.go`.
 A host's token does not work there, nor a person's in the host API. The audit
 log records each tool that a person allows (`fleet.tool.approved`) or refuses
