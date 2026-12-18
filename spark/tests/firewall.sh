@@ -4,8 +4,8 @@
 set -euo pipefail
 top=$(cd "$(dirname "$0")/.." && pwd)
 docker build -q -t spark-test-desktop -f "$top/tests/world/Dockerfile.desktop" "$top/tests/world" >/dev/null
-docker run --rm -i --privileged --network none --entrypoint bash -v "$top/files:/files:ro" -v "$top/release:/release:ro" \
-    spark-test-desktop -s <<'INNER'
+# The script is an argument, not standard input, which a program in it could read.
+read -r -d '' script <<'INNER' || true
 set -euo pipefail
 echo 1 > /proc/sys/net/ipv4/ip_forward
 ip link set lo up
@@ -167,6 +167,11 @@ for profile in ep watch; do
     apparmor_parser -Q -K /release/$profile.apparmor && pass "$profile.apparmor parses" || fail "$profile.apparmor parses"
 done
 [[ $failed == 0 ]] || { echo "The guard said:"; cat /guard.log; }
+echo "checks: done"
 exit $failed
 INNER
+out=$(docker run --rm --privileged --network none --entrypoint bash -v "$top/files:/files:ro" \
+    -v "$top/release:/release:ro" spark-test-desktop -c "$script" 2>&1 | tee /dev/stderr) || exit 1
+# A script cut short would end with success.
+[[ $(tail -n 1 <<< "$out") == "checks: done" ]] || { echo "FAILED: the checks stopped early"; exit 1; }
 echo PASS
