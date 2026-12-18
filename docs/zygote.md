@@ -184,7 +184,16 @@ line, each with the hash of the one before. Older files are compressed.
   replaced, even if it is wanted again. `drain_limit_seconds` of 0 does not wait.
 - Containers with the `job_label` are removed whenever the component is not
   running. It needs `docker_socket`.
-- A release with [`isolation`](../release/isolation.go) is refused for now.
+- For a release with [`isolation`](../release/isolation.go), htc-zygote loads
+  its rules, the nftables table `inet htc_zygote`, before it makes any of the
+  release's networks or starts any of its components. It keeps them as the
+  routes, the name servers and the addresses of the zones' hosts change; it
+  looks the hosts up every 10 seconds, IPv4 only. The tables the release
+  supersedes are deleted once nothing of another release runs. The rules stay
+  when htc-zygote stops; `remove` deletes them.
+- While the rules are in place, `/run/htc-zygote/host/isolation` holds
+  `Time` (seconds since boot, as `/proc/uptime`), `BlockedNets` and
+  `Gateways`, rewritten every 5 seconds. It is deleted while they are not.
 
 A new release counts as good once every component has run for a minute without
 exiting. If a component fails three times before that, the previous release

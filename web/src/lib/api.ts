@@ -232,6 +232,7 @@ export interface Machine extends MachineSummary {
   trail_at: string | null;
   docker_problem: string;
   send_problem: string;
+  isolation_problem: string;
   host_settings: HostSettings | null;
   held?: string;
   profiles?: string[];

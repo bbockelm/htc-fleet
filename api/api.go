@@ -183,7 +183,7 @@ type Desired struct {
 }
 
 // Status is a host's report, sent on every change and at least every five
-// minutes. DockerProblem or SendProblem coming or going is sent at most once
+// minutes. DockerProblem, SendProblem or IsolationProblem coming or going is sent at most once
 // a minute; a change of their text, and the counts of what waits to be sent,
 // go with the next report.
 type Status struct {
@@ -203,8 +203,11 @@ type Status struct {
 	// Problems on the host itself. An older host sends none of them.
 	DockerProblem string `json:"docker_problem,omitempty"` // why Docker cannot be used
 	SendProblem   string `json:"send_problem,omitempty"`   // why the audit trail and logs do not reach the service
-	AuditWaiting  int64  `json:"audit_waiting,omitempty"`  // records of the audit trail that the service lacks
-	LogsWaiting   int64  `json:"logs_waiting,omitempty"`   // lines of logs that wait to be sent
+	// IsolationProblem is why the isolation of the release's networks is not
+	// in place.
+	IsolationProblem string `json:"isolation_problem,omitempty"`
+	AuditWaiting     int64  `json:"audit_waiting,omitempty"` // records of the audit trail that the service lacks
+	LogsWaiting      int64  `json:"logs_waiting,omitempty"`  // lines of logs that wait to be sent
 
 	// Settings are the host's own. An older host sends none.
 	Settings *Settings `json:"settings,omitempty"`

@@ -317,7 +317,7 @@ condor_status -any -constraint 'MyType == "HTCFleetHost"' -af Name FleetState Fl
 | `FleetSelfUpdate` | string | the machine | Only `on`, `off` or `package` |
 | `FleetOwnerPaused`, `FleetRolledBack`, `FleetSendsLogs` | boolean | the machine | |
 | `FleetRefused`, `FleetUpdateFailing` | boolean | the machine | It refused its configuration; an update of htc-zygote failed. Its message is left out |
-| `FleetDockerFailing`, `FleetSendFailing` | boolean | the machine | It cannot use Docker; it cannot send its audit trail or logs. Its message is left out |
+| `FleetDockerFailing`, `FleetSendFailing`, `FleetIsolationFailing` | boolean | the machine | It cannot use Docker; it cannot send its audit trail or logs; the isolation of its release's networks is not in place. Its message is left out |
 | `FleetFailedComponents` | string | the machine | Only names of the release's components, separated by commas |
 | `FleetAuditWaiting`, `FleetLogsWaiting` | integer | the machine | Audit records and log lines not yet sent; never below 0 |
 

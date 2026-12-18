@@ -37,6 +37,7 @@ type world struct {
 	t       *testing.T
 	cfg     *Config
 	docker  *fakeDocker
+	host    *fakeHost
 	fleet   *fleettest.Server
 	signer  *mldsa.PrivateKey
 	offline bool // the service cannot be reached
@@ -94,6 +95,7 @@ func inWorld(t *testing.T, f func(*testing.T, *world)) {
 			t.Fatal(err)
 		}
 		w := &world{t: t, docker: newFakeDocker(), signer: key, boot: time.Now(), fleet: fleettest.New("https://fleet.test")}
+		w.host = newFakeHost(w.docker)
 		w.cfg = &Config{
 			Service: "https://fleet.test", ReleaseKeys: []string{release.FormatPublicKey(key.PublicKey())},
 			stateDir: filepath.Join(dir, "state"), runDir: filepath.Join(dir, "run"),
@@ -125,6 +127,7 @@ func (w *world) start(crashAt int) {
 	s := &session{fakeDocker: w.docker, dead: make(chan struct{}), crashAt: crashAt, crash: func() { close(leave) }}
 	a, unlock, err := New(w.cfg, Options{
 		Docker: s, Transport: w, Program: w.program, Clock: func() time.Duration { return time.Since(w.boot) },
+		isolation: w.host.use,
 		Log: slog.New(slog.NewTextHandler(w.t.Output(), &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 			if a.Key == slog.TimeKey {
 				return slog.String("t", time.Since(w.boot).Round(time.Second/10).String())

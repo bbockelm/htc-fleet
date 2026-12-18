@@ -72,6 +72,7 @@ func cleanStatus(s *api.Status) {
 	s.UpdateDigest = cleanText(s.UpdateDigest, maxField)
 	s.DockerProblem = cleanText(s.DockerProblem, maxMessage)
 	s.SendProblem = cleanText(s.SendProblem, maxMessage)
+	s.IsolationProblem = cleanText(s.IsolationProblem, maxMessage)
 	s.AuditWaiting, s.LogsWaiting = max(s.AuditWaiting, 0), max(s.LogsWaiting, 0)
 	switch s.SelfUpdate {
 	case api.SelfUpdateOn, api.SelfUpdatePackage, api.SelfUpdateOff:

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -128,7 +129,9 @@ type engine struct {
 	trail   *trail
 	// collector reads the logs of the components, unless the owner forbids it.
 	collector *collector
-	program   *Program
+	// iso keeps the isolation of a release that has it.
+	iso     *isolator
+	program *Program
 	// loadProfile loads an AppArmor profile and returns its name.
 	loadProfile func(ctx context.Context, component, text string) (string, error)
 	publish     func(report)
@@ -166,12 +169,15 @@ type report struct {
 	status api.Status
 	goal   goal
 	docker string // why Docker cannot be used
-	limit  time.Duration
-	empty  bool // nothing of ours runs
+	// isolation is why the isolation of the release's networks is not in
+	// place.
+	isolation string
+	limit     time.Duration
+	empty     bool // nothing of ours runs
 }
 
 func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, files *shared, log *slog.Logger, trail *trail) *engine {
-	return &engine{
+	e := &engine{
 		cfg: cfg, docker: d, fleet: f, store: st, offline: off, files: files, log: log, trail: trail,
 		program: &Program{mode: api.SelfUpdateOff}, loadProfile: noProfiles, publish: func(report) {},
 		wakeup: make(chan struct{}, 1), results: make(chan func()), ended: make(chan struct{}),
@@ -180,6 +186,8 @@ func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, file
 		troubles: map[string]*trouble{}, since: map[string]api.ComponentStatus{},
 		tokens: openTokens(cfg.stateDir),
 	}
+	e.iso = newIsolator(files, log, e.wake)
+	return e
 }
 
 // do runs f on the engine's goroutine.
@@ -207,6 +215,7 @@ func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
 	defer close(e.ended)
 	e.countStart()
 	go e.watch(work)
+	go e.iso.run(work)
 	ending := ctx.Done()
 	var giveUp <-chan time.Time
 	for {
@@ -431,7 +440,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	s := e.store.get()
 	d := e.decide(&s)
 	e.setGoal(d.goal)
-	r := report{goal: d.goal, limit: d.limit}
+	r := report{goal: d.goal, limit: d.limit, isolation: e.iso.trouble()}
 	r.status = api.Status{
 		Generation: s.Applied, Refused: d.refused, RolledBack: d.rolledBack, OwnerPaused: s.Paused,
 		SelfUpdate: e.program.mode, UpdateError: e.program.err, SendsLogs: e.cfg.sendsLogs(),
@@ -459,6 +468,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	if msg := e.getReady(ctx, &d, look); msg != "" {
 		r.status.Refused = msg
 	}
+	e.isolate(look)
 	if e.goal.plan != nil {
 		e.ensure(ctx, look)
 		e.judge(ctx, &d, &s, look)
@@ -1027,6 +1037,42 @@ func (e *engine) pull(ctx context.Context, image string) error {
 }
 
 // ensure moves every component of the goal one step closer to running.
+// isolate tells the isolator what the goal isolates. The tables that the
+// release supersedes go once nothing of another release runs. Without
+// isolation in the goal, what was isolated stays so until nothing runs, so
+// that jobs that drain keep it.
+func (e *engine) isolate(v *view) {
+	p := e.goal.plan
+	if p == nil || p.rel.Isolation == nil {
+		if len(v.boxes) == 0 {
+			e.iso.set(nil)
+		}
+		return
+	}
+	want := &isolated{key: p.key, rel: p.rel, supersede: true}
+	for _, n := range e.cfg.Allow.Isolation.OpenNets {
+		if prefix, err := netip.ParsePrefix(n); err == nil { // the policy was validated
+			want.openNets = append(want.openNets, prefix)
+		}
+	}
+	for _, b := range v.boxes {
+		if !e.keep(b) {
+			want.supersede = false
+		}
+	}
+	e.iso.set(want)
+}
+
+// isolated says whether the goal's networks may be used: the release has no
+// isolation, or the kernel has its rules. If not, it says why.
+func (e *engine) isolated() (bool, string) {
+	p := e.goal.plan
+	if p == nil || p.rel.Isolation == nil {
+		return true, ""
+	}
+	return e.iso.inEffect(p.key)
+}
+
 func (e *engine) ensure(ctx context.Context, v *view) {
 	p := e.goal.plan
 	for _, n := range p.rel.Networks {
@@ -1040,6 +1086,9 @@ func (e *engine) ensure(ctx context.Context, v *view) {
 func (e *engine) ensureNetwork(ctx context.Context, n *release.Network, v *view) {
 	about := "network " + n.Name
 	if v.net(n.Name) != nil || e.busy[about] != nil {
+		return
+	}
+	if ok, _ := e.isolated(); !ok {
 		return
 	}
 	if n.After != "" {
@@ -1141,6 +1190,9 @@ func (e *engine) ensureComponent(ctx context.Context, p *part, v *view) {
 
 // waitsFor says what keeps a component from starting.
 func (e *engine) waitsFor(p *part, v *view) string {
+	if ok, why := e.isolated(); !ok {
+		return why
+	}
 	for _, a := range p.c.After {
 		if b := v.box(a); b == nil || !b.Running() || !e.keep(b) {
 			return "waiting for " + a

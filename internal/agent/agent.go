@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/bbockelm/htc-fleet/internal/isolation"
 )
 
 // Agent is the running program.
@@ -43,7 +45,7 @@ type Agent struct {
 
 	kick     chan struct{} // makes the sync loop try now
 	changed  chan struct{} // the status is worth reporting
-	problems chan struct{} // DockerProblem or SendProblem came or went
+	problems chan struct{} // DockerProblem, SendProblem or IsolationProblem came or went
 	enrolled sync.Mutex    // held during an interactive enrollment
 
 	mu      sync.Mutex
@@ -61,6 +63,9 @@ type Options struct {
 	Log       *slog.Logger
 	// Program allows updates of the running program; nil forbids them.
 	Program *Program
+
+	// isolation replaces what the isolator uses of the host, for tests.
+	isolation func(*isolator)
 }
 
 // ErrRunning means that another agent has the state directory.
@@ -161,6 +166,9 @@ func (a *Agent) build(opts Options) error {
 	}
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.stateDir, "apparmor"))
 	a.engine.publish = a.publish
+	if opts.isolation != nil {
+		opts.isolation(a.engine.iso)
+	}
 	if opts.Program != nil {
 		a.engine.program = opts.Program
 		if err := opts.Program.open(context.Background()); err != nil {
@@ -239,7 +247,7 @@ func (a *Agent) publish(r report) {
 	}
 	// Only whether there is a problem: its text, which may differ with each
 	// attempt, goes with the next report.
-	if (r.docker != "") != (a.last.docker != "") {
+	if (r.docker != "") != (a.last.docker != "") || (r.isolation != "") != (a.last.isolation != "") {
 		notify(a.problems)
 	}
 	a.last = r
@@ -613,13 +621,13 @@ func (a *Agent) nextReport(ctx context.Context, wait time.Duration, problemsAt *
 // status is the report to send now.
 func (a *Agent) status(machine api.Machine) api.Status {
 	a.mu.Lock()
-	st, docker := a.last.status, a.last.docker
+	st, docker, isolation := a.last.status, a.last.docker, a.last.isolation
 	a.mu.Unlock()
 	st.Machine, st.Time = machine, time.Now().UTC()
 	if st.Components == nil {
 		st.Components = []api.ComponentStatus{}
 	}
-	st.DockerProblem, st.Settings = docker, a.settings
+	st.DockerProblem, st.IsolationProblem, st.Settings = docker, isolation, a.settings
 	st.AuditWaiting, st.LogsWaiting, st.SendProblem = a.sender.state()
 	return fitStatus(st)
 }
@@ -697,6 +705,9 @@ func StopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool) error {
 		}
 	}
 	errs = append(errs, unloadProfiles(ctx, filepath.Join(cfg.stateDir, "apparmor")))
+	if runtime.GOOS == "linux" {
+		errs = append(errs, (&isolation.NFTables{}).Remove(nil))
+	}
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
