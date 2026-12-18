@@ -333,3 +333,20 @@ func testAbandonedToolLogin(t *testing.T) {
 		t.Errorf("lapsed requests: %+v", log)
 	}
 }
+
+// What a machine says of its components is cleaned before anybody reads it.
+func TestToolReadsCleanStatus(t *testing.T) {
+	f := newFleet(t)
+	olive := f.owner()
+	h := f.joined(olive, "one")
+	st, err := h.StatusFor(f.desired(h))
+	must(t, err)
+	st.Components = append(st.Components, api.ComponentStatus{Name: "x\x1b[2J", State: "running", Program: "\x1b]52;c;ZXZpbA==\x07evil\u009b", Since: time.Now()})
+	must(t, h.Report(t.Context(), st))
+	m, err := f.reader(olive).Machine(t.Context(), h.Token.HostID)
+	must(t, err)
+	c := m.Components[len(m.Components)-1]
+	if c.Name != "x[2J" || c.Program != "]52;c;ZXZpbA==evil" {
+		t.Errorf("%q %q", c.Name, c.Program)
+	}
+}

@@ -13,10 +13,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetclient"
 )
+
+// evil is what a machine could send to take over a terminal: it sets the
+// clipboard, clears the screen, starts a CSI as C1, and has a byte that is
+// not UTF-8.
+const evil = "\x1b]52;c;ZXZpbA==\x07\x1b[2J\u009b31m\xffevil\u202e"
 
 // fakeService answers as a service would, to a person whose token is "tok".
 func fakeService(t *testing.T) *httptest.Server {
@@ -60,13 +66,16 @@ func fakeService(t *testing.T) *httptest.Server {
 			answer(w, api.MachineList{Machines: []api.MachineSummary{machine}})
 		case api.MachinesPath + "/h-1":
 			answer(w, api.MachineDetail{MachineSummary: machine, OwnerPrincipal: "olive@idp",
-				Components: []api.ComponentStatus{{Name: "main", State: "running", Image: "example.org/x"}},
-				Logs:       []api.LogSource{{Name: "main", Bytes: 10}}, Events: []api.MachineEvent{{At: seen, Text: "Joined."}}})
+				Components: []api.ComponentStatus{{Name: "main", State: "running", Image: "example.org/x"},
+					{Name: "evil", State: "running", Program: evil}},
+				Logs: []api.LogSource{{Name: "main", Bytes: 10}}, Events: []api.MachineEvent{{At: seen, Text: "Joined."}}})
 		case api.MachinesPath + "/h-1/logs":
-			if r.URL.Query().Get("source") != "main" || r.URL.Query().Get("tail") != "2" {
+			if r.URL.Query().Get("source") != "main" {
 				t.Errorf("logs %v", r.URL.Query())
 			}
-			answer(w, api.LogPage{Lines: []api.LogEntry{{Time: seen, Text: "a\tb"}, {Time: seen, Missing: 3}}})
+			answer(w, api.LogPage{Lines: []api.LogEntry{{Time: seen, Text: "a\tb"}, {Time: seen, Missing: 3}, {Time: seen, Text: evil}}})
+		case api.MachinesPath + "/h-1/logs/download":
+			_, _ = w.Write([]byte("first\tline\n" + evil + "\n"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -141,6 +150,10 @@ func TestToolCommands(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Joined.") || !strings.Contains(out, "example.org/x") {
 		t.Errorf("status: %v\n%s", err, out)
 	}
+	out, err = runTool(t, file, "logs", "one", "main", "--tail", "2", "-raw")
+	if err != nil || !strings.Contains(out, strings.ToValidUTF8(evil, "\ufffd")) {
+		t.Errorf("logs -raw: %v\n%q", err, out)
+	}
 	out, err = runTool(t, file, "logs", "one", "main", "--tail", "2")
 	if err != nil || !strings.Contains(out, " a\tb\n") || !strings.Contains(out, "3 lines are missing") {
 		t.Errorf("logs: %v\n%q", err, out)
@@ -150,6 +163,54 @@ func TestToolCommands(t *testing.T) {
 	}
 	if _, err := runTool(t, file, "status", "two"); err == nil {
 		t.Error("found a machine that is not there")
+	}
+}
+
+// What machines send reaches the terminal with its control characters
+// escaped.
+func TestToolEscapes(t *testing.T) {
+	_, file := loggedIn(t)
+	for _, args := range [][]string{{"status", "one"}, {"logs", "one", "main"}, {"logs", "one", "main", "-all"}, {"status", "-json", "one"},
+		{"logs", "-json", "one", "main"}} {
+		out, err := runTool(t, file, args...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if i := strings.IndexFunc(out, func(r rune) bool { return escaped(r) && r != '\n' && r != '\t' }); i >= 0 {
+			t.Errorf("%v printed %q", args, out[i:])
+		}
+		if !utf8.ValidString(out) {
+			t.Errorf("%v printed what is not UTF-8: %q", args, out)
+		}
+		if !strings.Contains(out, "evil") {
+			t.Errorf("%v left out the line: %s", args, out)
+		}
+	}
+	out, err := runTool(t, file, "logs", "one", "main", "-all")
+	if err != nil || out != "first\tline\n"+`\x1b]52;c;ZXZpbA==\x07\x1b[2J\x9b31m\xffevil\u202e`+"\n" {
+		t.Errorf("logs -all: %v %q", err, out)
+	}
+	// JSON says the same with escapes.
+	out, err = runTool(t, file, "status", "-json", "one")
+	var m api.MachineDetail
+	if err != nil || json.Unmarshal([]byte(out), &m) != nil || m.Components[1].Program != strings.ToValidUTF8(evil, "\ufffd") {
+		t.Errorf("status -json: %v %q", err, out)
+	}
+}
+
+func TestSafeWriter(t *testing.T) {
+	var b bytes.Buffer
+	w := &safeWriter{w: &b}
+	for _, p := range []string{"a\x1b", "[2J\xe2\x80", "\xae\nb\tc", "\x07"} {
+		if _, err := w.Write([]byte(p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.String(); got != `a\x1b[2J\u202e`+"\nb\tc"+`\x07` {
+		t.Errorf("%q", got)
 	}
 }
 

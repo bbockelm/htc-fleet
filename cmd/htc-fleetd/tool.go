@@ -26,11 +26,13 @@ Reading a service as yourself:
   htc-fleetd logout [-service URL]                     forget the token
   htc-fleetd machines [-service URL] [-mine] [-json]   list the machines you may see
   htc-fleetd status [-service URL] [-json] MACHINE     show a machine: its state, what it reports, its history
-  htc-fleetd logs [-service URL] [-tail N] [-since T] [-all] [-json] MACHINE COMPONENT
+  htc-fleetd logs [-service URL] [-tail N] [-since T] [-all] [-json] [-raw] MACHINE COMPONENT
                                                        show the last lines of a component's log; T is a
                                                        duration such as 2h, or a time in RFC 3339 form
 
-MACHINE is a machine's id, or its name or hostname. Tokens are kept in
+MACHINE is a machine's id, or its name or hostname. URL is https, or http to
+this machine. Control characters that a machine sends are printed escaped;
+-raw prints log lines as sent, to a file or a pipe. Tokens are kept in
 htc-fleet/logins.json in your configuration directory, and last an hour.
 `
 
@@ -81,7 +83,17 @@ func (t *tool) logins() (*fleetclient.Logins, string, error) {
 	return l, file, err
 }
 
+// run runs a command. What the service or a machine says may hold anything,
+// so neither its output nor its errors carry control characters as they are.
 func (t *tool) run(ctx context.Context, fs *flag.FlagSet, command string, args []string) error {
+	err := t.command(ctx, fs, command, args)
+	if err == nil || errors.Is(err, flag.ErrHelp) {
+		return err
+	}
+	return errors.New(printable(err.Error(), ""))
+}
+
+func (t *tool) command(ctx context.Context, fs *flag.FlagSet, command string, args []string) error {
 	switch command {
 	case "login":
 		return t.login(ctx, fs, args)
@@ -93,6 +105,7 @@ func (t *tool) run(ctx context.Context, fs *flag.FlagSet, command string, args [
 	tail := fs.Int("tail", 0, "how many of the last `lines` (default 500, at most 5000)")
 	since := fs.String("since", "", "only lines from `T` on: a duration such as 2h, or a time in RFC 3339 form")
 	all := fs.Bool("all", false, "every line, as text")
+	raw := fs.Bool("raw", false, "print log lines as the machine sent them, control characters and all; not to a terminal")
 	args, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -130,8 +143,15 @@ func (t *tool) run(ctx context.Context, fs *flag.FlagSet, command string, args [
 	if !hasLog(m, q.Source) {
 		return fmt.Errorf("%s has no log of %q; it has: %s", m.Label, q.Source, logNames(m))
 	}
+	out := t.safe()
+	if *raw {
+		if isTerminal(t.out) {
+			return errors.New("-raw prints what a terminal could act on; send it to a file or a pipe")
+		}
+		out = &safeWriter{w: t.out, raw: true}
+	}
 	if *all {
-		return r.Download(ctx, m.ID, q, t.out)
+		return errors.Join(r.Download(ctx, m.ID, q, out), out.Flush())
 	}
 	p, err := r.Logs(ctx, m.ID, q)
 	if err != nil {
@@ -140,8 +160,8 @@ func (t *tool) run(ctx context.Context, fs *flag.FlagSet, command string, args [
 	if *t.json {
 		return t.print(p, nil)
 	}
-	printLog(t.out, p)
-	return nil
+	printLog(out, p)
+	return out.Flush()
 }
 
 func (t *tool) reader() (*fleetclient.Reader, error) {
@@ -159,16 +179,25 @@ func (t *tool) reader() (*fleetclient.Reader, error) {
 	return &fleetclient.Reader{HTTP: t.http, Login: l}, nil
 }
 
+// print prints v as JSON with -json, and otherwise as text. JSON escapes
+// every control character, as \u escapes that decode to the same text.
 func (t *tool) print(v any, text func(io.Writer)) error {
 	if *t.json {
-		e := json.NewEncoder(t.out)
-		e.SetIndent("", "  ")
-		return e.Encode(v)
+		data, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(t.out, escapeJSON(string(data))+"\n")
+		return err
 	}
-	w := tabwriter.NewWriter(t.out, 0, 4, 2, ' ', 0)
+	out := t.safe()
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	text(w)
-	return w.Flush()
+	return errors.Join(w.Flush(), out.Flush())
 }
+
+// safe is the output for text: control characters escaped.
+func (t *tool) safe() *safeWriter { return &safeWriter{w: t.out} }
 
 func (t *tool) login(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	args, err := parse(fs, args)
@@ -185,7 +214,7 @@ func (t *tool) login(ctx context.Context, fs *flag.FlagSet, args []string) error
 	d := &fleetclient.Device{HTTP: t.http, Wait: t.wait}
 	l, err := d.LogIn(ctx, args[0], func(p fleetclient.Prompt) {
 		_, _ = fmt.Fprintf(t.errOut, "To let this tool read machines as you, open\n\n  %s\n\nand check that it shows the code %s. Waiting until %s.\n",
-			p.URL, p.Code, p.Expires.Local().Format(time.Kitchen))
+			printable(p.URL, ""), printable(p.Code, ""), p.Expires.Local().Format(time.Kitchen))
 	})
 	if err != nil {
 		return err
