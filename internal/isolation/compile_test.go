@@ -72,6 +72,9 @@ func TestSparkText(t *testing.T) {
 	if want := []string{"htc-ep0", "chtc-ep0", "chtc-jobs0"}; !slices.Equal(r.Bridges, want) {
 		t.Errorf("Bridges = %v, want %v", r.Bridges, want)
 	}
+	if len(r.Dropped) != 0 {
+		t.Errorf("Dropped = %v", r.Dropped)
+	}
 }
 
 // TestOrder checks the order that the guard's rules have, which the meaning
@@ -130,12 +133,10 @@ func TestNothingToReach(t *testing.T) {
 	}
 }
 
-// TestHostAddressesInRefusedRanges: as the guard's pool rule, a host's
-// addresses are reachable on its ports wherever they are: on the host's LAN,
-// in a fixed range, in a blocked network. IPv6 addresses are left out.
 func TestHostAddressesInRefusedRanges(t *testing.T) {
 	spec := sparkSpec()
-	spec.Zones[0].Reach[1].Addrs = []netip.Addr{addr("203.0.113.9"), addr("10.1.2.3"), addr("198.51.100.7"), addr("192.0.2.80"), addr("2001:db8::1")}
+	spec.Zones[0].Reach[1].Addrs = []netip.Addr{addr("203.0.113.9"), addr("10.1.2.3"), addr("198.51.100.7"), addr("192.0.2.80")}
+	spec.OpenNets = []netip.Prefix{pfx("10.1.0.0/16")}
 	r, err := Compile(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -146,9 +147,11 @@ func TestHostAddressesInRefusedRanges(t *testing.T) {
 			set = s
 		}
 	}
-	want := points([]netip.Addr{addr("10.1.2.3"), addr("192.0.2.80"), addr("198.51.100.7"), addr("203.0.113.9")})
-	if !slices.Equal(set.Elements, want) {
+	if want := points([]netip.Addr{addr("10.1.2.3"), addr("192.0.2.80")}); !slices.Equal(set.Elements, want) {
 		t.Errorf("elements %v, want %v", set.Elements, want)
+	}
+	if len(r.Dropped) != 2 || !strings.Contains(r.Dropped[0], "203.0.113.9") || !strings.Contains(r.Dropped[1], "198.51.100.7") {
+		t.Errorf("Dropped = %q", r.Dropped)
 	}
 }
 

@@ -97,6 +97,9 @@ func (k *Keeper) Run(ctx context.Context) error {
 		if k.Watch != nil && sub == nil {
 			if sub, err = k.Watch(ctx); err != nil {
 				sub = nil
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				err = fmt.Errorf("isolation: following changes: %w", err)
 				k.fail(err)
 			}
@@ -124,6 +127,9 @@ func (k *Keeper) Run(ctx context.Context) error {
 				if ok {
 					wait = false
 					continue
+				}
+				if ctx.Err() != nil {
+					return ctx.Err() // a watcher stops when the context ends
 				}
 				err := sub.Err()
 				if err == nil {

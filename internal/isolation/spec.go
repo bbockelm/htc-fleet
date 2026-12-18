@@ -35,6 +35,9 @@ type Spec struct {
 	Resolvers []netip.Addr
 	// Network is the host's routes, as ReadNetwork gives them.
 	Network Network
+	// OpenNets bound Reach.Host: an address that a host name resolves to and
+	// that lies in a refused range (Blocked) is used only inside one of these.
+	OpenNets []netip.Prefix
 	// Supersede names tables, as "inet NAME", deleted in the transaction that
 	// loads the rules.
 	Supersede []string

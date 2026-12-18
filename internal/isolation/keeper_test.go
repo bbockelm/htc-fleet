@@ -345,6 +345,44 @@ func TestKeeperWhenNewsStops(t *testing.T) {
 	})
 }
 
+// endingSub is a subscription whose context ends, and whose channel closes
+// as a Watcher's does then, just before the Keeper waits on it: both are
+// ready when it selects.
+type endingSub struct {
+	c    chan struct{}
+	stop context.CancelFunc
+	once sync.Once
+}
+
+func (e *endingSub) Changes() <-chan struct{} {
+	e.once.Do(func() { e.stop(); close(e.c) })
+	return e.c
+}
+func (e *endingSub) Err() error { return nil }
+func (e *endingSub) Close()     {}
+
+// TestKeeperStopsQuietly: news that stops because the Keeper is stopping is
+// no failure.
+func TestKeeperStopsQuietly(t *testing.T) {
+	for range 64 { // the select picks either at random
+		synctest.Test(t, func(t *testing.T) {
+			k := NewKeeper(&fakeKernel{}, (&inputs{gateway: "192.0.2.1"}).spec)
+			var fails []error
+			k.Fail = func(err error) { fails = append(fails, err) }
+			ctx, stop := context.WithCancel(t.Context())
+			k.Watch = func(context.Context) (Changes, error) {
+				return &endingSub{c: make(chan struct{}), stop: stop}, nil
+			}
+			if err := k.Run(ctx); !errors.Is(err, context.Canceled) {
+				t.Errorf("Run returned %v", err)
+			}
+			if len(fails) != 0 {
+				t.Fatalf("failures while stopping: %v", fails)
+			}
+		})
+	}
+}
+
 func TestKeeperWithoutWatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		kernel := &fakeKernel{}
