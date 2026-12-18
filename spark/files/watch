@@ -57,15 +57,16 @@ def our_pids():
     return pids
 
 
-def gpu_here():
-    """Whether this machine has a GPU: its device, or the tool that lists who uses it."""
-    return os.path.exists("/dev/nvidiactl") or shutil.which("nvidia-smi") is not None
+def gpu_on_host():
+    """Whether the machine has an NVIDIA GPU, whether or not this container was given it."""
+    return bool(glob.glob("/proc/driver/nvidia/gpus/*")) or os.path.exists("/host/dev/nvidiactl")
 
 
 def owner_gpu_procs():
     """How many processes outside our slice are using the GPU; None if unknown."""
-    if not gpu_here():
-        return 0
+    if shutil.which("nvidia-smi") is None:
+        # Without the tool, nobody can be seen on a GPU that is there.
+        return None if gpu_on_host() else 0
     out = run(["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"])
     ours = our_pids()
     if out is None or ours is None:

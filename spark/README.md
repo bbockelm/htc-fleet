@@ -100,7 +100,7 @@ authorization.
 The machine advertises `IsDesktop`, `BackfillSlot`, `HasSIF`, `SifMethod`
 (`fuse` or `unpacked`), `JobNetwork` and `JobsReason`, which says why it takes
 jobs or does not. It runs jobs that set `+is_resumable = true` and request a
-GPU; a machine without a GPU runs such jobs that request none. On a DGX Spark,
+GPU, or, on a machine without a GPU, any jobs that set it. On a DGX Spark,
 jobs also need `requirements = (Arch == "aarch64")` and software built for
 ARM, and the GPU shares the machine's memory, so `request_memory` should cover
 CPU and GPU memory together.
