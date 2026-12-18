@@ -390,6 +390,60 @@ func TestStatusIsCleanedAndBounded(t *testing.T) {
 	wantCode(t, err, 429, "slow_down")
 }
 
+// A host's own problems are kept and shown. An older host sends none of them.
+func TestStatusProblems(t *testing.T) {
+	f := newFleet(t)
+	olive := f.owner()
+	h := f.joined(olive, "one")
+	s, err := h.StatusFor(f.desired(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"docker_problem", "send_problem", "audit_waiting", "logs_waiting"} {
+		if strings.Contains(string(body), name) {
+			t.Fatalf("a report without problems has %s: %s", name, body)
+		}
+	}
+	if err := h.ReportJSON(t.Context(), body); err != nil {
+		t.Fatal(err)
+	}
+	id := h.Token.HostID
+	if m := olive.machine(id); m.State.Key != "running" || m.DockerProblem != "" || m.SendProblem != "" {
+		t.Errorf("an older host's report: %+v", m)
+	}
+
+	s.DockerProblem = "cannot reach\x1b[31m Docker"
+	s.SendProblem = "the service answered: " + strings.Repeat("x", 2*maxMessage)
+	s.AuditWaiting, s.LogsWaiting = 7, -3
+	if err := h.Report(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	m := olive.machine(id)
+	if m.DockerProblem != "cannot reach[31m Docker" || !strings.HasPrefix(m.SendProblem, "the service answered: x") ||
+		len(m.SendProblem) > maxMessage+len("…") {
+		t.Errorf("docker %q, sending %q", m.DockerProblem, m.SendProblem)
+	}
+	stored, err := f.srv.store.Host(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := stored.Status; st.AuditWaiting != 7 || st.LogsWaiting != 0 || st.DockerProblem != m.DockerProblem {
+		t.Errorf("stored %+v", st)
+	}
+
+	s.DockerProblem, s.SendProblem = "", ""
+	if err := h.Report(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if m := olive.machine(id); m.DockerProblem != "" || m.SendProblem != "" {
+		t.Errorf("after the problems went: %q %q", m.DockerProblem, m.SendProblem)
+	}
+}
+
 func TestPoolToken(t *testing.T) {
 	off := newFleet(t)
 	_, err := off.joined(off.owner(), "one").PoolToken(t.Context())

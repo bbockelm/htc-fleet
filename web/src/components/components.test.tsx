@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError, type Session, type Setting, type Updates } from '@/lib/api';
 import { AppShell } from './AppShell';
 import { CopyLine } from './CopyLine';
+import { HostProblems } from './HostProblems';
 import { SettingsForm } from './SettingsForm';
 import { spread, UpdateStatus } from './UpdateStatus';
 
@@ -148,5 +149,18 @@ describe('CopyLine', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
     await waitFor(() => expect(screen.getByRole('button')).toHaveTextContent('Copied'));
     expect(writeText).toHaveBeenCalledWith('curl x | sh');
+  });
+});
+
+describe('HostProblems', () => {
+  it('shows what the machine reported', () => {
+    render(<HostProblems machine={{ docker_problem: 'cannot reach Docker', send_problem: 'the service answered: busy' }} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('It could not use Docker: cannot reach Docker');
+    expect(screen.getByRole('alert')).toHaveTextContent('It could not send its audit trail or logs: the service answered: busy');
+  });
+
+  it('shows nothing without problems', () => {
+    const { container } = render(<HostProblems machine={{ docker_problem: '', send_problem: '' }} />);
+    expect(container).toBeEmptyDOMElement();
   });
 });

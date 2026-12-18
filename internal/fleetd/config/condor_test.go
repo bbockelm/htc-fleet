@@ -109,6 +109,7 @@ func TestKnobDefaults(t *testing.T) {
 		"FLEETD_MACHINE_LOGS_MACHINE_MB": c.Logs.PerMachineMB == 50,
 		"FLEETD_MACHINE_LOGS_TOTAL_MB":   c.Logs.TotalMB == 20_000,
 		"FLEETD_ZYGOTE_DIR":              c.ZygoteDir == "",
+		"FLEETD_ADVERTISE_HOSTS":         reflect.ValueOf(c.Advertise).IsZero(),
 		"warnings":                       len(c.Warnings()) == 0,
 	} {
 		if !ok {
@@ -238,6 +239,88 @@ func TestPoolTokenKnobs(t *testing.T) {
 			return slices.Equal(c.Database.SigningKeyFiles, []string{poolKey, poolKey}) && c.PoolTokens.SigningKeyFile == ""
 		}},
 	})
+}
+
+// Machines are advertised only with FLEETD_ADVERTISE_HOSTS: a pool's
+// configuration sets COLLECTOR_HOST for its own daemons.
+func TestAdvertiseKnobs(t *testing.T) {
+	checkKnobs(t, []knobCase{
+		{"COLLECTOR_HOST = cm.example.org\nUPDATE_INTERVAL = 60\nFLEETD.SEC_TOKEN_DIRECTORY = /t", func(c *Config) bool {
+			return reflect.ValueOf(c.Advertise).IsZero()
+		}},
+		{"FLEETD_ADVERTISE_HOSTS = True\nCONDOR_HOST = cm.example.org\nCOLLECTOR_HOST = $(CONDOR_HOST), <192.0.2.1:9619?sock=collector> cm2:9620",
+			func(c *Config) bool {
+				a := c.Advertise
+				return slices.Equal(a.Collectors, []string{"cm.example.org:9618", "<192.0.2.1:9619?sock=collector>", "cm2:9620"}) &&
+					a.Interval.D() == 5*time.Minute && a.TokenDir == ""
+			}},
+		// As HTCondor's manual writes them.
+		{"FLEETD_ADVERTISE_HOSTS = True\nCONDOR_HOST = cm.example.org\nCOLLECTOR_HOST = $(CONDOR_HOST)?sock=collector, cm.host.name:11000?sock=collector",
+			func(c *Config) bool {
+				return slices.Equal(c.Advertise.Collectors, []string{"<cm.example.org:9618?sock=collector>", "<cm.host.name:11000?sock=collector>"})
+			}},
+		{"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm.example.org\nUPDATE_INTERVAL = 2 * $(MINUTE)\nFLEETD.SEC_TOKEN_DIRECTORY = /etc/htc-fleetd/collector.d",
+			func(c *Config) bool {
+				a := c.Advertise
+				return a.Interval.D() == 2*time.Minute && a.TokenDir == "/etc/htc-fleetd/collector.d"
+			}},
+	})
+	// The JSON form has none of it.
+	j, err := load(t, good())
+	if err != nil || !reflect.ValueOf(j.Advertise).IsZero() {
+		t.Errorf("%+v, %v", j.Advertise, err)
+	}
+	for set, want := range map[string]string{
+		"FLEETD_ADVERTISE_HOSTS = True":                                                                                         "FLEETD_ADVERTISE_HOSTS needs COLLECTOR_HOST",
+		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = <cm:x":                                                                 `COLLECTOR_HOST: "<cm:x" is not a collector's address`,
+		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nUPDATE_INTERVAL = 0":                                               "UPDATE_INTERVAL must be at least 1",
+		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nSEC_TOKEN_DIRECTORY = /t":                                          "read only from FLEETD.SEC_TOKEN_DIRECTORY",
+		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nFLEETD.SEC_TOKEN_DIRECTORY = data/t":                               "apart from SPOOL",
+		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nFLEETD.SEC_TOKEN_DIRECTORY = /k\nSEC_PASSWORD_DIRECTORY = /k/pool": "apart from SEC_PASSWORD_DIRECTORY",
+		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nFLEETD.SEC_TOKEN_DIRECTORY = /k/\nSEC_PASSWORD_DIRECTORY = /k":     "apart from SEC_PASSWORD_DIRECTORY",
+	} {
+		_, err := loadConf(t, minimal()+set+"\n")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", set, err, want)
+		}
+	}
+}
+
+func TestParseCollector(t *testing.T) {
+	for in, want := range map[string]string{
+		"cm.example.org": "cm.example.org:9618", "CM.Example.ORG.": "cm.example.org:9618",
+		"cm.example.org:9619": "cm.example.org:9619", "<192.0.2.1:9618?addrs=192.0.2.1-9618&sock=collector>": "<192.0.2.1:9618?sock=collector>",
+		"[2001:db8::1]:9620": "[2001:db8::1]:9620", "2001:db8::1": "[2001:db8::1]:9618", "[2001:db8::1]": "[2001:db8::1]:9618",
+		// The forms in HTCondor's manual.
+		"cm.host.name:11000?sock=collector": "<cm.host.name:11000?sock=collector>",
+		"cm.example.org?sock=collector":     "<cm.example.org:9618?sock=collector>",
+		"<cm:9618?sock=collector1>":         "<cm:9618?sock=collector1>",
+		"cm:9618?alias=x":                   "cm:9618",
+		"":                                  "", "cm:": "", "cm:x": "", "cm:0": "", "<cm:9618": "", "a/b": "", "user@cm": "", "cm:70000": "",
+		"cm?sock=": "", "cm?sock=a/b": "", "$(CONDOR_HOST)": "",
+	} {
+		c, err := ParseCollector(in)
+		got := ""
+		if err == nil {
+			got = c.String()
+		}
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("%q: %q, %v; want %q", in, got, err, want)
+		}
+	}
+	// Behind one shared port, two collectors are two.
+	a, _ := ParseCollector("<cm:9618?sock=collector1>")
+	b, _ := ParseCollector("<cm:9618?sock=collector2>")
+	if a == b {
+		t.Error("two collectors behind one port are the same")
+	}
+	if got := SplitCollectors(" a, b  <c:1?x=1, y> ,d\n"); !slices.Equal(got, []string{"a", "b", "<c:1?x=1, y>", "d"}) {
+		t.Errorf("%q", got)
+	}
+	got, err := ParseCollectors("cm1, cm2:9619 bad/x")
+	if len(got) != 2 || got[0].String() != "cm1:9618" || got[1].String() != "cm2:9619" || err == nil {
+		t.Errorf("%v, %v", got, err)
+	}
 }
 
 func TestKnobsRefused(t *testing.T) {
@@ -862,8 +945,11 @@ func TestKnobsDocumented(t *testing.T) {
 	}
 	for _, k := range knobs {
 		name := k.Name()
-		if k == knobIssuerKey {
+		switch k {
+		case knobIssuerKey:
 			name = issuerKey
+		case knobTokenDirectory:
+			name = tokenDirectory
 		}
 		def, ok := rows[name]
 		want := defaultText(t, k)
@@ -956,6 +1042,25 @@ func TestSetting(t *testing.T) {
 	for name, k := range knobNames {
 		if !known[k] {
 			t.Errorf("%s: %s is not a knob", name, k)
+		}
+	}
+}
+
+func TestPoolTokenScopesRefused(t *testing.T) {
+	for _, scope := range []string{"DAEMON", "ADMINISTRATOR", "CONFIG", "NEGOTIATOR", "OWNER", "advertise_startd"} {
+		_, err := loadConf(t, minimal()+"FLEETD_POOL_TOKEN_AUTHZ = ADVERTISE_STARTD, "+scope+"\n")
+		if err == nil || !strings.Contains(err.Error(), "FLEETD_POOL_TOKEN_AUTHZ: scope") {
+			t.Errorf("%s: %v", scope, err)
+		}
+		v := good()
+		v["pool_tokens"] = map[string]any{"scopes": []string{scope}}
+		if _, err := load(t, v); err == nil || !strings.Contains(err.Error(), "pool_tokens.scopes: scope") {
+			t.Errorf("%s, in JSON: %v", scope, err)
+		}
+	}
+	for _, scope := range []string{"ADVERTISE_STARTD", "ADVERTISE_MASTER", "READ", "WRITE"} {
+		if _, err := loadConf(t, minimal()+"FLEETD_POOL_TOKEN_AUTHZ = "+scope+"\n"); err != nil {
+			t.Errorf("%s: %v", scope, err)
 		}
 	}
 }

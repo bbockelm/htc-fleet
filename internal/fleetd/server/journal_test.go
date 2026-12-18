@@ -327,3 +327,20 @@ func TestAuditReadSettings(t *testing.T) {
 	}
 
 }
+
+// The audit reader presents no token: the token directory of FLEETD is the
+// collectors'.
+func TestAuditReaderHasNoToken(t *testing.T) {
+	tokens := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(tokens, "collector"), []byte("x.y.z\n"), 0o600))
+	cc := auditConfig(t, true, "FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm.example.org\n"+
+		"FLEETD.SEC_TOKEN_DIRECTORY = "+tokens+"\nSEC_TOKEN_DIRECTORY = "+tokens+"\n"+
+		"SEC_DEFAULT_AUTHENTICATION_METHODS = IDTOKENS, SCITOKENS\nSCITOKENS_FILE = "+filepath.Join(tokens, "collector")+"\n")
+	sec, _, err := auditSecurity(cc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sec.Token != "" || sec.TokenFile != "" || sec.TokenDir != "" {
+		t.Errorf("token %q, file %q, directory %q", sec.Token, sec.TokenFile, sec.TokenDir)
+	}
+}

@@ -63,6 +63,8 @@ type Config struct {
 	Logs           Logs       `json:"logs"`
 	// ZygoteDir holds htc-zygote-linux-<arch> files for machines to install.
 	ZygoteDir string `json:"zygote_dir"`
+	// Advertise is set only by the HTCondor form.
+	Advertise Advertise `json:"-"`
 
 	// AllowPlainHTTP permits an http public URL that is not loopback. Only
 	// the demo sets it.
@@ -163,6 +165,17 @@ type Logs struct {
 	Keep         Duration `json:"keep"`
 	PerMachineMB int      `json:"per_machine_mb"`
 	TotalMB      int      `json:"total_mb"`
+}
+
+// Advertise is how machines are advertised to HTCondor's collectors.
+type Advertise struct {
+	// Collectors are those of COLLECTOR_HOST, as Collector.String writes
+	// them. Without any, nothing is advertised.
+	Collectors []string
+	Interval   Duration
+	// TokenDir holds the token with which htc-fleetd authenticates to the
+	// collectors. It is used for nothing else.
+	TokenDir string
 }
 
 // Duration is a time.Duration written as "90s", "8h" or "14d".
@@ -471,7 +484,12 @@ func (c *Config) checkKeys() error {
 func (c *Config) checkRest() error {
 	var errs []error
 	n := c.Setting
-	if c.PoolTokens.Enabled {
+	for _, scope := range c.PoolTokens.Scopes {
+		if err := mint.CheckScope(scope); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", n("pool_tokens.scopes"), err))
+		}
+	}
+	if c.PoolTokens.Enabled && len(errs) == 0 {
 		section := "pool_tokens"
 		if c.condor != nil {
 			section = knobPoolTokens.Name()

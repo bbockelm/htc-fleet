@@ -106,7 +106,7 @@ func run(args []string) error {
 		for _, w := range cfg.Warnings() {
 			fmt.Fprintln(os.Stderr, "warning:", w)
 		}
-		return errors.Join(server.CheckAuditReader(cfg), checkRepo(ctx, cfg), checkBuilds(cfg))
+		return errors.Join(server.CheckAuditReader(cfg), server.CheckAdvertiser(cfg), checkRepo(ctx, cfg), checkBuilds(cfg))
 	case "convert-config":
 		return convertConfig(fs, args[1:])
 	case "check-repo":

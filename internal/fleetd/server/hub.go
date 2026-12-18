@@ -10,6 +10,8 @@ const maxWaits = 4
 type hub struct {
 	mu    sync.Mutex
 	waits map[string][]*wait
+	// onChange, if set, is told of every change. It must not block.
+	onChange func()
 }
 
 // wait is one waiting request. wake holds at most one signal, so a change
@@ -58,6 +60,7 @@ func (b *hub) leave(w *wait) {
 func (b *hub) changed(host string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.told()
 	for _, w := range b.waits[host] {
 		w.signal()
 	}
@@ -67,10 +70,17 @@ func (b *hub) changed(host string) {
 func (b *hub) allChanged() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.told()
 	for _, l := range b.waits {
 		for _, w := range l {
 			w.signal()
 		}
+	}
+}
+
+func (b *hub) told() {
+	if b.onChange != nil {
+		b.onChange()
 	}
 }
 
