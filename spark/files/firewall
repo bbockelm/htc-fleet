@@ -1,87 +1,328 @@
-#!/bin/bash
-# Keep the execution point and the jobs off this machine and its local networks.
-# Prints the rules instead of loading them when given --print, and the networks
-# it blocks when given --blocked.
-set -euo pipefail
-conf=${HTC_EP_CONF:-/etc/htc-ep/network}
-setting() { sed -n "s/^$1=//p" "$conf" | tr ',' ' '; }
+#!/usr/bin/python3 -I
+"""Keep the execution point and the jobs off this machine and its local networks.
+
+    firewall             load the rules once
+    firewall --print     print them instead
+    firewall --blocked   print the networks they block
+
+The rules decide each packet as it comes, without a list of this machine's networks:
+a packet from the jobs or the execution point is let out only if the route it takes
+leads to one of the machine's gateways. A packet for a network the machine is directly
+on goes to its destination itself, not to a gateway, and is refused, even when the
+machine joined that network a moment ago. The gateways are the only list, and one that
+is missing refuses traffic rather than letting it through. guard keeps it current.
+"""
+
+import ipaddress
+import os
+import socket
+import struct
+import subprocess
+import sys
+import threading
+
+CONF = os.environ.get("HTC_EP_CONF", "/etc/htc-ep/network")
+TABLE = "htc_ep"
+COMMENT = "htc-ep guard"
 # The execution point's bridges: chtc-ep0 is an earlier release's, whose execution point
 # may still be draining when these rules replace that release's.
-eps='"htc-ep0", "chtc-ep0"'
-jobs=chtc-jobs0
+EPS = ("htc-ep0", "chtc-ep0")
+JOBS = "chtc-jobs0"
+# Never reachable, whatever the routes say.
+PRIVATE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16",
+           "127.0.0.0/8", "224.0.0.0/4")
 
-# Every network this machine is directly on, which on campus is often a public one.
-local_nets=$({ ip -4 -o route show table all scope link type unicast; } |
-    awk '$1 ~ /^[0-9.]+(\/[0-9]+)?$/ {print $1}')
-nets="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 224.0.0.0/4 $local_nets $(setting BLOCK_NETS)"
-elements() { printf '%s\n' "$@" | sort -u | paste -sd, -; }
-if [[ ${1:-} == --blocked ]]; then
-    # shellcheck disable=SC2086
-    elements $nets
-    exit
-fi
+# Netlink, from linux/netlink.h and linux/rtnetlink.h. The numbers are the kernel's, so
+# that this loads where the socket module lacks them, as on the machines that run the
+# unit tests.
+AF_NETLINK, NETLINK_ROUTE = 16, 0
+NLMSG_ERROR, NLMSG_DONE = 2, 3
+NLM_F_REQUEST, NLM_F_DUMP, NLM_F_DUMP_INTR = 0x1, 0x300, 0x10
+RTM_NEWROUTE, RTM_GETROUTE = 24, 26
+RTA_DST, RTA_GATEWAY, RTA_MULTIPATH = 1, 5, 9
+RTN_UNICAST, RT_SCOPE_LINK = 1, 253
 
-allow_rule=
-allow=$(setting ALLOW_NETS)
-if [[ -n $allow ]]; then
-    # shellcheck disable=SC2086
-    allow_rule="ip daddr { $(elements $allow) } accept"
-fi
 
-# The pool may be on a network this machine is on.
-pool_rule=
-pool=$(timeout 5 getent ahostsv4 "$(setting POOL)" | awk '{print $1}' || true)
-if [[ -n $pool ]]; then
-    # shellcheck disable=SC2086
-    pool_rule="iifname { $eps } ip daddr { $(elements $pool) } tcp dport 9618 accept"
-fi
+def messages(data):
+    """(type, flags, payload) of each netlink message in what one read returned."""
+    offset = 0
+    while offset + 16 <= len(data):
+        length, kind, flags, _, _ = struct.unpack_from("=IHHII", data, offset)
+        if length < 16 or offset + length > len(data):
+            return
+        yield kind, flags, data[offset + 16:offset + length]
+        offset += (length + 3) & ~3
 
-# Docker looks names up at this machine's own resolvers, which may be local.
-resolv=/run/systemd/resolve/resolv.conf
-[[ -r $resolv ]] || resolv=/etc/resolv.conf
-resolvers=$(awk '$1 == "nameserver" && $2 ~ /^[0-9.]+$/ && $2 !~ /^127\./ {print $2}' "$resolv" 2>/dev/null || true)
-dns_rule=
-if [[ -n $resolvers ]]; then
-    # shellcheck disable=SC2086
-    dns_rule="ip daddr { $(elements $resolvers) } meta l4proto { tcp, udp } th dport 53 accept"
-fi
 
-# Earlier releases loaded these rules as the table chtc_spark, which the first two lines
-# remove: left in place, its old settings would still apply to the jobs' network.
-# shellcheck disable=SC2086
-rules="table inet chtc_spark {}
+def attributes(data):
+    """(type, value) of each netlink attribute."""
+    offset = 0
+    while offset + 4 <= len(data):
+        length, kind = struct.unpack_from("=HH", data, offset)
+        if length < 4 or offset + length > len(data):
+            return
+        yield kind & 0x3fff, data[offset + 4:offset + length]
+        offset += (length + 3) & ~3
+
+
+def route(payload):
+    """A route from an RTM_NEWROUTE message: (destination, type, scope, gateways)."""
+    family, dst_len, _, _, _, _, scope, kind, _ = struct.unpack_from("=BBBBBBBBI", payload)
+    size = 4 if family == socket.AF_INET else 16
+    destination, gateways = None, []
+    for attr, value in attributes(payload[12:]):
+        if attr == RTA_DST and len(value) == size:
+            destination = ipaddress.ip_network((value, dst_len), strict=False)
+        elif attr == RTA_GATEWAY and len(value) == size:
+            gateways.append(ipaddress.ip_address(value))
+        elif attr == RTA_MULTIPATH:
+            offset = 0
+            while offset + 8 <= len(value):
+                length = struct.unpack_from("=H", value, offset)[0]
+                if length < 8:
+                    break
+                gateways += [ipaddress.ip_address(v) for a, v in attributes(value[offset + 8:offset + length])
+                             if a == RTA_GATEWAY and len(v) == size]
+                offset += (length + 3) & ~3
+    if destination is None:
+        destination = ipaddress.ip_network((b"\0" * size, 0))
+    return destination, kind, scope, gateways
+
+
+def routes(family=socket.AF_INET):
+    """Every route of a family, in every table, as the kernel has them now."""
+    for _ in range(10):
+        found, interrupted = [], False
+        with socket.socket(AF_NETLINK, socket.SOCK_RAW | socket.SOCK_CLOEXEC, NETLINK_ROUTE) as s:
+            s.bind((0, 0))
+            request = struct.pack("=BBBBBBBBI", family, 0, 0, 0, 0, 0, 0, 0, 0)
+            s.send(struct.pack("=IHHII", 16 + len(request), RTM_GETROUTE, NLM_F_REQUEST | NLM_F_DUMP, 1, 0) + request)
+            done = False
+            while not done:
+                for kind, flags, payload in messages(s.recv(1 << 20)):
+                    interrupted |= bool(flags & NLM_F_DUMP_INTR)
+                    if kind == NLMSG_DONE:
+                        done = True
+                    elif kind == NLMSG_ERROR:
+                        error = -struct.unpack_from("=i", payload)[0]
+                        if error:
+                            raise OSError(error, "listing the routes: " + os.strerror(error))
+                        done = True
+                    elif kind == RTM_NEWROUTE:
+                        found.append(route(payload))
+        if not interrupted:
+            return found
+    raise OSError("the routes kept changing while they were listed")
+
+
+def network_state(found):
+    """This machine's gateways, the networks it is directly on, and whether a default
+    route has no gateway, from its routes."""
+    gateways, local, bare_default = set(), set(), False
+    for destination, kind, scope, via in found:
+        gateways.update(via)
+        if kind == RTN_UNICAST and scope == RT_SCOPE_LINK and not via:
+            if destination.prefixlen:
+                local.add(destination)
+            else:
+                bare_default = True
+    return sorted(gateways), sorted(local), bare_default
+
+
+def setting(name):
+    """A NAME=value setting of the rendered network file, split at commas and spaces."""
+    try:
+        with open(CONF, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        lines = []
+    for line in lines:
+        if line.startswith(name + "="):
+            return line[len(name) + 1:].replace(",", " ").split()
+    return []
+
+
+def networks(texts, version=4):
+    """The networks named, of one IP version. A name that is not a network is an error,
+    so that the rules are not loaded without it."""
+    return [n for n in (ipaddress.ip_network(t, strict=False) for t in texts) if n.version == version]
+
+
+def lookup(name, family=socket.AF_INET, timeout=5.0):
+    """The addresses of a name, or none if it cannot be looked up in time."""
+    found = []
+
+    def run():
+        try:
+            found.extend({a[4][0] for a in socket.getaddrinfo(name, None, family, socket.SOCK_STREAM)})
+        except (OSError, UnicodeError):
+            pass
+
+    if not name:
+        return []
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    return [] if worker.is_alive() else sorted(found, key=ipaddress.ip_address)
+
+
+def pool_name():
+    found = setting("POOL")
+    return found[0] if found else ""
+
+
+def resolvers(version=4):
+    """This machine's own name servers, to which Docker sends the containers' lookups."""
+    path = "/run/systemd/resolve/resolv.conf"
+    if not os.access(path, os.R_OK):
+        path = "/etc/resolv.conf"
+    found = set()
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                words = line.split()
+                if len(words) >= 2 and words[0] == "nameserver":
+                    try:
+                        address = ipaddress.ip_address(words[1])
+                    except ValueError:
+                        continue
+                    if address.version == version and not address.is_loopback:
+                        found.add(address)
+    except (OSError, UnicodeDecodeError):
+        pass
+    return sorted(found)
+
+
+class State:
+    """What the rules are made from. Equal states make the same rules."""
+
+    def __init__(self, pool, found_routes):
+        self.gateways, self.local, self.bare_default = network_state(found_routes)
+        self.pool = sorted({ipaddress.ip_address(a) for a in pool})
+        self.resolvers = resolvers()
+        self.allow = networks(setting("ALLOW_NETS"))
+        self.block = networks(setting("BLOCK_NETS"))
+
+    def __eq__(self, other):
+        return isinstance(other, State) and rules(self) == rules(other)
+
+    def blocked(self):
+        """Every network the rules keep the jobs from, as the report gives them."""
+        nets = {ipaddress.ip_network(n) for n in PRIVATE} | set(self.block) | set(self.local)
+        nets |= {ipaddress.ip_network(g) for g in self.gateways}
+        return ",".join(str(n) for n in sorted(nets))
+
+
+def elements(items):
+    return ", ".join(str(i) for i in items)
+
+
+def rules(state, comment=COMMENT):
+    """The rules, as nft reads them."""
+    eps = ", ".join(f'"{e}"' for e in EPS)
+    bridges = f'{eps}, "{JOBS}"'
+    exceptions = []
+    # Docker looks names up at this machine's own resolvers, which may be local.
+    if state.resolvers:
+        exceptions.append(f"ip daddr {{ {elements(state.resolvers)} }} meta l4proto {{ tcp, udp }} th dport 53 accept")
+    # The pool may be on a network this machine is on.
+    if state.pool:
+        exceptions.append(f"iifname {{ {eps} }} ip daddr {{ {elements(state.pool)} }} tcp dport 9618 accept")
+    if state.allow:
+        exceptions.append(f"ip daddr {{ {elements(state.allow)} }} accept")
+    blocked = [ipaddress.ip_network(n) for n in PRIVATE] + state.block
+    gateways = f"elements = {{ {elements(state.gateways)} }}" if state.gateways else ""
+    indent = "\n        "
+    # Earlier releases loaded these rules as the table chtc_spark, which the first two lines
+    # remove: left in place, its old settings would still apply to the jobs' network.
+    return f"""table inet chtc_spark {{}}
 delete table inet chtc_spark
-table inet htc_ep {}
-delete table inet htc_ep
-table inet htc_ep {
-    set blocked {
+table inet {TABLE} {{}}
+delete table inet {TABLE}
+table inet {TABLE} {{
+    comment "{comment}"
+    set blocked {{
         type ipv4_addr
         flags interval
         auto-merge
-        elements = { $(elements $nets) }
-    }
-    chain from_container {
+        elements = {{ {elements(blocked)} }}
+    }}
+    # Where this machine's routes lead to, other than to their destinations themselves
+    set gateways {{
+        type ipv4_addr
+        {gateways}
+    }}
+    chain from_container {{
         ct state established,related accept
+        # This machine, and the ports that it publishes for containers
+        fib daddr type {{ local, broadcast, multicast }} reject with icmpx admin-prohibited
+        ct status dnat reject with icmpx admin-prohibited
         meta nfproto ipv6 drop
-        $dns_rule
-        $pool_rule
-        $allow_rule
+        {indent.join(exceptions)}
         ip daddr @blocked reject with icmp admin-prohibited
+        ip daddr @gateways reject with icmp admin-prohibited
         tcp dport 25 reject
-    }
-    chain forward {
+        # Out through a gateway, or not at all
+        rt ip nexthop @gateways accept
+        reject with icmpx admin-prohibited
+    }}
+    chain forward {{
         type filter hook forward priority -10; policy accept;
-        iifname { $eps, \"$jobs\" } jump from_container
-        oifname { $eps, \"$jobs\" } ct state new drop
-    }
-    chain input {
+        iifname {{ {bridges} }} jump from_container
+        oifname {{ {bridges} }} ct state new drop
+    }}
+    chain input {{
         type filter hook input priority -10; policy accept;
-        iifname { $eps, \"$jobs\" } ct state established,related accept
-        iifname { $eps, \"$jobs\" } reject
-    }
-}"
-if [[ ${1:-} == --print ]]; then
-    echo "$rules"
-else
-    nft -f - <<< "$rules"
-fi
+        iifname {{ {bridges} }} ct state established,related accept
+        iifname {{ {bridges} }} reject
+    }}
+}}
+"""
+
+
+def nft(*args, text=None):
+    """Run nft. Its output, or an OSError that says what went wrong."""
+    try:
+        done = subprocess.run(["nft", *args], input=text, capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise OSError(f"nft: {e}") from e
+    if done.returncode:
+        raise OSError(" ".join(done.stderr.split())[:500] or f"nft exited with {done.returncode}")
+    return done.stdout
+
+
+def listed():
+    """The table as the kernel lists it, or None if it is not there."""
+    try:
+        return nft("list", "table", "inet", TABLE)
+    except OSError:
+        return None
+
+
+def load(state, nonce):
+    """Load the rules, and return them as the kernel lists them once it does."""
+    comment = f"{COMMENT} {nonce}"
+    nft("-f", "-", text=rules(state, comment))
+    now = listed()
+    if now is None or f'comment "{comment}"' not in now:
+        raise OSError("the rules were loaded but are not listed")
+    return now
+
+
+def main():
+    state = State(lookup(pool_name()), routes())
+    if sys.argv[1:] == ["--blocked"]:
+        print(state.blocked())
+    elif sys.argv[1:] == ["--print"]:
+        print(rules(state), end="")
+    elif not sys.argv[1:]:
+        load(state, os.urandom(8).hex())
+    else:
+        sys.exit(f"usage: {sys.argv[0]} [--print | --blocked]")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as e:
+        sys.exit(f"firewall: {e}")
