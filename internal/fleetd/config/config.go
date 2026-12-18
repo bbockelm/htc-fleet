@@ -546,16 +546,8 @@ func (c *Config) checkRest() error {
 			errs = append(errs, fmt.Errorf("%s: %w", n("database.signing_key_files"), err))
 		}
 	}
-	if files, err := c.Database.DirectoryKeys(); err != nil {
+	if _, err := c.Database.DirectoryKeys(); err != nil {
 		errs = append(errs, fmt.Errorf("%s: %w", n("database.signing_key_files"), err))
-	} else {
-		for _, f := range files {
-			key, err := mint.ReadKey(f)
-			clear(key)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", n("database.signing_key_files"), err))
-			}
-		}
 	}
 	if c.Enrollment.ApprovalLifetime <= 0 {
 		errs = append(errs, errors.New(n("enrollment.approval_lifetime")+" must be positive"))

@@ -97,7 +97,8 @@ func TestDatabaseKeyRotation(t *testing.T) {
 // In the HTCondor form every key in SEC_PASSWORD_DIRECTORY keeps the
 // database's key: a new key put beside the old one takes over from it.
 func TestDatabaseKeyRotationInDirectory(t *testing.T) {
-	f := newFleet(t, withPoolTokens)
+	var logs logBuffer
+	f := newFleet(t, withPoolTokens, withLog(&logs))
 	dir := filepath.Dir(f.cfg.PoolTokens.SigningKeyFile)
 	oldKey := f.cfg.PoolTokens.SigningKeyFile
 	f.cfg.Database.SigningKeyDir = dir
@@ -145,24 +146,45 @@ func TestDatabaseKeyRotationInDirectory(t *testing.T) {
 	}
 	f.stop()
 
-	// A file there that is not a key keeps the service from starting, and
-	// the error names it; hidden files and directories are not keys.
+	// A file there that is not a usable key is passed over with a warning
+	// that names it; hidden files and directories are not keys.
 	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, ".hidden"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.start()
-	f.stop()
 	bad := filepath.Join(dir, "README")
-	if err := os.WriteFile(bad, nil, 0o600); err != nil {
+	if err := os.WriteFile(bad, []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	b.get("/session", &s)
+	if !s.SignedIn {
+		t.Errorf("with %s beside the key: %+v", bad, s)
+	}
+	f.stop()
+	if w := logs.lines("level=WARN", "cannot be used", bad); len(w) != 1 {
+		t.Errorf("warnings about %s: %q", bad, w)
+	}
+	if w := logs.lines("level=WARN", "cannot be used", "hidden"); len(w) != 0 {
+		t.Errorf("warnings about a hidden file: %q", w)
+	}
+
+	// With no usable key left the service does not start, and the error
+	// names the files.
+	if err := os.WriteFile(newKey, []byte("short"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg = *f.cfg
+	cfg.PoolTokens.Enabled = false
 	cfg.PublicURL, cfg.OIDC.Issuer = f.url, "http://"+idpAddr
-	if _, err := New(t.Context(), &cfg, f.opts); err == nil || !strings.Contains(err.Error(), bad) {
-		t.Fatalf("started with %s in the directory: %v", bad, err)
+	if err := cfg.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := New(t.Context(), &cfg, f.opts)
+	if err == nil || !strings.Contains(err.Error(), "no signing key can be used") || !strings.Contains(err.Error(), bad) || !strings.Contains(err.Error(), newKey) {
+		t.Fatalf("started without a usable key: %v", err)
 	}
 }
 

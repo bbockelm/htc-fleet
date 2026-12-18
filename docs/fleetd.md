@@ -348,7 +348,8 @@ Each row has its own key, which is encrypted under the database's key with
 AES-256-GCM. The database's key is made when the service first starts with a
 signing key, and is kept in the database encrypted under each available
 signing key: every file in `SEC_PASSWORD_DIRECTORY` but directories and names
-that start with `.`, as HTCondor reads it. The directory is used if the
+that start with `.`, as HTCondor reads it. HTCondor's own `POOL` key is one of
+them when it is there and the service can read it. The directory is used if the
 configuration sets it, or if `FLEETD.SEC_TOKEN_ISSUER_KEY` names a key in it.
 Any one of the keys opens the database's key. A signing key that has no copy
 yet gets one at the next start.
@@ -366,10 +367,13 @@ under the signing keys cannot be given a `FLEETD_DATABASE_KEK_FILE` later.
 To change the pool key, add the new key to `SEC_PASSWORD_DIRECTORY`, start the
 service once, and then remove the old one.
 
-Both are optional. A key file that cannot be read keeps the service from
-starting, and the error names it; but with pool tokens off, a
-`SEC_PASSWORD_DIRECTORY` or a key of `FLEETD.SEC_TOKEN_ISSUER_KEY` that does
-not exist is not used. `FLEETD_DATABASE_SIGNING_KEYS`, of an earlier release,
+Both are optional. A file in `SEC_PASSWORD_DIRECTORY` that cannot be read or
+is not a usable key, such as one shorter than 32 bytes, is passed over with a
+warning that names it; the service does not start if no usable key remains.
+With pool tokens on, the key of `FLEETD.SEC_TOKEN_ISSUER_KEY` must be usable.
+With pool tokens off, a `SEC_PASSWORD_DIRECTORY` or a key of
+`FLEETD.SEC_TOKEN_ISSUER_KEY` that does not exist is not used, and one that
+cannot be used is passed over with a warning. `FLEETD_DATABASE_SIGNING_KEYS`, of an earlier release,
 is ignored with a warning.
 
 Without a signing key or a `FLEETD_DATABASE_KEK_FILE`, sessions are stored unencrypted, the
