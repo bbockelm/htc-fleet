@@ -512,13 +512,15 @@ startd=$(docker exec spark-ep pgrep -x condor_startd)
 starts=$(job "$long" NumShadowStarts)
 again() { [[ $(job "$long" NumShadowStarts) -gt $starts ]] && on_the_machine; }
 daemon=$(host 'pgrep -o dockerd')
+ep_pid=$(pid spark-ep)
 began=$SECONDS
-# Docker is stopped meanwhile, as if it were too busy to answer.
-host "cfg=/host/var/lib/spark-agent/ep/config/condor.d
-    cp \$cfg/50-machine.conf \$cfg/50-machine.good; { cat \$cfg/50-machine.good; echo 'KillFreeMemory = 100000000'; } > \$cfg/50-machine.new
-    kill -STOP $daemon; mv \$cfg/50-machine.new \$cfg/50-machine.conf; sleep 3
+# Docker is stopped meanwhile, as if it were too busy to answer. evict takes
+# the floor from the limits that ep keeps in its container.
+host "lim=/proc/$ep_pid/root/run/htc-ep-local/limits
+    cp \$lim \$lim.good; echo 'KILL_FREE_MB = 100000000' > \$lim.new
+    kill -STOP $daemon; mv \$lim.new \$lim; sleep 3
     echo \"   processes left in jobs' containers: \$(cat /host/sys/fs/cgroup/htc.slice/htc-jobs.slice/*/cgroup.procs 2>/dev/null | wc -l)\"
-    mv \$cfg/50-machine.good \$cfg/50-machine.conf; kill -CONT $daemon" | tee "$work/killed"
+    mv \$lim.good \$lim; kill -CONT $daemon" | tee "$work/killed"
 grep -q ': 0$' "$work/killed" || die "a job's container survived"
 wait_for "the job to be queued again and restarted" 120 again
 echo "   took $((SECONDS - began)) s"
