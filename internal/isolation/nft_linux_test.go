@@ -17,13 +17,22 @@ import (
 // TestExprs compares each kind of rule with the expressions that nft 1.1
 // makes of the same text (nft --debug=netlink).
 func TestExprs(t *testing.T) {
-	sets := map[string]*nftables.Set{"blocked": {Name: "blocked", ID: 3}}
+	sets := map[string]*nftables.Set{"blocked": {Name: "blocked", ID: 3}, "gateways6": {Name: "gateways6", ID: 4}}
 	n32 := binaryutil.NativeEndian.PutUint32
 	zero := n32(0)
 	meta := func(k expr.MetaKey) *expr.Meta { return &expr.Meta{Key: k, Register: 1} }
 	eq := func(b ...byte) *expr.Cmp { return &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: b} }
 	ipv4 := []expr.Any{meta(expr.MetaKeyNFPROTO), eq(unix.NFPROTO_IPV4),
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4}}
+	ipv6 := []expr.Any{meta(expr.MetaKeyNFPROTO), eq(unix.NFPROTO_IPV6)}
+	daddr6 := func(reg uint32) *expr.Payload {
+		return &expr.Payload{DestRegister: reg, Base: expr.PayloadBaseNetworkHeader, Offset: 24, Len: 16}
+	}
+	name16 := func(s string) *expr.Cmp {
+		b := make([]byte, 16)
+		copy(b, s)
+		return eq(b...)
+	}
 	for _, tc := range []struct {
 		rule Rule
 		want []expr.Any
@@ -56,9 +65,48 @@ func TestExprs(t *testing.T) {
 			&expr.Reject{Type: 2, Code: 3},
 		},
 	}, {
-		// [ meta load nfproto => reg 1 ] [ cmp eq reg 1 0x0000000a ] [ immediate reg 0 drop ]
-		Rule{IPv6: true, Verdict: Verdict{Kind: Drop}},
-		[]expr.Any{meta(expr.MetaKeyNFPROTO), eq(10), &expr.Verdict{Kind: expr.VerdictDrop}},
+		// [ meta load nfproto => reg 1 ] [ cmp eq reg 1 0x0000000a ]
+		// [ payload load 16b @ network header + 24 => reg 1 ] [ lookup reg 1 set blocked6 ]
+		// [ reject type 0 code 1 ]
+		Rule{DAddr6: "blocked6", Verdict: Verdict{Kind: RejectAdmin6}},
+		append(append([]expr.Any{}, ipv6...), daddr6(1),
+			&expr.Lookup{SourceRegister: 1, SetName: "blocked6"}, &expr.Reject{Type: 0, Code: 1}),
+	}, {
+		// [ meta load nfproto => reg 1 ] [ cmp eq reg 1 0x0000000a ] [ meta load oifname => reg 1 ]
+		// [ payload load 16b @ network header + 24 => reg 2 ] [ lookup reg 1 set gateways6 ]
+		// [ reject type 0 code 1 ]
+		Rule{IfDAddr6: "gateways6", Verdict: Verdict{Kind: RejectAdmin6}},
+		append(append([]expr.Any{}, ipv6...), meta(expr.MetaKeyOIFNAME), daddr6(2),
+			&expr.Lookup{SourceRegister: 1, SetName: "gateways6", SetID: 4}, &expr.Reject{Type: 0, Code: 1}),
+	}, {
+		// [ meta load oifname => reg 1 ] [ rt load nexthop6 => reg 2 ]
+		// [ lookup reg 1 set gateways6 ] [ immediate reg 0 accept ]
+		Rule{IfNexthop6: "gateways6", Verdict: Verdict{Kind: Accept}},
+		[]expr.Any{meta(expr.MetaKeyOIFNAME), &expr.Rt{Register: 2, Key: expr.RtNexthop6},
+			&expr.Lookup{SourceRegister: 1, SetName: "gateways6", SetID: 4}, &expr.Verdict{Kind: expr.VerdictAccept}},
+	}, {
+		// ... [ lookup reg 1 set r6 ] [ meta load l4proto => reg 1 ] [ cmp eq reg 1 0x00000006 ]
+		// [ payload load 2b @ transport header + 2 => reg 1 ] [ cmp eq reg 1 0x00003500 ]
+		// [ immediate reg 0 accept ]
+		Rule{DAddr6: "r6", Port: Port{"tcp", 53}, Verdict: Verdict{Kind: Accept}},
+		append(append([]expr.Any{}, ipv6...), daddr6(1),
+			&expr.Lookup{SourceRegister: 1, SetName: "r6"},
+			meta(expr.MetaKeyL4PROTO), eq(6),
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
+			eq(0, 53), &expr.Verdict{Kind: expr.VerdictAccept}),
+	}, {
+		// [ meta load iifname => reg 1 ] [ cmp eq reg 1 0x00000078 0x00000000 0x00000000 0x00000000 ]
+		// [ meta load nfproto => reg 1 ] [ cmp eq reg 1 0x0000000a ]
+		// [ meta load l4proto => reg 1 ] [ cmp eq reg 1 0x0000003a ]
+		// [ payload load 1b @ transport header + 0 => reg 1 ] [ cmp eq reg 1 0x00000087 ]
+		// [ payload load 1b @ network header + 7 => reg 1 ] [ cmp eq reg 1 0x000000ff ]
+		// [ immediate reg 0 accept ]
+		Rule{IIf: "x", ND: NDSolicit, Verdict: Verdict{Kind: Accept}},
+		append(append([]expr.Any{meta(expr.MetaKeyIIFNAME), name16("x")}, ipv6...),
+			meta(expr.MetaKeyL4PROTO), eq(58),
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 0, Len: 1}, eq(0x87),
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 7, Len: 1}, eq(0xff),
+			&expr.Verdict{Kind: expr.VerdictAccept}),
 	}, {
 		// [ meta load iifname => reg 1 ] [ cmp eq reg 1 0x2d637468 0x00307065 0x00000000 0x00000000 ]
 		// [ immediate reg 0 jump -> fc ]
@@ -105,6 +153,16 @@ func TestExprs(t *testing.T) {
 			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: n32(8), Xor: zero},
 			&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: zero},
 			&expr.Verdict{Kind: expr.VerdictDrop}},
+	}, {
+		// ct state ! established,related:
+		// [ ct load state => reg 1 ] [ bitwise reg 1 = ( reg 1 & 0x00000006 ) ^ 0x00000000 ]
+		// [ cmp eq reg 1 0x00000000 ] [ immediate reg 0 drop ]
+		Rule{OIf: "htc-ep0", CtNot: CtEstablished | CtRelated, Verdict: Verdict{Kind: Drop}},
+		[]expr.Any{meta(expr.MetaKeyOIFNAME), eq([]byte("htc-ep0\x00\x00\x00\x00\x00\x00\x00\x00\x00")...),
+			&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
+			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: n32(6), Xor: zero},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: zero},
+			&expr.Verdict{Kind: expr.VerdictDrop}},
 	}} {
 		if got := exprs(tc.rule, sets); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s:\n got %s\nwant %s", tc.rule, exprList(got), exprList(tc.want))
@@ -120,9 +178,10 @@ func exprList(es []expr.Any) string {
 	return strings.Join(out, " ")
 }
 
-// TestElements compares interval sets with what nft makes of them: an end at
-// 0.0.0.0, then a start and an end one past each range, with no end past
-// 255.255.255.255.
+// TestElements compares sets with what nft makes of them: for an interval
+// set, an end at 0.0.0.0 or ::, then a start and an end one past each range,
+// with no end past the last address; for ifname . ipv6_addr, the name in 16
+// bytes and the address.
 func TestElements(t *testing.T) {
 	for _, tc := range []struct {
 		set  Set
@@ -134,6 +193,15 @@ func TestElements(t *testing.T) {
 		{Set{Interval: true, Elements: merge([]netip.Prefix{pfx("0.0.0.0/8"), pfx("240.0.0.0/4")})},
 			"00000000 01000000/end f0000000"},
 		{Set{Interval: true}, ""},
+		{Set{Type: IPv6, Interval: true, Elements: merge([]netip.Prefix{pfx("::/128"), pfx("::1/128"), pfx("2001:db8::/32"), pfx("fc00::/7")})},
+			"00000000000000000000000000000000 00000000000000000000000000000002/end " +
+				"20010db8000000000000000000000000 20010db9000000000000000000000000/end " +
+				"fc000000000000000000000000000000 fe000000000000000000000000000000/end"},
+		{Set{Type: IPv6, Interval: true, Elements: merge([]netip.Prefix{pfx("fd99::/64"), pfx("ff00::/8")})},
+			"00000000000000000000000000000000/end fd990000000000000000000000000000 fd990000000000010000000000000000/end " +
+				"ff000000000000000000000000000000"},
+		{Set{Type: IfIPv6, Gateways: []Gateway{{"lan0", addr("fe80::1")}}},
+			"6c616e30000000000000000000000000fe800000000000000000000000000001"},
 	} {
 		var got []string
 		for _, e := range elements(tc.set) {
@@ -173,8 +241,17 @@ func TestListing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := listingOf(build(table(), r3)).diff(want); !strings.HasPrefix(d, "set 2:") {
+	if d := listingOf(build(table(), r3)).diff(want); !strings.HasPrefix(d, "set 3:") {
 		t.Errorf("without gateways: %q", d)
+	}
+	spec = sparkSpec()
+	spec.Network.Gateways6[0].Interface = "lan1"
+	r4, err := Compile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := listingOf(build(table(), r4)).diff(want); !strings.HasPrefix(d, "set 4:") {
+		t.Errorf("with an IPv6 gateway on another interface: %q", d)
 	}
 	// The built chains are as Load adds them.
 	b := build(table(), r)

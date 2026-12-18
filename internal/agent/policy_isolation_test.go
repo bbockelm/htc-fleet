@@ -48,7 +48,7 @@ func indexOf(list []string, s string) int { return slices.Index(list, s) }
 
 func TestIsolationBeforeNetworks(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
-		w.host.names["cm.test"] = []netip.Addr{netip.MustParseAddr("10.0.0.5")}
+		w.host.names["cm.test"] = []netip.Addr{netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("2001:db8::5")}
 		g := w.want(isolatedSample("1"))
 		w.start(0)
 		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
@@ -59,7 +59,7 @@ func TestIsolationBeforeNetworks(t *testing.T) {
 			t.Errorf("the rules were not loaded before the network was made: %s", strings.Join(w.docker.log, ", "))
 		}
 		first := w.host.loads[0].rules
-		if text := isolation.Text(first); !strings.Contains(text, "10.0.0.5") {
+		if text := isolation.Text(first); !strings.Contains(text, "10.0.0.5") || !strings.Contains(text, "2001:db8::5") {
 			t.Errorf("the first rules lack the pool's address:\n%s", text)
 		}
 		if !slices.Equal(first.Supersede, []string{"inet chtc_spark"}) {
@@ -67,7 +67,10 @@ func TestIsolationBeforeNetworks(t *testing.T) {
 		}
 		report, err := os.ReadFile(filepath.Join(w.cfg.runDir, "host", "isolation"))
 		if err != nil || !regexp.MustCompile(`(?m)^Time = [0-9.]+$`).Match(report) ||
-			!strings.Contains(string(report), `BlockedNets = "`+first.BlockedText()+`"`) || first.BlockedText() == "" {
+			!strings.Contains(string(report), "\nBlockedNets = \""+first.BlockedText()+"\"\n") || first.BlockedText() == "" ||
+			!strings.Contains(string(report), "\nGateways = \"192.168.1.1\"\n") ||
+			!strings.Contains(string(report), "\nBlockedNets6 = \""+first.BlockedText6()+"\"\n") || !strings.Contains(first.BlockedText6(), "fe80::1/128") ||
+			!strings.HasSuffix(string(report), "\nGateways6 = \"fe80::1%eth0\"\n") {
 			t.Errorf("report %q, %v", report, err)
 		}
 		if st := w.fleet.Status(); st.IsolationProblem != "" {
@@ -539,7 +542,7 @@ func TestIsolationSpecOfTwoReleases(t *testing.T) {
 	b.Isolation.Supersedes = []string{"inet htc_other"}
 	names := map[string][]netip.Addr{"cm.test": {netip.MustParseAddr("10.0.0.5")}, "cm2.test": {netip.MustParseAddr("10.0.0.7")}}
 	want := &isolated{key: "a", supersede: true, releases: []isolatedRelease{{"a", a}, {"b", b}, {"c", c}}}
-	spec, err := specOf(want, names, isolation.Network{Gateways: []netip.Addr{netip.MustParseAddr("192.168.1.1")}}, nil)
+	spec, err := specOf(want, names, isolation.Network{Gateways: []isolation.Gateway{{Interface: "eth0", Addr: netip.MustParseAddr("192.168.1.1")}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

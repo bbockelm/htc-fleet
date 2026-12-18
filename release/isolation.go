@@ -13,10 +13,20 @@ import (
 // away from the host and its local networks. The host makes the rules itself.
 //
 // From a zone's bridge, nothing reaches the host, the IPv4 ranges 10/8,
-// 172.16/12, 192.168/16, 100.64/10, 169.254/16, 127/8 and 224/4, any network
-// the host is directly on, or anything over IPv6, and nothing outside opens a
-// connection into the bridge. A release cannot change that. Reach makes
-// exceptions, within what the host's policy allows; Block adds to it.
+// 172.16/12, 192.168/16, 100.64/10, 169.254/16, 127/8 and 224/4, the IPv6
+// ranges ::/96, ::ffff:0:0/96, ::ffff:0:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48,
+// 2001::/32, 2002::/16, fc00::/7, fe80::/10, fec0::/10 and ff00::/8, any
+// network the host is directly on, or the host's gateways themselves, and
+// nothing outside opens a connection into the bridge. A release cannot
+// change that. Reach makes exceptions, within what the host's policy allows;
+// Block adds to it.
+//
+// Over IPv6, the site's other networks, and a NAT64 prefix of its own, are
+// refused only if Block lists them. Through DNS64, a Reach.Host resolves to
+// addresses in 64:ff9b::/96, which are refused unless they lie in the
+// open_nets of the host's policy or Pool is set. Without an IPv6 gateway on
+// the host, only the exceptions leave over IPv6. A gateway that
+// is reached through a zone's bridge is not one of the host's gateways.
 type Isolation struct {
 	Zones []Zone `json:"zones"`
 	Block *Block `json:"block,omitempty"`
@@ -39,9 +49,11 @@ type Zone struct {
 // Reach is an exception: something containers in the zone may connect to.
 // Exactly one of Resolvers, Host and Nets is set.
 type Reach struct {
-	// Resolvers allows DNS, TCP and UDP port 53, to the host's IPv4 resolvers.
+	// Resolvers allows DNS, TCP and UDP port 53, to the host's resolvers,
+	// other than loopback and IPv6 link-local ones.
 	Resolvers bool `json:"resolvers,omitempty"`
-	// Host is a DNS name, not an address, that the host looks up (IPv4).
+	// Host is a DNS name, not an address, that the host looks up (IPv4 and
+	// IPv6).
 	// Ports is then required. When the host makes the rules, an address the
 	// name resolves to that lies in a blocked range is used only if it is
 	// inside the open_nets of the host's policy, unless Pool is set.
@@ -51,7 +63,7 @@ type Reach struct {
 	// wherever they are, on a network the host is on included. At most one
 	// exception of a release is the pool.
 	Pool bool `json:"pool,omitempty"`
-	// Nets is a comma-separated list of IPv4 networks. Without Ports, every
+	// Nets is a comma-separated list of IPv4 and IPv6 networks. Without Ports, every
 	// port is allowed. Each must lie inside the open_nets of the host's
 	// policy. If a template leaves no network, the exception is dropped.
 	Nets string `json:"nets,omitempty"`
@@ -245,9 +257,10 @@ func checkPorts(ports []string) (errs []error) {
 	return errs
 }
 
-// ParseNets reads a comma-separated list of IPv4 networks, skipping empty
-// items. An address without a length is a network of one address. Bits beyond
-// the length are cleared.
+// ParseNets reads a comma-separated list of IPv4 and IPv6 networks, skipping
+// empty items. An address without a length is a network of one address. Bits
+// beyond the length are cleared. IPv4-mapped IPv6 networks and addresses with
+// a zone are refused.
 func ParseNets(text string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for item := range strings.SplitSeq(text, ",") {
@@ -260,12 +273,12 @@ func ParseNets(text string) ([]netip.Prefix, error) {
 			p, err = netip.ParsePrefix(item)
 		} else {
 			var a netip.Addr
-			if a, err = netip.ParseAddr(item); err == nil {
+			if a, err = netip.ParseAddr(item); err == nil && a.Zone() == "" {
 				p = netip.PrefixFrom(a, a.BitLen())
 			}
 		}
-		if err != nil || !p.Addr().Is4() {
-			return nil, fmt.Errorf("%q is not an IPv4 network", item)
+		if err != nil || !p.IsValid() || p.Addr().Is4In6() {
+			return nil, fmt.Errorf("%q is not an IPv4 or IPv6 network", item)
 		}
 		out = append(out, p.Masked())
 	}

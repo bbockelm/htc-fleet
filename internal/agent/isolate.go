@@ -48,8 +48,10 @@ type tableKernel interface {
 // kernel with the rules, and deletes it when a pass does not:
 //
 //	Time = <seconds since boot>
-//	BlockedNets = "<what a zone never reaches, as isolation.Rules.BlockedText>"
-//	Gateways = "<the host's gateways>"
+//	BlockedNets = "<the IPv4 networks a zone never reaches, as isolation.Rules.BlockedText>"
+//	Gateways = "<the host's IPv4 gateways>"
+//	BlockedNets6 = "<the IPv6 networks, as isolation.Rules.BlockedText6>"
+//	Gateways6 = "<the host's IPv6 gateways, as ADDRESS%INTERFACE>"
 type isolator struct {
 	log    *slog.Logger
 	kernel tableKernel
@@ -58,7 +60,7 @@ type isolator struct {
 	// network reads the host's routes; resolvers its name servers.
 	network   func() (isolation.Network, error)
 	resolvers func() []netip.Addr
-	// lookup gives a name's IPv4 addresses, or none.
+	// lookup gives a name's IPv4 and IPv6 addresses, or none.
 	lookup   func(ctx context.Context, host string) []netip.Addr
 	every    time.Duration        // between passes; isolation.Check if zero
 	uptime   func() time.Duration // for the report's Time, as /proc/uptime
@@ -118,7 +120,7 @@ func newIsolator(files *shared, log *slog.Logger, wake func()) *isolator {
 		log: log, kernel: &isolation.NFTables{}, follow: isolation.Follow(0),
 		network:   func() (isolation.Network, error) { return isolation.ReadNetwork(0) },
 		resolvers: func() []netip.Addr { return isolation.ReadResolvers(isolation.ResolvConfs...) },
-		lookup:    lookupIPv4,
+		lookup:    lookupHost,
 		uptime:    sinceBoot,
 		report:    filepath.Join(files.run, "host", "isolation"),
 		tmpDir:    files.run,
@@ -130,20 +132,41 @@ func newIsolator(files *shared, log *slog.Logger, wake func()) *isolator {
 	}
 }
 
-// lookupIPv4 gives the IPv4 addresses of a name, sorted, or none if it cannot
-// be looked up in time.
-func lookupIPv4(ctx context.Context, host string) []netip.Addr {
-	ctx, cancel := context.WithTimeout(ctx, lookupLimit)
-	defer cancel()
-	found, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
-	if err != nil {
-		return nil
+// lookupHost gives the IPv4 and the IPv6 addresses of a name, sorted, IPv4
+// first. Each family is looked up at once, with lookupLimit of its own; one
+// that fails, has no address or is not looked up in time adds none.
+func lookupHost(ctx context.Context, host string) []netip.Addr {
+	return lookupFamilies(ctx, net.DefaultResolver, host)
+}
+
+// netResolver is the part of net.Resolver that lookupFamilies uses.
+type netResolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+func lookupFamilies(ctx context.Context, r netResolver, host string) []netip.Addr {
+	networks := []string{"ip4", "ip6"}
+	found := make([][]netip.Addr, len(networks))
+	var wg sync.WaitGroup
+	for n, network := range networks {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(ctx, lookupLimit)
+			defer cancel()
+			addrs, err := r.LookupNetIP(ctx, network, host)
+			if err != nil || ctx.Err() != nil {
+				return
+			}
+			for _, a := range addrs {
+				if a = a.Unmap(); a.Is4() == (network == "ip4") && a.Zone() == "" {
+					found[n] = append(found[n], a)
+				}
+			}
+		})
 	}
-	out := make([]netip.Addr, 0, len(found))
-	for _, a := range found {
-		if a = a.Unmap(); a.Is4() {
-			out = append(out, a)
-		}
+	wg.Wait()
+	out := slices.Concat(found...)
+	if len(out) == 0 {
+		return nil
 	}
 	slices.SortFunc(out, netip.Addr.Compare)
 	return slices.Compact(out)
@@ -510,9 +533,14 @@ func (i *isolator) reported(st isolation.Status) {
 	for n, g := range st.Rules.Gateways {
 		gateways[n] = g.String()
 	}
+	gateways6 := make([]string, len(st.Rules.Gateways6))
+	for n, g := range st.Rules.Gateways6 {
+		gateways6[n] = g.String()
+	}
 	i.mu.Unlock()
-	text := fmt.Sprintf("Time = %.2f\nBlockedNets = %q\nGateways = %q\n",
-		i.uptime().Seconds(), st.Rules.BlockedText(), strings.Join(gateways, ","))
+	text := fmt.Sprintf("Time = %.2f\nBlockedNets = %q\nGateways = %q\nBlockedNets6 = %q\nGateways6 = %q\n",
+		i.uptime().Seconds(), st.Rules.BlockedText(), strings.Join(gateways, ","),
+		st.Rules.BlockedText6(), strings.Join(gateways6, ","))
 	if err := writeFile(i.tmpDir, i.report, []byte(text), 0o644); err != nil {
 		i.log.Error("could not write the isolation report", "error", err)
 	}

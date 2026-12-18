@@ -10,29 +10,35 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ReadNetwork lists the IPv4 routes of every table, as the kernel has them
-// now, in the network namespace NetNS (zero: the caller's), and works out
-// what the rules need of them. A route over a nexthop object (RTA_NH_ID)
-// names no gateway, so traffic over it is refused.
+// ReadNetwork lists the IPv4 and IPv6 routes of every table, and the
+// interfaces' names, as the kernel has them now, in the network namespace
+// NetNS (zero: the caller's), and works out what the rules need of them. A
+// route over a nexthop object (RTA_NH_ID) names no gateway, so traffic over
+// it is refused.
 func ReadNetwork(netns int) (Network, error) {
 	c, err := netlink.Dial(unix.NETLINK_ROUTE, &netlink.Config{NetNS: netns})
 	if err != nil {
 		return Network{}, fmt.Errorf("listing the routes: %w", err)
 	}
 	defer func() { _ = c.Close() }()
-	request := netlink.Message{
-		Header: netlink.Header{Type: unix.RTM_GETROUTE, Flags: netlink.Request | netlink.Dump},
-		Data:   []byte{afInet, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+	dump := func(kind netlink.HeaderType, size int) ([]netlink.Message, bool, error) {
+		msgs, err := c.Execute(netlink.Message{
+			Header: netlink.Header{Type: kind, Flags: netlink.Request | netlink.Dump},
+			Data:   make([]byte, size), // family AF_UNSPEC: every family
+		})
+		interrupted := false
+		for _, m := range msgs {
+			interrupted = interrupted || m.Header.Flags&netlink.DumpInterrupted != 0
+		}
+		return msgs, interrupted, err
 	}
 	for range 10 {
-		msgs, err := c.Execute(request)
+		msgs, interrupted, err := dump(unix.RTM_GETROUTE, rtmsgLen)
 		if err != nil {
 			return Network{}, fmt.Errorf("listing the routes: %w", err)
 		}
 		var routes []route
-		interrupted := false
 		for _, m := range msgs {
-			interrupted = interrupted || m.Header.Flags&netlink.DumpInterrupted != 0
 			if m.Header.Type != unix.RTM_NEWROUTE {
 				continue
 			}
@@ -44,15 +50,30 @@ func ReadNetwork(netns int) (Network, error) {
 				routes = append(routes, r)
 			}
 		}
-		if !interrupted {
-			return networkOf(routes), nil
+		links, linksInterrupted, err := dump(unix.RTM_GETLINK, ifinfoLen)
+		if err != nil {
+			return Network{}, fmt.Errorf("listing the interfaces: %w", err)
+		}
+		names := map[int32]string{}
+		for _, m := range links {
+			if m.Header.Type != unix.RTM_NEWLINK {
+				continue
+			}
+			index, name, err := parseLink(m.Data)
+			if err != nil {
+				return Network{}, fmt.Errorf("listing the interfaces: %w", err)
+			}
+			names[index] = name
+		}
+		if !interrupted && !linksInterrupted {
+			return networkOf(routes, names), nil
 		}
 	}
 	return Network{}, errors.New("the routes kept changing while they were listed")
 }
 
-// Watcher follows what can change the rules: the kernel's links, IPv4
-// addresses and routes, and changes to the table. Changes gets a value,
+// Watcher follows what can change the rules: the kernel's links, IPv4 and
+// IPv6 addresses and routes, and changes to the table. Changes gets a value,
 // without waiting for a reader, after each batch of news; values do not
 // queue. Notifications that the kernel could not deliver count as news. When
 // a socket fails, the Watcher stops and closes Changes; Err says why.
@@ -71,6 +92,8 @@ const (
 	rtmgrpLink      = 0x1
 	rtmgrpIPv4Addr  = 0x10
 	rtmgrpIPv4Route = 0x40
+	rtmgrpIPv6Addr  = 0x100
+	rtmgrpIPv6Route = 0x400
 	nfnlgrpNFTables = 7
 	nftaTableName   = 1 // every object's message names its table first
 	rcvBuf          = 4 << 20
@@ -82,7 +105,7 @@ const (
 // no change. It stops when ctx ends or Close is called.
 func Watch(ctx context.Context, netns int) (*Watcher, error) {
 	routes, err := netlink.Dial(unix.NETLINK_ROUTE, &netlink.Config{
-		NetNS: netns, Groups: rtmgrpLink | rtmgrpIPv4Addr | rtmgrpIPv4Route,
+		NetNS: netns, Groups: rtmgrpLink | rtmgrpIPv4Addr | rtmgrpIPv4Route | rtmgrpIPv6Addr | rtmgrpIPv6Route,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("following the routes: %w", err)

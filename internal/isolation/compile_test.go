@@ -17,29 +17,45 @@ var (
 	addr = netip.MustParseAddr
 )
 
-// sparkSpec is the Spark release's isolation on a host with one LAN.
+// sparkSpec is the Spark release's isolation on a host with one LAN, IPv4
+// and IPv6.
 func sparkSpec() *Spec {
 	return &Spec{
 		Zones: []Zone{
 			{Name: "ep", Bridges: []string{"htc-ep0", "chtc-ep0"}, Reach: []Reach{
 				{Resolvers: true},
-				{Host: "cm.example.org", Addrs: []netip.Addr{addr("192.0.2.81"), addr("192.0.2.80"), addr("192.0.2.80")}, Ports: []Port{{"tcp", 9618}}, Pool: true},
-				{Nets: []netip.Prefix{pfx("10.1.2.0/24")}},
+				{Host: "cm.example.org", Addrs: []netip.Addr{addr("192.0.2.81"), addr("192.0.2.80"), addr("192.0.2.80"), addr("2001:db8:ff::80")}, Ports: []Port{{"tcp", 9618}}, Pool: true},
+				{Nets: []netip.Prefix{pfx("10.1.2.0/24"), pfx("fd99::/64")}},
 			}},
 			{Name: "jobs", Bridges: []string{"chtc-jobs0"}, Reach: []Reach{
 				{Resolvers: true},
 				{Nets: []netip.Prefix{pfx("10.1.2.0/24")}},
 			}},
 		},
-		BlockNets:  []netip.Prefix{pfx("198.51.100.7/32"), pfx("10.0.0.0/9")},
+		BlockNets:  []netip.Prefix{pfx("198.51.100.7/32"), pfx("10.0.0.0/9"), pfx("2001:db8:bad::1/48")},
 		BlockPorts: []Port{{"tcp", 25}},
-		Resolvers:  []netip.Addr{addr("203.0.113.53"), addr("127.0.0.53"), addr("2001:db8::53")},
+		Resolvers: []netip.Addr{addr("203.0.113.53"), addr("127.0.0.53"), addr("2001:db8::53"), addr("::1"),
+			addr("fe80::53%lan0"), addr("::ffff:192.0.2.53")},
 		Network: Network{
-			Gateways: []netip.Addr{addr("203.0.113.254")},
-			OnLink:   []netip.Prefix{pfx("203.0.113.0/24"), pfx("172.30.0.0/24")},
+			Gateways:  []Gateway{{"lan0", addr("203.0.113.254")}},
+			Gateways6: []Gateway{{"lan0", addr("fe80::1")}, {"lan0", addr("2001:db8:1::fe")}, {"lan0", addr("fe80::1")}},
+			OnLink:    []netip.Prefix{pfx("203.0.113.0/24"), pfx("172.30.0.0/24"), pfx("2001:db8:1::/64")},
 		},
 		Supersede: []string{"inet chtc_spark", "inet htc_ep"},
 	}
+}
+
+// ipv4Spec is sparkSpec as it was before IPv6: its rules for IPv6 are the
+// fixed ones alone.
+func ipv4Spec() *Spec {
+	spec := sparkSpec()
+	spec.Zones[0].Reach[1].Addrs = spec.Zones[0].Reach[1].Addrs[:3]
+	spec.Zones[0].Reach[2].Nets = spec.Zones[0].Reach[2].Nets[:1]
+	spec.BlockNets = spec.BlockNets[:2]
+	spec.Resolvers = spec.Resolvers[:2]
+	spec.Network.Gateways6 = nil
+	spec.Network.OnLink = spec.Network.OnLink[:2]
+	return spec
 }
 
 func golden(t *testing.T, name, got string) {
@@ -68,6 +84,13 @@ func TestSparkText(t *testing.T) {
 	if got, want := r.BlockedText(), "10.0.0.0/8,10.0.0.0/9,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,"+
 		"172.30.0.0/24,192.168.0.0/16,198.51.100.7/32,203.0.113.0/24,203.0.113.254/32,224.0.0.0/4"; got != want {
 		t.Errorf("BlockedText:\n got %s\nwant %s", got, want)
+	}
+	if got, want := r.BlockedText6(), "::/96,::ffff:0.0.0.0/96,::ffff:0:0:0/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,"+
+		"2001:db8:1::/64,2001:db8:1::fe/128,2001:db8:bad::/48,2002::/16,fc00::/7,fe80::/10,fe80::1/128,fec0::/10,ff00::/8"; got != want {
+		t.Errorf("BlockedText6:\n got %s\nwant %s", got, want)
+	}
+	if want := []Gateway{{"lan0", addr("2001:db8:1::fe")}, {"lan0", addr("fe80::1")}}; !slices.Equal(r.Gateways6, want) {
+		t.Errorf("Gateways6 = %v, want %v", r.Gateways6, want)
 	}
 	if want := []string{"htc-ep0", "chtc-ep0", "chtc-jobs0"}; !slices.Equal(r.Bridges, want) {
 		t.Errorf("Bridges = %v, want %v", r.Bridges, want)
@@ -99,12 +122,14 @@ func TestOrder(t *testing.T) {
 		"ct state established,related accept",
 		"fib daddr type local reject with icmpx admin-prohibited",
 		"ct status dnat reject with icmpx admin-prohibited",
-		"meta nfproto ipv6 drop",
 		`iifname "htc-ep0" jump reach_ep`,
 		"ip daddr @blocked reject with icmp admin-prohibited",
+		"ip6 daddr @blocked6 reject with icmpv6 admin-prohibited",
 		"ip daddr @gateways reject with icmp admin-prohibited",
+		"oifname . ip6 daddr @gateways6 reject with icmpv6 admin-prohibited",
 		"tcp dport 25 reject",
 		"rt ip nexthop @gateways accept",
+		"oifname . rt ip6 nexthop @gateways6 accept",
 		"reject with icmpx admin-prohibited",
 	}
 	for i := 1; i < len(order); i++ {
@@ -128,18 +153,21 @@ func TestNothingToReach(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "bare.nft", Text(r))
-	if len(r.Sets) != 2 {
+	if len(r.Sets) != 4 {
 		t.Errorf("sets: %v", r.Sets)
 	}
 }
 
 // refusedSpec is sparkSpec with the host exception's addresses on the LAN, in
-// a fixed range, in a blocked network and outside, and 10.1/16 open.
+// a fixed range, in a blocked network, a gateway and outside, IPv4 and IPv6,
+// and 10.1/16 and fd99::/16 open.
 func refusedSpec(pool bool) *Spec {
 	spec := sparkSpec()
 	spec.Zones[0].Reach[1].Pool = pool
-	spec.Zones[0].Reach[1].Addrs = []netip.Addr{addr("203.0.113.9"), addr("10.1.2.3"), addr("198.51.100.7"), addr("192.0.2.80"), addr("2001:db8::1")}
-	spec.OpenNets = []netip.Prefix{pfx("10.1.0.0/16")}
+	spec.Zones[0].Reach[1].Addrs = []netip.Addr{addr("203.0.113.9"), addr("10.1.2.3"), addr("198.51.100.7"), addr("192.0.2.80"),
+		addr("2001:db8:1::9"), addr("fd99::3"), addr("2001:db8:bad::7"), addr("2001:db8:1::fe"), addr("2001:db8:ff::80"),
+		addr("fd00::1%lan0"), addr("::ffff:192.0.2.81")}
+	spec.OpenNets = []netip.Prefix{pfx("10.1.0.0/16"), pfx("fd99::/16")}
 	return spec
 }
 
@@ -157,38 +185,101 @@ func TestHostAddressesInRefusedRanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := points([]netip.Addr{addr("10.1.2.3"), addr("192.0.2.80")}); !slices.Equal(reachSet(r, "reach_ep_2").Elements, want) {
+	if want := points([]netip.Addr{addr("10.1.2.3"), addr("192.0.2.80"), addr("192.0.2.81")}); !slices.Equal(reachSet(r, "reach_ep_2").Elements, want) {
 		t.Errorf("elements %v, want %v", reachSet(r, "reach_ep_2").Elements, want)
 	}
-	if len(r.Dropped) != 2 || !strings.Contains(r.Dropped[0], "203.0.113.9") || !strings.Contains(r.Dropped[1], "198.51.100.7") {
+	if want := points([]netip.Addr{addr("2001:db8:ff::80"), addr("fd99::3")}); !slices.Equal(reachSet(r, "reach6_ep_2").Elements, want) {
+		t.Errorf("IPv6 elements %v, want %v", reachSet(r, "reach6_ep_2").Elements, want)
+	}
+	var dropped []string
+	for _, d := range r.Dropped {
+		_, a, _ := strings.Cut(d, "cm.example.org is ")
+		a, _, _ = strings.Cut(a, ",")
+		dropped = append(dropped, a)
+	}
+	if want := []string{"203.0.113.9", "198.51.100.7", "2001:db8:1::9", "2001:db8:bad::7", "2001:db8:1::fe", "fd00::1"}; !slices.Equal(dropped, want) {
 		t.Errorf("Dropped = %q", r.Dropped)
 	}
 }
 
-// TestPoolInRefusedRanges: as the guard's pool rule, the pool's addresses
-// are used wherever they are, on 9618/tcp only. IPv6 addresses are left out.
+// TestPoolInRefusedRanges: as the guard's pool rule, the pool's addresses,
+// IPv4 and IPv6, are used wherever they are, on 9618/tcp only.
 func TestPoolInRefusedRanges(t *testing.T) {
 	r, err := Compile(refusedSpec(true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := points([]netip.Addr{addr("10.1.2.3"), addr("192.0.2.80"), addr("198.51.100.7"), addr("203.0.113.9")})
+	want := points([]netip.Addr{addr("10.1.2.3"), addr("192.0.2.80"), addr("192.0.2.81"), addr("198.51.100.7"), addr("203.0.113.9")})
 	if got := reachSet(r, "reach_ep_2").Elements; !slices.Equal(got, want) {
 		t.Errorf("elements %v, want %v", got, want)
+	}
+	want = points([]netip.Addr{addr("2001:db8:1::9"), addr("2001:db8:1::fe"), addr("2001:db8:ff::80"), addr("2001:db8:bad::7"),
+		addr("fd00::1"), addr("fd99::3")})
+	if got := reachSet(r, "reach6_ep_2").Elements; !slices.Equal(got, want) {
+		t.Errorf("IPv6 elements %v, want %v", got, want)
 	}
 	if len(r.Dropped) != 0 {
 		t.Errorf("Dropped = %q", r.Dropped)
 	}
-	var ports []Port
-	for _, c := range r.Chains {
-		for _, x := range c.Rules {
-			if x.DAddr == "reach_ep_2" {
-				ports = append(ports, x.Port)
+	for _, set := range []string{"reach_ep_2", "reach6_ep_2"} {
+		var ports []Port
+		for _, c := range r.Chains {
+			for _, x := range c.Rules {
+				if x.DAddr == set || x.DAddr6 == set {
+					ports = append(ports, x.Port)
+				}
 			}
 		}
+		if !slices.Equal(ports, []Port{PoolPort}) {
+			t.Errorf("%s: the pool is reached on %v", set, ports)
+		}
 	}
-	if !slices.Equal(ports, []Port{PoolPort}) {
-		t.Errorf("the pool is reached on %v", ports)
+}
+
+// TestIPv4Only: a spec with no IPv6 in it makes the rules it made before
+// IPv6, and the fixed IPv6 ones.
+func TestIPv4Only(t *testing.T) {
+	r, err := Compile(ipv4Spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "ipv4.nft", Text(r))
+	for _, s := range r.Sets {
+		if strings.HasPrefix(s.Name, "reach6_") {
+			t.Errorf("set %s", s.Name)
+		}
+	}
+	if len(r.Gateways6) != 0 || r.BlockedText6() != "::/96,::ffff:0.0.0.0/96,::ffff:0:0:0/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,2002::/16,fc00::/7,fe80::/10,fec0::/10,ff00::/8" {
+		t.Errorf("Gateways6 %v, BlockedText6 %s", r.Gateways6, r.BlockedText6())
+	}
+}
+
+// TestGatewaysOnBridges: a gateway reached through a zone's bridge is no
+// gateway, nor is an IPv4 one with its address on another interface.
+func TestGatewaysOnBridges(t *testing.T) {
+	spec := sparkSpec()
+	spec.Network.Gateways = append(spec.Network.Gateways,
+		Gateway{"htc-ep0", addr("172.31.0.2")}, Gateway{"lan0", addr("172.31.0.2")}, Gateway{"chtc-jobs0", addr("172.30.0.2")})
+	spec.Network.Gateways6 = append(spec.Network.Gateways6,
+		Gateway{"htc-ep0", addr("fd00:31::2")}, Gateway{"chtc-ep0", addr("fe80::1")}, Gateway{"lan0", addr("fd00:31::2")})
+	r, err := Compile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := Compile(sparkSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want6 := append(slices.Clone(want.Gateways6), Gateway{"lan0", addr("fd00:31::2")})
+	slices.SortFunc(want6, compareGateway)
+	if !slices.Equal(r.Gateways, want.Gateways) || !slices.Equal(r.Gateways6, want6) {
+		t.Errorf("Gateways %v, Gateways6 %v", r.Gateways, r.Gateways6)
+	}
+	for _, s := range r.Sets {
+		if s.Name == setGateways && !slices.Equal(s.Elements, points(want.Gateways)) ||
+			s.Name == setGateways6 && !slices.Equal(s.Gateways, want6) {
+			t.Errorf("set %s: %v %v", s.Name, s.Elements, s.Gateways)
+		}
 	}
 }
 
@@ -215,8 +306,8 @@ func TestCompileRefuses(t *testing.T) {
 			s.Zones[0].Reach = append(s.Zones[0].Reach, Reach{Host: "cm.example.org", Addrs: []netip.Addr{addr("192.0.2.80")}, Ports: []Port{PoolPort}, Pool: true})
 		}, "at most one"},
 		{"protocol", func(s *Spec) { s.BlockPorts = []Port{{"sctp", 25}} }, "is not N/tcp"},
-		{"IPv6 nets", func(s *Spec) { s.Zones[0].Reach[2].Nets = []netip.Prefix{pfx("2001:db8::/32")} }, "not an IPv4 network"},
-		{"IPv6 block", func(s *Spec) { s.BlockNets = []netip.Prefix{pfx("2001:db8::/32")} }, "not an IPv4 network"},
+		{"invalid nets", func(s *Spec) { s.Zones[0].Reach[2].Nets = []netip.Prefix{{}} }, "not an IPv4 or IPv6 network"},
+		{"invalid block", func(s *Spec) { s.BlockNets = []netip.Prefix{{}} }, "not an IPv4 or IPv6 network"},
 		{"supersede family", func(s *Spec) { s.Supersede = []string{"ip filter"} }, "not \"inet NAME\""},
 		{"supersede own", func(s *Spec) { s.Supersede = []string{"inet htc_zygote"} }, "this table"},
 	} {
@@ -273,6 +364,14 @@ func TestMerge(t *testing.T) {
 		{[]string{"240.0.0.0/4", "255.255.255.255/32"}, "240.0.0.0/4"},
 		{[]string{"0.0.0.0/0", "10.0.0.0/8"}, "0.0.0.0/0"},
 		{[]string{"10.1.2.3/8"}, "10.0.0.0/8"},
+		{[]string{"::/128", "::1/128"}, "::/127"},
+		{[]string{"::/128", "::2/128"}, ":: ::2"},
+		{[]string{"fc00::/7", "fd99::/64"}, "fc00::/7"},
+		{[]string{"ff00::/8", "fe80::/10"}, "fe80::/10 ff00::/8"},
+		{[]string{"fe80::/10", "fec0::/10"}, "fe80::/9"},
+		{[]string{"2001:db8::1/128", "2001:db8::2/128"}, "2001:db8::1-2001:db8::2"},
+		{[]string{"2001:db8::1/127", "2001:db8::3/128"}, "2001:db8::/127 2001:db8::3"},
+		{[]string{"::/0"}, "::/0"},
 	} {
 		var nets []netip.Prefix
 		for _, s := range tc.in {

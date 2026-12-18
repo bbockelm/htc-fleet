@@ -44,6 +44,8 @@ func TestIsolationValidate(t *testing.T) {
 		"no block":           func(r *Release) { r.Isolation.Block = nil },
 		"zone without reach": func(r *Release) { r.Isolation.Zones[1].Reach = nil },
 		"literal nets":       func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "10.1.2.0/24,192.168.7.7" },
+		"IPv6 nets":          func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "fd00:1::/64,10.1.2.0/24,2001:db8::7" },
+		"IPv6 block":         func(r *Release) { r.Isolation.Block.Nets = "2001:db8::/32,{{block_nets}}" },
 		"nets with ports":    func(r *Release) { r.Isolation.Zones[0].Reach[2].Ports = []string{"443/tcp", "53/udp"} },
 		"literal host":       func(r *Release) { r.Isolation.Zones[0].Reach[1].Host = "cm.example.org" },
 		"host, not the pool": func(r *Release) {
@@ -98,8 +100,11 @@ func TestIsolationValidate(t *testing.T) {
 		"host with a port":                 func(r *Release) { r.Isolation.Zones[0].Reach[1].Host = "cm.example.org:9618" },
 		"nets undeclared variable":         func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "{{nope}}" },
 		"nets not a network":               func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "10.0.0.0/33" },
-		"nets IPv6":                        func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "fd00::/8" },
 		"nets IPv4 in IPv6":                func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "::ffff:10.0.0.1" },
+		"nets IPv4 in IPv6 network":        func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "::ffff:10.0.0.0/104" },
+		"nets with a zone":                 func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "fe80::1%eth0" },
+		"nets IPv6 out of range":           func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "fd00::/129" },
+		"block IPv4 in IPv6":               func(r *Release) { r.Isolation.Block.Nets = "::ffff:10.0.0.0/104" },
 		"nets with a space":                func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "10.0.0.0/8, 192.168.0.0/16" },
 		"port zero":                        func(r *Release) { r.Isolation.Zones[0].Reach[1].Ports = []string{"0/tcp"} },
 		"port too high":                    func(r *Release) { r.Isolation.Zones[0].Reach[1].Ports = []string{"65536/tcp"} },
@@ -241,6 +246,15 @@ func TestParseNets(t *testing.T) {
 	}
 	if got, err := ParseNets(""); err != nil || len(got) != 0 {
 		t.Errorf("empty: %v, %v", got, err)
+	}
+	got, err = ParseNets("fd00:1::5/64,2001:db8::7,10.0.0.0/8")
+	if want := []netip.Prefix{netip.MustParsePrefix("fd00:1::/64"), netip.MustParsePrefix("2001:db8::7/128"), netip.MustParsePrefix("10.0.0.0/8")}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("IPv6: %v, %v", got, err)
+	}
+	for _, bad := range []string{"::ffff:10.0.0.1", "::ffff:10.0.0.0/104", "fe80::1%eth0", "fd00::/129", "fd00::/", "10.0.0.0/33"} {
+		if got, err := ParseNets(bad); err == nil {
+			t.Errorf("%s: %v", bad, got)
+		}
 	}
 }
 

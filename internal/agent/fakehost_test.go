@@ -50,7 +50,10 @@ func (h *fakeHost) use(i *isolator) {
 	began := time.Now()
 	i.uptime = func() time.Duration { return time.Since(began) }
 	i.network = func() (isolation.Network, error) {
-		return isolation.Network{Gateways: []netip.Addr{netip.MustParseAddr("192.168.1.1")}}, nil
+		return isolation.Network{
+			Gateways:  []isolation.Gateway{{Interface: "eth0", Addr: netip.MustParseAddr("192.168.1.1")}},
+			Gateways6: []isolation.Gateway{{Interface: "eth0", Addr: netip.MustParseAddr("fe80::1")}},
+		}, nil
 	}
 	i.resolvers = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.168.1.1")} }
 	i.lookup = func(_ context.Context, name string) []netip.Addr {

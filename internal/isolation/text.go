@@ -19,15 +19,18 @@ func Text(r *Rules) string {
 		if i > 0 {
 			b.WriteString("\n")
 		}
-		fmt.Fprintf(&b, "\tset %s {\n\t\ttype ipv4_addr\n", s.Name)
+		fmt.Fprintf(&b, "\tset %s {\n\t\ttype %s\n", s.Name, s.Type)
 		if s.Interval {
 			b.WriteString("\t\tflags interval\n")
 		}
-		if len(s.Elements) > 0 {
-			items := make([]string, len(s.Elements))
-			for j, e := range s.Elements {
-				items[j] = e.String()
-			}
+		var items []string
+		for _, e := range s.Elements {
+			items = append(items, e.String())
+		}
+		for _, g := range s.Gateways {
+			items = append(items, fmt.Sprintf("%q . %s", g.Interface, g.Addr))
+		}
+		if len(items) > 0 {
 			fmt.Fprintf(&b, "\t\telements = { %s }\n", strings.Join(items, ", "))
 		}
 		b.WriteString("\t}\n")
@@ -46,12 +49,24 @@ func Text(r *Rules) string {
 	return b.String()
 }
 
+// String is the type as nft names it.
+func (t SetType) String() string {
+	switch t {
+	case IPv6:
+		return "ipv6_addr"
+	case IfIPv6:
+		return "ifname . ipv6_addr"
+	default:
+		return "ipv4_addr"
+	}
+}
+
 // String prints a range as nft does: an address, a prefix, or from-to.
 func (x Range) String() string {
 	if x.From == x.To {
 		return x.From.String()
 	}
-	for bits := 0; bits < 32; bits++ {
+	for bits := 0; bits < x.From.BitLen(); bits++ {
 		if p := netip.PrefixFrom(x.From, bits); p.Masked().Addr() == x.From && last(p) == x.To {
 			return p.String()
 		}
@@ -70,16 +85,10 @@ func (r Rule) String() string {
 		add("oifname %q", r.OIf)
 	}
 	if r.CtState != 0 {
-		var states []string
-		for _, s := range []struct {
-			bit  CtState
-			name string
-		}{{CtEstablished, "established"}, {CtRelated, "related"}, {CtNew, "new"}} {
-			if r.CtState&s.bit != 0 {
-				states = append(states, s.name)
-			}
-		}
-		add("ct state %s", strings.Join(states, ","))
+		add("ct state %s", r.CtState)
+	}
+	if r.CtNot != 0 {
+		add("ct state ! %s", r.CtNot)
 	}
 	if r.CtDNAT {
 		add("ct status dnat")
@@ -92,17 +101,32 @@ func (r Rule) String() string {
 	case AddrMulticast:
 		add("fib daddr type multicast")
 	}
-	if r.IPv6 {
-		add("meta nfproto ipv6")
+	switch r.ND {
+	case 0:
+	case NDSolicit:
+		add("icmpv6 type nd-neighbor-solicit ip6 hoplimit 255")
+	case NDAdvert:
+		add("icmpv6 type nd-neighbor-advert ip6 hoplimit 255")
+	default:
+		add("icmpv6 type %d ip6 hoplimit 255", r.ND)
 	}
 	if r.DAddr != "" {
 		add("ip daddr @%s", r.DAddr)
+	}
+	if r.DAddr6 != "" {
+		add("ip6 daddr @%s", r.DAddr6)
+	}
+	if r.IfDAddr6 != "" {
+		add("oifname . ip6 daddr @%s", r.IfDAddr6)
 	}
 	if r.Port.Proto != "" {
 		add("%s dport %d", r.Port.Proto, r.Port.Number)
 	}
 	if r.Nexthop != "" {
 		add("rt ip nexthop @%s", r.Nexthop)
+	}
+	if r.IfNexthop6 != "" {
+		add("oifname . rt ip6 nexthop @%s", r.IfNexthop6)
 	}
 	switch r.Verdict.Kind {
 	case Accept:
@@ -115,8 +139,24 @@ func (r Rule) String() string {
 		add("reject with icmpx admin-prohibited")
 	case RejectAdmin4:
 		add("reject with icmp admin-prohibited")
+	case RejectAdmin6:
+		add("reject with icmpv6 admin-prohibited")
 	case RejectPort:
 		add("reject")
 	}
 	return strings.Join(parts, " ")
+}
+
+// String gives the states as nft lists them, "established,related".
+func (c CtState) String() string {
+	var states []string
+	for _, s := range []struct {
+		bit  CtState
+		name string
+	}{{CtEstablished, "established"}, {CtRelated, "related"}, {CtNew, "new"}} {
+		if c&s.bit != 0 {
+			states = append(states, s.name)
+		}
+	}
+	return strings.Join(states, ",")
 }

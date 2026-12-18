@@ -16,7 +16,8 @@ type Isolation struct {
 	// machine's. It covers the release's own networks, not the containers that
 	// a component with the Docker socket starts.
 	Required bool `json:"required,omitempty"`
-	// OpenNets are the IPv4 networks that a zone may be opened to. Every
+	// OpenNets are the IPv4 and IPv6 networks that a zone may be opened to,
+	// IPv6 ones in their shortest, lower-case form. Every
 	// network a release's zones reach must lie inside one of them, and so must
 	// an address in a blocked range that a zone's host resolves to, unless
 	// that host is the pool (9618/tcp only).
@@ -25,8 +26,12 @@ type Isolation struct {
 
 func (p *Isolation) validate() error {
 	for _, n := range p.OpenNets {
-		if prefix, err := netip.ParsePrefix(n); err != nil || !prefix.Addr().Is4() || prefix.Masked() != prefix {
-			return fmt.Errorf("allow.isolation.open_nets has %q, which is not an IPv4 network such as 10.1.2.0/24", n)
+		prefix, err := netip.ParsePrefix(n)
+		if err != nil || prefix.Addr().Is4In6() || prefix.Masked() != prefix {
+			return fmt.Errorf("allow.isolation.open_nets has %q, which is not an IPv4 or IPv6 network such as 10.1.2.0/24 or fd00:1::/64", n)
+		}
+		if prefix.String() != n {
+			return fmt.Errorf("allow.isolation.open_nets has %q, which is to be written %q", n, prefix.String())
 		}
 	}
 	return nil
