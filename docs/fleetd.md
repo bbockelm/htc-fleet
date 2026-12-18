@@ -295,28 +295,30 @@ The machines' tokens never have `DAEMON`.
 
 The machines' ads have `MyType` `"HTCFleetHost"` and the machine's identifier
 for `Name`; htc-fleetd's own has `MyType` `"HTCFleetd"` and the host of
-`FLEETD_URL`. Every user of the pool
-can read them, so they leave out the owner, label and address, and what a
-machine says in words: they say only whether it has a problem. To list them:
+`FLEETD_URL`. Every user of the pool can read them, so they leave out the
+owner, label and address, and no text that a machine sends goes in unless it
+has one of a few known forms. They have no `Machine`, nor the machine's host
+name, product, GPU or operating system. To list them:
 
 ```
-condor_status -any -constraint 'MyType == "HTCFleetHost"' -af Name Machine FleetState FleetPool
+condor_status -any -constraint 'MyType == "HTCFleetHost"' -af Name FleetState FleetProfile FleetPool
 ```
 
-| Attribute | Type | |
-|---|---|---|
-| `FleetState`, `FleetStateText` | string | As on the machine's page, such as `running` or `offline` |
-| `Machine` | string | The machine's host name |
-| `FleetProfile`, `FleetPool` | string | |
-| `FleetSuspended`, `FleetOwnerPaused`, `FleetRolledBack`, `FleetSendsLogs` | boolean | |
-| `FleetZygoteVersion`, `FleetProduct`, `FleetGPU`, `FleetArch`, `FleetOS` | string | |
-| `FleetReleaseDigest`, `FleetGeneration` | string | What it runs |
-| `FleetSelfUpdate` | string | `on`, `off` or `package` |
-| `FleetRefused`, `FleetUpdateFailing` | boolean | It refused its configuration; an update of htc-zygote failed |
-| `FleetDockerFailing`, `FleetSendFailing` | boolean | It cannot use Docker; it cannot send its audit trail or logs |
-| `FleetFailedComponents` | string | Names of the release's components, separated by commas |
-| `FleetAuditWaiting`, `FleetLogsWaiting` | integer | Audit records and log lines not yet sent |
-| `FleetLastHeardFrom` | integer | Seconds since 1970 |
+| Attribute | Type | From | |
+|---|---|---|---|
+| `FleetState`, `FleetStateText` | string | htc-fleetd | As on the machine's page, such as `running` or `offline`, but the text never quotes the machine |
+| `FleetProfile`, `FleetPool` | string | htc-fleetd | |
+| `FleetSuspended` | boolean | htc-fleetd | |
+| `FleetReleaseDigest`, `FleetGeneration` | string | htc-fleetd | What it runs |
+| `FleetLastHeardFrom` | integer | htc-fleetd | Seconds since 1970 |
+| `FleetZygoteVersion` | string | the machine | Only a release's form, such as `v1.2.3` or `v1.2.3-rc.4` |
+| `FleetArch` | string | the machine | Only `amd64` or `arm64` |
+| `FleetSelfUpdate` | string | the machine | Only `on`, `off` or `package` |
+| `FleetOwnerPaused`, `FleetRolledBack`, `FleetSendsLogs` | boolean | the machine | |
+| `FleetRefused`, `FleetUpdateFailing` | boolean | the machine | It refused its configuration; an update of htc-zygote failed. Its message is left out |
+| `FleetDockerFailing`, `FleetSendFailing` | boolean | the machine | It cannot use Docker; it cannot send its audit trail or logs. Its message is left out |
+| `FleetFailedComponents` | string | the machine | Only names of the release's components, separated by commas |
+| `FleetAuditWaiting`, `FleetLogsWaiting` | integer | the machine | Audit records and log lines not yet sent; never below 0 |
 
 An empty string is left out. htc-fleetd's ad has `FleetURL`, `FleetVersion`,
 `FleetCommit`, `FleetCommitTime`, `FleetHostsAdvertised` and a count of

@@ -369,6 +369,9 @@ func TestHostAdsHaveNoMessages(t *testing.T) {
 		s.UpdateError = "download from " + marker + " failed"
 		s.Components = append(s.Components, api.ComponentStatus{Name: marker, State: "failed"})
 		s.SelfUpdate, s.ReleaseDigest = marker, marker
+		m := &s.Machine
+		m.Hostname, m.Product, m.Serial, m.Platform = marker, "box "+marker, marker, "linux/"+marker
+		m.Arch, m.OS, m.GPU, m.Zygote = marker, "Linux "+marker, "GPU "+marker, "1.2.3-"+marker
 	})
 	c := &fakeCollector{}
 	a := testAdvertiser(f, c, "cm.example.org")
@@ -455,9 +458,8 @@ func checkHostAd(t *testing.T, ad *classad.ClassAd, id string) {
 	t.Helper()
 	for name, want := range map[string]any{
 		"MyType": HostAdType, "Name": id, "ClassAdLifetime": int64(900), "FleetState": "running",
-		"FleetStateText": "It runs what it should.", "Machine": "here", "FleetProfile": "here", "FleetPool": "cm.example.org",
-		"FleetSuspended": false, "FleetZygoteVersion": "test", "FleetProduct": "Test Machine", "FleetGPU": "Test GPU",
-		"FleetArch": "arm64", "FleetOS": "Test Linux 1", "FleetRolledBack": false, "FleetOwnerPaused": false, "FleetRefused": false,
+		"FleetStateText": "It runs what it should.", "FleetProfile": "here", "FleetPool": "cm.example.org",
+		"FleetSuspended": false, "FleetArch": "arm64", "FleetRolledBack": false, "FleetOwnerPaused": false, "FleetRefused": false,
 		"FleetSelfUpdate": api.SelfUpdateOn, "FleetSendsLogs": true, "FleetAuditWaiting": int64(0), "FleetLogsWaiting": int64(0),
 		"FleetUpdateFailing": false, "FleetDockerFailing": false, "FleetSendFailing": false,
 	} {
@@ -488,6 +490,48 @@ func checkHostAd(t *testing.T, ad *classad.ClassAd, id string) {
 	}
 	if _, ok := ad.Lookup("FleetFailedComponents"); ok {
 		t.Error("FleetFailedComponents is there, and empty")
+	}
+	// The test machine's version, "test", is not a release's.
+	for _, name := range []string{"Machine", "FleetProduct", "FleetGPU", "FleetOS", "FleetZygoteVersion"} {
+		if v, ok := ad.Lookup(name); ok {
+			t.Errorf("%s = %v", name, v)
+		}
+	}
+}
+
+// The machine's version and architecture are in its ad only when they have a
+// known shape.
+func TestHostAdMachineText(t *testing.T) {
+	f := newFleet(t, withPools)
+	h := joinedOn(f, f.owner(), f.staff(), "here")
+	a := testAdvertiser(f, &fakeCollector{}, "cm.example.org")
+	for _, tc := range []struct {
+		version, arch string
+		ok            bool
+	}{
+		{"v1.2.3", "amd64", true},
+		{"v0.1.0-rc.8", "arm64", true},
+		{"v1.2.3-rc1", "amd64", true},
+		{"v10.20.30-beta", "arm64", true},
+		{"1.2.3", "386", false},
+		{"v1.2.3-198.51.100.77", "arm64 ", false},
+		{"v0.1.0-rc.8-3-gabcdef0", "riscv64", false},
+		{"v1.2.3\n", "AMD64", false},
+		{"v1.2", "", false},
+		{"dev", "x86_64", false},
+	} {
+		host, err := f.srv.store.Host(t.Context(), h.Token.HostID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		host.Machine.Zygote, host.Machine.Arch = tc.version, tc.arch
+		conf, _ := a.runs(t.Context(), host)
+		ad, _ := a.s.hostAd(host, a.s.describe(host, a.s.assignment(host)), conf, a.lifetime())
+		v, okV := ad.EvaluateAttrString("FleetZygoteVersion")
+		arch, okA := ad.EvaluateAttrString("FleetArch")
+		if okV != tc.ok || okA != tc.ok || (tc.ok && (v != tc.version || arch != tc.arch)) {
+			t.Errorf("%q, %q: FleetZygoteVersion = %q, %v; FleetArch = %q, %v", tc.version, tc.arch, v, okV, arch, okA)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -492,9 +493,17 @@ func adStateText(st webState) string {
 	return st.Text
 }
 
-// hostAd is a machine's ad. It has what staff see of the machine, but not who
-// owns it, nor any message from it: every user of the pool may read the ad,
-// and a message may give addresses away. sig is the ad without the time that
+// zygoteVersion is the shape of a released htc-zygote's version, such as
+// v1.2.3 or v1.2.3-rc.4.
+var zygoteVersion = regexp.MustCompile(`^v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-[A-Za-z]{1,16}\.?[0-9]{0,6})?$`)
+
+// zygoteArches are the architectures that htc-zygote is built for.
+var zygoteArches = []string{"amd64", "arm64"}
+
+// hostAd is a machine's ad. It has some of what staff see of the machine, but
+// not who owns it, nor any text from it but a version and an architecture of
+// known shape: every user of the pool may read the ad, and a machine's text
+// may give addresses away. sig is the ad without the time that
 // the machine was last heard from and its counts, which change all the time.
 func (s *Server) hostAd(h *store.Host, st webState, conf applied, lifetime time.Duration) (ad *classad.ClassAd, sig string) {
 	ad = classad.New()
@@ -509,15 +518,16 @@ func (s *Server) hostAd(h *store.Host, st webState, conf applied, lifetime time.
 	ad.InsertAttr("ClassAdLifetime", int64(lifetime/time.Second))
 	ad.InsertAttrString("FleetState", st.Key)
 	str("FleetStateText", adStateText(st))
-	str("Machine", h.Machine.Hostname)
 	str("FleetProfile", h.Profile)
 	str("FleetPool", conf.pool)
 	ad.InsertAttrBool("FleetSuspended", h.Suspended)
-	str("FleetZygoteVersion", h.Machine.Zygote)
-	str("FleetProduct", h.Machine.Product)
-	str("FleetGPU", h.Machine.GPU)
-	str("FleetArch", h.Machine.Arch)
-	str("FleetOS", h.Machine.OS)
+	// Of the machine's own words, only those of a known shape.
+	if zygoteVersion.MatchString(h.Machine.Zygote) {
+		str("FleetZygoteVersion", h.Machine.Zygote)
+	}
+	if slices.Contains(zygoteArches, h.Machine.Arch) {
+		str("FleetArch", h.Machine.Arch)
+	}
 	// What it runs, as htc-fleetd knows it rather than as the machine says.
 	str("FleetReleaseDigest", conf.digest)
 	str("FleetGeneration", conf.generation)
