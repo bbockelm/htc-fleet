@@ -48,7 +48,7 @@ describe('MachineList', () => {
     expect(head).toHaveAttribute('aria-sort', 'descending');
     expect(window.location.search).toBe('?sort=-release');
     // The first click on a time puts the newest first.
-    fireEvent.click(screen.getByRole('button', { name: 'Last in touch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Last contact' }));
     expect(window.location.search).toBe('?sort=-seen');
     expect(names()[0]).toBe('lab 0');
     expect(screen.getByLabelText('Sort by')).toHaveValue('-seen');
@@ -63,7 +63,7 @@ describe('MachineList', () => {
     fireEvent.change(screen.getByLabelText('Updates'), { target: { value: 'current' } });
     expect(names()).toEqual(['lab 11']);
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
-    expect(screen.getByRole('status')).toHaveTextContent('12 in all');
+    expect(screen.getByRole('status')).toHaveTextContent('12 total');
     expect(window.location.search).toBe('?other=kept');
   });
   it('searches once the person pauses, and says when nothing matches', async () => {
@@ -137,7 +137,7 @@ describe('LogViewer', () => {
     show(<LogViewer machine={m} />);
     expect(await screen.findByText('<img src=x>')).toBeInTheDocument();
     expect(screen.getByText('12 lines are missing here')).toBeInTheDocument();
-    expect(screen.getByText(/started anew/)).toBeInTheDocument();
+    expect(screen.getByText(/restarted here/)).toBeInTheDocument();
   });
   it('follows from where it was, and stops', async () => {
     const logs = answer({ lines: [line('one')], newer: '1.5' }, { lines: [line('two')], newer: '1.9' });
@@ -158,13 +158,13 @@ describe('LogViewer', () => {
     expect(logs.mock.lastCall![1].get('before')).toBe('1.5');
     expect(screen.queryByRole('button', { name: 'Show older lines' })).toBeNull();
     fireEvent.change(screen.getByLabelText('Log'), { target: { value: 'zygote' } });
-    expect(await screen.findByText('There are no lines.')).toBeInTheDocument();
+    expect(await screen.findByText('The log is empty.')).toBeInTheDocument();
     expect(window.location.search).toBe('?log-source=zygote');
     expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute('href', '/web/v1/machines/h-1/logs/download?source=zygote');
   });
   it('says that the owner turned the logs off', () => {
     show(<LogViewer machine={{ ...m, sends_logs: false, logs: [] }} />);
-    expect(screen.getByText(/owner turned its logs off/)).toBeInTheDocument();
+    expect(screen.getByText(/owner turned off log sending/)).toBeInTheDocument();
     expect(screen.queryByText(/sent no logs yet/)).toBeNull();
   });
   it('holds a limited number of lines, and knows where they start', () => {

@@ -36,7 +36,7 @@ const columns: Column<ApprovedList>[] = [
     cell: (l) => (ended(l) ? 'Ended' : new Date(l.expires).toLocaleDateString(undefined, { dateStyle: 'medium' })),
   },
   { key: 'used', head: 'Joined', kind: 'number', down: true, sort: (l) => l.used, cell: (l) => l.used },
-  { key: 'unused', head: 'Not yet', kind: 'number', down: true, sort: (l) => l.unused, cell: (l) => l.unused },
+  { key: 'unused', head: 'Not joined', kind: 'number', down: true, sort: (l) => l.unused, cell: (l) => l.unused },
   { key: 'ended', head: 'Expired or withdrawn', kind: 'number', down: true, sort: (l) => l.expired + l.withdrawn, cell: (l) => l.expired + l.withdrawn },
 ];
 
@@ -59,7 +59,7 @@ export default function Lists() {
         </Link>
       }
     >
-      <p>A machine on one of these lists joins by itself when it asks, if its key, serial number and host name are those on the list.</p>
+      <p>A machine on one of these lists joins without approval if its key, serial number and host name match the list.</p>
       <Loaded query={lists}>
         {(all) =>
           all.length > 0 ? (
@@ -76,7 +76,7 @@ export default function Lists() {
               sort="-created"
             />
           ) : (
-            <Card>No list was uploaded yet.</Card>
+            <Card>No lists uploaded yet.</Card>
           )
         }
       </Loaded>

@@ -35,7 +35,7 @@ describe('SettingsForm', () => {
 
   it('goes back to the default', () => {
     render(<SettingsForm {...props} settings={[{ ...base, own: '5' }]} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Use the default, 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset to default (1)' }));
     expect(screen.getByLabelText('workers')).toHaveValue('1');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(props.onSave.mock.calls[0][0]).toEqual({ workers: null });
@@ -78,17 +78,17 @@ describe('UpdateStatus', () => {
   const props = { onResume: vi.fn(), pending: false, error: null };
   it('counts the machines behind', () => {
     render(<UpdateStatus {...props} updates={u} />);
-    expect(screen.getByText(/3 machines of 10 are behind/)).toBeVisible();
-    expect(screen.getByText(/in turn over 1 day/)).toBeVisible();
+    expect(screen.getByText(/3 of 10 machines are behind/)).toBeVisible();
+    expect(screen.getByText(/rolls out over 1 day/)).toBeVisible();
   });
   it('says why there is none', () => {
     render(<UpdateStatus {...props} updates={{ ...u, problem: 'update.json is missing' }} />);
-    expect(screen.getByText('The reason: update.json is missing.')).toBeVisible();
+    expect(screen.getByText('Reason: update.json is missing.')).toBeVisible();
   });
   it('lets staff resume one that was stopped', () => {
     render(<UpdateStatus {...props} updates={{ ...u, stopped_at: '2026-05-01T12:00:00Z', stopped_reason: '3 machines failed', failing: [{ id: 'h-1', label: 'Lab 4', problem: 'no space' }] }} />);
     expect(screen.getByRole('link', { name: 'Lab 4' })).toHaveAttribute('href', '/machines/h-1');
-    fireEvent.click(screen.getByRole('button', { name: 'Offer it again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Resume the update' }));
     expect(props.onResume).toHaveBeenCalledOnce();
   });
   it('reads durations', () => {

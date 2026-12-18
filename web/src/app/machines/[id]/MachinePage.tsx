@@ -35,9 +35,9 @@ function Details({ machine: m }: { machine: Machine }) {
     <>
       <Notice tone={m.state.tone}>
         <p className="break-words">{m.state.text}</p>
-        {m.suspended && m.state.key !== 'suspended' && <p>It is suspended by staff.</p>}
-        {m.paused && m.state.key !== 'paused' && <p>Its owner paused it, on the machine.</p>}
-        {m.clock_off !== 0 && <p>Its clock is wrong by about {Math.round(Math.abs(m.clock_off) / 60)} minutes. It cannot get tokens until that is put right.</p>}
+        {m.suspended && m.state.key !== 'suspended' && <p>Suspended by staff.</p>}
+        {m.paused && m.state.key !== 'paused' && <p>Paused by the owner.</p>}
+        {m.clock_off !== 0 && <p>Its clock is off by about {Math.round(Math.abs(m.clock_off) / 60)} minutes. It cannot get pool tokens until the clock is fixed.</p>}
       </Notice>
 
       {m.settings.length > 0 && (
@@ -80,12 +80,12 @@ function Details({ machine: m }: { machine: Machine }) {
         </Card>
       )}
 
-      <Card title="About the machine">
+      <Card title="Machine details">
         <MachineFactsList
           machine={m.machine}
           more={[
             ['Owner', <PersonName key="owner" person={m.owner_person} fallback={m.owner} />],
-            ['Last in touch', <Ago key="seen" at={m.seen_at} />],
+            ['Last contact', <Ago key="seen" at={m.seen_at} />],
             ['Network address', m.source_ip],
             ['Added', dateTime(m.created_at)],
             ['Revoked', dateTime(m.revoked_at)],
@@ -97,7 +97,7 @@ function Details({ machine: m }: { machine: Machine }) {
       </Card>
 
       {m.rendered.length > 0 && (
-        <Card title="What it runs, in full">
+        <Card title="Software running">
           <div className="mb-3">
             <SignedElsewhere />
           </div>
@@ -111,8 +111,8 @@ function Details({ machine: m }: { machine: Machine }) {
                     ['Command', c.command?.length ? <code key="c" className="break-all">{c.command.join(' ')}</code> : ''],
                     ['Network', c.network],
                     ['Environment', Object.entries(c.env ?? {}).map(([k, v]) => `${k}=${v}`).join(', ')],
-                    ['Uses', c.mounts.join('; ')],
-                    ['Special powers', c.powers.join('; ')],
+                    ['Mounts', c.mounts.join('; ')],
+                    ['Privileges', c.powers.join('; ')],
                     ['Pool token', c.token_file],
                   ]}
                 />
@@ -132,13 +132,13 @@ function Details({ machine: m }: { machine: Machine }) {
               <summary className="min-h-8 cursor-pointer font-medium">Isolated networks</summary>
               <div className="space-y-3 pt-2">
                 <p className="text-muted">
-                  The release asks that containers on these networks reach neither the machine nor its local networks, except what is listed.
+                  Containers on these networks are blocked from the machine and its local networks, except for what is listed here.
                 </p>
                 <Facts
                   rows={[
                     ...m.isolation.zones.map((z): [string, string] => [
                       `Zone ${z.name}`,
-                      `Network ${z.network}, bridge ${z.bridge}. May reach ${z.reaches.length > 0 ? z.reaches.join('; ') : 'nothing more'}.`,
+                      `Network ${z.network}, bridge ${z.bridge}. Can reach ${z.reaches.length > 0 ? z.reaches.join('; ') : 'nothing else'}.`,
                     ]),
                     // Facts leaves out the row when there are no blocks.
                     ['Also blocked', m.isolation.blocks.join('; ')],
@@ -153,13 +153,13 @@ function Details({ machine: m }: { machine: Machine }) {
       {m.pool_tokens.length > 0 && (
         <Card title="Pool tokens">
           <p className="mb-2 text-sm text-muted">
-            The machine uses these to join the pool as {m.pool_tokens[0].subject}. They stay valid until they expire, also after the machine is revoked,
-            unless the pool blocks them.
+            The machine joins the pool as {m.pool_tokens[0].subject} with these tokens. They stay valid until they expire, even if the machine is
+            revoked, unless the pool blocks them.
           </p>
           <ul className="space-y-1 text-sm">
             {m.pool_tokens.map((t) => (
               <li key={t.id} className="break-all">
-                <code>{t.id}</code>, until {dateTime(t.expires)}
+                <code>{t.id}</code>, expires {dateTime(t.expires)}
               </li>
             ))}
           </ul>
@@ -172,13 +172,13 @@ function Details({ machine: m }: { machine: Machine }) {
         </Card>
       )}
 
-      <Card title="What changed on it">
+      <Card title="Change history">
         <Changes machine={m} />
       </Card>
 
       <Card title="Audit log">
         <p className="mb-3 text-sm text-muted">
-          Entries marked <em>From the machine</em> are what it says about itself.
+          Entries marked <em>From the machine</em> are reported by the machine.
         </p>
         <AuditLog machine={m.id} prefix="audit" />
       </Card>
@@ -219,8 +219,8 @@ function Suspend({ machine: m }: { machine: Machine }) {
     <div className="space-y-2">
       <p className="text-sm">
         {m.suspended
-          ? 'The machine is suspended. It keeps its place, its settings and its access.'
-          : 'A suspended machine finishes its work, stops, and keeps its settings. It also keeps its access to this service and the pool; only revoking it ends that.'}
+          ? 'Suspended. The machine keeps its settings and its access.'
+          : 'A suspended machine finishes its current work, then stops. It keeps its settings and its access to this service and the pool. To remove access, revoke it.'}
       </p>
       <button type="button" className="btn" disabled={change.isPending} onClick={() => change.mutate(!m.suspended)}>
         {m.suspended ? 'Resume' : 'Suspend'}
@@ -239,8 +239,8 @@ function Revoke({ machine: m }: { machine: Machine }) {
     <Card title="Remove the machine">
       <p className="mb-3 text-sm">
         {awaiting
-          ? 'Withdraw the machine if you no longer want it to join. Staff can then no longer approve it, and it cannot join again with the same key.'
-          : 'A revoked machine loses its access at once and cannot join again with the same key.'}
+          ? 'Withdraw the machine if you no longer want it to join. It cannot rejoin with the same key.'
+          : "Revoking removes the machine's access immediately. It cannot rejoin with the same key."}
       </p>
       <button type="button" className="btn" onClick={() => setAsking(true)}>
         {verb}
@@ -254,7 +254,7 @@ function Revoke({ machine: m }: { machine: Machine }) {
           onConfirm={() => revoke.mutate(undefined)}
           onClose={() => setAsking(false)}
         >
-          <p>This cannot be undone. To add the machine again, it has to be set up with a new key.</p>
+          <p>This cannot be undone. To add the machine again, set it up with a new key.</p>
         </ConfirmDialog>
       )}
     </Card>
@@ -263,15 +263,15 @@ function Revoke({ machine: m }: { machine: Machine }) {
 
 const events: Column<Machine['events'][number] & { key: number }>[] = [
   { key: 'at', head: 'Time', kind: 'time', down: true, sort: (e) => e.at, cell: (e) => <time dateTime={e.at} className="text-muted md:whitespace-nowrap">{dateTime(e.at)}</time> },
-  { key: 'text', head: 'What', sort: (e) => e.text, cell: (e) => e.text },
+  { key: 'text', head: 'Change', sort: (e) => e.text, cell: (e) => e.text },
 ];
 
 function Changes({ machine: m }: { machine: Machine }) {
   const view = useView('change');
-  if (m.events.length === 0) return <p className="text-sm text-muted">The machine has reported nothing yet.</p>;
+  if (m.events.length === 0) return <p className="text-sm text-muted">No changes reported yet.</p>;
   return (
     <DataTable
-      label="What changed on the machine"
+      label="Change history"
       noun="changes"
       rows={m.events.map((e, key) => ({ ...e, key }))}
       rowKey={(e) => String(e.key)}

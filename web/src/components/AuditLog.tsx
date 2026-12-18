@@ -58,7 +58,7 @@ const who: Column<AuditEntry> = {
   sort: bySort,
   cell: (e) => (
     <>
-      {e.who_person ? <PersonName person={e.who_person} fallback={e.who} /> : <span title={e.principal}>{e.who || 'nobody named'}</span>}
+      {e.who_person ? <PersonName person={e.who_person} fallback={e.who} /> : <span title={e.principal}>{e.who || 'unknown'}</span>}
       {e.source === 'machine' && (
         <div>
           <Badge tone="idle">From the machine</Badge>
@@ -104,7 +104,7 @@ export function AuditLog({ machine, prefix = '' }: { machine?: string; prefix?: 
           <Events page={log.data} chosen={view.get('event')} />
         </Choice>
         <Choice {...field('failed')} label="Result">
-          <option value="1">Refused, failed or not whole</option>
+          <option value="1">Refused, failed or incomplete</option>
         </Choice>
         <TimeFilter {...field('from')} label="From" />
         <TimeFilter {...field('to')} label="Until" />
@@ -115,7 +115,7 @@ export function AuditLog({ machine, prefix = '' }: { machine?: string; prefix?: 
           <>
             {!!p.behind && (
               <Notice tone="bad" title={`${number(p.behind)} entries are not in the journal file yet.`}>
-                <p className="break-words">{p.problem}. They are all shown here.</p>
+                <p className="break-words">{p.problem}. They are still shown here.</p>
               </Notice>
             )}
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -173,7 +173,7 @@ function What({ entry: e }: { entry: AuditEntry }) {
     ['Address', e.address],
     ['Record', e.seq && `${number(e.seq)} of trail ${e.stream}`],
     ['Received', e.received && seconds(e.received)],
-    ['Time it claims', e.claimed && seconds(e.claimed)],
+    ['Machine time', e.claimed && seconds(e.claimed)],
   ];
   const more = e.record || (e.fields && Object.keys(e.fields).length > 0 ? JSON.stringify(e.fields, null, 2) : '');
   const bad = e.problem || (e.outcome && e.outcome !== 'success');
@@ -223,7 +223,7 @@ const commits: Column<AuditEntry>[] = [
       e.fields?.Reason ? (
         <span className="whitespace-pre-wrap">{text(e.fields.Reason)}</span>
       ) : (
-        `${text(e.fields?.Changed)} machines changed${e.fields?.Held ? `, ${text(e.fields.Held)} kept the previous one` : ''}`
+        `${text(e.fields?.Changed)} machines changed${e.fields?.Held ? `, ${text(e.fields.Held)} kept the previous configuration` : ''}`
       ),
   },
 ];

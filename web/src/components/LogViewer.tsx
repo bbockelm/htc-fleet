@@ -14,11 +14,11 @@ export function LogViewer({ machine: m }: { machine: Machine }) {
   const chosen = view.get('source');
   const source = m.logs.find((l) => l.name === chosen)?.name ?? m.logs[0]?.name;
   const off = m.sends_logs === false && (
-    <Notice title="The machine’s owner turned its logs off.">
-      <p>They can be turned on again on the machine.{source && ' What it sent before is still here.'}</p>
+    <Notice title="The owner turned off log sending.">
+      <p>The owner can turn it back on from the machine.{source && ' Earlier logs are still shown.'}</p>
     </Notice>
   );
-  if (!source) return off || <p className="text-sm text-muted">The machine has sent no logs yet.</p>;
+  if (!source) return off || <p className="text-sm text-muted">No logs received yet.</p>;
 
   const query = new URLSearchParams({ source });
   for (const k of ['q', 'from', 'to']) if (view.get(k)) query.set(k, view.get(k));
@@ -192,7 +192,7 @@ function Lines({ machine, query, follow, filtered }: { machine: string; query: s
     <div className="space-y-2">
       <ErrorText error={error} />
       {older && older !== start && (full && !follow ? (
-        <p className="text-sm text-muted">These are {number(most)} lines. For older ones, choose an earlier time or download the log.</p>
+        <p className="text-sm text-muted">Showing {number(most)} lines. For older lines, set an earlier time or download the log.</p>
       ) : (
         !follow && (
           <button type="button" className="btn" disabled={busy} onClick={back}>
@@ -203,7 +203,7 @@ function Lines({ machine, query, follow, filtered }: { machine: string; query: s
       {!shown.loaded && !error && <p className="text-muted">Loading…</p>}
       {shown.loaded && (
         <div ref={box} role="region" aria-label="Lines of the log" tabIndex={0} className="max-h-[70vh] overflow-y-auto rounded-sm bg-sunk p-3 font-mono text-xs">
-          {lines.length === 0 && <p>{older ? 'Nothing found yet. Older lines may match.' : filtered ? 'No line matches.' : 'There are no lines.'}</p>}
+          {lines.length === 0 && <p>{older ? 'Nothing found yet. Older lines may match.' : filtered ? 'No matching lines.' : 'The log is empty.'}</p>}
           {lines.map(({ l, key }, i) => (
             <Line key={key} line={l} heading={i === 0 || day(lines[i - 1].l.time) !== day(l.time) ? day(l.time) : ''} />
           ))}
@@ -219,7 +219,7 @@ function Line({ line: l, heading }: { line: LogLine; heading: string }) {
       {heading && <p className="pt-1 font-semibold">{heading}</p>}
       {l.missing || l.restarted ? (
         <p className="my-1 border-y border-line py-1 text-busy">
-          {l.missing ? `${count(l.missing, 'line')} ${l.missing === 1 ? 'is' : 'are'} missing here` : 'The machine started anew here. Lines may be missing.'}
+          {l.missing ? `${count(l.missing, 'line')} ${l.missing === 1 ? 'is' : 'are'} missing here` : 'The machine restarted here. Some lines may be missing.'}
         </p>
       ) : (
         <p className="flex gap-3">

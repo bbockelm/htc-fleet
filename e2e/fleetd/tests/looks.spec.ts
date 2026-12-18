@@ -36,21 +36,21 @@ for (const look of looks) {
       await authorize(page, host);
       await host.said('applied');
       await page.getByRole('link', { name: 'See the machine' }).click();
-      await expect(page.getByText('It runs what it should.')).toBeVisible();
+      await expect(page.getByText('Running the latest configuration.')).toBeVisible();
       await check('machine');
       for (const [name, at, seen] of [
         ['machines', '/', host],
         ['add', '/add', 'Install htc-zygote'],
-        ['authorize', `/authorize?user_code=${user_code}`, 'Make it yours'],
+        ['authorize', `/authorize?user_code=${user_code}`, 'Claim the machine'],
         // A table of one row has no filters unless the address sets one.
         ['fleet', `/fleet?q=${look.name}`, 'Find'],
-        ['approvals', '/approvals', 'No machine is waiting.'],
+        ['approvals', '/approvals', 'No machines are waiting for approval.'],
         ['register', '/register', 'public key'],
         ['lists', '/lists', 'Upload a list'],
         ['upload', '/lists/new', 'CSV file'],
         ['configuration', '/configuration', 'Trusted keys'],
         ['audit', '/audit', 'Stan Staff'],
-        ['info', '/info', 'Who the service takes you to be'],
+        ['info', '/info', 'Identity'],
         ['grants', '/grants', 'Find a person who has signed in'],
       ] as const) {
         await page.goto(demo.url + at);

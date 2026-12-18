@@ -13,7 +13,7 @@ export default function Fleet() {
   return (
     <Page title="Fleet">
       {updates?.stopped_at ? (
-        <Notice tone="bad" title={`The update of htc-zygote to ${updates.version} is stopped.`}>
+        <Notice tone="bad" title={`The htc-zygote update to ${updates.version} is stopped.`}>
           <Link href="/configuration#updates" prefetch={false} className="underline">
             See why
           </Link>
@@ -21,9 +21,9 @@ export default function Fleet() {
       ) : (
         !!updates?.behind && (
           <Notice tone="busy">
-            {count(updates.behind, 'machine')} {updates.behind === 1 ? 'has' : 'have'} an older htc-zygote than {updates.version}.{' '}
+            {count(updates.behind, 'machine')} {updates.behind === 1 ? 'runs' : 'run'} an htc-zygote older than {updates.version}.{' '}
             <Link href="/configuration#updates" prefetch={false} className="underline">
-              How the update is going
+              Update status
             </Link>
           </Notice>
         )

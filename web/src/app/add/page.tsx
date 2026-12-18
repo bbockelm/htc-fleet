@@ -20,11 +20,11 @@ export default function AddMachine() {
             <p>Run this on the machine:</p>
             <CopyLine text={session.install} />
             <p className="text-sm text-muted">
-              It works on Linux with a 64-bit {(session.arches ?? []).map((a) => arches[a] ?? a).join(', or ')} processor.
+              Requires Linux on a 64-bit {(session.arches ?? []).map((a) => arches[a] ?? a).join(', or ')} processor.
             </p>
           </div>
         ) : (
-          <p>Install htc-zygote on the machine from its package, and start it with this service&rsquo;s address.</p>
+          <p>Install the htc-zygote package on the machine and start it with this service&rsquo;s address.</p>
         )}
       </Card>
       <Card title="2. Enter the machine's code">
@@ -57,7 +57,7 @@ export default function AddMachine() {
           </div>
         </form>
       </Card>
-      {session && !session.may_enroll && <p className="text-sm">You can ask to add a machine. Staff then approve it.</p>}
+      {session && !session.may_enroll && <p className="text-sm">Machines you add need staff approval.</p>}
       <SignedElsewhere />
     </Page>
   );

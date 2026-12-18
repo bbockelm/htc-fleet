@@ -24,7 +24,7 @@ const columns: Column<Approval>[] = [
           {a.thumbprint}
         </p>
         <details className="mt-1">
-          <summary className="min-h-8 cursor-pointer text-muted">What the machine says about itself</summary>
+          <summary className="min-h-8 cursor-pointer text-muted">Reported details</summary>
           <MachineFactsList machine={a.machine} />
         </details>
       </>
@@ -39,7 +39,7 @@ const columns: Column<Approval>[] = [
   { key: 'address', head: 'Address', sort: (a) => a.source_ip, cell: (a) => a.source_ip },
   {
     key: 'first',
-    head: 'Key first asked',
+    head: 'First seen',
     kind: 'time',
     sort: (a) => a.first_seen,
     cell: (a) => <Ago at={a.first_seen} />,
@@ -60,8 +60,8 @@ export default function Approvals() {
   return (
     <Page title="Approvals">
       <p>
-        These machines were added by people who are in no group that may add machines. Machines whose keys you know from elsewhere can join by
-        themselves from a{' '}
+        These machines were added by people who are not in a group that may add machines. To let machines you already know join without approval,
+        upload a{' '}
         <Link href="/lists" prefetch={false} className="link">
           machine list
         </Link>
@@ -71,7 +71,7 @@ export default function Approvals() {
         {(list) =>
           list.length > 0 ? (
             <DataTable
-              label="Machines that wait"
+              label="Machines awaiting approval"
               noun="approvals"
               rows={list}
               rowKey={(a) => a.id}
@@ -83,7 +83,7 @@ export default function Approvals() {
               sort="added"
             />
           ) : (
-            <Card>No machine is waiting.</Card>
+            <Card>No machines are waiting for approval.</Card>
           )
         }
       </Loaded>

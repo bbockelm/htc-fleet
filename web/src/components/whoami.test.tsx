@@ -49,7 +49,7 @@ const olive: Me = {
 };
 
 const rows = () =>
-  within(screen.getByRole('table', { name: 'Groups the identity provider sent' }))
+  within(screen.getByRole('table', { name: 'Groups from the identity provider' }))
     .getAllByRole('row')
     .slice(1)
     .map((r) => r.querySelector('td .font-mono')?.textContent);
@@ -59,21 +59,21 @@ describe('WhoAmI', () => {
     render(<WhoAmI me={olive} />);
     expect(screen.getByText(olive.principal)).toBeVisible();
     expect(screen.getByText('cilogon.org')).toHaveAttribute('title', 'https://cilogon.org');
-    expect(screen.getByText('No, you are not staff.')).toBeVisible();
+    expect(screen.getByText('No.')).toBeVisible();
     expect(screen.queryByText(/Staff groups:/)).toBeNull();
     expect(screen.getByText('Yes, as a member of “members”.')).toBeVisible();
     expect(rows()).toEqual(['members', 'lab', 'odd']);
-    expect(screen.getByText('Shown changed')).toBeVisible();
+    expect(screen.getByText('Name altered for display')).toBeVisible();
     const claims = (name: string) => within(screen.getByRole('list', { name })).getAllByRole('listitem').map((l) => l.firstChild?.textContent);
     expect(claims('Claims in the userinfo response')).toEqual(olive.claims);
     expect(claims('Claims in the ID token')).toEqual(olive.id_token_claims);
-    expect(screen.getByText(/^They came in the userinfo response\./)).toBeVisible();
+    expect(screen.getByText(/^From the userinfo response\./)).toBeVisible();
     expect(screen.queryByText(/sent no “groups” claim/)).toBeNull();
     expect(screen.getByText('v1.2.3')).toBeVisible();
   });
   it('filters and sorts the groups', () => {
     render(<WhoAmI me={olive} />);
-    fireEvent.change(screen.getByLabelText('Counts for'), { target: { value: 'Nothing' } });
+    fireEvent.change(screen.getByLabelText('Access'), { target: { value: 'Nothing' } });
     expect(rows()).toEqual(['lab', 'odd']);
     expect(window.location.search).toBe('?counts=Nothing');
     fireEvent.click(screen.getByRole('button', { name: 'Group' }));
@@ -84,7 +84,7 @@ describe('WhoAmI', () => {
     const otto: Me = { ...olive, may_enroll: false, matched_enroll: [], groups: [], claims: ['isMemberOf', 'name', 'sub'], groups_from: '', id_token: 'absent' };
     render(<WhoAmI me={otto} />);
     expect(screen.getByText('The identity provider sent no “groups” claim.')).toBeVisible();
-    expect(screen.getByText('No. Staff approve the machines you add.')).toBeVisible();
+    expect(screen.getByText('No. Staff must approve machines you add.')).toBeVisible();
     expect(screen.queryByText(/“members”/)).toBeNull();
     expect(screen.getByText('It sent no claim “groups”.')).toBeVisible();
     expect(screen.getByText('The identity provider sent no ID token.')).toBeVisible();
@@ -92,7 +92,7 @@ describe('WhoAmI', () => {
   });
   it('says that the groups came in the ID token', () => {
     render(<WhoAmI me={{ ...olive, claims: ['name', 'sub'], id_token_claims: ['aud', 'groups', 'sub'], groups_from: 'id_token' }} />);
-    expect(screen.getByText(/^They came in the ID token, because the userinfo response had none\./)).toBeVisible();
+    expect(screen.getByText(/^From the ID token, because the userinfo response had none\./)).toBeVisible();
     expect(screen.queryByText(/sent no “groups” claim/)).toBeNull();
     expect(within(screen.getByRole('list', { name: 'Claims in the ID token' })).getAllByRole('listitem').map((l) => l.firstChild?.textContent)).toEqual([
       'aud',
@@ -102,7 +102,7 @@ describe('WhoAmI', () => {
   });
   it('says when the ID token was not read', () => {
     render(<WhoAmI me={{ ...olive, id_token: 'refused', id_token_claims: [] }} />);
-    expect(screen.getByText(/^The ID token was not for this service/)).toBeVisible();
+    expect(screen.getByText(/^The ID token was ignored/)).toBeVisible();
   });
   it('names the staff groups that count', () => {
     render(
@@ -137,7 +137,7 @@ describe('WhoAmI', () => {
   });
   it('says when the session is older than the record', () => {
     render(<WhoAmI me={{ ...olive, recorded: false, groups: [], claims: [], id_token: '', id_token_claims: [], groups_from: '' }} />);
-    expect(screen.getAllByText(/began before the service kept this/)).toHaveLength(2);
+    expect(screen.getAllByText(/started before this was recorded/)).toHaveLength(2);
     expect(screen.queryByText(/sent no “groups” claim/)).toBeNull();
   });
 });

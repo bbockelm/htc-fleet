@@ -67,14 +67,14 @@ function Withdraw({ grant: g }: { grant: Grant }) {
       </button>
       {asking && (
         <ConfirmDialog
-          title={`Withdraw the grant of ${personText(g.person)}?`}
+          title={`Withdraw the grant for ${personText(g.person)}?`}
           confirmLabel="Withdraw"
           onConfirm={() => withdraw.mutate(undefined)}
           onClose={() => setAsking(false)}
           pending={withdraw.isPending}
           error={withdraw.error}
         >
-          <p>Staff will have to approve the machines they add from their next step on.</p>
+          <p>Machines they add from now on will need staff approval.</p>
         </ConfirmDialog>
       )}
     </>
@@ -129,15 +129,15 @@ export function GrantForm() {
       </div>
       {q && found.data && (
         <fieldset className="space-y-2">
-          <legend className="mb-1 text-sm font-medium">Choose them</legend>
-          {found.data.people.length === 0 && <p className="text-sm text-muted">Nobody who signed in matches. A person must sign in once first.</p>}
+          <legend className="mb-1 text-sm font-medium">Choose a person</legend>
+          {found.data.people.length === 0 && <p className="text-sm text-muted">Nobody matches. People must sign in once before they can be found.</p>}
           {found.data.people.map((p) => (
             <label key={p.principal} className="flex items-start gap-3 rounded-sm border border-line p-2">
               <input type="radio" name="grant-person" className="mt-1" checked={picked?.principal === p.principal} onChange={() => setPicked(p)} />
               <PersonName person={p} />
             </label>
           ))}
-          {found.data.more && <p className="text-sm text-muted">There are more. Type more of the name.</p>}
+          {found.data.more && <p className="text-sm text-muted">More people match. Type more of the name.</p>}
         </fieldset>
       )}
       <ErrorText error={found.error} />

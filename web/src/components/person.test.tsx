@@ -37,7 +37,7 @@ describe('PersonName', () => {
     expect(screen.getByText('Olive')).toBeVisible();
     expect(screen.getByText('olive@example.org · olive@example.edu')).toBeVisible();
     const id = screen.getByRole('button', { name: 'id 12345' });
-    expect(id).toHaveAccessibleDescription(`${olive(12345, '').principal} (copies it)`);
+    expect(id).toHaveAccessibleDescription(`${olive(12345, '').principal} (click to copy)`);
     fireEvent.click(id);
     await waitFor(() => expect(id).toHaveTextContent('copied'));
     expect(writeText).toHaveBeenCalledWith(olive(12345, '').principal);

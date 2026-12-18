@@ -59,11 +59,11 @@ export function SettingsForm({
         const origin =
           own !== null
             ? s.name in draft
-              ? 'Changed, not saved yet.'
+              ? 'Not saved yet.'
               : `Set for this machine${s.set_by_person ? ` by ${personText(s.set_by_person, s.set_by)}` : s.set_by ? ` by ${s.set_by}` : ''}.`
             : s.from
               ? `From the ${s.from}.`
-              : 'It has no value yet.';
+              : 'No value yet.';
         const about = [s.description, s.editable ? limits(s) : '', origin, s.unused].filter(Boolean).join(' ');
         const common = {
           id: fid,
@@ -117,7 +117,7 @@ export function SettingsForm({
             )}
             {s.editable && own !== null && (
               <button type="button" disabled={pending} onClick={() => put(s, null)} className="link mt-1 min-h-8 text-sm">
-                {s.inherited === null ? `Remove the value of ${s.name}` : `Use the default, ${show(s, s.inherited)}`}
+                {s.inherited === null ? `Remove the value of ${s.name}` : `Reset to default (${show(s, s.inherited)})`}
               </button>
             )}
           </div>

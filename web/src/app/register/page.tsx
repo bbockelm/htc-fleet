@@ -31,8 +31,8 @@ export default function Register() {
   };
   return (
     <Page title="Register a key">
-      <p>A machine whose key is registered here joins by itself, without a code.</p>
-      <Card title="The machine's public key">
+      <p>A machine with a registered key joins without a code.</p>
+      <Card title="Public key">
         <form
           className="space-y-3"
           onSubmit={(e) => {
@@ -41,7 +41,7 @@ export default function Register() {
           }}
         >
           <label htmlFor="key" className="block text-sm">
-            Paste it, or choose the file. It is one long line that starts with <code>ml-dsa-87:</code>
+            Paste the key or choose the key file. It is a single line that starts with <code>ml-dsa-87:</code>
           </label>
           <textarea id="key" value={key} onChange={(e) => put(e.target.value)} required rows={4} autoComplete="off" autoCapitalize="off" spellCheck={false} className="field font-mono text-xs break-all" />
           <input
@@ -68,7 +68,7 @@ export default function Register() {
         </form>
       </Card>
       {check.data && (
-        <Card title="Register it">
+        <Card title="Register the machine">
           <form
             className="space-y-4"
             onSubmit={(e) => {
@@ -79,7 +79,7 @@ export default function Register() {
             <div className="text-sm">
               <p>The fingerprint starts with</p>
               <p className="my-2 font-mono text-xl font-bold tracking-wide text-strong">{shortKey(check.data.fingerprint)}</p>
-              <p>Compare it with what the machine shows.</p>
+              <p>Check that it matches what the machine shows.</p>
             </div>
             <div>
               <label htmlFor="label" className="mb-1 block font-medium text-strong">
@@ -92,7 +92,7 @@ export default function Register() {
                 Profile
               </label>
               <select id="profile" value={chosen} onChange={(e) => setProfile(e.target.value)} className="field sm:max-w-md">
-                <option value="">none: run nothing</option>
+                <option value="">None (runs nothing)</option>
                 {configuration?.profiles?.map((p) => (
                   <option key={p.name}>{p.name}</option>
                 ))}

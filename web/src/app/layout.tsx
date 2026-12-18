@@ -6,7 +6,7 @@ import { AppShell } from '@/components/AppShell';
 
 export const metadata: Metadata = {
   title: 'Fleet',
-  description: 'Machines that run HTCondor, and what they run',
+  description: 'Manage HTCondor machines and the software they run',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

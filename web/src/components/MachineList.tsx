@@ -54,14 +54,14 @@ const columns: Column<MachineSummary>[] = [
       </>
     ),
   },
-  { key: 'seen', head: 'Last in touch', kind: 'time', down: true, sort: (m) => m.seen_at, cell: (m) => <Ago at={m.seen_at} /> },
+  { key: 'seen', head: 'Last contact', kind: 'time', down: true, sort: (m) => m.seen_at, cell: (m) => <Ago at={m.seen_at} /> },
 ];
 
 const updates: Record<string, string> = {
   current: 'Current',
   older: 'Older version',
   failing: 'Update failing',
-  on: 'Updates itself',
+  on: 'Updates automatically',
   package: 'Updated by a package manager',
   off: 'Turned off by the owner',
 };

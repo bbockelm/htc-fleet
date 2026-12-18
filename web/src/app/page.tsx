@@ -21,7 +21,7 @@ export default function MyMachines() {
             <MachineList machines={list} />
           ) : (
             <Card>
-              <p className="mb-4">You have no machines here yet.</p>
+              <p className="mb-4">You have no machines yet.</p>
               {add}
             </Card>
           )

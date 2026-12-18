@@ -26,7 +26,7 @@ function Principal({ principal }: { principal: string }) {
   return (
     <button
       type="button"
-      title={`${principal} (copies it)`}
+      title={`${principal} (click to copy)`}
       className="self-start font-mono text-xs break-all text-muted underline decoration-dotted hover:text-strong"
       onClick={async () => {
         try {
