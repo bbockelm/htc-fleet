@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -268,7 +270,15 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	cleanStatus(&st)
-	err := s.store.SaveStatus(r.Context(), q.host.ID, &st, func(old *api.Status) []string { return events(old, &st) })
+	var happened []hostEvent
+	err := s.store.SaveStatus(r.Context(), q.host.ID, &st, func(old *api.Status) []string {
+		happened = events(old, &st)
+		texts := make([]string, len(happened))
+		for i, e := range happened {
+			texts[i] = e.Text
+		}
+		return texts
+	})
 	if errors.Is(err, store.ErrRevoked) {
 		revoked(w)
 		return
@@ -277,6 +287,7 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 		s.apiFail(w, r, err)
 		return
 	}
+	s.logEvents(r.Context(), q.host, st.Machine.Hostname, happened)
 	if st.UpdateError != "" {
 		s.updateSoon()
 	}
@@ -284,38 +295,46 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// hostEvent is a change in what a host reports. Bad ones are logged as
+// warnings.
+type hostEvent struct {
+	Text string
+	Bad  bool
+}
+
 // events says what changed between two reports.
-func events(old, now *api.Status) (out []string) {
+func events(old, now *api.Status) (out []hostEvent) {
+	add := func(bad bool, text string) { out = append(out, hostEvent{Text: text, Bad: bad}) }
 	if old == nil {
 		old = &api.Status{}
-		out = append(out, "First report.")
+		add(false, "First report.")
 	}
 	if now.Refused != old.Refused {
 		if now.Refused != "" {
-			out = append(out, "Refused its configuration: "+now.Refused)
+			add(true, "Refused its configuration: "+now.Refused)
 		} else {
-			out = append(out, "Accepted its configuration.")
+			add(false, "Accepted its configuration.")
 		}
 	}
 	if now.RolledBack != old.RolledBack {
 		if now.RolledBack {
-			out = append(out, "Rolled back to the previous release because the new one failed.")
+			add(true, "Rolled back to the previous release because the new one failed.")
 		} else {
-			out = append(out, "No longer rolled back.")
+			add(false, "No longer rolled back.")
 		}
 	}
 	if now.OwnerPaused != old.OwnerPaused {
 		if now.OwnerPaused {
-			out = append(out, "Paused by the owner.")
+			add(false, "Paused by the owner.")
 		} else {
-			out = append(out, "Resumed by the owner.")
+			add(false, "Resumed by the owner.")
 		}
 	}
 	if now.Machine.Zygote != old.Machine.Zygote && old.Machine.Zygote != "" {
-		out = append(out, "htc-zygote changed from "+old.Machine.Zygote+" to "+now.Machine.Zygote+".")
+		add(false, "htc-zygote changed from "+old.Machine.Zygote+" to "+now.Machine.Zygote+".")
 	}
 	if now.UpdateError != old.UpdateError && now.UpdateError != "" {
-		out = append(out, "Could not update htc-zygote: "+now.UpdateError)
+		add(true, "Could not update htc-zygote: "+now.UpdateError)
 	}
 	before := map[string]string{}
 	for _, c := range old.Components {
@@ -323,10 +342,31 @@ func events(old, now *api.Status) (out []string) {
 	}
 	for _, c := range now.Components {
 		if c.State == "failed" && before[c.Name] != "failed" {
-			out = append(out, strings.TrimSuffix("Component "+c.Name+" failed: "+c.Error, ": "))
+			add(true, strings.TrimSuffix("Component "+c.Name+" failed: "+c.Error, ": "))
 		}
 	}
 	return out
+}
+
+// logEvents logs what a host's report changed. Each host has a budget of
+// lines, so that one whose report flaps cannot fill the log; the next line
+// that is logged says how many were left out.
+func (s *Server) logEvents(ctx context.Context, h *store.Host, hostname string, happened []hostEvent) {
+	for _, e := range happened {
+		if !s.eventLogLimit.allow(h.ID) {
+			s.eventsUnlogged.Add(h.ID, 1)
+			continue
+		}
+		level := slog.LevelInfo
+		if e.Bad {
+			level = slog.LevelWarn
+		}
+		attrs := []any{"host", h.ID, "label", h.Label, "hostname", hostname, "event", e.Text}
+		if n := s.eventsUnlogged.Take(h.ID); n > 0 {
+			attrs = append(attrs, "unlogged_before", n)
+		}
+		s.log.Log(ctx, level, "machine event", attrs...)
+	}
 }
 
 // apiPoolToken issues an IDTOKEN for the host.
@@ -391,4 +431,29 @@ func (s *Server) webhookSigned(w http.ResponseWriter, r *http.Request) (bool, er
 		return secret.Equal(secret.Hash(tok), secret.Hash(key)), nil
 	}
 	return bodySigned(http.MaxBytesReader(w, r.Body, 5<<20), key, r.Header.Get("X-Hub-Signature-256")), nil
+}
+
+// counts are numbers by key.
+type counts struct {
+	mu sync.Mutex
+	n  map[string]int64
+}
+
+// Add adds n to key's count.
+func (c *counts) Add(key string, n int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.n == nil {
+		c.n = map[string]int64{}
+	}
+	c.n[key] += n
+}
+
+// Take returns key's count and forgets it.
+func (c *counts) Take(key string) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := c.n[key]
+	delete(c.n, key)
+	return n
 }

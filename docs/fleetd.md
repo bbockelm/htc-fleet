@@ -514,6 +514,12 @@ They are kept as files in `logs/` in `SPOOL`. Lines are cut at 8 KiB, and
 control characters are removed. Where a machine dropped lines, the log says how
 many. A machine that sends too much is told to wait.
 
+htc-fleetd's own log has a line for each change in a machine's reports that
+its page lists, with the machine's identifier, name and host name: a warning
+when it refused its configuration, rolled back, could not update htc-zygote,
+or a component failed. Past 20 lines at once, a machine gets 6 a minute; the
+next line says how many were left out.
+
 ## The repository
 
 ```
