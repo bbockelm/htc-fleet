@@ -155,6 +155,9 @@ func TestRefusesBadCommits(t *testing.T) {
 		"missing release":   {func(w *work) { w.write("profiles/b.json", []byte(`{"release":"sample/9"}`)) }, `release "sample/9" is not in this commit`},
 		"missing value":     {func(w *work) { w.write("profiles/b.json", []byte(`{"release":"sample/1"}`)) }, "site: needs a value"},
 		"bad value":         {func(w *work) { w.write("profiles/b.json", []byte(`{"release":"sample/1","values":{"site":"a b"}}`)) }, "does not match"},
+		"continued value": {func(w *work) {
+			w.write("profiles/b.json", []byte(`{"release":"sample/1","values":{"site":"a\\ \t"}}`))
+		}, `end in \`},
 		"undeclared value": {func(w *work) {
 			w.write("profiles/b.json", []byte(`{"release":"sample/1","values":{"site":"a","x":"1"}}`))
 		}, "x: this release has no such setting"},

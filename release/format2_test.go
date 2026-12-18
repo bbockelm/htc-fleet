@@ -370,3 +370,16 @@ func TestExpressionMacros(t *testing.T) {
 		t.Error("an expression of more than 64 KiB was accepted")
 	}
 }
+
+// A value that ends in \, even before blanks, would continue its line.
+func TestContinuedValue(t *testing.T) {
+	v := Variable{Type: "string", Pattern: `.*`}
+	for _, value := range []string{`a\`, `a\ `, `a\  `} {
+		if err := v.CheckAs(FormatConf, "X", value); err == nil || !strings.Contains(err.Error(), `end in \`) {
+			t.Errorf("%q: %v", value, err)
+		}
+	}
+	if err := v.CheckAs(FormatConf, "X", `a\b `); err != nil {
+		t.Errorf("a backslash within: %v", err)
+	}
+}

@@ -249,7 +249,7 @@ func (p *Profile) check(r *release.Release) error {
 		}
 	}
 	for n, v := range p.Values {
-		if strings.ContainsAny(v, "\r\n") || strings.HasSuffix(v, `\`) {
+		if strings.ContainsAny(v, "\r\n") || strings.HasSuffix(strings.TrimRight(v, " \t"), `\`) {
 			errs = append(errs, fmt.Errorf("%s: a value may not hold a line break or end in \\", n))
 		}
 	}

@@ -464,8 +464,8 @@ func (r *Release) checkVariables() (errs []error) {
 // not end in \, and '$' may only begin $(MINUTE), $(HOUR) or, in an
 // expression, $(name).
 func (v *Variable) checkConf(name, value string) error {
-	if strings.HasSuffix(value, `\`) {
-		return errors.New(`a value may not end in \`)
+	if strings.HasSuffix(strings.TrimRight(value, " \t"), `\`) {
+		return errors.New(`a value may not end in \, which would continue it`)
 	}
 	rest := macroRE.ReplaceAllStringFunc(value, func(m string) string {
 		ref := m[2 : len(m)-1]
