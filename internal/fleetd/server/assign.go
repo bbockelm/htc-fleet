@@ -11,10 +11,12 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/policy"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -110,13 +112,9 @@ func refusals(r *fleetrepo.Release, values map[string]string, settings *api.Sett
 	if settings == nil || settings.Allow == nil {
 		return nil, ""
 	}
-	full, err := r.Render(values)
-	if err != nil {
+	out, ok := verdicts.check(r, values, settings.Allow)
+	if !ok {
 		return nil, "" // what is wrong with the values is found elsewhere
-	}
-	var out []string
-	for _, err := range settings.Allow.Refusals(full, nil) {
-		out = append(out, err.Error())
 	}
 	by := "its built-in allow settings"
 	if settings.Origins["allow"] == api.FromFile {
@@ -226,4 +224,66 @@ func (a *assignment) releaseName() string {
 		return "nothing"
 	}
 	return a.Release.Name + " " + a.Release.Version
+}
+
+// verdictCache keeps what policies refuse in releases with values, so that a
+// release is rendered and checked once for each machine's policy and values,
+// not at every look at the machine.
+type verdictCache struct {
+	mu   sync.Mutex
+	max  int
+	seen map[[32]byte]verdict
+}
+
+type verdict struct {
+	refusals []string
+	rendered bool
+}
+
+var verdicts = &verdictCache{max: 4096}
+
+// check returns what p refuses in r with values, and false if r cannot be
+// rendered with them.
+func (c *verdictCache) check(r *fleetrepo.Release, values map[string]string, p *policy.Policy) ([]string, bool) {
+	h := sha256.New()
+	for _, part := range []string{r.Digest, toJSON(values), toJSON(p)} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	var key [32]byte
+	h.Sum(key[:0])
+	c.mu.Lock()
+	v, known := c.seen[key]
+	c.mu.Unlock()
+	if known {
+		return v.refusals, v.rendered
+	}
+	if full, err := r.Render(values); err == nil {
+		v.rendered = true
+		for _, err := range p.Refusals(full, nil) {
+			v.refusals = append(v.refusals, err.Error())
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seen == nil || len(c.seen) >= c.max {
+		c.seen = map[[32]byte]verdict{}
+	}
+	c.seen[key] = v
+	return v.refusals, v.rendered
+}
+
+// size is how many verdicts are kept.
+func (c *verdictCache) size() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.seen)
+}
+
+func toJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "" // only plain data comes here
+	}
+	return string(b)
 }

@@ -151,3 +151,25 @@ func TestRefusals(t *testing.T) {
 		t.Errorf("with a bad value: %q", got)
 	}
 }
+
+// A verdict is kept until the release, the values or the policy change.
+func TestVerdictCache(t *testing.T) {
+	c := &verdictCache{max: 3}
+	r := &fleetrepo.Release{Release: binding(), Digest: "d2"}
+	narrow := &policy.Policy{Images: []string{"example.org/"}}
+	wide := &policy.Policy{Images: []string{"example.org/"}, Binds: []policy.Bind{{Path: "/run", Writable: true}}}
+	for range 2 {
+		if got, ok := c.check(r, nil, narrow); !ok || len(got) != 1 || c.size() != 1 {
+			t.Fatalf("%q %t, %d kept", got, ok, c.size())
+		}
+	}
+	if got, ok := c.check(r, nil, wide); !ok || len(got) != 0 || c.size() != 2 {
+		t.Errorf("another policy: %q %t, %d kept", got, ok, c.size())
+	}
+	if got, ok := c.check(r, map[string]string{"b": "100"}, wide); ok || got != nil || c.size() != 3 {
+		t.Errorf("other values: %q %t, %d kept", got, ok, c.size())
+	}
+	if got, ok := c.check(&fleetrepo.Release{Release: binding(), Digest: "d3"}, nil, narrow); !ok || len(got) != 1 || c.size() != 1 {
+		t.Errorf("past the bound: %q %t, %d kept", got, ok, c.size())
+	}
+}
