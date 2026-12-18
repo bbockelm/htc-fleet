@@ -206,10 +206,10 @@ func TestIsolationStaysWhileJobsDrain(t *testing.T) {
 	})
 }
 
-// isolatedOn is isolatedSample with its zone on another bridge.
-func isolatedOn(version, bridge string) *release.Release {
-	r := isolatedSample(version)
-	r.Networks[1].Options["com.docker.network.bridge.name"] = bridge
+// isolatedTwo is isolatedSample("2") with its zone on bridge htc-ep1.
+func isolatedTwo() *release.Release {
+	r := isolatedSample("2")
+	r.Networks[1].Options["com.docker.network.bridge.name"] = "htc-ep1"
 	return r
 }
 
@@ -224,7 +224,7 @@ func TestIsolationKeepsTheDrainingRelease(t *testing.T) {
 		w.start(0)
 		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
 		w.job()
-		w.want(isolatedOn("2", "htc-ep1"))
+		w.want(isolatedTwo())
 		w.until("both bridges while ep 1 drains", time.Minute, func() bool {
 			c := w.docker.running("ep")
 			return c != nil && c.drained && w.host.rules != nil &&
@@ -250,7 +250,7 @@ func TestIsolationKeepsTheFailedRelease(t *testing.T) {
 		g := w.want(isolatedSample("1"))
 		w.start(0)
 		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
-		b := isolatedOn("2", "htc-ep1")
+		b := isolatedTwo()
 		b.Components = append(b.Components, release.Component{Name: "x", Image: image("x-2"), Network: "ep"})
 		w.docker.mu.Lock()
 		w.docker.dies[image("x-2")] = time.Second
@@ -529,7 +529,7 @@ func TestIsolationLookupOfAnotherWant(t *testing.T) {
 // names of zones stay unique, each release reaches its pool, and only the
 // goal supersedes.
 func TestIsolationSpecOfTwoReleases(t *testing.T) {
-	a, b, c := isolatedSample("1"), isolatedOn("2", "htc-ep1"), isolatedSample("3")
+	a, b, c := isolatedSample("1"), isolatedTwo(), isolatedSample("3")
 	b.Isolation.Zones[0].Reach[1].Host = "cm2.test"
 	b.Isolation.Supersedes = []string{"inet htc_other"}
 	names := map[string][]netip.Addr{"cm.test": {netip.MustParseAddr("10.0.0.5")}, "cm2.test": {netip.MustParseAddr("10.0.0.7")}}
@@ -649,5 +649,87 @@ func TestStopAllKeepsTheTableOfWhatRuns(t *testing.T) {
 		if len(w.host.removes) != 0 || w.host.rules == nil || !fileExists(tableMarker(w.cfg.stateDir)) {
 			t.Errorf("deletions %v, marker %t", w.host.removes, fileExists(tableMarker(w.cfg.stateDir)))
 		}
+	})
+}
+
+// TestIsolationTrialSurvivesABriefFailure: a new release fails only when its
+// isolation has been out of effect, with a problem, for isolationTrial without
+// a break, however long its trial has lasted.
+func TestIsolationTrialSurvivesABriefFailure(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		g := w.want(isolatedSample("1"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.job()
+		w.want(isolatedTwo())
+		w.until("version 2's rules while ep 1 drains", time.Minute, func() bool {
+			c := w.docker.running("ep")
+			return c != nil && c.drained && w.host.rules != nil && slices.Contains(w.host.rules.Bridges, "htc-ep1")
+		})
+		time.Sleep(5 * time.Minute)
+		lose := func(why string) {
+			w.docker.mu.Lock()
+			w.host.rules, w.host.noLoad = nil, why
+			w.docker.mu.Unlock()
+		}
+		lose("netlink: device or resource busy")
+		time.Sleep(6 * time.Second)
+		w.docker.mu.Lock()
+		w.host.noLoad = ""
+		w.docker.mu.Unlock()
+		w.until("the rules back", time.Minute, func() bool { return w.host.rules != nil })
+		time.Sleep(3 * time.Minute)
+		synctest.Wait()
+		if st := w.fleet.Status(); st.RolledBack {
+			t.Fatalf("rolled back after a brief failure: %s", st.Refused)
+		}
+		lose("nftables is gone")
+		lost := time.Now()
+		w.until("a rollback", 10*time.Minute, func() bool { return w.fleet.Status().RolledBack })
+		if d := time.Since(lost); d < isolationTrial || d > isolationTrial+time.Minute {
+			t.Errorf("gave up %s after the rules were lost", d)
+		}
+		w.docker.mu.Lock()
+		w.host.noLoad = ""
+		w.docker.mu.Unlock()
+		w.finishJobs()
+	})
+}
+
+// TestIsolationTableDeletionRetried: a deletion of the table that fails is
+// tried again, and its failure is the isolation problem meanwhile.
+func TestIsolationTableDeletionRetried(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		g := w.want(isolatedSample("1"))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.docker.mu.Lock()
+		w.host.noRemove = "netlink: operation not permitted"
+		w.docker.mu.Unlock()
+		if err := w.agent.setPaused(true, "uid:1000"); err != nil {
+			t.Fatal(err)
+		}
+		w.until("the failure reported", 10*time.Minute, func() bool {
+			return len(w.docker.containers) == 0 && strings.Contains(w.fleet.Status().IsolationProblem, "operation not permitted")
+		})
+		w.docker.mu.Lock()
+		if w.host.rules == nil {
+			t.Error("the table went")
+		}
+		w.host.noRemove = ""
+		w.docker.mu.Unlock()
+		w.until("the table deleted", time.Minute, func() bool {
+			return w.host.rules == nil && len(w.host.removes) == 1 && w.fleet.Status().IsolationProblem == ""
+		})
+		if fileExists(tableMarker(w.cfg.stateDir)) {
+			t.Error("the marker stays")
+		}
+		b := isolatedSample("2")
+		b.Isolation = nil
+		w.want(b)
+		if err := w.agent.setPaused(false, "uid:1000"); err != nil {
+			t.Fatal(err)
+		}
+		w.until("version 2 without the table", 10*time.Minute, func() bool { return w.runs("ep", "2") && w.host.rules == nil })
 	})
 }

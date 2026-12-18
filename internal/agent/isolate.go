@@ -81,6 +81,7 @@ type isolator struct {
 	ready      string                  // key of the goal's plan whose zones the kernel has
 	problem    string                  // why the kernel does not have the rules
 	impossible bool                    // the problem is that this host cannot have them
+	since      time.Time               // of the problem, without a pass in between
 	said       string
 	saidAt     time.Time
 	passKey    string // of the goal's plan, in the pass under way
@@ -177,15 +178,24 @@ func (i *isolator) inEffect(key string) (bool, string) {
 	return false, "waiting for the isolation of its networks"
 }
 
-// trouble is why the rules that are wanted are not in the kernel, if they are
-// not, and whether that is because this host cannot have them at all.
+// trouble is why the rules that are wanted are not in the kernel, or the
+// table that is not wanted is, if so, and whether that is because this host
+// cannot have them at all.
 func (i *isolator) trouble() (problem string, impossible bool) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.want == nil {
+	if i.want == nil && !i.clear {
 		return "", false
 	}
 	return i.problem, i.impossible
+}
+
+// troubledSince is when the problem began: no pass has left the kernel with
+// the rules since.
+func (i *isolator) troubledSince() time.Time {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.since
 }
 
 func (i *isolator) wanted() *isolated {
@@ -205,11 +215,15 @@ func (i *isolator) current() bool {
 func (i *isolator) run(ctx context.Context) {
 	for {
 		for i.wanted() == nil {
-			i.clearTable()
+			var again <-chan time.Time
+			if i.clearTable() {
+				again = time.After(lookupEvery)
+			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-i.changed:
+			case <-again:
 			}
 		}
 		i.keep(ctx)
@@ -254,27 +268,51 @@ func (i *isolator) keep(ctx context.Context) {
 }
 
 // clearTable withdraws the report and deletes the table, if it may be in the
-// kernel, once nothing is isolated any more.
-func (i *isolator) clearTable() {
+// kernel, once nothing is isolated any more. It says whether the deletion
+// failed and is to be tried again; until it succeeds, its failure is the
+// problem.
+func (i *isolator) clearTable() (again bool) {
 	i.mu.Lock()
 	due := i.clear && i.want == nil
-	i.clear = false
 	i.mu.Unlock()
 	if !due {
-		return
+		return false
 	}
 	i.withdraw()
-	if !i.marked() {
-		return
+	var err error
+	if i.marked() {
+		if err = i.kernel.Remove(nil); err == nil {
+			if err := os.Remove(i.marker); err != nil && !errors.Is(err, os.ErrNotExist) {
+				i.log.Error("could not delete the isolation table's marker", "error", err)
+			}
+			i.log.Info("deleted the isolation table: nothing is isolated any more")
+		}
 	}
-	if err := i.kernel.Remove(nil); err != nil {
-		i.log.Error("could not delete the isolation table", "error", err)
-		return
+	i.mu.Lock()
+	if i.want != nil { // wanted again meanwhile: the table is loaded anew
+		i.mu.Unlock()
+		return false
 	}
-	if err := os.Remove(i.marker); err != nil && !errors.Is(err, os.ErrNotExist) {
-		i.log.Error("could not delete the isolation table's marker", "error", err)
+	had := i.problem
+	i.clear, i.problem, i.impossible = err != nil, "", false
+	if err != nil {
+		i.problem = "could not delete the isolation table: " + err.Error()
+		if had == "" {
+			i.since = time.Now()
+		}
+		if i.problem != i.said || time.Since(i.saidAt) >= isolationQuiet {
+			i.log.Error("the isolation table that is no longer wanted stays", "error", err)
+			i.said, i.saidAt = i.problem, time.Now()
+		}
+	} else {
+		i.said = ""
 	}
-	i.log.Info("deleted the isolation table: nothing is isolated any more")
+	news := had != i.problem
+	i.mu.Unlock()
+	if news {
+		i.wake()
+	}
+	return err != nil
 }
 
 // marked says whether the table may be in the kernel.
@@ -491,6 +529,9 @@ func (i *isolator) failed(err error) {
 		return
 	}
 	news := i.ready != "" || i.problem != err.Error()
+	if i.problem == "" {
+		i.since = time.Now()
+	}
 	i.ready, i.problem, i.impossible = "", err.Error(), errors.Is(err, isolation.ErrUnsupported)
 	if i.problem != i.said || time.Since(i.saidAt) >= isolationQuiet {
 		i.log.Error("the isolation of the release's networks is not in place", "error", err)

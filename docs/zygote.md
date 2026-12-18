@@ -198,8 +198,10 @@ line, each with the hash of the one before. Older files are compressed.
   it does so if an earlier run loaded one. The table stays while containers
   of jobs that could not be removed, or containers of a release it does not
   know, run. It also stays when htc-zygote stops or updates itself; `remove`
-  deletes it, unless a container could not be stopped and removed.
-- A new release whose isolation is not in place after 2 minutes, while
+  deletes it, unless a container could not be stopped and removed. A
+  deletion that fails is tried again every 10 seconds, and is the machine's
+  `isolation_problem` until it succeeds.
+- A new release whose isolation is not in place for 2 minutes, while
   something is wrong, fails, and the previous one returns; on a machine that
   cannot isolate at all, at once. Without a previous release, it waits.
 - While the rules are in place, `/run/htc-zygote/host/isolation` holds

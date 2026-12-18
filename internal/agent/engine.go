@@ -1127,8 +1127,9 @@ func (e *engine) isolated() (bool, string) {
 }
 
 // isolationFailed says why the isolation of a new release has failed, if it
-// has: it is not in effect, something is wrong, and either isolationTrial has
-// passed since the release was tried or this host cannot isolate at all.
+// has: it is not in effect, and something has been wrong without a break for
+// isolationTrial since the release was tried, or this host cannot isolate at
+// all.
 func (e *engine) isolationFailed(v *view) string {
 	if ok, _ := e.isolated(); ok {
 		return ""
@@ -1137,7 +1138,11 @@ func (e *engine) isolationFailed(v *view) string {
 	if problem == "" {
 		return ""
 	}
-	if left := isolationTrial - time.Since(e.goalAt); left > 0 && !impossible {
+	from := e.goalAt
+	if since := e.iso.troubledSince(); since.After(from) {
+		from = since
+	}
+	if left := isolationTrial - time.Since(from); left > 0 && !impossible {
 		v.again(left)
 		return ""
 	}
