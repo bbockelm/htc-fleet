@@ -366,7 +366,7 @@ func TestStatusIsCleanedAndBounded(t *testing.T) {
 	for _, e := range m.Events {
 		texts = append(texts, e.Text)
 	}
-	for _, want := range []string{"first time", "Refused its configuration: no room", "previous release", "paused by its owner", "bad failed: it broke"} {
+	for _, want := range []string{"First report", "Refused its configuration: no room", "previous release", "Paused by the owner", "bad failed: it broke"} {
 		if !strings.Contains(strings.Join(texts, "\n"), want) {
 			t.Errorf("no event with %q in %q", want, texts)
 		}

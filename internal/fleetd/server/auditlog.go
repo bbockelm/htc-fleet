@@ -134,7 +134,7 @@ func queryTime(q url.Values, name string) (time.Time, error) {
 }
 
 func badFilter(w http.ResponseWriter) {
-	webError(w, http.StatusBadRequest, "bad_filter", "This view cannot be shown. Clear the filters and try again.")
+	webError(w, http.StatusBadRequest, "bad_filter", "These filters are not valid. Clear them and try again.")
 }
 
 // scope is the machine that a request is about, or "" for all.

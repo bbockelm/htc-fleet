@@ -165,7 +165,7 @@ func (k *Known) Warnings(thumbprint string) []Warning {
 	c, m := k.contacts[thumbprint], k.members[thumbprint]
 	out := []Warning{}
 	if m != nil && m.Revoked {
-		out = append(out, Warning{Kind: WarnRevoked, Text: "Its key was revoked. It cannot join again with this key."})
+		out = append(out, Warning{Kind: WarnRevoked, Text: "Its key was revoked. It cannot rejoin with this key."})
 	}
 	hostname, serial := "", ""
 	if m != nil {
@@ -180,14 +180,14 @@ func (k *Known) Warnings(thumbprint string) []Warning {
 	}
 	if !c.Refused.IsZero() && (m == nil || m.Awaiting) {
 		at := c.Refused
-		out = append(out, Warning{Kind: WarnRefused, Text: "A person turned it down.", At: &at})
+		out = append(out, Warning{Kind: WarnRefused, Text: "It was turned down.", At: &at})
 	}
 	if c.Before != nil {
 		at := c.Changed
-		out = append(out, Warning{Kind: WarnChanged, Text: "It changed what it says about itself. Before, " + difference(c.Before, &c.Machine) + ".", At: &at})
+		out = append(out, Warning{Kind: WarnChanged, Text: "Its reported details changed. Before, " + difference(c.Before, &c.Machine) + ".", At: &at})
 	}
 	if c.Networks > 1 {
-		out = append(out, Warning{Kind: WarnNetworks, Text: fmt.Sprintf("It asked from %d networks.", c.Networks)})
+		out = append(out, Warning{Kind: WarnNetworks, Text: fmt.Sprintf("Its requests came from %d networks.", c.Networks)})
 	}
 	return out
 }
@@ -208,9 +208,9 @@ func (k *Known) sameClaims(thumbprint, hostname, serial string) []Warning {
 		if len(others) == 0 {
 			continue
 		}
-		text := "Another machine gives the same " + s.what + "."
+		text := "Another machine reports the same " + s.what + "."
 		if len(others) > 1 {
-			text = fmt.Sprintf("%d other machines give the same %s.", len(others), s.what)
+			text = fmt.Sprintf("%d other machines report the same %s.", len(others), s.what)
 		}
 		out = append(out, Warning{Kind: s.kind, Text: text, Other: &others[0].other})
 	}
@@ -239,7 +239,7 @@ func difference(before, now *api.Machine) string {
 		}
 	}
 	if len(out) == 0 {
-		return "it was something else for a while"
+		return "its details were different for a while"
 	}
 	return strings.Join(out, ", and ")
 }
@@ -252,7 +252,7 @@ func Disagreements(k *Key, m api.Machine) []string {
 		if said == "" {
 			said = "none"
 		}
-		out = append(out, fmt.Sprintf("The list has the %s %s, and the machine says %s.", what, listed, said))
+		out = append(out, fmt.Sprintf("The list has the %s %s; the machine reports %s.", what, listed, said))
 	}
 	if k.Serial != "" && k.Serial != m.Serial {
 		add("serial number", k.Serial, m.Serial)
@@ -337,11 +337,11 @@ func (k *Known) row(key Key) Row {
 		return row
 	}
 	if m != nil {
-		row.Warnings = append(row.Warnings, Warning{Kind: WarnOwner, Text: m.Owner + ", who may not add machines, confirmed its code and would own it."})
+		row.Warnings = append(row.Warnings, Warning{Kind: WarnOwner, Text: m.Owner + " confirmed its code and would own it, but cannot add machines without approval."})
 	}
 	if a := k.approvals[key.Thumbprint]; a != nil {
 		row.Warnings = append(row.Warnings, Warning{Kind: WarnOnList,
-			Text: "It is on the list “" + a.Group + "” for the profile " + a.Profile + ", approved by " + a.By + ". Approving it here takes it off that list."})
+			Text: "Already on the list “" + a.Group + "” (profile " + a.Profile + ", approved by " + a.By + "). Approving it here removes it from that list."})
 	}
 	if c == nil && m == nil {
 		row.Warnings = append(row.Warnings, k.sameClaims(key.Thumbprint, key.Hostname, key.Serial)...)

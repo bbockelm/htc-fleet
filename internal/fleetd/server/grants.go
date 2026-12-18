@@ -55,7 +55,7 @@ func (s *Server) webGrant(w http.ResponseWriter, r *http.Request, q *request) {
 	var until time.Time
 	if in.Expires != nil {
 		if until = *in.Expires; !until.After(time.Now()) || until.After(time.Now().Add(maxGrant)) {
-			webError(w, http.StatusUnprocessableEntity, "bad_expiry", "A grant must end in the future, and within five years.")
+			webError(w, http.StatusUnprocessableEntity, "bad_expiry", "The end date must be in the future and within five years.")
 			return
 		}
 	}

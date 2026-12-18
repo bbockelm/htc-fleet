@@ -327,7 +327,7 @@ func testUpdateRules(t *testing.T) {
 	if got := g.offered(); len(got) != 2 || got[0] != g.hosts[0] || got[1] != g.hosts[1] {
 		t.Fatalf("with one profile: %d", len(got))
 	}
-	if m := f.staff().machine(g.hosts[5].Token.HostID); !strings.Contains(m.Agent.Text, "not offered") {
+	if m := f.staff().machine(g.hosts[5].Token.HostID); !strings.Contains(m.Agent.Text, "Not included in the rollout") {
 		t.Errorf("agent = %+v", m.Agent)
 	}
 	// Opening it to the others does not reach them all at once.
@@ -371,7 +371,7 @@ func testUpdateTurns(t *testing.T) {
 		t.Errorf("updates = %+v", u)
 	}
 	stan := f.staff()
-	for i, want := range []string{"Updated by its package manager.", "Updates turned off by the owner."} {
+	for i, want := range []string{"Updated by the package manager.", "Updates turned off by the owner."} {
 		if m := stan.machine(g.hosts[i].Token.HostID); m.Agent.Text != want {
 			t.Errorf("agent = %+v", m.Agent)
 		}

@@ -287,31 +287,31 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 func events(old, now *api.Status) (out []string) {
 	if old == nil {
 		old = &api.Status{}
-		out = append(out, "Reported for the first time.")
+		out = append(out, "First report.")
 	}
 	if now.Refused != old.Refused {
 		if now.Refused != "" {
 			out = append(out, "Refused its configuration: "+now.Refused)
 		} else {
-			out = append(out, "No longer refuses its configuration.")
+			out = append(out, "Accepted its configuration.")
 		}
 	}
 	if now.RolledBack != old.RolledBack {
 		if now.RolledBack {
-			out = append(out, "Went back to the previous release because the new one failed.")
+			out = append(out, "Rolled back to the previous release because the new one failed.")
 		} else {
-			out = append(out, "Is no longer on the previous release.")
+			out = append(out, "No longer rolled back.")
 		}
 	}
 	if now.OwnerPaused != old.OwnerPaused {
 		if now.OwnerPaused {
-			out = append(out, "Was paused by its owner, on the machine.")
+			out = append(out, "Paused by the owner.")
 		} else {
-			out = append(out, "Was resumed by its owner, on the machine.")
+			out = append(out, "Resumed by the owner.")
 		}
 	}
 	if now.Machine.Zygote != old.Machine.Zygote && old.Machine.Zygote != "" {
-		out = append(out, "Now runs htc-zygote "+now.Machine.Zygote+", and before that "+old.Machine.Zygote+".")
+		out = append(out, "htc-zygote changed from "+old.Machine.Zygote+" to "+now.Machine.Zygote+".")
 	}
 	if now.UpdateError != old.UpdateError && now.UpdateError != "" {
 		out = append(out, "Could not update htc-zygote: "+now.UpdateError)

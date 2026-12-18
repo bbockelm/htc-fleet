@@ -363,7 +363,7 @@ func TestLaterList(t *testing.T) {
 	noErr(t, err)
 	r := res.Rows[0]
 	if r.Outcome != approvals.Look || len(r.Warnings) != 1 || r.Warnings[0].Kind != approvals.WarnOnList ||
-		!strings.Contains(r.Warnings[0].Text, "“Lab 120” for the profile lab, approved by Stan") {
+		!strings.Contains(r.Warnings[0].Text, "“Lab 120” (profile lab, approved by Stan)") {
 		t.Fatalf("%s %+v", r.Outcome, r.Warnings)
 	}
 	sue := Actor{Principal: "sue", Name: "Sue"}
