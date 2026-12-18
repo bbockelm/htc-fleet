@@ -182,9 +182,9 @@ type Desired struct {
 }
 
 // Status is a host's report, sent on every change and at least every five
-// minutes. A change of DockerProblem or SendProblem is sent at most once a
-// minute, and the counts of what waits to be sent are sent with the next
-// report.
+// minutes. DockerProblem or SendProblem coming or going is sent at most once
+// a minute; a change of their text, and the counts of what waits to be sent,
+// go with the next report.
 type Status struct {
 	Generation    string            `json:"generation"`               // last one fully applied
 	ReleaseDigest string            `json:"release_digest,omitempty"` // of the release now running

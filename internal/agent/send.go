@@ -44,7 +44,7 @@ type sender struct {
 	// nothing is sent, and everything kept.
 	admitted func() bool
 	refused  func(error) // is told when the service has removed this machine
-	changed  func()      // is told when the problem changes; may be nil
+	changed  func()      // is told when a problem comes or goes; may be nil
 
 	awake  chan struct{}
 	ending chan struct{} // closed at an orderly stop
@@ -225,8 +225,8 @@ func (s *sender) report(err error) {
 		text = err.Error()
 	}
 	s.mu.Lock()
-	changed := text != s.problem
-	if text != "" && changed {
+	changed := (text != "") != (s.problem != "")
+	if text != "" && text != s.problem {
 		s.log.Warn("could not send the audit trail or logs", "error", text)
 	}
 	s.problem = text

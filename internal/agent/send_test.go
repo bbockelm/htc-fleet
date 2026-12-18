@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -685,6 +687,47 @@ func TestLocalProblemsReported(t *testing.T) {
 		w.docker.down = true
 		w.docker.mu.Unlock()
 		w.until("the Docker problem", time.Minute, func() bool { return w.fleet.Status().DockerProblem == "cannot reach Docker" })
+		w.docker.mu.Lock()
+		w.docker.down = false
+		w.docker.mu.Unlock()
+		w.until("no Docker problem", time.Minute, func() bool { return w.fleet.Status().DockerProblem == "" })
+	})
+}
+
+// A problem's text, which may name addresses and ports that differ with each
+// attempt, brings no report; the problem coming or going does.
+func TestProblemTextBringsNoReport(t *testing.T) {
+	n := 0
+	s := &sender{log: slog.New(slog.DiscardHandler), changed: func() { n++ }}
+	s.report(errors.New("read tcp 192.0.2.23:52344->198.51.100.7:443: connection reset by peer"))
+	s.report(errors.New("read tcp 192.0.2.23:52345->198.51.100.7:443: connection reset by peer"))
+	s.report(errors.New("the service answered: trouble"))
+	if n != 1 {
+		t.Errorf("told %d times of one problem", n)
+	}
+	s.report(nil)
+	s.report(nil)
+	if n != 2 {
+		t.Errorf("told %d times of a problem and its end", n)
+	}
+	if s.problem != "" {
+		t.Errorf("the problem is %q", s.problem)
+	}
+}
+
+// Docker's going away is reported soon, also on a machine that runs nothing,
+// whose status does not change with it.
+func TestDockerProblemReported(t *testing.T) {
+	inWorld(t, func(_ *testing.T, w *world) {
+		g := w.fleet.Want(api.Desired{})
+		w.start(0)
+		w.until("nothing to run", 10*time.Minute, func() bool { return w.settled(g) })
+		time.Sleep(10 * time.Minute)
+		w.docker.mu.Lock()
+		w.docker.down = true
+		w.docker.mu.Unlock()
+		w.until("the Docker problem", time.Minute, func() bool { return w.fleet.Status().DockerProblem == "cannot reach Docker" })
+		time.Sleep(2 * time.Minute)
 		w.docker.mu.Lock()
 		w.docker.down = false
 		w.docker.mu.Unlock()

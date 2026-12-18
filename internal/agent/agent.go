@@ -39,7 +39,7 @@ type Agent struct {
 
 	kick     chan struct{} // makes the sync loop try now
 	changed  chan struct{} // the status is worth reporting
-	problems chan struct{} // DockerProblem or SendProblem changed
+	problems chan struct{} // DockerProblem or SendProblem came or went
 	enrolled sync.Mutex    // held during an interactive enrollment
 
 	mu      sync.Mutex
@@ -233,7 +233,9 @@ func (a *Agent) publish(r report) {
 	if !reflect.DeepEqual(a.last.status, r.status) {
 		notify(a.changed)
 	}
-	if r.docker != a.last.docker {
+	// Only whether there is a problem: its text, which may differ with each
+	// attempt, goes with the next report.
+	if (r.docker != "") != (a.last.docker != "") {
 		notify(a.problems)
 	}
 	a.last = r
@@ -541,8 +543,8 @@ func (a *Agent) setPaused(paused bool, who string) error {
 	return err
 }
 
-// problemsEvery is how often a change of DockerProblem or SendProblem alone
-// may bring a report. Either can come and go with each attempt.
+// problemsEvery is how often DockerProblem or SendProblem coming or going
+// alone may bring a report. Either can come and go with each attempt.
 const problemsEvery = time.Minute
 
 // reportLoop sends the status when it changes, and every five minutes. The
