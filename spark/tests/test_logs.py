@@ -2,6 +2,7 @@
 Run: python3 -m unittest discover tests"""
 import io
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -83,7 +84,7 @@ class Follow(unittest.TestCase):
                          ["starter slot1_1: (700 lines left out)", f"starter slot1_1: {T}y"])
 
 
-LIMITS = {"IDLE_MINUTES": "15", "OWNER_DISK_MB": "1000", "START_FREE_MB": "300", "EVICT_FREE_MB": "200", "HURRY_FREE_MB": "100"}
+LIMITS = {"IDLE_SECONDS": "900", "OWNER_DISK_MB": "1000", "START_FREE_MB": "300", "EVICT_FREE_MB": "200", "HURRY_FREE_MB": "100"}
 AWAY = {"OwnerPaused": False, "OwnerIdleSeconds": 1000, "OwnerGpuProcs": 0, "OwnerLoad": 0.5, "HostMemAvailableMb": 5000}
 
 
@@ -139,10 +140,28 @@ class FarEnd(unittest.TestCase):
             far_end.log.file.close()
 
 
+class Settings(unittest.TestCase):
+    DUMP = ("# Configuration from machine: spark\n\n# Parameters with names that match:\n"
+            "HTC_EP_JOB_NETWORK = nat\nHTC_EP_IMAGE = ghcr.io/x/htc-ep@sha256:1\n"
+            'DEFAULT_CONTAINER_IMAGE = "docker://ghcr.io/x/htc-ep@sha256:2"\n'
+            "HTC_EP_ALLOWED_NETWORKS = \nKillFreeMemory = 6144\nSTART = True && Foo\n")
+
+    def test_read_from_htcondor(self):
+        done = subprocess.CompletedProcess([], 0, stdout=self.DUMP)
+        with mock.patch.object(cs.subprocess, "run", return_value=done) as run:
+            self.assertEqual(cs.settings(), {"JOB_NETWORK": "nat", "IMAGE": "ghcr.io/x/htc-ep@sha256:1",
+                                             "DEFAULT_IMAGE": "ghcr.io/x/htc-ep@sha256:2", "ALLOW_NETS": "", "KILL_FREE_MB": "6144"})
+        self.assertEqual(run.call_args.args[0], ["condor_config_val", "-dump", "-expanded"])
+
+    def test_unreadable(self):
+        for error in (OSError("no such file"), subprocess.CalledProcessError(1, "condor_config_val")):
+            with mock.patch.object(cs.subprocess, "run", side_effect=error):
+                self.assertEqual(cs.settings(), {})
+
+
 class VpnWaiting(unittest.TestCase):
     def waiting(self, network, report, uptime=110):
-        settings = {"settings": {"JOB_NETWORK": network}}.get
-        with mock.patch.object(cs, "settings", side_effect=settings), mock.patch.object(cs, "read", return_value=report), \
+        with mock.patch.object(cs, "settings", return_value={"JOB_NETWORK": network}), mock.patch.object(cs, "read", return_value=report), \
                 mock.patch.object(cs, "uptime", return_value=uptime):
             return cs.vpn_waiting()
 

@@ -48,57 +48,148 @@ func (e *MovedError) Error() string {
 		e.File, e.Name, e.Value, e.Fixed, e.Name, e.Fixed, e.Name)
 }
 
-// LoadConfig reads the settings file at path, if there is one, and what
-// install kept. It refuses a file that anyone but root could have written.
-func LoadConfig(path string) (*Config, error) {
-	return loadConfig(path, filepath.Join(stateDir, installedFile))
+// places are where the settings are. Tests have their own.
+type places struct {
+	conf      string // ConfigFile
+	dir       string // ConfigDir
+	keys      string // KeysDir
+	json      string // DefaultConfigPath
+	installed string // settings.json in the state directory
 }
 
-func loadConfig(path, installedPath string) (*Config, error) {
-	c, given, data, err := readSettingsFile(path)
+func defaultPlaces(conf string) places {
+	return places{conf: conf, dir: ConfigDir, keys: KeysDir, json: DefaultConfigPath, installed: filepath.Join(stateDir, installedFile)}
+}
+
+// LoadConfig reads the settings: the configuration in HTCondor's language
+// that starts at path, or what install kept if there is no file at path, and
+// on top the JSON settings file of earlier releases if an administrator wrote
+// one. A path that ends in .json names that JSON file instead, with the
+// configuration at ConfigFile. It refuses a file that anyone but root could
+// have written.
+func LoadConfig(path string) (*Config, error) {
+	if strings.HasSuffix(path, ".json") {
+		p := defaultPlaces(ConfigFile)
+		p.json = path
+		return loadConfig(p)
+	}
+	return loadConfig(defaultPlaces(path))
+}
+
+func loadConfig(p places) (*Config, error) {
+	jc, given, data, err := readSettingsFile(p.json)
 	if err != nil {
 		return nil, err
 	}
 	var inst installed
-	kept, err := readInstalled(installedPath, &inst)
+	kept, err := readInstalled(p.installed, &inst)
 	if err != nil {
 		return nil, err
 	}
 	if data != nil && kept != nil && bytes.Equal(data, kept) {
 		// The copy that install writes for older versions says only what
 		// install kept.
-		c, given = &Config{}, nil
+		given = nil
 	}
-	c.origins = map[string]string{}
-	for _, name := range Settings {
-		c.origins[name] = FromDefault
-		if given[name] {
-			c.origins[name] = FromFile
+	c := &Config{}
+	switch _, err := os.Lstat(p.conf); {
+	case err == nil:
+		cc, files, err := readChain(p.conf)
+		if err != nil {
+			return nil, err
 		}
+		if err := c.fromConf(cc); err != nil {
+			return nil, fmt.Errorf("%s: %w", p.conf, err)
+		}
+		c.file, c.files = p.conf, files
+		var unknown []string
+		for _, name := range unknownKnobs(cc) {
+			bare := strings.ToUpper(name)
+			if _, rest, ok := strings.Cut(bare, "."); ok {
+				bare = rest
+			}
+			if strings.HasPrefix(bare, "ZYGOTE_") {
+				o, _ := cc.Origin(name)
+				unknown = append(unknown, location(o)+": "+name)
+				continue
+			}
+			c.warnings = append(c.warnings, fmt.Sprintf("%s is not a setting of htc-zygote, and is ignored", name))
+		}
+		if len(unknown) > 0 {
+			return nil, fmt.Errorf("not settings of htc-zygote: %s", strings.Join(unknown, ", "))
+		}
+	case errors.Is(err, fs.ErrNotExist):
+		cc := newConf()
+		if err := cc.ReadSource(defaultsName, strings.NewReader(defaultsConf)); err != nil {
+			return nil, err
+		}
+		if err := c.fromConf(cc); err != nil {
+			return nil, err
+		}
+		if inst.Service != "" {
+			c.Service, c.origins[knobURL] = inst.Service, FromState
+		}
+		if len(inst.ReleaseKeys) > 0 {
+			c.ReleaseKeys, c.origins[knobReleaseKeys] = slices.Clone(inst.ReleaseKeys), FromState
+		}
+	default:
+		return nil, err
 	}
-	if !given["service"] && inst.Service != "" {
-		c.Service, c.origins["service"] = inst.Service, FromState
-	}
-	if !given["release_keys"] && len(inst.ReleaseKeys) > 0 {
-		c.ReleaseKeys, c.origins["release_keys"] = slices.Clone(inst.ReleaseKeys), FromState
+	if len(given) > 0 {
+		c.jsonFile = p.json
+		c.warnings = append(c.warnings, jc.warnings...)
+		c.applyJSON(jc, given)
+		over := ""
+		if c.file != "" {
+			over = fmt.Sprintf(", and its settings win over those of %s", c.file)
+		}
+		c.warnings = append(c.warnings, fmt.Sprintf("%s is read in this release only%s; "+
+			"\"sudo htc-zygote status\" shows its settings in HTCondor's configuration. Put them in a file in %s and remove it",
+			p.json, over, p.dir))
 	}
 	if c.Service == "" && len(c.ReleaseKeys) == 0 {
-		return nil, fmt.Errorf("this machine is not set up: neither %s nor %s names a service. "+
-			"Run: htc-zygote install -service URL -release-keys FILE", path, installedPath)
+		return nil, fmt.Errorf("this machine is not set up: nothing names a service. " +
+			"Run: htc-zygote install -service URL -release-keys FILE")
 	}
 	if err := c.complete(); err != nil {
-		if c.file != "" {
-			return nil, fmt.Errorf("%s: %w", c.file, err)
+		if f := c.File(); f != "" {
+			return nil, fmt.Errorf("%s: %w", f, err)
 		}
 		return nil, err
 	}
 	return c, nil
 }
 
+// applyJSON puts the settings that the JSON file gives over c's.
+func (c *Config) applyJSON(jc *Config, given map[string]bool) {
+	for _, name := range jsonSettings {
+		if !given[name] {
+			continue
+		}
+		switch name {
+		case "service":
+			c.Service = jc.Service
+		case "release_keys":
+			c.ReleaseKeys = jc.ReleaseKeys
+		case "allow":
+			c.Allow = jc.Allow
+		case "self_update":
+			c.SelfUpdate = jc.SelfUpdate
+		case "send_logs":
+			c.SendLogs = jc.SendLogs
+		case "log_buffer_mb":
+			c.LogBufferMB = jc.LogBufferMB
+		}
+		for _, k := range jsonKnobs[name] {
+			c.origins[k] = c.jsonFile
+		}
+	}
+}
+
 // readInstalled reads what install kept into v, and returns the file's
 // content. It is nil if there is no such file.
 func readInstalled(path string, v *installed) ([]byte, error) {
-	switch err := checkOwnedByRoot(path, true); {
+	switch err := checkRootFile(path); {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, nil
 	case err != nil:
@@ -114,7 +205,7 @@ func readInstalled(path string, v *installed) ([]byte, error) {
 	return data, nil
 }
 
-// CheckFile checks the settings file, if there is one, on its own.
+// CheckFile checks the JSON settings file, if there is one, on its own.
 func CheckFile(path string) error {
 	_, _, _, err := readSettingsFile(path)
 	return err
@@ -123,7 +214,7 @@ func CheckFile(path string) error {
 // readSettingsFile reads the settings file, says which settings it has, and
 // returns its content. A file that is not there has none.
 func readSettingsFile(path string) (*Config, map[string]bool, []byte, error) {
-	if err := checkOwnedByRoot(path, true); errors.Is(err, fs.ErrNotExist) {
+	if err := checkRootFile(path); errors.Is(err, fs.ErrNotExist) {
 		return &Config{}, nil, nil, nil
 	} else if err != nil {
 		return nil, nil, nil, fmt.Errorf("refusing the settings in %s: %w", path, err)
@@ -194,7 +285,7 @@ func checkRemoved(file, name string, raw json.RawMessage, fixed string) error {
 // another spelling, or the last of two, without a word.
 func settingsMembers(data []byte) (map[string]json.RawMessage, error) {
 	known := map[string]bool{}
-	for _, name := range append(slices.Clone(Settings), removedSettings...) {
+	for _, name := range append(slices.Clone(jsonSettings), removedSettings...) {
 		known[name] = true
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))

@@ -94,6 +94,100 @@ func TestDatabaseKeyRotation(t *testing.T) {
 	}
 }
 
+// In the HTCondor form every key in SEC_PASSWORD_DIRECTORY keeps the
+// database's key: a new key put beside the old one takes over from it.
+func TestDatabaseKeyRotationInDirectory(t *testing.T) {
+	var logs logBuffer
+	f := newFleet(t, withPoolTokens, withLog(&logs))
+	dir := filepath.Dir(f.cfg.PoolTokens.SigningKeyFile)
+	oldKey := f.cfg.PoolTokens.SigningKeyFile
+	f.cfg.Database.SigningKeyDir = dir
+	f.stop()
+	f.start()
+	b := f.signIn("Olive", "members")
+	f.stop()
+
+	// A key elsewhere does not open the database.
+	elsewhere := filepath.Join(t.TempDir(), "fleet-key-2")
+	if err := mint.CreateKey(elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	cfg := *f.cfg
+	cfg.PoolTokens.SigningKeyFile, cfg.Database.SigningKeyDir = elsewhere, filepath.Dir(elsewhere)
+	cfg.PublicURL, cfg.OIDC.Issuer = f.url, "http://"+idpAddr
+	if err := cfg.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(t.Context(), &cfg, f.opts); err == nil || !strings.Contains(err.Error(), "refusing to start") {
+		t.Fatalf("started without the old key: %v", err)
+	}
+
+	// Beside the old one, it gets a copy at the next start.
+	newKey := filepath.Join(dir, "fleet-key-2")
+	if err := mint.CreateKey(newKey); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.PoolTokens.SigningKeyFile = newKey
+	f.start()
+	var s webSessionInfo
+	b.get("/session", &s)
+	if !s.SignedIn {
+		t.Errorf("with both keys: %+v", s)
+	}
+	f.stop()
+
+	if err := os.Remove(oldKey); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	b.get("/session", &s)
+	if !s.SignedIn {
+		t.Errorf("with the new key alone: %+v", s)
+	}
+	f.stop()
+
+	// A file there that is not a usable key is passed over with a warning
+	// that names it; hidden files and directories are not keys.
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".hidden"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, "README")
+	if err := os.WriteFile(bad, []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	b.get("/session", &s)
+	if !s.SignedIn {
+		t.Errorf("with %s beside the key: %+v", bad, s)
+	}
+	f.stop()
+	if w := logs.lines("level=WARN", "cannot be used", bad); len(w) != 1 {
+		t.Errorf("warnings about %s: %q", bad, w)
+	}
+	if w := logs.lines("level=WARN", "cannot be used", "hidden"); len(w) != 0 {
+		t.Errorf("warnings about a hidden file: %q", w)
+	}
+
+	// With no usable key left the service does not start, and the error
+	// names the files.
+	if err := os.WriteFile(newKey, []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg = *f.cfg
+	cfg.PoolTokens.Enabled = false
+	cfg.PublicURL, cfg.OIDC.Issuer = f.url, "http://"+idpAddr
+	if err := cfg.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := New(t.Context(), &cfg, f.opts)
+	if err == nil || !strings.Contains(err.Error(), "no signing key can be used") || !strings.Contains(err.Error(), bad) || !strings.Contains(err.Error(), newKey) {
+		t.Fatalf("started without a usable key: %v", err)
+	}
+}
+
 // writeOAuthKey leaves an OAuth key file as an earlier version did.
 func writeOAuthKey(key []byte) func(*fleet) {
 	return func(f *fleet) {

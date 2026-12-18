@@ -80,13 +80,17 @@ func TestShowEnrollment(t *testing.T) {
 
 func TestDescribeSettings(t *testing.T) {
 	var out bytes.Buffer
-	describe(&out, &agent.Overview{Service: "https://fleet.test", Enrolled: true, SettingsFile: "/etc/htc-zygote/config.json",
-		Settings: map[string]string{"service": agent.FromState, "release_keys": agent.FromState, "allow": agent.FromFile, "send_logs": agent.FromDefault}})
-	for _, want := range []string{"service       htc-zygote install", "release_keys  htc-zygote install",
-		"allow         /etc/htc-zygote/config.json", "send_logs     default"} {
+	describe(&out, &agent.Overview{Service: "https://fleet.test", Enrolled: true, SettingsFile: agent.ConfigFile,
+		Settings: map[string]string{"FLEETD_URL": agent.FromState, "FLEET_RELEASE_KEYS": "/etc/htc-zygote/config.d/00-install.conf:3",
+			"ZYGOTE_ALLOW_GPUS": "/etc/htc-zygote/config.d/50-site.conf:1", "ZYGOTE_SEND_LOGS": agent.FromDefault}})
+	for _, want := range []string{"FLEETD_URL          htc-zygote install", "FLEET_RELEASE_KEYS  /etc/htc-zygote/config.d/00-install.conf:3",
+		"ZYGOTE_ALLOW_GPUS   /etc/htc-zygote/config.d/50-site.conf:1", "ZYGOTE_SEND_LOGS    default"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in\n%s", want, out.String())
 		}
+	}
+	if strings.Index(out.String(), "FLEETD_URL") > strings.Index(out.String(), "ZYGOTE_SEND_LOGS") {
+		t.Errorf("not in order:\n%s", out.String())
 	}
 }
 

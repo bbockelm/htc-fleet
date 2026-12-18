@@ -33,7 +33,7 @@ func Convert(path string) ([]byte, []string, error) {
 	}
 	c := file.config()
 	c.resolve(dir)
-	w := &confWriter{set: map[string]string{}}
+	w := &confWriter{set: map[string]string{}, dbKeys: c.PoolTokens.SigningKeyFile != "" || len(c.Database.SigningKeyFiles) > 0}
 	fmt.Fprintf(&w.b, "# htc-fleetd's configuration, converted from %s by htc-fleetd convert-config.\n", filepath.Base(path))
 	w.b.WriteString("# docs/fleetd.md describes every setting.\n")
 	var old *condorconfig.Config
@@ -55,8 +55,8 @@ func Convert(path string) ([]byte, []string, error) {
 	}
 	if c.DefaultProfile != "" {
 		w.blank()
-		w.commentText(fmt.Sprintf("default_profile (%s) is not carried over: set default_profile in the repository's fleet.json.", c.DefaultProfile))
-		w.warnings = append(w.warnings, "default_profile is left out: set default_profile in the repository's fleet.json")
+		w.commentText(fmt.Sprintf("default_profile (%s) is not carried over: set FLEET_DEFAULT_PROFILE in the repository's fleet.conf.", c.DefaultProfile))
+		w.warnings = append(w.warnings, "default_profile is left out: set FLEET_DEFAULT_PROFILE in the repository's fleet.conf")
 	}
 	w.keyDirectory(c, dir, old != nil)
 	if old != nil && len(w.errs) == 0 {
@@ -74,6 +74,7 @@ type confWriter struct {
 	set      map[string]string    // the value of each knob written, as HTCondor would read it
 	scope    bool                 // write HTCondor's own knobs as FLEETD.NAME
 	copied   *condorconfig.Config // the reader's configuration, copied in above
+	dbKeys   bool                 // the JSON form keeps the database's key under signing keys
 	errs     []error
 	warnings []string
 }
@@ -88,7 +89,7 @@ func (w *confWriter) write(c *Config) {
 	w.fileOrNone(knobKeyFile, c.TLSKeyFile)
 	w.boolean(knobBehindTLSProxy, c.BehindTLSProxy)
 	w.list(knobTrustedProxies.Name(), c.TrustedProxies, ", \t")
-	w.str(knobSpool, c.DataDir)
+	w.str(knobDataDir, c.DataDir)
 	w.str(knobZygoteDir, c.ZygoteDir)
 
 	o := c.OIDC
@@ -101,8 +102,8 @@ func (w *confWriter) write(c *Config) {
 	w.str(knobGroupsClaim, o.GroupsClaim)
 	w.list(knobStaffGroups.Name(), o.StaffGroups, ",")
 	w.list(knobEnrollGroups.Name(), o.EnrollGroups, ",")
-	w.seconds(knobSessionIdle, o.SessionIdle)
-	w.seconds(knobSessionLifetime, o.SessionLifetime)
+	w.duration(knobSessionIdle, o.SessionIdle)
+	w.duration(knobSessionLifetime, o.SessionLifetime)
 
 	g := c.Git
 	w.section(g.Text)
@@ -120,20 +121,20 @@ func (w *confWriter) write(c *Config) {
 	w.poolTokens(c)
 
 	w.section(c.Enrollment.Text)
-	w.seconds(knobApprovalLifetime, c.Enrollment.ApprovalLifetime)
+	w.duration(knobApprovalLifetime, c.Enrollment.ApprovalLifetime)
 
 	a := c.Audit
 	w.section(a.Text)
-	w.seconds(knobAuditKeepRoutine, a.KeepRoutine)
-	w.seconds(knobAuditKeepPeople, a.KeepPeople)
-	w.seconds(knobAuditKeepMachines, a.KeepMachines)
+	w.duration(knobAuditKeepRoutine, a.KeepRoutine)
+	w.duration(knobAuditKeepPeople, a.KeepPeople)
+	w.duration(knobAuditKeepMachines, a.KeepMachines)
 	w.integer(knobAuditMachineMB, a.PerMachineMB)
 	w.integer(knobAuditTotalMB, a.MachinesMB)
 	w.str(knobCommandListen, a.ReadAddress)
 
 	l := c.Logs
 	w.section(l.Text)
-	w.seconds(knobLogsKeep, l.Keep)
+	w.duration(knobLogsKeep, l.Keep)
 	w.integer(knobLogsMachineMB, l.PerMachineMB)
 	w.integer(knobLogsTotalMB, l.TotalMB)
 }
@@ -177,15 +178,39 @@ func (w *confWriter) poolTokens(c *Config) {
 	d := c.Database
 	w.section(d.Text)
 	w.str(knobKEKFile, d.KEKFile)
-	if d.SigningKeyFiles != nil {
-		names := make([]string, len(d.SigningKeyFiles))
-		for i, f := range d.SigningKeyFiles {
-			names[i] = f
-			if dir != "" && filepath.Dir(f) == dir && !strings.EqualFold(filepath.Base(f), "POOL") {
-				names[i] = filepath.Base(f)
-			}
+	w.databaseKeys(c, dir)
+}
+
+// databaseKeys writes database.signing_key_files, which in the HTCondor form
+// are every key in SEC_PASSWORD_DIRECTORY. Each must be in that directory,
+// which is the signing key's if there is one.
+func (w *confWriter) databaseKeys(c *Config, dir string) {
+	files := c.Database.SigningKeyFiles
+	if len(files) == 0 {
+		return
+	}
+	if dir == "" {
+		dir = filepath.Dir(files[0])
+		w.str(knobPasswordDirectory, dir)
+	}
+	listed := map[string]bool{c.PoolTokens.SigningKeyFile: true}
+	for _, f := range files {
+		listed[f] = true
+		if filepath.Dir(f) != dir {
+			w.errs = append(w.errs, fmt.Errorf("database.signing_key_files %s: the database's key is kept under the keys in "+
+				"SEC_PASSWORD_DIRECTORY, %s; move the file there, and convert again", f, dir))
 		}
-		w.list(knobDatabaseSigningKeys.Name(), names, ", \t")
+	}
+	d := Database{SigningKeyDir: dir}
+	others, err := d.DirectoryKeys()
+	if err != nil {
+		w.errs = append(w.errs, fmt.Errorf("database.signing_key_files: %w", err))
+		return
+	}
+	for _, f := range others {
+		if !listed[f] {
+			w.warnings = append(w.warnings, fmt.Sprintf("%s in SEC_PASSWORD_DIRECTORY will keep the database's key as well", f))
+		}
 	}
 }
 
@@ -282,6 +307,8 @@ func (w *confWriter) check(old *condorconfig.Config, oldFile string, tokens bool
 		case have && !sameValue(ours, got):
 			w.errs = append(w.errs, fmt.Errorf("%s in %s would be %q, not %q; convert by hand", o.Param, o, got, ours))
 		case have:
+		case name == knobSpool.Name() && w.set[knobDataDir.Name()] != "":
+			// FLEETD_DATA_DIR wins over it.
 		case set && strings.HasPrefix(name, "AUTH_SSL_"):
 			w.errs = append(w.errs, fmt.Errorf("%s in %s would also turn on https for htc-fleetd's web listener, "+
 				"which the JSON configuration does not; convert by hand", o.Param, o))
@@ -318,6 +345,10 @@ func (w *confWriter) check(old *condorconfig.Config, oldFile string, tokens bool
 		return
 	}
 	w.warnings = append(w.warnings, c.warnings...)
+	if dir := c.Database.SigningKeyDir; dir != "" && !w.dbKeys {
+		w.warnings = append(w.warnings, fmt.Sprintf("SEC_PASSWORD_DIRECTORY is %s for the audit reader; every key there "+
+			"will keep the database's key as well", dir))
+	}
 }
 
 // origin is where name's value comes from.
@@ -486,6 +517,14 @@ func (w *confWriter) integer(k condorconfig.IntKnob, v int) {
 	if v != 0 {
 		w.line(k.Name(), strconv.Itoa(v), strconv.Itoa(v))
 	}
+}
+
+func (w *confWriter) duration(k condorconfig.DurationKnob, d Duration) {
+	if d == 0 {
+		return
+	}
+	text := FormatDuration(d.D())
+	w.line(k.Name(), text, text)
 }
 
 func (w *confWriter) seconds(k condorconfig.SecondsKnob, d Duration) {

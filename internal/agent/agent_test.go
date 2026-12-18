@@ -941,11 +941,11 @@ func TestDockerRestarts(t *testing.T) {
 // allows.
 func TestReportsSettings(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
-		w.cfg.file, w.cfg.origins = "/etc/htc-zygote/config.json", map[string]string{"allow": FromFile, "service": FromState}
+		w.cfg.file, w.cfg.origins = ConfigFile, map[string]string{knobImages: "/etc/htc-zygote/config.d/50-site.conf:3", knobURL: FromState}
 		running(w)
 		st := w.fleet.Status()
-		if st.Settings == nil || st.Settings.File != "/etc/htc-zygote/config.json" || st.Settings.Origins["allow"] != api.FromFile ||
-			st.Settings.Origins["service"] != api.FromInstall || !reflect.DeepEqual(st.Settings.Allow, w.cfg.Allow) {
+		if st.Settings == nil || st.Settings.File != ConfigFile || st.Settings.Origins[knobImages] != "/etc/htc-zygote/config.d/50-site.conf:3" ||
+			st.Settings.Origins[knobURL] != api.FromInstall || !reflect.DeepEqual(st.Settings.Allow, w.cfg.Allow) {
 			t.Errorf("settings = %+v", st.Settings)
 		}
 	})
@@ -961,11 +961,11 @@ func TestFitStatus(t *testing.T) {
 	for i := range 20000 {
 		big.Images = append(big.Images, fmt.Sprintf("reg.test/image-%d", i))
 	}
-	settings := &api.Settings{File: "/etc/x", Allow: big, Origins: map[string]string{"allow": FromFile}}
+	settings := &api.Settings{File: "/etc/x", Allow: big, Origins: map[string]string{knobImages: "/etc/x:1"}}
 	got := fitStatus(api.Status{Generation: "g", Settings: settings})
 	b, err := json.Marshal(got)
 	if err != nil || len(b) > api.MaxStatusBytes/2 || got.Generation != "g" || got.Settings.Allow != nil || !got.Settings.AllowLeftOut ||
-		got.Settings.File != "/etc/x" || got.Settings.Origins["allow"] != FromFile {
+		got.Settings.File != "/etc/x" || got.Settings.Origins[knobImages] != "/etc/x:1" {
 		t.Errorf("big: %d bytes, %+v", len(b), got.Settings)
 	}
 	if settings.Allow == nil || settings.AllowLeftOut {

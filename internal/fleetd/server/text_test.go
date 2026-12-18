@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,5 +40,23 @@ func TestCleanText(t *testing.T) {
 		if got := cleanText(c.in, 41); got != c.want {
 			t.Errorf("cleanText(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// The release formats a host reports are bounded.
+func TestCleanFormats(t *testing.T) {
+	many := make([]int, 100000)
+	for i := range many {
+		many[i] = i - 5
+	}
+	s := &api.Status{ReleaseFormats: many}
+	cleanStatus(s)
+	if len(s.ReleaseFormats) != maxFormats || s.ReleaseFormats[0] != 1 || s.ReleaseFormats[maxFormats-1] != maxFormats {
+		t.Errorf("%v", s.ReleaseFormats)
+	}
+	s = &api.Status{ReleaseFormats: []int{2, 1, 2, 1 << 40, 0}}
+	cleanStatus(s)
+	if !slices.Equal(s.ReleaseFormats, []int{1, 2}) {
+		t.Errorf("%v", s.ReleaseFormats)
 	}
 }

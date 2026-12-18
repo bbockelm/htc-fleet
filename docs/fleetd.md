@@ -79,7 +79,7 @@ wrong list, all hosts share one rate limit, or a client can choose its address.
 
 ### Run one copy
 
-The state is an SQLite database, `fleet.db`, in `SPOOL`. Run one copy of the
+The state is an SQLite database, `fleet.db`, in `FLEETD_DATA_DIR`. Run one copy of the
 service, on a local file system. To back it up while it runs:
 
 ```
@@ -101,14 +101,17 @@ A file whose name ends in `.json`, or that starts with `{`, is [the JSON
 form](#the-json-form).
 
 File names are used as written, as in HTCondor: a relative one is taken from
-the directory that htc-fleetd runs in. Times are seconds, and may be written
-like `8 * $(HOUR)`. Lists are separated by commas or spaces; lists of groups by
+the directory that htc-fleetd runs in. Times of settings that start with
+`FLEETD_` are Go durations with a unit, such as `90s`, `15m`, `8h` or `1h30m`.
+A time in seconds, such as `172800` or `48 * $(HOUR)`, as earlier releases
+wrote, is read with a warning that gives the duration. Times of HTCondor's own settings are seconds, and may be written like
+`8 * $(HOUR)`. Lists are separated by commas or spaces; lists of groups by
 commas only. A list may also be a JSON array. A name that starts with `FLEETD_`
 or `FLEET_` and is not a setting is a warning, but for HTCondor's settings of
 every daemon, such as `FLEETD_LOG` and `FLEETD_ARGS`.
 
 On a central manager, `-config /etc/condor/condor_config` reads the pool's own
-configuration. Then set `FLEETD.SPOOL`, not `SPOOL`, and likewise any other
+configuration. Then set `FLEETD_DATA_DIR`, and set `FLEETD.NAME`, not `NAME`, for any other
 setting that the pool has. htc-fleetd reads its signing key's name only from
 `FLEETD.SEC_TOKEN_ISSUER_KEY`: `SEC_TOKEN_ISSUER_KEY` alone is the pool's.
 
@@ -119,7 +122,8 @@ setting that the pool has. htc-fleetd reads its signing key's name only from
 | `AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE` | none | Certificate and key, one file each. Setting them turns on https for the web listener; the audit reader uses them too. HTCondor's default is not used |
 | `FLEETD_BEHIND_TLS_PROXY` | `False` | Allow plain http on an address other than loopback |
 | `FLEETD_TRUSTED_PROXIES` | `127.0.0.1, ::1` | Addresses or prefixes of proxies |
-| `SPOOL` | required | Where the database is. HTCondor's default is not used |
+| `FLEETD_DATA_DIR` | required | Where the database is |
+| `SPOOL` | none | Where the database is if `FLEETD_DATA_DIR` is not set. HTCondor's default is not used |
 | `FLEET_RELEASE_KEYS` | required | Public keys that may sign: file names, or the keys themselves |
 | `FLEETD_ZYGOTE_DIR` | see [Installing htc-zygote](#installing-htc-zygote) | Builds and packages of `htc-zygote` to offer |
 
@@ -142,8 +146,12 @@ in its `LOCAL_CONFIG_DIR`, change these only by setting `FLEETD.NAME`; they
 can change any setting named `FLEETD_`.
 A conversion that would change a setting of the audit reader, or one of
 htc-fleetd's, is an error, and so is a signing key in a directory with other
-files of htc-fleetd's.
-`default_profile` is left out: set it in [`fleet.json`](#fleetjson). Check the
+files of htc-fleetd's. Each of `database.signing_key_files` must be in the
+directory of `pool_tokens.signing_key_file`, which becomes
+`SEC_PASSWORD_DIRECTORY`; other files there are named in a warning, since they
+keep the database's key as well.
+`default_profile` is left out: set `FLEET_DEFAULT_PROFILE` in
+[`fleet.conf`](#fleetconf). Check the
 result with `htc-fleetd check -config htc-fleetd.conf`, put it in place, and
 remove the `.json`.
 
@@ -153,8 +161,8 @@ a warning:
 - `git.poll_interval`, `enrollment.code_lifetime`, `enrollment.per_minute`,
   `enrollment.max_per_source`, `enrollment.max_total`,
   `audit.journal_file_mb`, `audit.journal_files`: now fixed.
-- `default_profile`: now in [`fleet.json`](#fleetjson). While `fleet.json` has
-  none, the JSON file's is used.
+- `default_profile`: now `FLEET_DEFAULT_PROFILE` in [`fleet.conf`](#fleetconf).
+  While the repository sets none, the JSON file's is used.
 
 ### Sign-in
 
@@ -167,8 +175,8 @@ a warning:
 | `FLEETD_OAUTH2_GROUPS_CLAIM` | `groups` | Claim with the list of groups |
 | `FLEETD_STAFF_GROUPS` | required | May do everything |
 | `FLEETD_ENROLL_GROUPS` | none | May add machines without approval |
-| `FLEETD_SESSION_IDLE` | `48 * $(HOUR)` | A session ends this long after its last use |
-| `FLEETD_SESSION_LIFETIME` | `30 * 24 * $(HOUR)` | and at the latest this long after the sign-in; at most 30 days |
+| `FLEETD_SESSION_IDLE` | `48h` | A session ends this long after its last use |
+| `FLEETD_SESSION_LIFETIME` | `720h` | and at the latest this long after the sign-in; at most 30 days |
 
 Each use of a session moves its end. Its cookie ends with it, so a session
 outlasts a browser restart.
@@ -283,7 +291,7 @@ is slow to answer holds up no other.
 
 htc-fleetd connects with HTCondor's `SEC_CLIENT_*` settings and offers only the
 token in `FLEETD.SEC_TOKEN_DIRECTORY`, which must be apart from
-`SEC_PASSWORD_DIRECTORY`, `SPOOL` and `FLEETD_ZYGOTE_DIR`. Issue the token on
+`SEC_PASSWORD_DIRECTORY`, `FLEETD_DATA_DIR` and `FLEETD_ZYGOTE_DIR`. Issue the token on
 the central manager, for an identity outside the machines' trust domain, and
 allow it only `DAEMON` at the collector:
 
@@ -331,7 +339,7 @@ Sessions and sign-ins in flight are kept in the database encrypted: who the
 person is, their groups, what the identity provider sent, the CSRF token, and
 the PKCE verifier and return address of a sign-in. So is the key with which
 codes and access tokens for machines are made, which earlier versions kept in
-`oauth.key` in `SPOOL`; that file is taken in at the first start with a
+`oauth.key` in `FLEETD_DATA_DIR`; that file is taken in at the first start with a
 key, and removed. A file of all zeros, a link, or one that others may read is
 refused. Cookies and the `state` of a sign-in are stored only as
 hashes. What is deleted from the database is overwritten.
@@ -339,14 +347,16 @@ hashes. What is deleted from the database is overwritten.
 Each row has its own key, which is encrypted under the database's key with
 AES-256-GCM. The database's key is made when the service first starts with a
 signing key, and is kept in the database encrypted under each available
-signing key: the one that `FLEETD.SEC_TOKEN_ISSUER_KEY` names, if it is set, and
-those in `FLEETD_DATABASE_SIGNING_KEYS`. Any one of them opens it. A signing key that has no copy
+signing key: every file in `SEC_PASSWORD_DIRECTORY` but directories and names
+that start with `.`, as HTCondor reads it. HTCondor's own `POOL` key is one of
+them when it is there and the service can read it. The directory is used if the
+configuration sets it, or if `FLEETD.SEC_TOKEN_ISSUER_KEY` names a key in it.
+Any one of the keys opens the database's key. A signing key that has no copy
 yet gets one at the next start.
 
 | Setting | Default | |
 |---|---|---|
 | `FLEETD_DATABASE_KEK_FILE` | none | A key that you make, from which the database's key is derived instead. It is never created |
-| `FLEETD_DATABASE_SIGNING_KEYS` | none | Other signing keys, such as the previous pool key: names in `SEC_PASSWORD_DIRECTORY`, or paths. They sign nothing |
 
 Make a `FLEETD_DATABASE_KEK_FILE` with `openssl rand -hex 32 > FILE`. Like a signing key, it
 must belong to the service's user or to `root`, and only a file of `root`'s
@@ -354,13 +364,17 @@ may also be readable by the service's group. With signing keys as well, the
 database's key is also kept under them, so that the file can later be removed. A database whose key was made
 under the signing keys cannot be given a `FLEETD_DATABASE_KEK_FILE` later.
 
-To change the pool key, list the old one in `FLEETD_DATABASE_SIGNING_KEYS`, start the
-service once, and then remove it.
+To change the pool key, add the new key to `SEC_PASSWORD_DIRECTORY`, start the
+service once, and then remove the old one.
 
-Both settings are optional. A file named in either that cannot be read keeps
-the service from starting, and the error names it; so does
-the key that `FLEETD.SEC_TOKEN_ISSUER_KEY` names, unless pool tokens are off and the
-file does not exist.
+Both are optional. A file in `SEC_PASSWORD_DIRECTORY` that cannot be read or
+is not a usable key, such as one shorter than 32 bytes, is passed over with a
+warning that names it; the service does not start if no usable key remains.
+With pool tokens on, the key of `FLEETD.SEC_TOKEN_ISSUER_KEY` must be usable.
+With pool tokens off, a `SEC_PASSWORD_DIRECTORY` or a key of
+`FLEETD.SEC_TOKEN_ISSUER_KEY` that does not exist is not used, and one that
+cannot be used is passed over with a warning. `FLEETD_DATABASE_SIGNING_KEYS`, of an earlier release,
+is ignored with a warning.
 
 Without a signing key or a `FLEETD_DATABASE_KEK_FILE`, sessions are stored unencrypted, the
 OAuth key stays in `oauth.key`, and the log says so. They are encrypted when a
@@ -390,14 +404,14 @@ version has used, so nobody can sign in to it.
 
 | Setting | Default | |
 |---|---|---|
-| `FLEETD_APPROVAL_LIFETIME` | `14 * 24 * $(HOUR)` | How long a machine waits for staff |
-| `FLEETD_AUDIT_KEEP_ROUTINE` | `90 * 24 * $(HOUR)` | Sign-ins, refusals, tokens and offers. Entries about changes are kept for good |
-| `FLEETD_AUDIT_KEEP_PEOPLE` | `400 * 24 * $(HOUR)` | Name, `email` and `eppn` of a person who has not signed in since, unless they own a machine or have or gave a grant. The audit log keeps the principal |
-| `FLEETD_AUDIT_KEEP_MACHINES` | `400 * 24 * $(HOUR)` | Machines' audit trails |
+| `FLEETD_APPROVAL_LIFETIME` | `336h` | How long a machine waits for staff |
+| `FLEETD_AUDIT_KEEP_ROUTINE` | `2160h` | Sign-ins, refusals, tokens and offers. Entries about changes are kept for good |
+| `FLEETD_AUDIT_KEEP_PEOPLE` | `9600h` | Name, `email` and `eppn` of a person who has not signed in since, unless they own a machine or have or gave a grant. The audit log keeps the principal |
+| `FLEETD_AUDIT_KEEP_MACHINES` | `9600h` | Machines' audit trails |
 | `FLEETD_AUDIT_MACHINE_MB` | `20` | Trail of one machine |
 | `FLEETD_AUDIT_TOTAL_MB` | `10000` | Trails of all machines |
 | `FLEETD_COMMAND_LISTEN_ADDR` | off | Address on which HTCondor's audit collector may read the journal |
-| `FLEETD_MACHINE_LOGS_KEEP` | `14 * 24 * $(HOUR)` | Machines' logs |
+| `FLEETD_MACHINE_LOGS_KEEP` | `336h` | Machines' logs |
 | `FLEETD_MACHINE_LOGS_MACHINE_MB` | `50` | Logs of one machine |
 | `FLEETD_MACHINE_LOGS_TOTAL_MB` | `20000` | Logs of all machines |
 
@@ -468,7 +482,7 @@ only counted, in `fleet.audit.omitted`.
 
 ### The journal
 
-The same entries go to `audit/` in `SPOOL` as an HTCondor audit journal, whose
+The same entries go to `audit/` in `FLEETD_DATA_DIR` as an HTCondor audit journal, whose
 records are numbered and each hold the hash of the one before. There the names
 start with `app.`, as in `app.fleet.machine.authorized`.
 
@@ -510,7 +524,7 @@ Machines send the logs of `htc-zygote` and of the components they run, but not t
 output of jobs. The machine's owner can turn that off on the machine. Staff and
 the owner can read, search, follow and download them on the machine's page.
 
-They are kept as files in `logs/` in `SPOOL`. Lines are cut at 8 KiB, and
+They are kept as files in `logs/` in `FLEETD_DATA_DIR`. Lines are cut at 8 KiB, and
 control characters are removed. Where a machine dropped lines, the log says how
 many. A machine that sends too much is told to wait.
 
@@ -555,25 +569,45 @@ log records each tool that a person allows (`fleet.tool.approved`) or refuses
 
 ```
 releases/sample-1.0.json     from: htc-release sign -key KEYFILE DIR
-profiles/default.json        a profile named "default"
-profiles/canary.json
-fleet.json                   optional
+profiles/default.conf        a profile named "default"
+profiles/canary.conf
+fleet.conf                   optional
 ```
+
+Profiles and `fleet.conf` are HTCondor configuration, in a narrow part of the
+language: comments, blank lines and `NAME = value`, one to a line. Names are
+not case-sensitive, and each is set once. A value may use `$(MINUTE)` and
+`$(HOUR)`; nothing else with `$`. `include`, `if`, `use`, a line continued
+with `\` and `SUBSYS.NAME` are refused.
 
 A profile:
 
-```json
-{
-  "description": "Machines in the library",
-  "release": "sample/1.0",
-  "values": {"workers": "2"},
-  "owner_may_set": ["workers", "accept_work"]
-}
+```
+FLEET_DESCRIPTION = Machines in the library
+FLEET_RELEASE = sample/1.0
+workers = 2
+SETTABLE_ATTRS_OWNER = workers, accept_work
 ```
 
-All values are strings. A machine's value comes from the machine itself if it
-has one, then from its profile, then from the release. Staff may set any
-variable of a machine; its owner only those in `owner_may_set`.
+The other names are the release's variables. An `int` may be an expression,
+such as `2 * 4`; it is sent as its value. A `bool` is `true` or `false` in any
+case. In a release of format 2 the variables are HTCondor configuration names,
+such as `START`, and an `expr` is sent as written; it may refer to itself, as in
+`START = $(START) && (TARGET.WantDemo =?= true)`. Such a reference stands
+apart: it is not in a string or quoted name and touches no name, number, quote
+or other macro. An `expr` may not hold a comment. A layer writes it as `($(START))`, and the value that HTCondor
+reads from the layers must be an expression of at most 64 KiB. A value that
+staff or an owner type on a machine's page is read the same way. `SETTABLE_ATTRS_OWNER` lists the variables that a machine's owner may
+set, separated by commas or spaces; `*` matches any part of a name, and each
+entry must match a variable of the release.
+
+A machine's value comes from the machine itself if it has one, then from its
+profile, then from the release. Staff may set any variable of a machine; its
+owner only those in `SETTABLE_ATTRS_OWNER`.
+
+Profiles and fleet settings in JSON, `profiles/NAME.json` and `fleet.json`, are
+read as well; see [Profiles in JSON](#profiles-in-json). A profile in both
+forms, or both `fleet.conf` and `fleet.json`, refuses the commit.
 
 A commit is used only if everything in it is valid: each release is signed by
 one of `FLEET_RELEASE_KEYS`, and each profile names a release here and gives it
@@ -589,16 +623,17 @@ htc-fleetd check-repo -key release.pub /path/to/repository
 
 Staff can also have the Configuration page report what a branch would change.
 A machine whose own values do not fit a new commit keeps its previous
-configuration until somebody changes them. So does a machine whose `allow`, as
-it last reported it, refuses the release of its new configuration, from a
+configuration until somebody changes them. So does a machine whose allow policy
+(its `ZYGOTE_ALLOW` settings), as it last reported it, refuses the release of its new configuration, from a
 commit or from a change of its profile: the Configuration page, the preview
 of a branch and the machine's page say what it refuses, and the log has a
 warning for each such machine when a commit is accepted. It gets the release
-once it reports an `allow` that takes it. A machine that has not reported its
-`allow` is not held.
+once it reports a policy that takes it. A machine that has not reported its
+policy is not held. A release of format 2 is held in the same way from a
+machine that has not reported that it reads format 2.
 
-A machine's page shows where each of its settings comes from, and what its
-`allow` lets a release do, as the machine reported them. Versions of
+A machine's page shows where each of its settings comes from, as a file and
+line, and what its policy lets a release do, as the machine reported them. Versions of
 htc-zygote before this one do not report them. A policy with more than 128
 entries in a list, or entries that are too long, is not kept, and a machine
 leaves out a policy that would make its report too large; the page says so.
@@ -609,14 +644,36 @@ the machine was first told that release with those values, or "unknown" if it
 was told before this version. In htc-fleetd's log, the line about the refusal
 names that commit too.
 
-### `fleet.json`
+### `fleet.conf`
 
-Settings for the whole fleet. `default_profile` is the profile of a new
-machine; it must be a profile of the same commit. Without it, a new machine
-has no profile until staff choose one.
+Settings for the whole fleet:
 
-The rest is how machines get newer builds of `htc-zygote`. These are the
-defaults, except `only_profiles`, which is for every machine if left out:
+| Setting | Default | |
+|---|---|---|
+| `FLEET_DEFAULT_PROFILE` | none | The profile of a new machine; a profile of the same commit. Without it, a new machine has no profile until staff choose one |
+| `FLEET_UPDATE_OFFER` | `true` | Offer machines newer builds of `htc-zygote` |
+| `FLEET_UPDATE_PROFILES` | every profile | Offer them only to machines with these profiles. An empty value is refused |
+| `FLEET_UPDATE_SPREAD` | `24h` | Offer an update to machines in turn over this time, between `1h` and `720h` |
+| `FLEET_UPDATE_STOP_AFTER` | `3` | After this many machines could not install an update, offer it to nobody until staff resume it on the Configuration page |
+
+`FLEET_UPDATE_SPREAD` is a duration such as `90m` or `24h`, with the units `h`,
+`m`, `s`, `ms`, `us` and `ns`.
+
+### Profiles in JSON
+
+A profile in JSON:
+
+```json
+{
+  "description": "Machines in the library",
+  "release": "sample/1.0",
+  "values": {"workers": "2"},
+  "owner_may_set": ["workers", "accept_work"]
+}
+```
+
+All values are strings, as the release takes them. `fleet.json`, with the
+defaults but for `only_profiles`:
 
 ```json
 {
@@ -629,10 +686,6 @@ defaults, except `only_profiles`, which is for every machine if left out:
   }
 }
 ```
-
-Machines are offered an update in turn over the time `spread`, between an hour
-and 30 days. After `stop_after` machines could not install it, it is offered to
-nobody until staff resume it on the Configuration page.
 
 ## Installing htc-zygote
 

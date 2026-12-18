@@ -255,7 +255,7 @@ func display(name, principal string) string {
 
 func (s *Server) assignment(h *store.Host) *assignment {
 	if snap := s.snapshot(); snap != nil {
-		return assign(snap, h.Profile, h.Values, reported(h))
+		return assign(snap, h.Profile, h.Values, h.Status)
 	}
 	return nil
 }
@@ -652,6 +652,7 @@ type webProfile struct {
 	OwnerMaySet []string          `json:"owner_may_set"`
 	Machines    int               `json:"machines"`
 	Default     bool              `json:"default"`
+	File        string            `json:"file"`
 }
 
 type webImpact struct {
@@ -680,7 +681,7 @@ func webSnapshot(snap *fleetrepo.Snapshot, hosts []*store.Host, defaultProfile s
 	}
 	for _, n := range snap.ProfileNames() {
 		p := snap.Profiles[n]
-		profiles = append(profiles, webProfile{n, p.Description, p.Release, p.Values, p.OwnerMaySet, perProfile[n], n == defaultProfile})
+		profiles = append(profiles, webProfile{n, p.Description, p.Release, p.Values, p.OwnerMaySet, perProfile[n], n == defaultProfile, p.File})
 	}
 	return releases, profiles
 }
@@ -708,7 +709,7 @@ func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *req
 			if h.State != store.StateActive {
 				continue
 			}
-			if a := assign(snap, h.Profile, h.Values, reported(h)); !a.ok() {
+			if a := assign(snap, h.Profile, h.Values, h.Status); !a.ok() {
 				held = append(held, webImpact{ID: h.ID, Label: h.Label, Problem: a.why()})
 			}
 		}

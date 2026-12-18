@@ -70,7 +70,7 @@ def check_registry(image, blocked, allowed):
 def decide(ad):
     if ad.get("jobuniverse") != "5":
         raise Refused(HOLD, "only vanilla, docker and container jobs run here")
-    setting = cs.settings("settings")
+    setting = cs.settings()
     network = cs.NETWORKS.get(setting.get("JOB_NETWORK"))
     if not network or not setting.get("IMAGE"):
         raise Refused(REQUEUE, "this machine is not configured")
@@ -102,7 +102,7 @@ def decide(ad):
         out["TransferExecutable"] = "False"
     elif flag(ad, "WantDocker") or flag(ad, "WantDockerImage") or flag(ad, "WantContainer"):
         image = image_of(ad)
-        check_registry(image, blocked, cs.nets(cs.settings("limits").get("ALLOW_NETS", "")))
+        check_registry(image, blocked, cs.nets(setting.get("ALLOW_NETS", "")))
         out["DockerOverrideEntrypoint"] = str(flag(ad, "DockerOverrideEntrypoint"))
     else:
         image = setting.get("DEFAULT_IMAGE") or setting["IMAGE"]

@@ -35,7 +35,7 @@ func (s *Server) setSync(fn func(*syncState)) {
 func (s *Server) snapshot() *fleetrepo.Snapshot { return s.snap.Load() }
 
 // defaultProfile is the profile of a new host under snap: that of its
-// fleet.json, or else the configuration file's if snap has that profile.
+// fleet.conf or fleet.json, or else the configuration file's if snap has that profile.
 func (s *Server) defaultProfile(snap *fleetrepo.Snapshot) string {
 	switch {
 	case snap == nil:
@@ -55,10 +55,10 @@ func (s *Server) warnDefaultProfile(snap *fleetrepo.Snapshot) {
 	case snap.Fleet.DefaultProfile != "" || s.cfg.DefaultProfile == "":
 	case snap.Profiles[s.cfg.DefaultProfile] == nil:
 		s.log.Warn("default_profile in the configuration file names no profile of the commit in force, so new machines get none; "+
-			"set default_profile in fleet.json", "default_profile", s.cfg.DefaultProfile, "commit", snap.Commit)
+			"set FLEET_DEFAULT_PROFILE in the repository's fleet.conf", "default_profile", s.cfg.DefaultProfile, "commit", snap.Commit)
 	default:
-		s.log.Warn("fleet.json in the repository has no default_profile, so the one in the configuration file is used; "+
-			"move it to fleet.json", "default_profile", s.cfg.DefaultProfile)
+		s.log.Warn("the repository sets no default profile, so the one in the configuration file is used; "+
+			"set FLEET_DEFAULT_PROFILE in the repository's fleet.conf", "default_profile", s.cfg.DefaultProfile)
 	}
 }
 

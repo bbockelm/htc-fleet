@@ -1,0 +1,97 @@
+# The settings of the chtc-spark releases, in the format of HTCondor's param_info.in. tools/release
+# writes them into release.json. values= lists what a setting may be; pattern= is a regular
+# expression for the whole value; type=expr is a ClassAd expression that may refer to itself.
+# A change of a setting with reload=true reloads the execution point's configuration; a change of
+# any other replaces its container.
+
+[CONDOR_HOST]
+default=cm.chtc.wisc.edu
+type=string
+pattern=[A-Za-z0-9.-]+
+description=The pool's central manager
+
+[START]
+reload=true
+default=$(START)
+type=expr
+description=When a job may start here. The release's own conditions (the owner is away, the job may be interrupted, and it asks for a GPU where the machine has one) apply as well.
+
+[StartIdleTime]
+reload=true
+default=15 * $(MINUTE)
+type=int
+range=60,86400
+description=Seconds without the owner before a job may start
+
+[DrainRetirement]
+reload=true
+default=14280
+type=int
+range=0,14280
+description=Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on, unless the owner needs the machine. At most 2 minutes less than the ep component's drain_limit_seconds.
+
+[RESERVED_MEMORY]
+default=24576
+type=int
+range=1024,
+description=Memory, in MB, that jobs are never offered
+
+[RESERVED_DISK]
+default=102400
+type=int
+range=1024,
+description=Free disk space, in MB, below which no job runs
+
+[StartFreeMemory]
+reload=true
+default=32768
+type=int
+range=1024,
+description=Free memory, in MB, that a job needs before it may start
+
+[EvictFreeMemory]
+reload=true
+default=16384
+type=int
+range=512,
+description=Free memory, in MB, below which the job is asked to leave, with a minute to save its work
+
+[HurryFreeMemory]
+reload=true
+default=10240
+type=int
+range=512,
+description=Free memory, in MB, below which the job is killed
+
+[KillFreeMemory]
+reload=true
+default=6144
+type=int
+range=256,
+description=Free memory, in MB, below which jobs are killed without waiting for Docker
+
+[HTC_EP_JOB_NETWORK]
+default=nat
+type=string
+values=nat,none
+description=What jobs can reach. nat: the internet, from the owner's address, but not this machine or its networks. none: nothing.
+
+[HTC_EP_ALLOWED_NETWORKS]
+reload=true
+default=
+type=string
+pattern=([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?
+description=Private or local networks that jobs and HTCondor may reach: IPv4 CIDRs separated by commas
+
+[HTC_EP_BLOCKED_NETWORKS]
+reload=true
+default=
+type=string
+pattern=([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?
+description=More networks that they may not reach
+
+[DEFAULT_CONTAINER_IMAGE]
+default="docker://@IMAGE@"
+type=string
+pattern="docker://[a-z0-9][A-Za-z0-9._:/@-]+"
+description=The image for jobs that name none

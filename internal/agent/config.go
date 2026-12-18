@@ -8,20 +8,23 @@ import (
 	"maps"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
-// DefaultConfigPath is where the administrator's settings are, if they have
-// any. The file is optional, for configuration management: each setting that
-// it has wins over what `htc-zygote install` kept.
+// DefaultConfigPath is the settings file of earlier releases, in JSON. It is
+// optional, for configuration management: each setting that it has wins over
+// the configuration in HTCondor's language and over what install kept. This
+// release reads it with a warning.
 const DefaultConfigPath = "/etc/htc-zygote/config.json"
 
 // installedFile, in the state directory, holds what `htc-zygote install` was
 // given. Only install writes it; the agent only reads it, so nothing that the
-// service sends can change it.
+// service sends can change it. Without ConfigFile it is read; with, it is
+// there for an earlier version.
 const installedFile = "settings.json"
 
 // DockerSocket is where Docker is reached.
@@ -36,12 +39,14 @@ var (
 )
 
 // Config belongs to the machine's administrator. The service can neither read
-// nor change it. It comes from the settings file, from what install kept, and
-// from defaults, in that order.
+// nor change it. It comes from the configuration in HTCondor's language, from
+// the JSON settings file of earlier releases, from what install kept, and from
+// the defaults in defaults.conf.
 type Config struct {
 	Service     string   `json:"service"`      // base URL, https
 	ReleaseKeys []string `json:"release_keys"` // as release.FormatPublicKey writes them
-	// Allow replaces the whole of DefaultPolicy.
+	// Allow is the policy. In the JSON file it replaces the whole of the
+	// default.
 	Allow *Policy `json:"allow,omitempty"`
 
 	// SelfUpdate set to false keeps this program as it is until the owner or a
@@ -58,19 +63,20 @@ type Config struct {
 	// Tests set these to directories of their own.
 	stateDir, runDir, containerPrefix string
 	warnings                          []string
-	file                              string            // the settings file, if there is one
-	origins                           map[string]string // by setting
+	file                              string            // ConfigFile, if it was read
+	jsonFile                          string            // the JSON settings file, if one was read
+	files                             []string          // the files of the configuration in HTCondor's language
+	origins                           map[string]string // by knob
 }
 
-// Where a setting came from.
+// Where a setting came from, besides a file and line.
 const (
-	FromFile    = api.FromFile    // the settings file
-	FromState   = api.FromInstall // what htc-zygote install kept
-	FromDefault = api.FromDefault // neither has it
+	FromState   = api.FromInstall // what htc-zygote install kept, in JSON
+	FromDefault = api.FromDefault // nothing set it
 )
 
-// Settings are the names of the settings, in order.
-var Settings = []string{"service", "release_keys", "allow", "self_update", "send_logs", "log_buffer_mb"}
+// jsonSettings are the names of the settings in the JSON file.
+var jsonSettings = []string{"service", "release_keys", "allow", "self_update", "send_logs", "log_buffer_mb"}
 
 // StateDir is where the agent keeps what it knows.
 func (c *Config) StateDir() string { return c.stateDir }
@@ -78,25 +84,39 @@ func (c *Config) StateDir() string { return c.stateDir }
 // RunDir is where the agent keeps what lasts until the machine starts again.
 func (c *Config) RunDir() string { return c.runDir }
 
-// Warnings are about settings in the file that are no longer read.
+// Warnings are about settings that are ignored or read for this release
+// only.
 func (c *Config) Warnings() []string { return c.warnings }
 
-// File is the settings file that was read, or empty if there was none.
-func (c *Config) File() string { return c.file }
+// File is ConfigFile if it was read, or the JSON settings file if that was
+// read instead, or empty.
+func (c *Config) File() string { return cmp.Or(c.file, c.jsonFile) }
 
-// Origins say where each setting came from: FromFile, FromState or
+// JSONFile is the JSON settings file of earlier releases, if it was read.
+func (c *Config) JSONFile() string { return c.jsonFile }
+
+// Files are the files of the configuration in HTCondor's language that were
+// read, in order.
+func (c *Config) Files() []string { return slices.Clone(c.files) }
+
+// Origins say where each knob came from: a file and line, FromState or
 // FromDefault.
 func (c *Config) Origins() map[string]string { return maps.Clone(c.origins) }
 
 // Report is what the service is told about the settings.
 func (c *Config) Report() *api.Settings {
-	return &api.Settings{File: c.file, Origins: c.Origins(), Allow: c.Allow, AllowLacks: c.AllowLacks()}
+	return &api.Settings{File: c.File(), Origins: c.Origins(), Allow: c.Allow, AllowLacks: c.AllowLacks()}
 }
 
-// AllowLacks says what allow lacks of the built-in policy, when it comes from
-// the settings file and lacks something. It is empty otherwise.
+// customPolicy reports whether any knob of the policy is set.
+func (c *Config) customPolicy() bool {
+	return slices.ContainsFunc(policyKnobs, func(k string) bool { return c.origins[k] != FromDefault })
+}
+
+// AllowLacks says what the policy lacks of the built-in one, when it is set
+// and lacks something. It is empty otherwise.
 func (c *Config) AllowLacks() string {
-	if c.origins["allow"] != FromFile || c.Allow == nil {
+	if !c.customPolicy() || c.Allow == nil {
 		return ""
 	}
 	def, err := DefaultPolicy()
@@ -107,8 +127,12 @@ func (c *Config) AllowLacks() string {
 	if len(lacks) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("allow in %s lacks these entries of the built-in policy: %s. Releases that need them are refused.",
-		cmp.Or(c.file, DefaultConfigPath), strings.Join(lacks, "; "))
+	if c.jsonFile != "" && c.origins[knobImages] == c.jsonFile {
+		return fmt.Sprintf("allow in %s lacks these entries of the built-in policy: %s. Releases that need them are refused.",
+			c.jsonFile, strings.Join(lacks, "; "))
+	}
+	return fmt.Sprintf("The ZYGOTE_ALLOW settings lack these entries of the built-in policy: %s. Releases that need them are refused.",
+		strings.Join(lacks, "; "))
 }
 
 func (c *Config) sendsLogs() bool { return c.SendLogs == nil || *c.SendLogs }
@@ -122,25 +146,26 @@ func DefaultPaths() *Config {
 func (c *Config) complete() error {
 	u, err := url.Parse(c.Service)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("service %q is not an https address", c.Service)
+		return fmt.Errorf("the service (FLEETD_URL) %q is not an https address", c.Service)
 	}
 	c.Service = strings.TrimRight(c.Service, "/")
 	if len(c.ReleaseKeys) == 0 {
-		return errors.New("release_keys is empty, so no release could be trusted")
+		return errors.New("there are no release keys (FLEET_RELEASE_KEYS), so no release could be trusted")
 	}
 	c.keys = nil
 	for _, k := range c.ReleaseKeys {
 		key, err := release.ParsePublicKey(k)
 		if err != nil {
-			return fmt.Errorf("release_keys has an entry that cannot be used: %w", err)
+			return fmt.Errorf("a release key cannot be used: %w", err)
 		}
 		c.keys = append(c.keys, key)
 	}
 	c.stateDir = cmp.Or(c.stateDir, stateDir)
 	c.runDir = cmp.Or(c.runDir, runDir)
 	c.containerPrefix = cmp.Or(c.containerPrefix, containerPrefix)
-	if c.LogBufferMB = cmp.Or(c.LogBufferMB, 64); c.LogBufferMB < 4 || c.LogBufferMB > 64<<10 {
-		return fmt.Errorf("log_buffer_mb is %d; it must be at least 4 and at most 65536", c.LogBufferMB)
+	c.LogBufferMB = cmp.Or(c.LogBufferMB, 64)
+	if err := checkLogBuffer(c.LogBufferMB); err != nil {
+		return err
 	}
 	for _, p := range []string{c.stateDir, c.runDir} {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
@@ -153,5 +178,16 @@ func (c *Config) complete() error {
 			return err
 		}
 	}
-	return c.Allow.Validate()
+	if err := c.Allow.Validate(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// checkLogBuffer checks the size of the log buffer.
+func checkLogBuffer(mb int) error {
+	if mb < 4 || mb > 64<<10 {
+		return fmt.Errorf("the log buffer (ZYGOTE_LOG_BUFFER_MB) is %d; it must be at least 4 and at most 65536", mb)
+	}
+	return nil
 }

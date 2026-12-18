@@ -86,6 +86,31 @@ func cleanStatus(s *api.Status) {
 		c.Error = cleanText(c.Error, maxMessage)
 	}
 	s.Settings = cleanSettings(s.Settings)
+	s.ReleaseFormats = cleanFormats(s.ReleaseFormats)
+}
+
+// Bounds of the release formats a host reads.
+const (
+	maxFormats = 16
+	maxFormat  = 999
+)
+
+// cleanFormats are the release formats that make sense, each once, in order,
+// and at most maxFormats of them.
+func cleanFormats(in []int) []int {
+	var seen [maxFormat + 1]bool
+	for _, f := range in {
+		if f >= 1 && f <= maxFormat {
+			seen[f] = true
+		}
+	}
+	var out []int
+	for f := 1; f <= maxFormat && len(out) < maxFormats; f++ {
+		if seen[f] {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // Bounds of what a host says about its settings.
@@ -106,7 +131,7 @@ func cleanSettings(in *api.Settings) *api.Settings {
 		if out.Origins == nil {
 			out.Origins = map[string]string{}
 		}
-		out.Origins[cleanText(name, 40)] = cleanText(in.Origins[name], 40)
+		out.Origins[cleanText(name, 40)] = cleanText(in.Origins[name], maxField)
 	}
 	if in.Allow != nil && faithful(in.Allow) {
 		out.Allow = in.Allow

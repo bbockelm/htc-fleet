@@ -21,7 +21,7 @@ from the guard that is 15 seconds old or one from the watcher that is 30. The
 startd accepts no job, and evicts a running one, unless
 
 - the guard has checked that its rules are loaded,
-- the network that `job_network` names exists and has the expected driver and
+- the network that `HTC_EP_JOB_NETWORK` names exists and has the expected driver and
   bridge, and the VPN plugin answers if that is the network,
 - and the watcher says that the owner is away.
 
@@ -30,7 +30,7 @@ The rules stay in the kernel when the guard stops.
 ## A job's container
 
 1. `prepare-job`, the starter's hook, turns every job into a Docker job. It sets
-   the network from `job_network`, clears what the job says about mounts, ports
+   the network from `HTC_EP_JOB_NETWORK`, clears what the job says about mounts, ports
    and helper commands, and holds a job whose image is in a registry at a private
    or local address. It prints constants and an image name that has matched the
    pattern for one.
@@ -86,9 +86,9 @@ relied on for it. `MemAvailable` does fall.
 
 | Free memory | |
 |---|---|
-| below `evict_free_mb` | the startd evicts the job, which has a minute to save its work |
-| below `hurry_free_mb` | the startd kills the job |
-| below `kill_free_mb` | `evict` kills the starter and every job container through `cgroup.kill` |
+| below `EvictFreeMemory` | the startd evicts the job, which has a minute to save its work |
+| below `HurryFreeMemory` | the startd kills the job |
+| below `KillFreeMemory` | `evict` kills the starter and every job container through `cgroup.kill` |
 
 `evict` does not use Docker, which may be too slow by then. It spares the startd,
 because only the startd can tell the access point that the job is gone. If the

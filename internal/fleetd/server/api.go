@@ -308,7 +308,13 @@ func allowOf(st *api.Status) *api.Settings {
 	if st.Settings == nil || st.Settings.Allow == nil {
 		return nil
 	}
-	return &api.Settings{File: st.Settings.File, Origins: map[string]string{"allow": st.Settings.Origins["allow"]}, Allow: st.Settings.Allow}
+	origins := map[string]string{}
+	for name, from := range st.Settings.Origins {
+		if name == "allow" || strings.HasPrefix(name, "ZYGOTE_ALLOW") || name == "ZYGOTE_REQUIRE_ISOLATION" {
+			origins[name] = from
+		}
+	}
+	return &api.Settings{File: st.Settings.File, Origins: origins, Allow: st.Settings.Allow}
 }
 
 // hostEvent is a change in what a host reports. Bad ones are logged as

@@ -53,13 +53,14 @@ export class Demo {
     return new Host(proc);
   }
 
-  // commit changes files of the configuration repository. null removes one.
+  // commit changes files of the configuration repository: a string is
+  // written as it is, anything else as JSON, and null removes the file.
   commit(files: Record<string, unknown>) {
     const dir = this.ready.repository;
     for (const [name, v] of Object.entries(files)) {
       const p = path.join(dir, name);
       if (v === null) fs.rmSync(p);
-      else fs.writeFileSync(p, JSON.stringify(v, null, 2) + '\n');
+      else fs.writeFileSync(p, typeof v === 'string' ? v : JSON.stringify(v, null, 2) + '\n');
     }
     const git = (...args: string[]) =>
       execFileSync('git', ['-C', dir, '-c', 'user.name=test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false', ...args]);

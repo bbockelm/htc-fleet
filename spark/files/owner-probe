@@ -15,7 +15,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
 
 FROM_WATCH = ("OwnerPaused", "OwnerIdleSeconds", "OwnerGpuProcs", "OwnerLoad", "HostMemAvailableMb")
-LIMITS = ("IDLE_MINUTES", "OWNER_DISK_MB", "START_FREE_MB", "EVICT_FREE_MB", "HURRY_FREE_MB")
+# From STARTD_CRON_OWNER_ENV
+LIMITS = ("IDLE_SECONDS", "OWNER_DISK_MB", "START_FREE_MB", "EVICT_FREE_MB", "HURRY_FREE_MB")
 BUSY = 2.0  # OwnerLoad above which no job starts
 
 
@@ -60,7 +61,7 @@ def decide(seen, disk, fault, draining, limits, connected=True):
         leave.append("jobs are paused")
     if idle is not None and idle < 60:
         leave.append(f"the owner was active {idle} s ago")
-    elif idle is not None and idle <= limit["IDLE_MINUTES"] * 60:
+    elif idle is not None and idle <= limit["IDLE_SECONDS"]:
         wait.append(f"the owner was active {idle // 60} min ago")
     if gpu:
         leave.append(f"the owner has {gpu} processes on the GPU")
@@ -94,10 +95,13 @@ def main():
     seen = seen_by_watch()
     disk = disk_free_mb()
     draining = os.path.exists(os.path.join(cs.LOCAL, "draining"))
-    setting = cs.settings("settings")
-    fault = cs.program("docker").machine_fault(setting)
-    connected = setting.get("JOB_NETWORK") != "vpn" or "\nConnected = True\n" in (cs.read(cs.LOCAL + "/vpn") or "")
-    may_start, must_leave, must_die, why = decide(seen, disk, fault, draining, cs.settings("limits"), connected)
+    setting = {"JOB_NETWORK": os.environ.get("JOB_NETWORK", "")}
+    if setting["JOB_NETWORK"] in cs.NETWORKS:
+        fault = cs.program("docker").machine_fault(setting)
+    else:
+        fault = "this machine is not configured"
+    connected = setting["JOB_NETWORK"] != "vpn" or "\nConnected = True\n" in (cs.read(cs.LOCAL + "/vpn") or "")
+    may_start, must_leave, must_die, why = decide(seen, disk, fault, draining, os.environ, connected)
     for name, value in seen.items():
         print(f"{name} = {'undefined' if value is None else value}")
     print(f"HostDiskFreeMb = {disk}\nJobsMayStart = {may_start}\nJobsMustLeave = {must_leave}\n"

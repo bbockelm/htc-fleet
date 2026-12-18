@@ -423,6 +423,7 @@ export interface Profile {
   owner_may_set: string[] | null;
   machines: number;
   default: boolean;
+  file: string;
 }
 
 export interface Configuration {

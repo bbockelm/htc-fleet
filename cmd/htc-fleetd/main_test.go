@@ -114,7 +114,7 @@ func TestCheckShippedConf(t *testing.T) {
 	if err := run([]string{"check", "-config", file}); err != nil {
 		t.Error(err)
 	}
-	if err := os.WriteFile(file, []byte(text+"FLEETD_SESSION_LIFETIME = 31 * 24 * $(HOUR)\n"), 0o600); err != nil { //nolint:gosec // in the test's own directory
+	if err := os.WriteFile(file, []byte(text+"FLEETD_SESSION_LIFETIME = 744h\n"), 0o600); err != nil { //nolint:gosec // in the test's own directory
 		t.Fatal(err)
 	}
 	if err := run([]string{"check", "-config", file}); err == nil || !strings.Contains(err.Error(), "FLEETD_SESSION_LIFETIME") {

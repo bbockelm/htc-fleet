@@ -30,8 +30,21 @@ class Kill(unittest.TestCase):
 
     def test_unreadable_limits_mean_the_default(self):
         for limits, want in (({}, 6144), ({"KILL_FREE_MB": "x"}, 6144), ({"KILL_FREE_MB": "700"}, 700)):
-            with mock.patch.object(evict.cs, "settings", return_value=limits):
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(evict.cs, "LIMITS", d + "/limits"), \
+                    mock.patch.object(evict.cs, "settings", return_value=limits):
+                evict.cs.save_limits()
                 self.assertEqual(evict.floor_mb(), want)
+
+    def test_the_limits_are_read_without_htcondor(self):
+        """evict looks every second, so it reads what ep kept and runs nothing."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(evict.cs, "LIMITS", d + "/limits"):
+            with mock.patch.object(evict.cs.subprocess, "run", return_value=mock.Mock(stdout="KILLFREEMEMORY = 900\n")):
+                evict.cs.save_limits()
+            with mock.patch.object(evict.cs.subprocess, "run", side_effect=AssertionError("ran a program")):
+                self.assertEqual(evict.floor_mb(), 900)
+            os.remove(d + "/limits")
+            with mock.patch.object(evict.cs.subprocess, "run", side_effect=AssertionError("ran a program")):
+                self.assertEqual(evict.floor_mb(), 6144)
 
 
 if __name__ == "__main__":

@@ -13,13 +13,13 @@ hook = load("prepare-job")
 docker = load("docker")
 
 OWN = "ghcr.io/x/htc-ep@sha256:" + "a" * 64
-SETTINGS = {"settings": {"JOB_NETWORK": "nat", "IMAGE": OWN, "DEFAULT_IMAGE": ""}, "limits": {"ALLOW_NETS": ""}}
+SETTINGS = {"JOB_NETWORK": "nat", "IMAGE": OWN, "DEFAULT_IMAGE": "", "ALLOW_NETS": ""}
 
 
 def run_hook(lines, address="93.184.216.34", settings=None, blocked="26.7.8.0/24"):
     """The hook's output for an ad, as a dictionary."""
     out = io.StringIO()
-    with mock.patch.object(cs, "settings", side_effect=(settings or SETTINGS).get), \
+    with mock.patch.object(cs, "settings", return_value=settings or SETTINGS), \
             mock.patch.object(cs, "blocked_networks", return_value=None if blocked is None else cs.nets(blocked)), \
             mock.patch.object(hook.socket, "getaddrinfo", return_value=[(0, 0, 0, "", (address, 443))]), \
             mock.patch.object(hook.sys, "stdin", io.StringIO("\n".join(lines) + "\n")), \
@@ -37,7 +37,7 @@ DOCKER_JOB = ["JobUniverse = 5", "WantDocker = true", 'DockerImage = "alpine:3.2
 class Hook(unittest.TestCase):
     def test_every_job_gets_the_network_of_the_setting(self):
         for setting, name in (("nat", "chtc-jobs"), ("none", "none"), ("vpn", "chtc-vpn")):
-            settings = {"settings": dict(SETTINGS["settings"], JOB_NETWORK=setting), "limits": {}}
+            settings = dict(SETTINGS, JOB_NETWORK=setting)
             for job in (["JobUniverse = 5"], DOCKER_JOB, ["JobUniverse = 5", "WantSIF = true"]):
                 out = run_hook(job + ['DockerNetworkType = "host"'], settings=settings)
                 self.assertEqual(out["DockerNetworkType"], f'"{name}"')
@@ -79,12 +79,12 @@ class Hook(unittest.TestCase):
         for address in ("192.168.1.5", "127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "26.7.8.9", "::1",
                         "fd00::1", "::ffff:10.0.0.1"):
             self.assertIn("private or local", run_hook(DOCKER_JOB, address=address)["HookStatusMessage"], address)
-        allowed = {"settings": SETTINGS["settings"], "limits": {"ALLOW_NETS": "10.0.0.0/24"}}
+        allowed = dict(SETTINGS, ALLOW_NETS="10.0.0.0/24")
         self.assertNotIn("HookStatusCode", run_hook(DOCKER_JOB, address="10.0.0.1", settings=allowed))
 
     def test_a_machine_that_is_not_ready_sends_the_job_back(self):
         self.assertEqual(run_hook(DOCKER_JOB, blocked=None)["HookStatusCode"], "300")
-        self.assertEqual(run_hook(DOCKER_JOB, settings={"settings": {}, "limits": {}})["HookStatusCode"], "300")
+        self.assertEqual(run_hook(DOCKER_JOB, settings={"ALLOW_NETS": ""})["HookStatusCode"], "300")
 
 
 SANDBOX = cs.EXECUTE + "/dir_12"
@@ -107,7 +107,7 @@ class Registry(unittest.TestCase):
 class Wrapper(unittest.TestCase):
     def create(self, args, files=None):
         with mock.patch.object(cs, "read", side_effect=(files or {cs.LOCAL + "/cgroup-parent": "htc-jobs.slice\n"}).get):
-            return docker.create_command(args, SETTINGS["settings"])
+            return docker.create_command(args, SETTINGS)
 
     def refused(self, args):
         with self.assertRaises(SystemExit) as raised:
@@ -136,7 +136,7 @@ class Wrapper(unittest.TestCase):
     def test_the_vpn_is_the_only_network_and_resolver(self):
         args = ["--network=chtc-vpn" if a.startswith("--network") else a for a in STARTER]
         for image in ("alpine", OWN):
-            with mock.patch.dict(SETTINGS["settings"], JOB_NETWORK="vpn"):
+            with mock.patch.dict(SETTINGS, JOB_NETWORK="vpn"):
                 out = self.create(args + [image])
             self.assertEqual([o for o in out if o.startswith(("--network", "--dns"))], ["--network=chtc-vpn", "--dns=10.77.0.1"])
 
@@ -169,7 +169,7 @@ class Wrapper(unittest.TestCase):
         for image, want in (("ubuntu", "chtc-job/ubuntu:latest"), ("Example.org:5000/a/b:1", "chtc-job/example.org_5000/a/b:1"),
                             (f"a/b:1@sha256:{digest}", f"chtc-job/a/b:sha256-{digest}"), (OWN, OWN),
                             (f"htcondor.org/u_at_x/a/b@sha256:{digest}", f"htcondor.org/u_at_x/a/b:sha256-{digest}")):
-            self.assertEqual(docker.local(image, SETTINGS["settings"]), want)
+            self.assertEqual(docker.local(image, SETTINGS), want)
 
 
 class Gpu(unittest.TestCase):

@@ -36,7 +36,7 @@ export function UpdateStatus({ updates: u, onResume, pending, error }: { updates
         </ul>
       )}
       {!u.offer ? (
-        <p>Updates are turned off in fleet.json in the repository.</p>
+        <p>Updates are turned off in the repository.</p>
       ) : u.stopped_at ? (
         <Notice tone="bad" title="This update is stopped.">
           <p className="mb-2 break-words">

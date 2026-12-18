@@ -19,8 +19,9 @@ type Bind = policy.Bind
 // IsolationPolicy is what the administrator asks of a release's isolation.
 type IsolationPolicy = policy.Isolation
 
-// DefaultPolicy is what a machine allows whose settings do not say.
-func DefaultPolicy() (*Policy, error) { return policy.Default() }
+// DefaultPolicy is what a machine allows whose settings do not say: the
+// policy of defaults.conf.
+func DefaultPolicy() (*Policy, error) { return defaultPolicy() }
 
 // checkPolicy reports everything in a rendered release that p does not allow
 // on this machine.

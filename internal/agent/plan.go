@@ -70,7 +70,11 @@ type part struct {
 
 // planKey names what a desired state would run, whatever its generation.
 func planKey(d *api.Desired) string {
-	return d.Release.Digest() + "+" + hash(d.Values)[:16]
+	key := d.Release.Digest() + "+" + hash(d.Values)[:16]
+	if d.ProfileValues != nil || d.MachineValues != nil {
+		key += "+" + hash([]map[string]string{d.ProfileValues, d.MachineValues})[:16]
+	}
+	return key
 }
 
 func hash(v any) string {
@@ -92,7 +96,11 @@ func makePlan(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch i
 		return nil, fmt.Errorf("release %s %s was withdrawn: its epoch is %d, and this machine has run epoch %d",
 			signed.Name, signed.Version, signed.Epoch, maxEpoch)
 	}
-	r, err := signed.Render(d.Values)
+	l, err := release.LayersOf(d.Values, d.ProfileValues, d.MachineValues)
+	if err != nil {
+		return nil, fmt.Errorf("release %s %s cannot be filled in: %w", signed.Name, signed.Version, err)
+	}
+	r, err := signed.RenderLayers(l)
 	if err != nil {
 		return nil, fmt.Errorf("release %s %s cannot be filled in: %w", signed.Name, signed.Version, err)
 	}

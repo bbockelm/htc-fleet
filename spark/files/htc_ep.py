@@ -5,16 +5,16 @@ import importlib.util
 import ipaddress
 import os
 import re
+import subprocess
 import time
 
 LIB = os.path.dirname(os.path.abspath(__file__))
-CONFIG = "/etc/htc-ep"        # rendered from the release
 SHARED = "/run/htc-ep"        # written by guard and watch, read-only here
 LOCAL = "/run/htc-ep-local"   # written when this container starts
 EXECUTE = "/var/lib/htc-ep/execute"
 LOGS = "/var/log/condor"
 
-# The Docker network for each setting of job_network: its name, its driver and its bridge
+# The Docker network for each setting of HTC_EP_JOB_NETWORK: its name, its driver and its bridge
 NETWORKS = {
     "none": ("none", "null", ""),
     "nat": ("chtc-jobs", "bridge", "chtc-jobs0"),
@@ -61,9 +61,48 @@ def program(name):
     return module
 
 
-def settings(name):
-    """NAME=value lines of a rendered file."""
-    return dict(re.findall(r"^([A-Z_]+)=(.*)$", read(os.path.join(CONFIG, name)) or "", re.M))
+def config():
+    """HTCondor's configuration here, with names in upper case, or {} if it cannot be read."""
+    try:
+        done = subprocess.run(["condor_config_val", "-dump", "-expanded"], capture_output=True, text=True,
+                              timeout=60, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return {name.upper(): value.strip() for name, value in re.findall(r"^([A-Za-z_][A-Za-z0-9_.]*) = (.*)$", done.stdout, re.M)}
+
+
+def settings():
+    """What the programs here take from the release's settings, by the names they use. What is
+    not set is missing."""
+    found = config()
+    out = {}
+    for name, knob in (("JOB_NETWORK", "HTC_EP_JOB_NETWORK"), ("IMAGE", "HTC_EP_IMAGE"),
+                       ("DEFAULT_IMAGE", "DEFAULT_CONTAINER_IMAGE"), ("ALLOW_NETS", "HTC_EP_ALLOWED_NETWORKS"),
+                       ("KILL_FREE_MB", "KILLFREEMEMORY")):
+        if knob in found:
+            out[name] = found[knob]
+    if "DEFAULT_IMAGE" in out:
+        out["DEFAULT_IMAGE"] = out["DEFAULT_IMAGE"].strip('"').removeprefix("docker://")
+    return out
+
+
+LIMITS = os.path.join(LOCAL, "limits")
+
+
+def save_limits():
+    """Keep in LIMITS what evict, which looks every second, takes from the settings."""
+    found = settings()
+    try:
+        with open(LIMITS + ".new", "w") as f:
+            f.writelines(f"{name} = {found[name]}\n" for name in ("KILL_FREE_MB",) if name in found)
+        os.replace(LIMITS + ".new", LIMITS)
+    except OSError:
+        pass
+
+
+def limits():
+    """What save_limits kept, by name; {} if nothing was kept."""
+    return dict(re.findall(r"^([A-Z_]+) = (.*)$", read(LIMITS) or "", re.M))
 
 
 def uptime():
@@ -90,7 +129,7 @@ def blocked_networks():
 
 def vpn_waiting():
     """What jobs' VPN still waits for, or "" if it is ready or this machine has none."""
-    if settings("settings").get("JOB_NETWORK") != "vpn":
+    if settings().get("JOB_NETWORK") != "vpn":
         return ""
     report = read(os.path.join(LOCAL, "vpn"))
     if not fresh(report, 15):

@@ -42,6 +42,15 @@ func TestHostSettingsShown(t *testing.T) {
 	if !equalJSON(got.Origins, want) {
 		t.Errorf("origins = %+v", got.Origins)
 	}
+	// A host that reads HTCondor's configuration names files and lines.
+	s.Settings.Origins = map[string]string{"FLEETD_URL": "/etc/htc-zygote/config.d/00-install.conf:2", "ZYGOTE_SEND_LOGS": api.FromDefault}
+	if err := h.Report(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if got := olive.machine(id).HostSettings; got == nil || !equalJSON(got.Origins, []webOrigin{
+		{"FLEETD_URL", "from /etc/htc-zygote/config.d/00-install.conf:2"}, {"ZYGOTE_SEND_LOGS", "built-in default"}}) {
+		t.Errorf("knobs: %+v", got)
+	}
 	// A newer host may say more than this service knows.
 	body, err := json.Marshal(s)
 	if err != nil {

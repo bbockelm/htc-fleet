@@ -36,8 +36,8 @@ func (w *withRemoved) config() *Config {
 		c.warnings = append(c.warnings, fmt.Sprintf("%s is no longer a setting and is ignored; remove it", name))
 	}
 	if c.DefaultProfile != "" {
-		c.warnings = append(c.warnings, "default_profile has moved to fleet.json in the fleet repository; "+
-			"this file's value is used only while fleet.json has none. Remove it here once fleet.json has it")
+		c.warnings = append(c.warnings, "default_profile has moved to FLEET_DEFAULT_PROFILE in the fleet repository's fleet.conf; "+
+			"this file's value is used only while the repository sets none. Remove it here once fleet.conf has it")
 	}
 	return &c
 }

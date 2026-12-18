@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -24,8 +25,10 @@ import (
 type assignment struct {
 	Profile *fleetrepo.Profile
 	Release *fleetrepo.Release
-	// Values are the profile's with the host's own over them.
+	// Values are the profile's with the host's own over them; Own are the
+	// host's own that have effect.
 	Values map[string]string
+	Own    map[string]string
 	// Unused are values that an owner set for variables that the profile no
 	// longer leaves to owners. They have no effect.
 	Unused []string
@@ -37,13 +40,17 @@ type assignment struct {
 	// not allow in the release; RefusedBy names those settings.
 	Refusals  []string
 	RefusedBy string
+	// Unreadable is set if the release's format is not one that the host
+	// reported that it reads; Formats are those it reported.
+	Unreadable bool
+	Formats    []int
 }
 
 // fits reports whether the profile, the release and the values go together.
 func (a *assignment) fits() bool { return !a.ProfileGone && len(a.Problems) == 0 }
 
 // ok reports whether the assignment can be sent to the host.
-func (a *assignment) ok() bool { return a.fits() && len(a.Refusals) == 0 }
+func (a *assignment) ok() bool { return a.fits() && !a.Unreadable && len(a.Refusals) == 0 }
 
 // why says what is wrong, in one sentence.
 func (a *assignment) why() string {
@@ -60,25 +67,35 @@ func (a *assignment) why() string {
 	return strings.Join(parts, "; ")
 }
 
-// refusal says why the host's settings refuse the release, called what.
+// refusal says why the host refuses the release, called what: it cannot read
+// it, or its settings do not allow it.
 func (a *assignment) refusal(what string) string {
+	if a.Unreadable {
+		formats := make([]string, len(a.Formats))
+		for i, f := range a.Formats {
+			formats[i] = strconv.Itoa(f)
+		}
+		return fmt.Sprintf("its htc-zygote reads release format %s only, and %s is format %d",
+			strings.Join(formats, " and "), what, a.Release.Format)
+	}
 	if len(a.Refusals) == 0 {
 		return ""
 	}
 	return truncate(a.RefusedBy+" refuse "+what+": "+strings.Join(a.Refusals, "; "), maxMessage)
 }
 
-// reported is what a host last said about its settings, or nil.
-func reported(h *store.Host) *api.Settings {
-	if h.Status == nil {
-		return nil
+// formats are the release formats that a host reported that it reads.
+func formats(st *api.Status) []int {
+	if st == nil || len(st.ReleaseFormats) == 0 {
+		return []int{release.Format} // a host from before format 2
 	}
-	return h.Status.Settings
+	return st.ReleaseFormats
 }
 
 // assign applies a profile to a host's values, and checks the release against
-// the settings that the host reported, if it did.
-func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value, settings *api.Settings) *assignment {
+// what the host last reported, if it did: the release formats it reads, and
+// its settings.
+func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value, st *api.Status) *assignment {
 	a := &assignment{Values: map[string]string{}}
 	if profile == "" {
 		return a
@@ -97,9 +114,19 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 			continue
 		}
 		a.Values[name] = v.Value
+		if a.Own == nil {
+			a.Own = map[string]string{}
+		}
+		a.Own[name] = v.Value
 	}
 	a.Problems = fleetrepo.Problems(a.Release.Release, a.Values)
 	if len(a.Problems) == 0 {
+		a.Formats = formats(st)
+		a.Unreadable = !slices.Contains(a.Formats, a.Release.Format)
+		var settings *api.Settings
+		if st != nil {
+			settings = st.Settings
+		}
 		a.Refusals, a.RefusedBy = refusals(a.Release, a.Values, settings)
 	}
 	return a
@@ -116,11 +143,43 @@ func refusals(r *fleetrepo.Release, values map[string]string, settings *api.Sett
 	if !ok {
 		return nil, "" // what is wrong with the values is found elsewhere
 	}
-	by := "its built-in allow settings"
-	if settings.Origins["allow"] == api.FromFile {
-		by = "its allow settings in " + cmp.Or(settings.File, "its settings file")
+	return out, allowBy(settings)
+}
+
+// allowBy names the settings that make a host's allow policy, for a
+// sentence.
+func allowBy(settings *api.Settings) string {
+	if settings.Origins["allow"] == api.FromFile { // a host before the knobs
+		return "its allow settings in " + cmp.Or(settings.File, "its settings file")
 	}
-	return out, by
+	var files []string
+	for name, from := range settings.Origins {
+		if !strings.HasPrefix(name, "ZYGOTE_ALLOW") && name != "ZYGOTE_REQUIRE_ISOLATION" || from == api.FromDefault || from == api.FromInstall {
+			continue
+		}
+		file, _, _ := strings.Cut(from, ":")
+		if !slices.Contains(files, file) {
+			files = append(files, file)
+		}
+	}
+	if len(files) == 0 {
+		return "its built-in allow settings"
+	}
+	slices.Sort(files)
+	return "its ZYGOTE_ALLOW settings in " + strings.Join(files, ", ")
+}
+
+// layers are the values as a release of release.FormatConf writes them.
+func (a *assignment) layers() release.Layers {
+	if a.Release.Format != release.FormatConf {
+		return release.Layers{Profile: a.Values}
+	}
+	return release.Layers{Profile: maps.Clone(a.Profile.Values), Machine: maps.Clone(a.Own)}
+}
+
+// render fills in the release as the host does.
+func (a *assignment) render() (*release.Release, error) {
+	return a.Release.RenderLayers(a.layers())
 }
 
 // desired is the assignment as the host receives it.
@@ -130,6 +189,16 @@ func (a *assignment) desired(suspended bool, update *release.Envelope) *api.Desi
 		d.Release = a.Release.Envelope
 		if len(a.Values) > 0 {
 			d.Values = a.Values
+		}
+		if a.Release.Format == release.FormatConf {
+			l := a.layers()
+			d.ProfileValues, d.MachineValues = l.Profile, l.Machine
+			if len(d.ProfileValues) == 0 {
+				d.ProfileValues = nil
+			}
+			if len(d.MachineValues) == 0 {
+				d.MachineValues = nil
+			}
 		}
 	}
 	d.Generation = Generation(d)
@@ -161,7 +230,7 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 	if snap == nil {
 		return nil, "", errUnavailable
 	}
-	if a := assign(snap, h.Profile, h.Values, reported(h)); a.ok() {
+	if a := assign(snap, h.Profile, h.Values, h.Status); a.ok() {
 		return a.desired(h.Suspended, s.offer(h)), snap.Commit, nil
 	}
 	last, err := s.store.LastDesired(ctx, h.ID)
@@ -199,13 +268,13 @@ func impacts(old, next *fleetrepo.Snapshot, hosts []*store.Host) (out []impact) 
 		i := impact{Host: h}
 		var before string
 		if old != nil {
-			a := assign(old, h.Profile, h.Values, reported(h))
+			a := assign(old, h.Profile, h.Values, h.Status)
 			i.From = a.releaseName()
 			if a.ok() {
 				before = a.desired(false, nil).Generation
 			}
 		}
-		a := assign(next, h.Profile, h.Values, reported(h))
+		a := assign(next, h.Profile, h.Values, h.Status)
 		i.To = a.releaseName()
 		if a.ok() {
 			i.Changed = a.desired(false, nil).Generation != before

@@ -275,8 +275,9 @@ func (h *host) apply(ctx context.Context, p plan) error {
 }
 
 // Install sets this machine up and starts the agent. With a service and keys
-// it keeps them in the state directory; a settings file that names others
-// wins over them. Without, the settings must be there already.
+// it writes them to agent.InstallConf, and the keys to agent.KeysDir; a later
+// file in agent.ConfigDir that names others wins over them. Without, the
+// settings must be there already.
 func Install(ctx context.Context, service string, keys []string) error {
 	if !exists("/run/systemd/system") {
 		return errors.New("this machine does not run systemd")
@@ -291,20 +292,27 @@ func Install(ctx context.Context, service string, keys []string) error {
 		return err
 	}
 	if service != "" {
+		// settings.json, and the copy in path, are for an earlier version
+		// if an update is taken back.
 		if err := agent.SaveInstalled(path, service, keys); err != nil {
 			return err
 		}
+		if err := agent.WriteInstallConf(service, keys); err != nil {
+			return err
+		}
+	} else if _, err := agent.ConvertInstalled(); err != nil {
+		return err
 	}
-	now, err := agent.LoadConfig(path)
+	now, err := agent.LoadConfig(agent.ConfigFile)
 	if err != nil {
 		return err
 	}
 	from := now.Origins()
-	if service != "" && from["service"] == agent.FromFile && now.Service != strings.TrimRight(service, "/") {
-		fmt.Printf("%s names another service, which it keeps: %s\n", path, now.Service)
+	if service != "" && !strings.HasPrefix(from["FLEETD_URL"], agent.InstallConf+":") && now.Service != strings.TrimRight(service, "/") {
+		fmt.Printf("%s names another service, which it keeps: %s\n", from["FLEETD_URL"], now.Service)
 	}
-	if service != "" && from["release_keys"] == agent.FromFile {
-		fmt.Printf("%s has release_keys of its own, which it keeps.\n", path)
+	if service != "" && !strings.HasPrefix(from["FLEET_RELEASE_KEYS"], agent.InstallConf+":") {
+		fmt.Printf("%s names release keys of its own, which it keeps.\n", from["FLEET_RELEASE_KEYS"])
 	}
 	return machine.apply(ctx, p)
 }

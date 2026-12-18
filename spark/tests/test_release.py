@@ -1,5 +1,7 @@
 """The release that tools/release writes, and tools/release-diff. Run: python3 -m unittest discover tests"""
 import base64
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -10,6 +12,14 @@ import unittest
 
 TOP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 IMAGES = ["ghcr.io/x/htc-ep@sha256:" + c * 64 for c in "ab"]
+
+
+def load_tool():
+    """tools/release, as a module."""
+    loader = importlib.machinery.SourceFileLoader("release_tool", os.path.join(TOP, "tools", "release"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("release_tool", loader))
+    loader.exec_module(module)
+    return module
 
 
 def tool(name, *args):
@@ -53,15 +63,54 @@ class Release(unittest.TestCase):
 
     def test_the_vpn_release_has_no_other_network_for_jobs(self):
         _, release = self.write("v", "--vpn")
-        self.assertEqual(release["variables"]["job_network"]["enum"], ["vpn", "none"])
+        self.assertEqual(release["variables"]["HTC_EP_JOB_NETWORK"]["enum"], ["vpn", "none"])
+        self.assertNotIn("default", release["variables"]["CCB_OUTBOUND_NEXT_HOP"])
         self.assertEqual([n["name"] for n in release["networks"]], ["htc-ep", "chtc-vpn"])
 
     def test_a_drain_ends_before_the_ep_is_stopped(self):
         _, release = self.write("r")
         limit = next(c["drain_limit_seconds"] for c in release["components"] if c["name"] == "ep")
+        retirement = release["variables"]["DrainRetirement"]
+        self.assertEqual((retirement["default"], retirement["max"], retirement.get("reload")), (str(limit - 120), limit - 120, True))
         with open(os.path.join(TOP, "release", "ep.policy.conf"), encoding="utf-8") as f:
-            retirement = int(re.search(r"^DrainRetirement = (\d+)$", f.read(), re.M).group(1))
-        self.assertEqual(retirement, limit - 120)
+            policy = f.read()
+        self.assertNotRegex(policy, r"(?m)^DrainRetirement\s*=")
+        self.assertIn("$(DrainRetirement)", policy)
+
+    def test_the_settings_are_htcondor_configuration(self):
+        for flags in ([], ["--vpn"]):
+            out, release = self.write("c" + "".join(flags), *flags)
+            self.assertEqual(release["format"], 2)
+            variables = release["variables"]
+            self.assertEqual(variables["StartIdleTime"], {
+                "type": "int", "description": "Seconds without the owner before a job may start",
+                "min": 60, "max": 86400, "reload": True, "default": "900"})
+            self.assertEqual(variables["START"]["type"], "expr")
+            self.assertEqual(variables["DEFAULT_CONTAINER_IMAGE"]["default"], f'"docker://{IMAGES[0]}"')
+            ep = next(c for c in release["components"] if c["name"] == "ep")
+            paths = [f["path"] for f in ep["files"]]
+            self.assertEqual(paths[-6:], ["condor.d/30-defaults.conf", "condor.d/40-profile.conf", "condor.d/41-profile.conf",
+                                          "condor.d/50-machine.conf", "condor.d/51-machine.conf", "condor.d/90-release.conf"])
+            self.assertEqual([(f.get("layer"), f.get("reload", False)) for f in ep["files"][-6:]],
+                             [("defaults", False), ("profile", False), ("profile", True), ("machine", False), ("machine", True),
+                              (None, False)])
+            # What reloaded in place before reloads still; the rest replaces the container.
+            self.assertEqual(sorted(n for n, v in variables.items() if v.get("reload")),
+                             ["DrainRetirement", "EvictFreeMemory", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS", "HurryFreeMemory",
+                              "KillFreeMemory", "START", "StartFreeMemory", "StartIdleTime"])
+            # Only the guard's file, which is not HTCondor's, has values filled in.
+            for name in os.listdir(out):
+                with open(os.path.join(out, name), encoding="utf-8") as f:
+                    if name != "guard.network":
+                        self.assertNotIn("{{", f.read(), name)
+
+    def test_int_settings(self):
+        integer = load_tool().integer
+        for text, want in (("15", 15), ("15 * $(MINUTE)", 900), ("2 * $(hour) + 1", 7201), ("(1 + 2) * 3", 9), ("-4", -4)):
+            self.assertEqual(integer(text), want, text)
+        for text in ("1.5", "x", "2 ** 8", "1 / 2", "__import__('os')", ""):
+            with self.assertRaises((ValueError, SyntaxError)):
+                integer(text)
 
     def test_bad_arguments(self):
         out = os.path.join(self.tmp, "x")

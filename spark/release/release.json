@@ -1,92 +1,8 @@
 {
-  "format": 1,
+  "format": 2,
   "name": "chtc-spark",
   "version": "@VERSION@",
   "epoch": 0,
-  "variables": {
-    "pool": {
-      "type": "string",
-      "description": "The pool's central manager",
-      "default": "cm.chtc.wisc.edu",
-      "pattern": "[A-Za-z0-9.-]+"
-    },
-    "job_network": {
-      "type": "enum",
-      "description": "What jobs can reach: nat is the internet, from the owner's address, but not this machine or its networks",
-      "default": "nat",
-      "enum": [
-        "nat",
-        "none"
-      ]
-    },
-    "idle_minutes": {
-      "type": "int",
-      "description": "Minutes without the owner before a job may start",
-      "default": "15",
-      "min": 1,
-      "max": 1440
-    },
-    "owner_memory_mb": {
-      "type": "int",
-      "description": "Memory that jobs are never offered",
-      "default": "24576",
-      "min": 1024
-    },
-    "owner_disk_mb": {
-      "type": "int",
-      "description": "Free disk space below which no job runs",
-      "default": "102400",
-      "min": 1024
-    },
-    "start_free_mb": {
-      "type": "int",
-      "description": "Free memory a job needs before it may start",
-      "default": "32768",
-      "min": 1024
-    },
-    "evict_free_mb": {
-      "type": "int",
-      "description": "Free memory below which the job is asked to leave, with a minute to save its work",
-      "default": "16384",
-      "min": 512
-    },
-    "hurry_free_mb": {
-      "type": "int",
-      "description": "Free memory below which the job is killed",
-      "default": "10240",
-      "min": 512
-    },
-    "kill_free_mb": {
-      "type": "int",
-      "description": "Free memory below which jobs are killed without waiting for Docker",
-      "default": "6144",
-      "min": 256
-    },
-    "allow_nets": {
-      "type": "string",
-      "description": "Private or local networks that jobs and HTCondor may reach: IPv4 CIDRs separated by commas",
-      "default": "",
-      "pattern": "([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?"
-    },
-    "block_nets": {
-      "type": "string",
-      "description": "More networks that they may not reach",
-      "default": "",
-      "pattern": "([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?"
-    },
-    "default_image": {
-      "type": "string",
-      "description": "The image for jobs that name none",
-      "default": "@IMAGE@",
-      "pattern": "[a-z0-9][A-Za-z0-9._:/@-]+"
-    },
-    "only_jobs_with": {
-      "type": "string",
-      "description": "If set, only jobs that set this attribute to true may start, such as WantTestMachines for +WantTestMachines = true",
-      "default": "",
-      "pattern": "([A-Za-z][A-Za-z0-9_]*)?"
-    }
-  },
   "networks": [
     {
       "name": "htc-ep",
@@ -250,22 +166,38 @@
       "config_dir": "/etc/htc-ep",
       "files": [
         {
-          "path": "settings",
-          "template": "@ep.settings"
-        },
-        {
-          "path": "limits",
-          "template": "@ep.limits",
-          "reload": true
-        },
-        {
           "path": "condor.d/10-machine.conf",
           "template": "@ep.machine.conf"
         },
         {
           "path": "condor.d/20-policy.conf",
-          "template": "@ep.policy.conf",
+          "template": "@ep.policy.conf"
+        },
+        {
+          "path": "condor.d/30-defaults.conf",
+          "layer": "defaults"
+        },
+        {
+          "path": "condor.d/40-profile.conf",
+          "layer": "profile"
+        },
+        {
+          "path": "condor.d/41-profile.conf",
+          "layer": "profile",
           "reload": true
+        },
+        {
+          "path": "condor.d/50-machine.conf",
+          "layer": "machine"
+        },
+        {
+          "path": "condor.d/51-machine.conf",
+          "layer": "machine",
+          "reload": true
+        },
+        {
+          "path": "condor.d/90-release.conf",
+          "template": "@ep.release.conf"
         }
       ],
       "token_file": "/etc/condor/tokens.d/pool",

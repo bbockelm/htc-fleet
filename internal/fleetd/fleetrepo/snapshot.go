@@ -1,10 +1,13 @@
 // Package fleetrepo reads releases and profiles from a git repository.
 //
 //	releases/*.json   signed release.Envelope files
-//	profiles/*.json   Profile files; the file's name is the profile's
-//	fleet.json        Fleet, optional
+//	profiles/*.conf   profiles in HTCondor's configuration language (conf.go);
+//	                  the file's name is the profile's
+//	profiles/*.json   profiles in the JSON form of earlier releases
+//	fleet.conf        Fleet, optional; or fleet.json in the JSON form
 //
-// A commit is taken whole or not at all.
+// A profile in both forms, or both fleet.conf and fleet.json, refuses the
+// commit. A commit is taken whole or not at all.
 package fleetrepo
 
 import (
@@ -15,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -31,6 +35,8 @@ type Profile struct {
 	Values      map[string]string `json:"values,omitempty"`
 	// OwnerMaySet are the variables that a host's owner may set for it.
 	OwnerMaySet []string `json:"owner_may_set,omitempty"`
+	// File is where the profile is, such as profiles/demo.conf.
+	File string `json:"-"`
 }
 
 // Fleet holds the settings that are for the whole fleet.
@@ -39,6 +45,9 @@ type Fleet struct {
 	// the same commit.
 	DefaultProfile string  `json:"default_profile,omitempty"`
 	Updates        Updates `json:"updates"`
+	// File is fleet.conf or fleet.json, or "" if there is neither.
+	File string `json:"-"`
+	conf bool   // read from fleet.conf
 }
 
 // Updates says how hosts are offered newer builds of htc-zygote.
@@ -51,6 +60,14 @@ type Updates struct {
 	// StopAfter is how many hosts may fail to install an update before it is
 	// no longer offered.
 	StopAfter int `json:"stop_after"`
+}
+
+// Names of the settings of Fleet in each form, for errors.
+var fleetNames = map[bool]map[string]string{
+	false: {"default": "default_profile", "only": "updates.only_profiles", "offer": "updates.offer",
+		"spread": "updates.spread", "stop": "updates.stop_after"},
+	true: {"default": knobDefaultProfile.Name(), "only": knobUpdateProfiles.Name(), "offer": knobUpdateOffer.Name(),
+		"spread": knobUpdateSpread.Name(), "stop": knobUpdateStopAfter.Name()},
 }
 
 // Limits of Updates.Spread, and the defaults.
@@ -72,23 +89,24 @@ func (u *Updates) For(profile string) bool {
 
 func (f *Fleet) check(profiles map[string]*Profile) error {
 	var errs []error
+	n := fleetNames[f.conf]
 	if f.DefaultProfile != "" && profiles[f.DefaultProfile] == nil {
-		errs = append(errs, fmt.Errorf("default_profile names %q, which is not a good profile of this commit", f.DefaultProfile))
+		errs = append(errs, fmt.Errorf("%s names %q, which is not a good profile of this commit", n["default"], f.DefaultProfile))
 	}
 	u := f.Updates
 	if u.OnlyProfiles != nil && len(u.OnlyProfiles) == 0 {
-		errs = append(errs, errors.New("updates.only_profiles is empty; leave it out to offer updates to every machine, or set updates.offer to false"))
+		errs = append(errs, fmt.Errorf("%s is empty; leave it out to offer updates to every machine, or set %s to false", n["only"], n["offer"]))
 	}
 	for _, p := range u.OnlyProfiles {
 		if profiles[p] == nil {
-			errs = append(errs, fmt.Errorf("updates.only_profiles names %q, which is not a good profile of this commit", p))
+			errs = append(errs, fmt.Errorf("%s names %q, which is not a good profile of this commit", n["only"], p))
 		}
 	}
 	if d := u.Spread.D(); d < minSpread || d > maxSpread {
-		errs = append(errs, fmt.Errorf("updates.spread must be between %v and %v", minSpread, maxSpread))
+		errs = append(errs, fmt.Errorf("%s must be between %v and %v", n["spread"], minSpread, maxSpread))
 	}
 	if u.StopAfter < 1 {
-		errs = append(errs, errors.New("updates.stop_after must be at least 1"))
+		errs = append(errs, fmt.Errorf("%s must be at least 1", n["stop"]))
 	}
 	return errors.Join(errs...)
 }
@@ -146,40 +164,74 @@ func Parse(commit string, files map[string][]byte, trusted []*mldsa.PublicKey) (
 		}
 		s.Releases[key] = &Release{Release: r, Envelope: &e, Digest: e.Digest(), File: file}
 	}
+	forms := map[string]string{} // the file of each profile
 	for _, file := range names {
 		base, ok := strings.CutPrefix(file, profileDir)
 		if !ok {
 			continue
 		}
-		name := strings.TrimSuffix(base, ".json")
+		ext := path.Ext(base)
+		name := strings.TrimSuffix(base, ext)
 		if !profileRE.MatchString(name) {
 			bad(file, errors.New("a profile's name is lower-case letters, digits, '.', '_' and '-'"))
 			continue
 		}
-		var p Profile
-		if err := strict(files[file], &p); err != nil {
-			bad(file, err)
+		if other, ok := forms[name]; ok {
+			bad(file, fmt.Errorf("profile %s is also in %s; keep one of the two", name, other))
+			delete(s.Profiles, name)
 			continue
 		}
-		r := s.Releases[p.Release]
-		if r == nil {
-			bad(file, fmt.Errorf("release %q is not in this commit", p.Release))
-			continue
+		forms[name] = file
+		var p *Profile
+		var r *Release
+		if ext == confExt {
+			var err error
+			if p, r, err = parseConfProfile(files[file], s.Releases); err != nil {
+				bad(file, err)
+				continue
+			}
+		} else {
+			p = &Profile{}
+			if err := strict(files[file], p); err != nil {
+				bad(file, err)
+				continue
+			}
+			if r = s.Releases[p.Release]; r == nil {
+				bad(file, fmt.Errorf("release %q is not in this commit", p.Release))
+				continue
+			}
 		}
 		if err := p.check(r.Release); err != nil {
 			bad(file, err)
 			continue
 		}
-		s.Profiles[name] = &p
+		p.File = file
+		s.Profiles[name] = p
 	}
-	if data, ok := files[fleetFile]; ok {
-		err := strict(data, &s.Fleet)
+	_, hasJSON := files[fleetFile]
+	_, hasConf := files[fleetConf]
+	switch {
+	case hasJSON && hasConf:
+		bad(fleetConf, fmt.Errorf("%s is there as well; keep one of the two", fleetFile))
+	case hasConf:
+		f, err := parseConfFleet(files[fleetConf])
+		if err == nil {
+			err = f.check(s.Profiles)
+		}
+		if err != nil {
+			bad(fleetConf, err)
+		}
+		f.File = fleetConf
+		s.Fleet = f
+	case hasJSON:
+		err := strict(files[fleetFile], &s.Fleet)
 		if err == nil {
 			err = s.Fleet.check(s.Profiles)
 		}
 		if err != nil {
 			bad(fleetFile, err)
 		}
+		s.Fleet.File = fleetFile
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -194,6 +246,11 @@ func (p *Profile) check(r *release.Release) error {
 	for _, n := range p.OwnerMaySet {
 		if _, ok := r.Variables[n]; !ok {
 			errs = append(errs, fmt.Errorf("owner_may_set names %q, which release %s does not declare", n, p.Release))
+		}
+	}
+	for n, v := range p.Values {
+		if strings.ContainsAny(v, "\r\n") || strings.HasSuffix(strings.TrimRight(v, " \t"), `\`) {
+			errs = append(errs, fmt.Errorf("%s: a value may not hold a line break or end in \\", n))
 		}
 	}
 	missing := false
@@ -229,7 +286,7 @@ func Problems(r *release.Release, values map[string]string) []Problem {
 		v, ok := r.Variables[n]
 		if !ok {
 			out = append(out, Problem{Variable: n, Undeclared: true, Reason: "this release has no such setting"})
-		} else if err := v.Check(values[n]); err != nil {
+		} else if err := v.CheckAs(r.Format, n, values[n]); err != nil {
 			out = append(out, Problem{Variable: n, Reason: err.Error()})
 		}
 	}
