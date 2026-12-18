@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -317,6 +318,27 @@ func TestRevokedAfterRestart(t *testing.T) {
 	a.round(t.Context(), false)
 	if n := names(to(c.take(), cmA, commands.INVALIDATE_ADS_GENERIC), "Query"); !slices.Equal(n, []string{h.Token.HostID}) {
 		t.Errorf("invalidated %v", n)
+	}
+}
+
+// Only the releases that machines run are kept open.
+func TestReleasesForgotten(t *testing.T) {
+	f := newFleet(t, func(f *fleet) {
+		withPools(f)
+		f.commit(map[string]any{"releases/q.json": testRelease("q"), "profiles/q.json": profile{"release": "r/q"}})
+	})
+	olive, stan := f.owner(), f.staff()
+	h := joinedOn(f, olive, stan, "here")
+	other := joinedOn(f, olive, stan, "q")
+	a := testAdvertiser(f, &fakeCollector{}, "cm.example.org")
+	a.round(t.Context(), true)
+	if len(a.releases) != 2 {
+		t.Fatalf("%d releases", len(a.releases))
+	}
+	olive.post("/machines/"+other.Token.HostID+"/revoke", map[string]any{})
+	a.round(t.Context(), false)
+	if len(a.releases) != 1 || a.releases[a.applied[h.Token.HostID].digest] == nil {
+		t.Errorf("releases %v", slices.Collect(maps.Keys(a.releases)))
 	}
 }
 

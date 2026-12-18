@@ -68,7 +68,7 @@ type advertiser struct {
 
 	// The rest belongs to run.
 	applied   map[string]applied          // what each machine was last known to run
-	releases  map[string]*release.Release // releases that were opened, by digest
+	releases  map[string]*release.Release // releases that the machines run, by digest
 	started   bool
 	lastRound time.Time // when the machines were last looked at
 	working   bool      // each collector has its worker
@@ -297,6 +297,11 @@ func (a *advertiser) round(ctx context.Context, all bool) {
 		}
 	}
 	maps.DeleteFunc(a.applied, func(id string, _ applied) bool { return !active[id] })
+	inUse := map[string]bool{}
+	for _, conf := range a.applied {
+		inUse[conf.digest] = true
+	}
+	maps.DeleteFunc(a.releases, func(digest string, _ *release.Release) bool { return !inUse[digest] })
 	j := job{entries: entries, self: a.s.selfAd(counts, len(entries), snap, a.lifetime()), all: all, known: snap != nil,
 		revoked: revoked}
 	for _, t := range a.targets {
