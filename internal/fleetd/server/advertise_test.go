@@ -500,7 +500,7 @@ func checkHostAd(t *testing.T, ad *classad.ClassAd, id string) {
 	t.Helper()
 	for name, want := range map[string]any{
 		"MyType": HostAdType, "Name": id, "ClassAdLifetime": int64(900), "FleetState": "running",
-		"FleetStateText": "It runs what it should.", "FleetProfile": "here", "FleetPool": "cm.example.org",
+		"FleetStateText": "Running the latest configuration.", "FleetProfile": "here", "FleetPool": "cm.example.org",
 		"FleetSuspended": false, "FleetArch": "arm64", "FleetRolledBack": false, "FleetOwnerPaused": false, "FleetRefused": false,
 		"FleetSelfUpdate": api.SelfUpdateOn, "FleetSendsLogs": true, "FleetAuditWaiting": int64(0), "FleetLogsWaiting": int64(0),
 		"FleetUpdateFailing": false, "FleetDockerFailing": false, "FleetSendFailing": false,
