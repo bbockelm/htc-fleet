@@ -22,7 +22,7 @@ import (
 // evil is what a machine could send to take over a terminal: it sets the
 // clipboard, clears the screen, starts a CSI as C1, and has a byte that is
 // not UTF-8.
-const evil = "\x1b]52;c;ZXZpbA==\x07\x1b[2J\u009b31m\xffevil\u202e"
+const evil = "\x1b]52;c;ZXZpbA==\x07\x1b[2J\u009b31m\xffevil\u202e\u2028x\u2029"
 
 // fakeService answers as a service would, to a person whose token is "tok".
 func fakeService(t *testing.T) *httptest.Server {
@@ -164,6 +164,12 @@ func TestToolCommands(t *testing.T) {
 	if _, err := runTool(t, file, "status", "two"); err == nil {
 		t.Error("found a machine that is not there")
 	}
+	for _, args := range [][]string{{"status", "-raw", "one"}, {"machines", "-tail", "3"}, {"status", "one", "-mine"},
+		{"logs", "-json", "-raw", "one", "main"}, {"logs", "-json", "-all", "one", "main"}} {
+		if out, err := runTool(t, file, args...); err == nil {
+			t.Errorf("%v took a flag it does not use:\n%s", args, out)
+		}
+	}
 }
 
 // What machines send reaches the terminal with its control characters
@@ -187,7 +193,7 @@ func TestToolEscapes(t *testing.T) {
 		}
 	}
 	out, err := runTool(t, file, "logs", "one", "main", "-all")
-	if err != nil || out != "first\tline\n"+`\x1b]52;c;ZXZpbA==\x07\x1b[2J\x9b31m\xffevil\u202e`+"\n" {
+	if err != nil || out != "first\tline\n"+`\x1b]52;c;ZXZpbA==\x07\x1b[2J\x9b31m\xffevil\u202e\u2028x\u2029`+"\n" {
 		t.Errorf("logs -all: %v %q", err, out)
 	}
 	// JSON says the same with escapes.

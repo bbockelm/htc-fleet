@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -110,6 +111,12 @@ func (t *tool) command(ctx context.Context, fs *flag.FlagSet, command string, ar
 	if err != nil {
 		return err
 	}
+	if err := takes(fs, command); err != nil {
+		return err
+	}
+	if (*raw || *all) && *t.json {
+		return errors.New("-all and -raw print text; they do not go with -json")
+	}
 	want := map[string]int{"machines": 0, "status": 1, "logs": 2}[command]
 	if len(args) != want {
 		return fmt.Errorf("%s wants %d arguments; see htc-fleetd help", command, want)
@@ -162,6 +169,25 @@ func (t *tool) command(ctx context.Context, fs *flag.FlagSet, command string, ar
 	}
 	printLog(out, p)
 	return out.Flush()
+}
+
+// takes refuses the flags that are set but that command does not use.
+func takes(fs *flag.FlagSet, command string) error {
+	uses := map[string][]string{
+		"machines": {"service", "json", "mine"},
+		"status":   {"service", "json"},
+		"logs":     {"service", "json", "tail", "since", "all", "raw"},
+	}[command]
+	var stray []string
+	fs.Visit(func(f *flag.Flag) {
+		if !slices.Contains(uses, f.Name) {
+			stray = append(stray, "-"+f.Name)
+		}
+	})
+	if len(stray) > 0 {
+		return fmt.Errorf("%s does not take %s", command, strings.Join(stray, " or "))
+	}
+	return nil
 }
 
 func (t *tool) reader() (*fleetclient.Reader, error) {

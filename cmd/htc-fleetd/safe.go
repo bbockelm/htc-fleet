@@ -15,9 +15,9 @@ import (
 // print escapes them.
 
 // escaped reports whether printable escapes r: control characters (C0, DEL
-// and C1) and formatting characters, such as those that change the direction
-// of text.
-func escaped(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf) }
+// and C1), formatting characters, such as those that change the direction of
+// text, and the line and paragraph separators U+2028 and U+2029.
+func escaped(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) }
 
 // printable escapes the characters of s that escaped reports, as \xHH or
 // \uHHHH, but those in keep, and each byte that is not UTF-8 as \xHH.
