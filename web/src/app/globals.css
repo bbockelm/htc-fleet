@@ -153,4 +153,19 @@
   .field[aria-invalid='true'] {
     border-color: var(--bad);
   }
+
+  /* The page a visitor sees before signing in. */
+  .landing {
+    background:
+      radial-gradient(56rem 32rem at 50% -8rem, color-mix(in srgb, var(--color-brand-500) 16%, transparent), transparent 70%),
+      radial-gradient(40rem 24rem at 100% 30rem, color-mix(in srgb, var(--color-brand-400) 7%, transparent), transparent 70%),
+      var(--page);
+  }
+  .landing-pool {
+    background: linear-gradient(135deg, var(--color-brand-500), var(--color-brand-700));
+  }
+  .landing-icon {
+    color: var(--link);
+    background: color-mix(in srgb, var(--color-brand-500) 12%, transparent);
+  }
 }
