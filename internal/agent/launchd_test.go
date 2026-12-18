@@ -345,3 +345,38 @@ func TestHookEnv(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// Only a process of launchd gives up directories, and only those that the
+// policy lets a process own, whatever the job's labels say.
+func TestReleaseDirsOnlyWhatAProcessMayOwn(t *testing.T) {
+	root := trustedDir(t)
+	mine, below, other := filepath.Join(root, "pool.d"), filepath.Join(root, "tokens.d", "pool"), filepath.Join(root, "etc")
+	for _, dir := range []string{mine, below, other} {
+		if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // as /etc is
+			t.Fatal(err)
+		}
+	}
+	allow := &Policy{ConfigDirs: []string{mine, filepath.Join(root, "tokens.d")}}
+	b := &box{Container: docker.Container{ID: "gone"}, meta: meta{Dirs: []string{mine, below, other}}}
+	exist := func(want ...bool) {
+		t.Helper()
+		for i, dir := range []string{mine, below, other} {
+			if _, err := os.Stat(dir); (err == nil) != want[i] {
+				t.Errorf("%s: %v", dir, err)
+			}
+		}
+	}
+	if ignored, err := releaseDirs(t.Context(), &session{fakeDocker: newFakeDocker(), dead: make(chan struct{})}, b, allow); err != nil || ignored != nil {
+		t.Errorf("Docker: %v %v", ignored, err)
+	}
+	exist(true, true, true)
+	p := newProcessHost(t.TempDir(), t.TempDir(), &stubLaunchd{})
+	if ignored, err := releaseDirs(t.Context(), p, b, nil); err != nil || !slices.Equal(ignored, b.meta.Dirs) {
+		t.Errorf("no policy: %v %v", ignored, err)
+	}
+	exist(true, true, true)
+	if ignored, err := releaseDirs(t.Context(), p, b, allow); err != nil || !slices.Equal(ignored, []string{other}) {
+		t.Errorf("launchd: %v %v", ignored, err)
+	}
+	exist(false, false, true)
+}

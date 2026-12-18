@@ -685,8 +685,13 @@ func stopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool, kernel t
 		}
 		b := &box{Container: c}
 		_ = json.Unmarshal([]byte(c.Labels[labelMeta]), &b.meta)
-		errs = append(errs, releaseDirs(ctx, d, b))
-		err := d.Remove(ctx, c.ID)
+		ignored, err := releaseDirs(ctx, d, b, cfg.Allow)
+		for _, dir := range ignored {
+			slog.Warn("not deleting a directory that this machine's settings do not let a process own",
+				"component", c.Labels[labelComponent], "dir", dir)
+		}
+		errs = append(errs, err)
+		err = d.Remove(ctx, c.ID)
 		if err == nil { // or the next agent would think that somebody else did it
 			err = os.RemoveAll((&shared{state: cfg.stateDir}).component(c.Labels[labelComponent]))
 		}

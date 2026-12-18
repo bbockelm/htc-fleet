@@ -99,23 +99,36 @@ func hostDir(dir string, mode fs.FileMode, empty bool) error {
 }
 
 // releaseDirs gives up the directories of a process: once it has gone,
-// they are deleted. A process that uses them again waits until then.
-func releaseDirs(ctx context.Context, d dockerAPI, b *box) error {
-	if len(b.meta.Dirs) == 0 {
-		return nil
+// they are deleted. A process that uses them again waits until then. Only a
+// process of launchd has them, and only those that allow lets a process own
+// are deleted; it returns the others.
+func releaseDirs(ctx context.Context, d dockerAPI, b *box, allow *Policy) (ignored []string, err error) {
+	if _, processes := d.(*processHost); !processes || len(b.meta.Dirs) == 0 {
+		return nil, nil
+	}
+	var dirs []string
+	for _, dir := range b.meta.Dirs {
+		if allow != nil && slices.ContainsFunc(allow.ConfigDirs, func(a string) bool { return release.Below(dir, a) }) {
+			dirs = append(dirs, dir)
+		} else {
+			ignored = append(ignored, dir)
+		}
+	}
+	if len(dirs) == 0 {
+		return ignored, nil
 	}
 	if err := d.Stop(ctx, b.ID, b.meta.stopTimeout()); err != nil && !docker.IsNotFound(err) {
-		return err
+		return ignored, err
 	}
 	var errs []error
-	for _, dir := range b.meta.Dirs {
+	for _, dir := range dirs {
 		if err := checkOwnedByRoot(dir, false); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 			continue
 		}
 		errs = append(errs, os.RemoveAll(dir))
 	}
-	return errors.Join(errs...)
+	return ignored, errors.Join(errs...)
 }
 
 // overlaps reports whether two sets of directories share one, or one is

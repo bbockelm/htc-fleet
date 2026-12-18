@@ -948,7 +948,11 @@ func (e *engine) stop(ctx context.Context, b *box) {
 // discard removes a container and the files it was given.
 func (e *engine) discard(ctx context.Context, b *box, why string) error {
 	e.collector.finish(ctx, b)
-	if err := releaseDirs(ctx, e.docker, b); err != nil {
+	ignored, err := releaseDirs(ctx, e.docker, b, e.cfg.Allow)
+	for _, dir := range ignored {
+		e.log.Warn("not deleting a directory that this machine's settings do not let a process own", "component", b.name, "dir", dir)
+	}
+	if err != nil {
 		return err
 	}
 	if err := e.docker.Remove(ctx, b.ID); err != nil {
