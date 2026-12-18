@@ -14,7 +14,7 @@ description=The pool's central manager
 reload=true
 default=$(START)
 type=expr
-description=When a job may start here. The release's own conditions (the owner is away, the job asks for a GPU and may be interrupted) apply as well.
+description=When a job may start here. The release's own conditions (the owner is away, the job may be interrupted, and it asks for a GPU where the machine has one) apply as well.
 
 [StartIdleTime]
 reload=true

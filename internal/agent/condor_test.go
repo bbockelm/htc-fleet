@@ -74,7 +74,7 @@ func (w *confWorld) site(text string) string {
 func TestConfChain(t *testing.T) {
 	w := newConfWorld(t)
 	site := w.site("# ours\nZYGOTE_ALLOWED_IMAGES = $(ZYGOTE_ALLOWED_IMAGES) ghcr.io/example/\nzygote_allow_host_pid = false\n" +
-		"ZYGOTE_ALLOWED_OPEN_NETWORKS = 10.1.2.0/24\nZYGOTE_LOG_BUFFER_MB = 2 * 64\nZYGOTE.ZYGOTE_SEND_LOGS = False\n")
+		"ZYGOTE_ALLOWED_OPEN_NETWORKS = 10.1.2.0/24, fd00:1::/64\nZYGOTE_LOG_BUFFER_MB = 2 * 64\nZYGOTE.ZYGOTE_SEND_LOGS = False\n")
 	for _, name := range []string{"60-x.conf.rpmnew", ".hidden", "70-x.conf~"} {
 		if err := os.WriteFile(filepath.Join(w.p.dir, name), []byte("ZYGOTE_ALLOW_GPUS = False\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -88,7 +88,7 @@ func TestConfChain(t *testing.T) {
 	want := *def
 	want.Images = append(slices.Clone(def.Images), "ghcr.io/example/")
 	want.HostPID = false
-	want.Isolation.OpenNets = []string{"10.1.2.0/24"}
+	want.Isolation.OpenNets = []string{"10.1.2.0/24", "fd00:1::/64"}
 	if !reflect.DeepEqual(c.Allow, &want) {
 		t.Errorf("policy\n got %+v\nwant %+v", c.Allow, &want)
 	}
@@ -180,7 +180,7 @@ func TestConfRefusals(t *testing.T) {
 			}
 			w.site("FLEET_RELEASE_KEYS = " + fifo + "\n")
 		}, "not a regular file"},
-		"a bad network":   {"ZYGOTE_ALLOWED_OPEN_NETWORKS = 10.1.2.3/24\n", nil, "not an IPv4 network"},
+		"a bad network":   {"ZYGOTE_ALLOWED_OPEN_NETWORKS = 10.1.2.3/24\n", nil, "not an IPv4 or IPv6 network"},
 		"a relative bind": {"ZYGOTE_ALLOWED_BINDS = srv\n", nil, "not a clean absolute path"},
 		"a relative key":  {"FLEET_RELEASE_KEYS = keys/a.pub\n", nil, "neither a key nor"},
 		"no keys":         {"FLEET_RELEASE_KEYS =\n", nil, "no release keys"},
