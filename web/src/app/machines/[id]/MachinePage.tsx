@@ -54,6 +54,7 @@ function Details({ machine: m }: { machine: Machine }) {
           rows={[
             ['Release', m.release || 'none'],
             ['Running', m.running || 'nothing'],
+            ['Held', m.held],
             ['Profile', m.profile || 'none'],
             ['htc-zygote', <AgentVersion key="v" agent={m.agent} />],
             ['Updates', m.agent.text],

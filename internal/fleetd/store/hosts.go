@@ -468,9 +468,10 @@ func (s *Store) Events(ctx context.Context, id string, limit int) ([]HostEvent, 
 	return out, rows.Err()
 }
 
-// SaveDesired records what a host was last told to run, and the commit in
-// force. A host that is told the same release with the same values keeps the
-// commit that first assigned them.
+// SaveDesired records what a host was last told to run, and the commit that
+// was in force when it was first told that release with those values. A host
+// that is told the same release with the same values again keeps the commit
+// it had, also none: what hosts were told before commits were kept has none.
 func (s *Store) SaveDesired(ctx context.Context, id string, d *api.Desired, commit string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		var text, was string
@@ -478,7 +479,7 @@ func (s *Store) SaveDesired(ctx context.Context, id string, d *api.Desired, comm
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if err == nil && was != "" {
+		if err == nil {
 			var old api.Desired
 			if json.Unmarshal([]byte(text), &old) == nil && sameAssignment(&old, d) {
 				commit = was

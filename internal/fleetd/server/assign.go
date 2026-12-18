@@ -157,7 +157,7 @@ var errUnavailable = errors.New("no usable configuration")
 
 // desiredFor returns what a host should run, and the commit in force. If its
 // assignment has a problem, that is what it was last told, so that a mistake
-// does not stop it.
+// does not stop it, and the commit is "": the one in force did not assign it.
 func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, string, error) {
 	snap := s.snapshot()
 	if snap == nil {
@@ -180,7 +180,7 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 	}
 	last.Suspended, last.Update = h.Suspended, s.offer(h)
 	last.Generation = Generation(last)
-	return last, snap.Commit, nil
+	return last, "", nil // what it was told before keeps its commit
 }
 
 // impact is how a new snapshot would change one host.

@@ -41,6 +41,7 @@ func TestHeldByItsAllowSettings(t *testing.T) {
 	var logs logBuffer
 	f := newFleet(t, withLog(&logs))
 	stan := f.staff()
+	first := f.git("rev-parse", "HEAD")
 	held, older := f.joined(stan, "held"), f.joined(stan, "older")
 	before := f.desired(held)
 	reportAllow(t, held, before, policy.Bind{Path: "/run/htc-ep"}) // not writable
@@ -78,8 +79,12 @@ func TestHeldByItsAllowSettings(t *testing.T) {
 	}
 	if m := stan.machine(held.Token.HostID); m.State.Key != "attention" ||
 		m.State.Text != "It keeps its previous configuration: its allow settings in /etc/htc-zygote/config.json refuse r 2: main: writing to /run/htc-ep is not allowed." ||
-		len(m.Rendered) != 1 {
-		t.Errorf("machine = %+v, %d rendered", m.State, len(m.Rendered))
+		len(m.Rendered) != 0 || m.Held != "r 2 because "+heldReason {
+		t.Errorf("machine = %+v, %d rendered, held %q", m.State, len(m.Rendered), m.Held)
+	}
+	// What it was told keeps the commit that assigned it.
+	if c, err := f.srv.store.DesiredCommit(t.Context(), held.Token.HostID); err != nil || c != first {
+		t.Errorf("commit = %q %v, want %s", c, err, first)
 	}
 	if got := logs.lines("level=WARN", `msg="a machine keeps its previous configuration"`, "host="+held.Token.HostID, "problem=\""+heldReason); len(got) != 1 {
 		t.Errorf("log: %q", got)

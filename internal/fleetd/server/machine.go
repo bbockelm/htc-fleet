@@ -109,7 +109,7 @@ type webFile struct {
 
 // rendered is the release as the host will run it.
 func rendered(a *assignment) ([]webRendered, *webIsolation, error) {
-	if a == nil || a.Release == nil || !a.fits() {
+	if a == nil || a.Release == nil || !a.ok() {
 		return nil, nil, nil
 	}
 	r, err := a.Release.Render(a.Values)
@@ -253,6 +253,9 @@ type webMachineInfo struct {
 	// in its last report.
 	DockerProblem string `json:"docker_problem"`
 	SendProblem   string `json:"send_problem"`
+	// Held is the release that the machine's allow settings keep from it,
+	// and why: "r 2 because its allow settings in ... refuse it: ...".
+	Held string `json:"held,omitempty"`
 	// HostSettings is what the machine said about its own settings; nil if it
 	// said nothing.
 	HostSettings *webHostSettings `json:"host_settings"`
@@ -306,6 +309,9 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 		out.Settings = settings(a, h.Values, who, q)
 		if a.Profile != nil {
 			out.ProfileText = a.Profile.Description
+		}
+		if a.fits() && !a.ok() {
+			out.Held = a.releaseName() + " because " + a.why()
 		}
 		list, iso, err := rendered(a)
 		if err != nil {

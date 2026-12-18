@@ -87,4 +87,18 @@ func TestDesiredCommitAdded(t *testing.T) {
 	if c, err := s.DesiredCommit(t.Context(), "h"); err != nil || c != "" {
 		t.Errorf("%q %v", c, err)
 	}
+	// Told the same again, as after every restart, it is still not known.
+	if err := s.SaveDesired(t.Context(), "h", &api.Desired{Suspended: true}, "live"); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := s.DesiredCommit(t.Context(), "h"); err != nil || c != "" {
+		t.Errorf("told the same: %q %v", c, err)
+	}
+	// Told something else, it has the commit in force.
+	if err := s.SaveDesired(t.Context(), "h", &api.Desired{Values: map[string]string{"a": "1"}}, "live"); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := s.DesiredCommit(t.Context(), "h"); err != nil || c != "live" {
+		t.Errorf("told something else: %q %v", c, err)
+	}
 }

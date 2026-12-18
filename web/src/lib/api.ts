@@ -233,6 +233,7 @@ export interface Machine extends MachineSummary {
   docker_problem: string;
   send_problem: string;
   host_settings: HostSettings | null;
+  held?: string;
   profiles?: string[];
   staff: boolean;
 }

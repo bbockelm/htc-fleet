@@ -572,8 +572,10 @@ htc-zygote before this one do not report them. A policy with more than 128
 entries in a list, or entries that are too long, is not kept.
 
 The Configuration page lists the machines whose last report refused their
-configuration or rolled it back, each with the commit that assigned it. In
-htc-fleetd's log, the line about the refusal names that commit too.
+configuration or rolled it back, each with the commit that was in force when
+the machine was first told that release with those values, or "unknown" if it
+was told before this version. In htc-fleetd's log, the line about the refusal
+names that commit too.
 
 ### `fleet.json`
 
