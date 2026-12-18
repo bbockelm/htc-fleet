@@ -55,13 +55,24 @@ jobs:
           check-latest: true
           go-version-file: .go-version
           cache: false
-      - run: make zygote tools VERSION="$VERSION"
+      - name: Build nfpm (pinned in .github/tools)
+        run: |
+          (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/goreleaser/nfpm/v2/cmd/nfpm)
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: make zygote tools zygote-packages VERSION="$VERSION"
         env:
           VERSION: ${{ steps.version.outputs.version }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zygote
           path: bin/zygote
+          if-no-files-found: error
+          retention-days: 30
+      # Signed, the RPMs among them, before the update lists them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zygote-packages
+          path: dist/packages
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -156,15 +167,20 @@ jobs:
         with:
           name: zygote
           path: zygote
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zygote-packages
+          path: zygote-packages
       - name: Write the summary
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
           EPOCH: ${{ needs.build.outputs.epoch }}
-        run: .github/scripts/review.sh releases zygote >> "$GITHUB_STEP_SUMMARY"
+        run: .github/scripts/review.sh releases zygote zygote-packages >> "$GITHUB_STEP_SUMMARY"
 
-  # It checks out nothing and runs only htc-release. The environment holds the
-  # key, and waits for an approval.
+  # It checks out nothing, and runs only rpmsign and htc-release. The
+  # environment holds the keys, and waits for an approval. The RPMs are signed
+  # first, so that the update lists the signed ones.
   sign:
     name: Sign
     if: github.event_name == 'release'
@@ -177,6 +193,34 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: in
+      - name: Install rpm
+        run: sudo apt-get update -q && sudo apt-get install -y -q rpm
+      - name: Sign the RPMs
+        env:
+          PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+          PACKAGE_SIGNING_PASSPHRASE: ${{ secrets.PACKAGE_SIGNING_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          mkdir -m 700 "$GNUPGHOME"
+          printf '%s\n' "$PACKAGE_SIGNING_KEY" | gpg --batch --quiet --import
+          printf '%s' "$PACKAGE_SIGNING_PASSPHRASE" > "$GNUPGHOME/passphrase"
+          fpr=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+          mkdir -p signed/packages
+          cp in/zygote-packages/* signed/packages/
+          # rpmsign says nothing, and exits 0, when gpg fails: the check below
+          # is what tells.
+          rpmsign --define "__gpg $(command -v gpg)" --define "_gpg_name $fpr" \
+            --define "_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback --passphrase-file $GNUPGHOME/passphrase" \
+            --addsign signed/packages/*.rpm
+          gpg --armor --export "$fpr" > "$RUNNER_TEMP/packages.asc"
+          db=$(mktemp -d)
+          rpmkeys --dbpath "$db" --import "$RUNNER_TEMP/packages.asc"
+          rpmkeys --dbpath "$db" --checksig signed/packages/*.rpm | tee "$RUNNER_TEMP/checksig"
+          rpms=(signed/packages/*.rpm)
+          [ "$(grep -c ': digests signatures OK$' "$RUNNER_TEMP/checksig")" = "${#rpms[@]}" ]
+          gpgconf --kill gpg-agent
+          rm -rf "$GNUPGHOME"
       - name: Sign
         env:
           KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -185,11 +229,11 @@ jobs:
         run: |
           set -euo pipefail
           install -m 755 in/htc-release/htc-release htc-release
-          mkdir signed
           for name in chtc-spark chtc-spark-vpn; do
             printf '%s\n' "$KEY" | ./htc-release sign -key - "in/unsigned-releases/$name" > "signed/$name.json"
           done
-          printf '%s\n' "$KEY" | ./htc-release sign-update -key - -version "$VERSION" -epoch "$EPOCH" in/zygote > signed/update.json
+          printf '%s\n' "$KEY" | ./htc-release sign-update -key - -version "$VERSION" -epoch "$EPOCH" \
+            -packages signed/packages in/zygote > signed/update.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed
@@ -207,6 +251,25 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: in
+      - name: Install rpm
+        run: sudo apt-get update -q && sudo apt-get install -y -q rpm
+      - name: Sign the RPMs
+        run: |
+          set -euo pipefail
+          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --quiet --passphrase '' --quick-gen-key 'htc-fleet rehearsal' rsa3072 sign never
+          fpr=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+          mkdir -p signed/packages
+          cp in/zygote-packages/* signed/packages/
+          rpmsign --define "__gpg $(command -v gpg)" --define "_gpg_name $fpr" --addsign signed/packages/*.rpm
+          gpg --armor --export "$fpr" > signed/rehearsal-packages.asc
+          db=$(mktemp -d)
+          rpmkeys --dbpath "$db" --import signed/rehearsal-packages.asc
+          rpmkeys --dbpath "$db" --checksig signed/packages/*.rpm | tee "$RUNNER_TEMP/checksig"
+          rpms=(signed/packages/*.rpm)
+          [ "$(grep -c ': digests signatures OK$' "$RUNNER_TEMP/checksig")" = "${#rpms[@]}" ]
+          gpgconf --kill gpg-agent
       - name: Sign
         env:
           VERSION: ${{ needs.build.outputs.version }}
@@ -214,13 +277,12 @@ jobs:
         run: |
           set -euo pipefail
           install -m 755 in/htc-release/htc-release htc-release
-          mkdir signed
           ./htc-release keygen key
           cp key.pub signed/rehearsal.pub
           for name in chtc-spark chtc-spark-vpn; do
             ./htc-release sign -key key "in/unsigned-releases/$name" > "signed/$name.json"
           done
-          ./htc-release sign-update -key key -version "$VERSION" -epoch "$EPOCH" in/zygote > signed/update.json
+          ./htc-release sign-update -key key -version "$VERSION" -epoch "$EPOCH" -packages signed/packages in/zygote > signed/update.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed
@@ -255,17 +317,34 @@ jobs:
         with:
           name: signed
           path: signed
-      - name: Check the signatures against the public key in this repository
+      - name: Install rpm
+        run: sudo apt-get update -q && sudo apt-get install -y -q rpm
+      - name: Check the signatures against the public keys in this repository
         run: |
+          set -euo pipefail
           make tools
           pub=keys/ci.pub
-          if [ "$GITHUB_EVENT_NAME" != release ]; then pub=signed/rehearsal.pub; fi
-          bin/tools/htc-release verify-update -pub "$pub" signed/update.json
+          if [ "$GITHUB_EVENT_NAME" != release ]; then
+            pub=signed/rehearsal.pub
+            # What htc-fleetd carries, to tell whether the RPMs are signed.
+            cp signed/rehearsal-packages.asc keys/htc-fleet-packages.asc
+          fi
+          bin/tools/htc-release verify-update -pub "$pub" signed/update.json > "$RUNNER_TEMP/update.json"
           for name in chtc-spark chtc-spark-vpn; do
             bin/tools/htc-release verify -pub "$pub" "signed/$name.json" > /dev/null
           done
+          # The update lists the packages as they are, signed.
+          diff -u <(jq -r '.packages | to_entries[] | "\(.value)  \(.key)"' "$RUNNER_TEMP/update.json" | sort -k2) \
+            <(cd signed/packages && sha256sum -- * | sort -k2)
+          db=$(mktemp -d)
+          rpmkeys --dbpath "$db" --import keys/htc-fleet-packages.asc
+          rpmkeys --dbpath "$db" --checksig signed/packages/*.rpm | tee "$RUNNER_TEMP/checksig"
+          rpms=(signed/packages/*.rpm)
+          [ "$(grep -c ': digests signatures OK$' "$RUNNER_TEMP/checksig")" = "${#rpms[@]}" ]
           cp signed/update.json bin/update.json
           cp "$pub" bin/signer.pub
+          mkdir -p dist/packages
+          cp signed/packages/* dist/packages/
           chmod 755 bin/zygote/*
       - name: Build nfpm (pinned in .github/tools)
         run: |
@@ -278,8 +357,8 @@ jobs:
           make fleetd GOOS=darwin GOARCH=arm64
           make fleetd-files GOOS=linux GOARCH=amd64
           make fleetd-files GOOS=linux GOARCH=arm64
-          make rpm deb PKG_ARCH=amd64
-          make rpm deb PKG_ARCH=arm64
+          make rpm deb PKG_ARCH=amd64 PKG_NAMES=htc-fleetd
+          make rpm deb PKG_ARCH=arm64 PKG_NAMES=htc-fleetd
           make stage-packages
       - name: Test what is embedded
         run: .github/scripts/embedded-tests.sh bin/signer.pub
@@ -303,6 +382,7 @@ jobs:
           path: |
             dist/files
             bin/update.json
+            bin/signer.pub
             bin/zygote/packages
           if-no-files-found: error
           retention-days: 1
@@ -339,6 +419,8 @@ jobs:
           tags: htc-fleetd:test
       - name: Test what the image holds
         run: .github/scripts/image-tests.sh htc-fleetd:test
+      - name: Install htc-zygote from the image's repository with dnf and apt, checking the RPMs' signatures
+        run: .github/scripts/repo-tests.sh htc-fleetd:test bin/signer.pub signed
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: github.event_name == 'release'
         with:

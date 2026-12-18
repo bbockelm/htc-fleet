@@ -2,10 +2,11 @@
 # Write, in Markdown, what the signing job would sign, for the person who
 # approves it. VERSION and EPOCH describe the new release; gh finds the last one.
 #
-#   review.sh RELEASES_DIR ZYGOTE_DIR
+#   review.sh RELEASES_DIR ZYGOTE_DIR PACKAGES_DIR
 set -euo pipefail
 releases=$1
 zygote=$2
+packages=$3
 old=$(mktemp -d)
 
 # The newest published release that has signed releases attached, other than
@@ -33,6 +34,12 @@ echo "## htc-zygote, which runs as root on every host"
 echo
 echo '```'
 (cd "$zygote" && sha256sum -- *)
+echo '```'
+echo
+echo "Its packages; the signing changes the RPMs, and the update lists them as they are then:"
+echo
+echo '```'
+(cd "$packages" && sha256sum -- *)
 echo '```'
 for dir in "$releases"/*/; do
 	name=$(basename "$dir")

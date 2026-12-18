@@ -45,6 +45,10 @@ contents:
   - src: packaging/staging/release-keys
     dst: /usr/share/htc-zygote/release-keys
     file_info: {mode: 0644}
+  # The key that signs the RPMs, which an upgrade may renew.
+  - src: keys/htc-fleet-packages.asc
+    dst: /usr/share/htc-zygote/htc-fleet-packages.asc
+    file_info: {mode: 0644}
   # The deb packager leaves out entries of type license.
   - src: LICENSE
     dst: /usr/share/licenses/htc-zygote/LICENSE

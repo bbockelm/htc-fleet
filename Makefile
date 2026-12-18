@@ -25,7 +25,7 @@ WEB_DIST := internal/fleetd/webui/dist
 BUILDS   := internal/fleetd/builds/staged
 
 .PHONY: all build tools zygote dev-update web stage-web stage-zygote fleetd fleetd-files \
-	test race e2e rpm deb stage-packages clean
+	test race e2e rpm deb zygote-packages stage-packages clean
 
 all: build
 
@@ -43,11 +43,14 @@ zygote:
 	done
 
 # An update signed with a key made on the spot, for tests. A release has one
-# from the workflow's signing job.
+# from the workflow's signing job. With UPDATE_PACKAGES, a directory such as
+# $(PKG_DIR), it also lists the htc-zygote packages there.
+UPDATE_PACKAGES ?=
 dev-update: tools
 	rm -rf bin/dev-key && mkdir -p bin/dev-key
 	bin/tools/htc-release keygen bin/dev-key/key
-	bin/tools/htc-release sign-update -key bin/dev-key/key -version "$(VERSION)" -epoch 0 $(ZYGOTE_DIR) > $(UPDATE)
+	bin/tools/htc-release sign-update -key bin/dev-key/key -version "$(VERSION)" -epoch 0 \
+		$(if $(UPDATE_PACKAGES),-packages $(UPDATE_PACKAGES)) $(ZYGOTE_DIR) > $(UPDATE)
 
 web:
 	cd web && $(NPM) ci && NODE_ENV=production $(NPM) run build
@@ -81,15 +84,16 @@ race:
 e2e:
 	$(HOSTGO) $(GO) test -tags e2e -count=1 -timeout 60m -v ./e2e
 
-# make rpm and make deb package both programs for linux/PKG_ARCH, from what
-# "make zygote" and "make fleetd-files GOOS=linux" left. nfpm is pinned in
-# .github/tools:
+# make rpm and make deb package the programs of PKG_NAMES for linux/PKG_ARCH,
+# from what "make zygote" and, for htc-fleetd, "make fleetd-files GOOS=linux"
+# and the update left. nfpm is pinned in .github/tools:
 #   (cd .github/tools && GOWORK=off go build -o "$HOME/go/bin/nfpm" github.com/goreleaser/nfpm/v2/cmd/nfpm)
 NFPM           ?= nfpm
 PKG_ARCH       ?= $(shell $(GO) env GOHOSTARCH)
 PKG_DIR        ?= dist/packages
 PKG_MAINTAINER ?= Brian Bockelman <bbockelman@morgridge.org>
 PKG_VENDOR     ?= HTCondor / PATh
+PKG_NAMES      ?= htc-fleetd htc-zygote
 # nfpm does not expand variables in contents.src, so packaging/*.yaml have this
 # path too.
 PKG_STAGE      := packaging/staging
@@ -97,13 +101,13 @@ PKG_STAGE      := packaging/staging
 define package
 	@command -v $(NFPM) >/dev/null || { echo "no nfpm; see the Makefile"; exit 1; }
 	rm -rf $(PKG_STAGE) && mkdir -p $(PKG_STAGE)/share $(PKG_DIR)
-	cp dist/files/linux-$(PKG_ARCH)/htc-fleetd $(PKG_STAGE)/
 	cp $(ZYGOTE_DIR)/htc-zygote-linux-$(PKG_ARCH) $(PKG_STAGE)/htc-zygote
-	cp $(ZYGOTE_DIR)/htc-zygote-linux-* $(UPDATE) $(PKG_STAGE)/share/
+	$(if $(filter htc-fleetd,$(PKG_NAMES)),cp dist/files/linux-$(PKG_ARCH)/htc-fleetd $(PKG_STAGE)/ && \
+		cp $(ZYGOTE_DIR)/htc-zygote-linux-* $(UPDATE) $(PKG_STAGE)/share/)
 	cat keys/ci.pub keys/offline.pub > $(PKG_STAGE)/release-keys
 	$(HOSTGO) $(GO) run ./cmd/htc-zygote package-files $(PKG_STAGE)/units
 	set -e; set -- $$(packaging/version.sh "$(VERSION)"); \
-	for name in htc-fleetd htc-zygote; do \
+	for name in $(PKG_NAMES); do \
 		PKG_VERSION=$$1 PKG_RELEASE=$$2 PKG_ARCH=$(PKG_ARCH) \
 		PKG_MAINTAINER="$(PKG_MAINTAINER)" PKG_VENDOR="$(PKG_VENDOR)" \
 			$(NFPM) package --config packaging/$$name.yaml --packager $(1) --target $(PKG_DIR); \
@@ -116,14 +120,21 @@ rpm:
 deb:
 	$(call package,deb)
 
+# The htc-zygote packages for each of $(ZYGOTE_ARCHES), which a release signs
+# and lists in its update before htc-fleetd is packaged.
+zygote-packages:
+	set -e; for arch in $(ZYGOTE_ARCHES); do \
+		$(MAKE) rpm deb PKG_ARCH=$$arch PKG_NAMES=htc-zygote; \
+	done
+
 # htc-fleetd offers the packages of htc-zygote in $(ZYGOTE_DIR)/packages to
-# machines. Run it after "make rpm deb" for each of $(ZYGOTE_ARCHES).
+# machines. Run it after "make zygote-packages".
 stage-packages:
 	rm -rf $(ZYGOTE_DIR)/packages && mkdir -p $(ZYGOTE_DIR)/packages
 	set -e; for arch in $(ZYGOTE_ARCHES); do \
 		case $$arch in amd64) rpm=x86_64 ;; arm64) rpm=aarch64 ;; *) rpm=$$arch ;; esac; \
 		for f in $(PKG_DIR)/htc-zygote_*_$$arch.deb $(PKG_DIR)/htc-zygote-*.$$rpm.rpm; do \
-			test -f "$$f" || { echo "no $$f; run make rpm deb PKG_ARCH=$$arch"; exit 1; }; \
+			test -f "$$f" || { echo "no $$f; run make zygote-packages"; exit 1; }; \
 			cp "$$f" $(ZYGOTE_DIR)/packages/; \
 		done; \
 	done

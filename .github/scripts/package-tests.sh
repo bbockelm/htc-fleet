@@ -33,7 +33,7 @@ htc-fleetd check > /tmp/check.out 2>&1 || true
 grep -q "htc-fleetd.json is the sample that a package installed, unchanged, and is not read" /tmp/check.out
 for f in /usr/share/htc-fleet/zygote/htc-zygote-linux-amd64 /usr/share/htc-fleet/zygote/htc-zygote-linux-arm64 \
 	/usr/share/htc-fleet/zygote/update.json /usr/share/htc-fleet/keys/ci.pub /usr/share/htc-fleet/keys/offline.pub \
-	/usr/share/htc-zygote/release-keys; do
+	/usr/share/htc-zygote/release-keys /usr/share/htc-zygote/htc-fleet-packages.asc; do
 	test -s "$f"
 	test "$(stat -c "%U %a" "$f")" = "root 644"
 done

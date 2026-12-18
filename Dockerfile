@@ -5,11 +5,12 @@
 #   docker build --platform linux/arm64 -t htc-fleetd .
 #
 # bin/zygote/packages holds the packages of htc-zygote that machines may
-# install, if "make stage-packages" put them there.
+# install, if "make stage-packages" put them there. createrepo_c and
+# apt-ftparchive write the indexes of the repository of them.
 FROM docker.io/library/debian:trixie-slim
 ARG TARGETARCH
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git openssh-client \
+    && apt-get install -y --no-install-recommends ca-certificates git openssh-client createrepo-c apt-utils \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home-dir /var/lib/htc-fleetd --create-home --shell /usr/sbin/nologin htc-fleetd
 COPY LICENSE /usr/share/doc/htc-fleetd/copyright
