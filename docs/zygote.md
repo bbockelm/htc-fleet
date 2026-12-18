@@ -10,7 +10,8 @@ the service assigns, as far as the owner allows.
 curl -fsSL https://fleet.example.org/install.sh | sh
 ```
 
-This needs Linux with systemd and Docker 25 or later. It shows an address and a
+This needs Linux with systemd and Docker 25 or later; for a Mac, see
+[macOS](#macos). It shows an address and a
 code: open the address on any device, sign in, and check that the code and the
 machine are yours. If staff have to approve machines that you add, it says so
 and waits for them; it starts by itself once they do, also if you close it.
@@ -336,7 +337,81 @@ An agent from a package is left to the package manager.
 | `/etc/systemd/system/htc-zygote.service`, `htc.slice` | Units |
 
 A package has `/usr/sbin/htc-zygote` and the units in `/usr/lib/systemd/system`
-instead of the last three. `htc-zygote package-files DIR` writes the units.
+instead of the last three. `htc-zygote package-files DIR` writes the units, or
+on a Mac the LaunchDaemon.
+
+## macOS
+
+On an Apple-silicon Mac, htc-zygote runs releases whose `platform` is
+`darwin/arm64`, and refuses others. Such a release holds only components of
+`kind` `process`, and neither networks nor `isolation`. Docker is not used.
+
+A process component runs a `program` that is already installed, given by its
+absolute path, with `command` as its arguments, as `user` (root if empty). It
+has `after`, `env`, `files` in `config_dir`, `token_file`, `reload`, `drain`,
+`idle`, `drain_limit_seconds` and `stop_timeout_seconds` as a container has.
+The first word of `reload`, `drain` and `idle` is an absolute path.
+
+- Each component is the launchd job `edu.wisc.chtc.htc-fleet.COMPONENT` in the
+  system domain. Its plist is in `/private/var/db/htc-zygote/launchd`, not in
+  `/Library/LaunchDaemons`: it keeps running when htc-zygote restarts, and
+  does not start by itself after a reboot. `KeepAlive` is on, `ExitTimeOut` is
+  `stop_timeout_seconds`, and the environment is `env` and nothing else.
+- Components start in the order of `after`. A component runs while launchd
+  reports a process for it. launchd starts one that exits again, and
+  htc-zygote counts the exit as it counts a container's.
+- htc-zygote stops a component with `launchctl bootout`, and kills it after
+  `stop_timeout_seconds`.
+- `config_dir` and the directory of `token_file` belong to the component.
+  htc-zygote makes them, keeps only the release's files in them, and deletes
+  them when the component goes away. No two components of a release may share
+  them.
+- `reload`, `drain` and `idle` run on the host as root, with `env` and
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin` unless `env` sets it.
+- Output goes to `/private/var/run/htc-zygote/logs/edu.wisc.chtc.htc-fleet.COMPONENT.log`,
+  which is cut short past 10 MB. `htc-zygote logs COMPONENT` shows it, and the
+  service gets it as it gets a container's.
+
+`allow` has two lists for processes, both empty by default:
+
+```
+"programs":    ["/opt/htc-mac/bin/htc-mac", "/opt/htc-mac/libexec/start-condor", "/opt/htc-mac/libexec/reload-condor"],
+"config_dirs": ["/private/var/htc-mac/pool.d", "/private/var/htc-mac/tokens.d"]
+```
+
+`programs` must hold each `program` and the first word of each `reload`,
+`drain` and `idle`, spelled exactly. `config_dirs` must hold each `config_dir`
+and the directory of each `token_file`. Each program, and every directory
+above it or above a config directory, must belong to root and be writable by
+root alone.
+
+The package `htc-mac-VERSION.pkg` installs htc-zygote, its LaunchDaemon, the
+release keys, `htc-mac` and HTCondor. If `/etc/htc-zygote/config.json` does
+not exist, it writes one with the `allow` above. Then:
+
+```
+sudo htc-zygote install -service URL -release-keys /usr/local/share/htc-zygote/release-keys
+```
+
+`install` bootstraps the LaunchDaemon `edu.wisc.chtc.htc-zygote`, or makes a
+running agent start the program on disk again. A new version of the package
+does the same once `install` has run. `self_update` is always `package`.
+`sudo launchctl kickstart -k system/edu.wisc.chtc.htc-zygote` restarts the
+agent and its components; `remove` stops both for good.
+
+| On a Mac | |
+|---|---|
+| `/etc/htc-zygote/config.json` | Settings |
+| `/private/var/db/htc-zygote/` | As `/var/lib/htc-zygote/`, and the components' launchd jobs in `launchd/` |
+| `/private/var/run/htc-zygote/` | Control socket, and the components' output in `logs/` |
+| `/usr/local/lib/htc-zygote/htc-zygote` | Program |
+| `/usr/local/bin/htc-zygote` | Link to the program |
+| `/Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist` | LaunchDaemon |
+| `/private/var/log/htc-zygote.log` | The agent's log, which `htc-zygote logs` shows |
+
+With its status, htc-zygote tells the service the machine's platform, and on a
+Mac its model and serial number. The service does not yet choose releases by
+platform: a Mac that is offered a release for Linux refuses it, and says so.
 
 ## Tests
 
