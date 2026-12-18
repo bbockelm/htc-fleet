@@ -84,6 +84,9 @@ async function stop(proc: ChildProcess) {
 // The version of htc-zygote that the demo offers.
 export const zygoteVersion = 'v1.2.0';
 
+// The packages of htc-zygote that the demo offers.
+export const zygotePackages = ['htc-zygote_1.2.0-1_amd64.deb', 'htc-zygote_1.2.0-1_arm64.deb', 'htc-zygote-1.2.0-1.x86_64.rpm', 'htc-zygote-1.2.0-1.aarch64.rpm'];
+
 export const test = base.extend<{ clean: void; demoLog: void }, { machines: number; demo: Demo }>({
   // How many pretend machines the demo starts with.
   machines: [0, { scope: 'worker', option: true }],
@@ -103,6 +106,8 @@ export const test = base.extend<{ clean: void; demoLog: void }, { machines: numb
         path.join(zygote, 'update.json'),
         execFileSync(release, ['sign-update', '-key', key, '-version', zygoteVersion, '-epoch', '1', zygote]),
       );
+      fs.mkdirSync(path.join(zygote, 'packages'));
+      for (const name of zygotePackages) fs.writeFileSync(path.join(zygote, 'packages', name), `the package ${name}\n`);
       const out = fs.openSync(log, 'a');
       const proc = spawn(
         fleetd,

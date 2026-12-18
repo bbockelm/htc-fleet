@@ -10,9 +10,22 @@ export interface Session {
   csrf?: string;
   provider: string;
   version: string;
+  // service is the address that machines connect to.
+  service?: string;
   install?: string;
   arches?: string[];
+  packages?: ZygotePackage[];
   awaiting?: number;
+}
+
+// ZygotePackage is htc-zygote as a package that machines may install.
+export interface ZygotePackage {
+  name: string;
+  format: 'deb' | 'rpm';
+  arch: string; // amd64 or arm64
+  version: string;
+  sha256: string;
+  url: string;
 }
 
 // Person is somebody who signed in. Only the principal identifies them: the
