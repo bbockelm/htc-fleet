@@ -1,31 +1,269 @@
-#!/bin/bash
-# Keep the firewall loaded, and follow the networks this machine joins. The rules stay
-# when this stops. The report says that they are in place; without a recent one no job
-# starts and a running one leaves.
-set -uo pipefail
-lib=$(cd "$(dirname "$0")" && pwd)
-report=${HTC_EP_SHARED:-/run/htc-ep}/guard
-trap 'exit 0' TERM INT
+#!/usr/bin/python3 -I
+"""Keep the firewall loaded and its list of gateways current. The rules stay when this
+stops. The report says that they are in place; without a recent one no job starts and a
+running one leaves.
 
-state=
-failed=
-while :; do
-    if problem=$("$lib/firewall" 2>&1) && blocked=$("$lib/firewall" --blocked); then
-        read -r uptime _ < /proc/uptime
-        printf 'Time = %s\nBlockedNets = "%s"\n' "$uptime" "$blocked" > "$report.new" && mv "$report.new" "$report"
-        [[ $state == "$blocked" ]] || echo "guard: rules loaded; blocking $blocked"
-        state=$blocked
-        failed=
-    else
-        rm -f "$report"
-        if [[ -z $failed || $((SECONDS - failed)) -ge 300 ]]; then
-            echo "guard: the rules could not be loaded; no job may run: ${problem:0:500}"
-            failed=$SECONDS
-        fi
-        state=
-    fi
-    # Wait, but not once the machine's addresses or routes change.
-    timeout 10 ip -4 monitor address route 2>/dev/null | read -r -n1 &
-    wait $!
-    sleep 1
-done
+The rules refuse what is not sent to a gateway on their own, so a network that this
+machine joins is out of reach before this hears of it. What this follows:
+
+- the kernel's routes, through a netlink socket that it opens before it first lists
+  them, so that no change between the two goes unseen. A change is read at once, with
+  any that came with it, and the gateways are worked out again.
+- nftables' own notifications, so that rules that something else removes or changes
+  are loaded again at once. This guard's own loads are told apart by the comment on
+  the table, which is new each time.
+- every few seconds, the pool's address and the name servers, which can change
+  without a notification.
+
+Each time, it compares the table as the kernel lists it with what it loaded, and loads
+the rules again if they differ; the report is written only when they match. One guard
+works at a time: another waits for its lock.
+"""
+
+import collections
+import errno
+import fcntl
+import os
+import select
+import signal
+import socket
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
+
+firewall = cs.program("firewall")
+
+REPORT = os.path.join(os.environ.get("HTC_EP_SHARED", cs.SHARED), "guard")
+LOCK = REPORT + ".lock"
+CHECK = 5       # seconds between checks of the table, the settings and the name servers
+LOOKUP = 10     # seconds between lookups of the pool's addresses
+QUIET = 300     # seconds between repeats of the same complaint
+
+# From linux/rtnetlink.h and linux/netfilter/nfnetlink.h, nf_tables.h
+RTMGRP_LINK, RTMGRP_IPV4_IFADDR, RTMGRP_IPV4_ROUTE = 0x1, 0x10, 0x40
+NETLINK_NETFILTER, NFNLGRP_NFTABLES = 12, 7
+NFNL_SUBSYS_NFTABLES, NFPROTO_INET = 10, 1
+NFT_MSG_NEWTABLE, NFT_MSG_NEWGEN, NFT_MSG_TRACE = 0, 15, 17
+NFTA_TABLE_NAME, NFTA_TABLE_USERDATA = 1, 6   # every object's message names its table first
+
+
+def say(text):
+    print(f"guard: {text}", flush=True)
+
+
+def subscribe(protocol, groups):
+    s = socket.socket(firewall.AF_NETLINK, socket.SOCK_RAW | socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK, protocol)
+    try:
+        # SO_RCVBUFFORCE: past the system's limit, which NET_ADMIN allows
+        s.setsockopt(socket.SOL_SOCKET, 33, 4 << 20)
+    except OSError:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+    s.bind((0, groups))
+    return s
+
+
+class Transactions:
+    """nftables' notifications, a transaction at a time: whether one that was not this
+    guard's changed the table."""
+
+    def __init__(self):
+        self.ours = collections.deque(maxlen=64)   # the comments of this guard's loads
+        self.touched = self.mine = False
+
+    def lost(self):
+        self.touched = self.mine = False
+
+    def read(self, data):
+        """Whether what was read ends a transaction that changed the table and was not ours."""
+        foreign = False
+        for kind, _, payload in firewall.messages(data):
+            if kind >> 8 != NFNL_SUBSYS_NFTABLES:
+                continue
+            message = kind & 0xff
+            if message == NFT_MSG_NEWGEN:
+                foreign |= self.touched and not self.mine
+                self.touched = self.mine = False
+                continue
+            if message == NFT_MSG_TRACE or len(payload) < 4 or payload[0] != NFPROTO_INET:
+                continue
+            found = dict(firewall.attributes(payload[4:]))
+            if found.get(NFTA_TABLE_NAME, b"").rstrip(b"\0") != firewall.TABLE.encode():
+                continue
+            self.touched = True
+            comment = found.get(NFTA_TABLE_USERDATA, b"")
+            if message == NFT_MSG_NEWTABLE and any(c.encode() in comment for c in self.ours):
+                self.mine = True
+        return foreign
+
+
+class Guard:
+    def __init__(self):
+        self.routes = subscribe(firewall.NETLINK_ROUTE, RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE)
+        try:
+            self.tables = subscribe(NETLINK_NETFILTER, 1 << (NFNLGRP_NFTABLES - 1))
+        except OSError as e:
+            self.tables = None
+            say(f"nftables' notifications cannot be followed, so the table is checked every {CHECK} s: {e}")
+        self.waker, self.wake = socket.socketpair()
+        self.waker.setblocking(False)
+        self.wake.setblocking(False)
+        self.transactions = Transactions()
+        self.lock = threading.Lock()
+        self.look = threading.Event()
+        self.pool = firewall.lookup(firewall.pool_name())
+        self.state = self.listing = self.news = None
+        self.bare_default = False
+        self.said = {}
+
+    def complain(self, key, text, quiet=QUIET):
+        now = time.monotonic()
+        if now - self.said.get(key, -quiet) >= quiet:
+            say(text)
+            self.said[key] = now
+
+    def lookups(self):
+        """Look the pool up every so often, and at once when asked to."""
+        while True:
+            self.look.wait(LOOKUP)
+            self.look.clear()
+            found = firewall.lookup(firewall.pool_name())
+            with self.lock:
+                changed, self.pool = found != self.pool, found
+            if changed:
+                self.poke(b"p")
+
+    def poke(self, what):
+        try:
+            self.wake.send(what)
+        except BlockingIOError:
+            pass   # it has yet to read the last one
+
+    def hangup(self, *_):
+        self.look.set()
+        self.poke(b"h")
+
+    def drain(self, s):
+        """Read all that is waiting on a socket, and say what it calls for."""
+        out = set()
+        while True:
+            try:
+                data = s.recv(1 << 20)
+            except (BlockingIOError, InterruptedError):
+                return out
+            except OSError as e:
+                if e.errno != errno.ENOBUFS:
+                    raise
+                # Notifications were lost: the routes may have changed, and the table.
+                out.add("check")
+                if s is self.tables:
+                    self.transactions.lost()
+                continue
+            if s is self.routes:
+                out.add("routes")
+            elif s is self.tables:
+                if self.transactions.read(data):
+                    out.add("foreign")
+            else:
+                out.add("check" if b"h" in data else "routes")
+
+    def apply(self):
+        """Work out the rules, and load them if they changed or if the kernel does not
+        list them as loaded. Whether they are in place."""
+        try:
+            with self.lock:
+                pool = list(self.pool)
+            state = firewall.State(pool, firewall.routes())
+            if state != self.state or firewall.listed() != self.listing:
+                nonce = os.urandom(8).hex()
+                self.transactions.ours.append(f"{firewall.COMMENT} {nonce}")
+                self.listing = firewall.load(state, nonce)
+                self.state = state
+                loaded = "rules loaded; "
+            else:
+                loaded = ""
+            self.report(state)
+            news = f"blocking {state.blocked()}; gateways {firewall.elements(state.gateways) or 'none'}"
+            if news != self.news:
+                say(loaded + news)
+            if state.bare_default and not self.bare_default:
+                say("a default route has no gateway; jobs cannot use it")
+            self.news, self.bare_default = news, state.bare_default
+            self.said.pop("failed", None)
+            return True
+        except Exception as e:  # pylint: disable=broad-except
+            self.fail(e)
+            return False
+
+    def fail(self, e):
+        """Withdraw the report: until a pass succeeds, no job may run."""
+        self.state = self.listing = self.news = None
+        try:
+            os.unlink(REPORT)
+        except OSError:
+            pass
+        what = str(e) if isinstance(e, (OSError, ValueError)) else f"{type(e).__name__}: {e}"
+        self.complain("failed", f"the rules could not be loaded; no job may run: {what}")
+
+    def report(self, state):
+        uptime = (cs.read("/proc/uptime") or "0").split()[0]
+        gateways = ",".join(str(g) for g in state.gateways)
+        with open(REPORT + ".new", "w", encoding="utf-8") as f:
+            f.write(f'Time = {uptime}\nBlockedNets = "{state.blocked()}"\nGateways = "{gateways}"\n')
+        os.replace(REPORT + ".new", REPORT)
+
+    def run(self):
+        signal.signal(signal.SIGHUP, self.hangup)
+        threading.Thread(target=self.lookups, daemon=True).start()
+        sockets = [s for s in (self.routes, self.tables, self.waker) if s]
+        changed, due, quiet_until = True, 0.0, 0.0
+        while True:
+            now = time.monotonic()
+            # After a socket could not be read, it is left alone until the next check, so
+            # that one that stays readable does not keep this busy.
+            watched = sockets if now >= quiet_until else [self.waker]
+            try:
+                wait = 0.0 if changed else max(0.0, due - now)
+                for s in select.select(watched, [], [], wait)[0]:
+                    calls = self.drain(s)
+                    changed |= bool(calls)
+                    if "check" in calls:
+                        due = 0.0
+                    if "foreign" in calls:
+                        self.complain("foreign", "something else changed the rules; loading them again", 60)
+            except Exception as e:  # pylint: disable=broad-except
+                self.fail(e)
+                quiet_until = due = time.monotonic() + CHECK
+                continue
+            now = time.monotonic()
+            if changed or now >= due:
+                changed = False
+                self.apply()
+                if now >= due:
+                    due = now + CHECK
+
+
+def take_over():
+    """Wait until no other guard runs. The lock goes with this process."""
+    lock = open(LOCK, "a", encoding="utf-8")  # pylint: disable=consider-using-with
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        say("another guard is at work; waiting for it to stop")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        say("the other guard has stopped; taking over")
+    return lock
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+    lock = take_over()
+    Guard().run()
+    lock.close()
+
+
+if __name__ == "__main__":
+    main()

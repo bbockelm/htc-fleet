@@ -70,9 +70,12 @@ def fresh(text, limit=30):
 
 
 def blocked_networks():
-    """The networks the guard keeps jobs out of, or None if the guard is not at work."""
+    """The networks the guard keeps jobs out of, or None if the guard is not at work.
+
+    The guard checks its rules every 5 seconds, and at once when they or the routes change.
+    """
     report = read(os.path.join(SHARED, "guard"))
-    if not fresh(report):
+    if not fresh(report, 15):
         return None
     found = re.search(r'^BlockedNets = "([0-9./,]+)"$', report, re.M)
     return nets(found.group(1)) if found else None

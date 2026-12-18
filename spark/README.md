@@ -32,7 +32,8 @@ explains how the parts work together.
   job out.
 
 The machine needs Linux on ARM, Docker 23 or later with the NVIDIA Container
-Toolkit, systemd, cgroup v2 and nftables.
+Toolkit, systemd, cgroup v2 and nftables. Jobs reach the internet only through a
+gateway: where the default route has none, as with some VPNs, they reach nothing.
 
 ## Variables
 
@@ -64,7 +65,7 @@ has finished, or after four hours.
 | `/run/htc-ep` | What `guard` and `watch` report to `ep` |
 | `/var/lib/htc-ep/execute` | Jobs' sandboxes |
 | Docker networks `htc-ep` and `chtc-jobs` (`chtc-vpn` with the VPN) | Bridges `htc-ep0` and `chtc-jobs0` |
-| nftables table `inet htc_ep` | The firewall. It stays when `guard` stops. |
+| nftables table `inet htc_ep` | The firewall. It stays when `guard` stops. Jobs reach only what is behind one of the machine's gateways, so a network the machine joins is out of their reach at once. |
 | AppArmor profiles `htc-ep` and `htc-ep-watch` | |
 
 Earlier releases used `/run/chtc-spark`, `/var/lib/chtc-spark`, the
@@ -146,11 +147,12 @@ tools/release-diff LAST-SIGNED-RELEASE out/chtc-spark    # or "none" for the fir
 | | Needs | Takes |
 |---|---|---|
 | `python3 -m unittest discover tests` | Python 3 | 1 s |
-| `shellcheck tests/*.sh files/ep files/guard files/firewall` | shellcheck | 1 s |
+| `shellcheck tests/*.sh files/ep` | shellcheck | 1 s |
 | `tests/firewall.sh` | Docker | 20 s |
 | `tests/e2e.sh` | Docker, Go 1.27, Python 3 | 20 min |
 
-`tests/firewall.sh` sends traffic through the real rules. `tests/e2e.sh` builds
+`tests/firewall.sh` runs the real guard and sends traffic through its rules
+while the machine's networks, routes and rules change. `tests/e2e.sh` builds
 the image, starts the components from rendered releases as htc-zygote does, and
 runs jobs in a throwaway pool, with the GPU and the owner simulated. It takes
 over the names the release uses, so it must not run on a machine that runs the
