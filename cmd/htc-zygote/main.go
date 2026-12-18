@@ -64,7 +64,7 @@ func run(args []string) error {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	var f flags
-	fs.StringVar(&f.config, "config", agent.DefaultConfigPath, "")
+	fs.StringVar(&f.config, "config", agent.ConfigFile, "")
 	fs.BoolVar(&f.json, "json", false, "")
 	fs.BoolVar(&f.follow, "f", false, "")
 	fs.BoolVar(&f.yes, "yes", false, "")
@@ -103,6 +103,14 @@ func run(args []string) error {
 	}
 	if args[0] == "install" {
 		return install(ctx, f)
+	}
+	if args[0] == "run" && f.config == agent.ConfigFile {
+		// Once, from what an earlier version of install kept.
+		if done, err := agent.ConvertInstalled(); err != nil {
+			fmt.Fprintln(os.Stderr, "htc-zygote: warning: the settings of htc-zygote install could not be written to", agent.InstallConf+":", err)
+		} else if done {
+			fmt.Fprintln(os.Stderr, "htc-zygote: wrote", agent.ConfigFile, "and", agent.InstallConf, "from what htc-zygote install kept")
+		}
 	}
 	cfg, err := settingsFor(args[0], func() (*agent.Config, error) { return agent.LoadConfig(f.config) }, func(err error) error {
 		return agent.RefuseConfig(ctx, agent.DefaultPaths(), docker.New(agent.DockerSocket), err)
@@ -230,8 +238,8 @@ func started() error {
 }
 
 func install(ctx context.Context, f flags) error {
-	if f.config != agent.DefaultConfigPath {
-		return fmt.Errorf("install takes no -config: the service reads %s", agent.DefaultConfigPath)
+	if f.config != agent.ConfigFile {
+		return fmt.Errorf("install takes no -config: the service reads %s", agent.ConfigFile)
 	}
 	var keys []string
 	switch {
@@ -359,6 +367,10 @@ func status(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
 		return enc.Encode(o)
 	}
 	describe(os.Stdout, &o)
+	if cfg.JSONFile() != "" {
+		fmt.Printf("\n%s is read in this release only. Its settings in HTCondor's configuration, for a file in %s:\n\n%s",
+			cfg.JSONFile(), agent.ConfigDir, cfg.JSONAsConf())
+	}
 	return nil
 }
 
@@ -404,7 +416,7 @@ func describe(w io.Writer, o *agent.Overview) {
 	}
 	say("Audit trail: what this program does is always recorded, and sent to the service.%s", waiting(o, o.AuditWaiting, "record"))
 	if o.Status.SendsLogs {
-		say("Logs: sent to the service, without the output of jobs. To keep them here, set send_logs to false.%s", waiting(o, o.LogsWaiting, "line"))
+		say("Logs: sent to the service, without the output of jobs. To keep them here, set ZYGOTE_SEND_LOGS = False.%s", waiting(o, o.LogsWaiting, "line"))
 	} else {
 		say("Logs: kept on this machine, as its settings say.")
 	}
@@ -415,9 +427,9 @@ func describe(w io.Writer, o *agent.Overview) {
 		say("")
 		t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 		_, _ = fmt.Fprintln(t, "SETTING\tFROM")
-		for _, name := range agent.Settings {
+		for _, name := range agent.Knobs {
 			if from, ok := o.Settings[name]; ok {
-				_, _ = fmt.Fprintf(t, "%s\t%s\n", name, origin(from, o.SettingsFile))
+				_, _ = fmt.Fprintf(t, "%s\t%s\n", name, origin(from))
 			}
 		}
 		_ = t.Flush()
@@ -434,11 +446,8 @@ func describe(w io.Writer, o *agent.Overview) {
 }
 
 // origin says where a setting came from.
-func origin(from, file string) string {
-	switch from {
-	case agent.FromFile:
-		return file
-	case agent.FromState:
+func origin(from string) string {
+	if from == agent.FromState {
 		return "htc-zygote install"
 	}
 	return from
@@ -563,17 +572,11 @@ func key(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
 }
 
 func policy(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
-	if cfg.Origins()["allow"] == agent.FromFile {
-		if lacks := cfg.AllowLacks(); lacks != "" {
-			fmt.Fprintln(os.Stderr, lacks)
-		}
-		fmt.Fprintf(os.Stderr, "From allow in %s:\n", cfg.File())
-	} else {
-		fmt.Fprintf(os.Stderr, "The default; allow in %s would replace it:\n", agent.DefaultConfigPath)
+	if lacks := cfg.AllowLacks(); lacks != "" {
+		fmt.Fprintln(os.Stderr, lacks)
 	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	return enc.Encode(cfg.Allow)
+	fmt.Print(cfg.PolicyText())
+	return nil
 }
 
 func logs(ctx context.Context, _ *agent.Config, f flags, args []string) error {

@@ -106,7 +106,7 @@ func cleanSettings(in *api.Settings) *api.Settings {
 		if out.Origins == nil {
 			out.Origins = map[string]string{}
 		}
-		out.Origins[cleanText(name, 40)] = cleanText(in.Origins[name], 40)
+		out.Origins[cleanText(name, 40)] = cleanText(in.Origins[name], maxField)
 	}
 	if in.Allow != nil && faithful(in.Allow) {
 		out.Allow = in.Allow

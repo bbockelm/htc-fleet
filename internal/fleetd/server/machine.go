@@ -395,6 +395,9 @@ func originText(name, from, file string) string {
 	case api.FromDefault:
 		return "built-in default"
 	}
+	if strings.HasPrefix(from, "/") {
+		return "from " + from
+	}
 	return from
 }
 

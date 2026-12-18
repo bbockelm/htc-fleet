@@ -32,91 +32,117 @@ agent again, with its settings read anew, and leaves containers running.
 
 ## Settings
 
-The installer runs `htc-zygote install -service URL -release-keys FILE`, which
-keeps the service and the release keys in `/var/lib/htc-zygote/settings.json`.
-Only `install` writes that file; nothing the service sends changes it. Running
-`install` again with other values replaces them, but where the settings file
-below has `service` or `release_keys`, the file's stay in effect.
+The settings are HTCondor configuration. htc-zygote reads its built-in
+defaults, [`internal/agent/defaults.conf`](../internal/agent/defaults.conf),
+then `/etc/htc-zygote/htc-zygote.conf`, then each file in its
+`LOCAL_CONFIG_DIR`, `/etc/htc-zygote/config.d`, in name order; a setting in a
+later file wins. `LOCAL_CONFIG_DIR_EXCLUDE_REGEXP` and `LOCAL_CONFIG_FILE` work
+as in HTCondor, and `ZYGOTE.NAME` wins over `NAME`. `include`, a
+`LOCAL_CONFIG_FILE` that is a command, and `$ENV()` and the other `$`
+functions are refused. The agent refuses to run, and stops all components, if
+any file it reads, or any directory above one, is not root's, can be changed by
+anybody but root, or is a symbolic link. A name that starts with `ZYGOTE_`,
+`FLEET_` or `FLEETD_` and is not a setting is named in a warning.
+`sudo htc-zygote status` lists the file and line of each setting in effect.
 
-Where there is no settings file, `install` also writes the same two settings
-to `/etc/htc-zygote/config.json`, for versions from before `settings.json` in
-case an update is taken back. A later `install` changes that file only while
-it is still that copy, byte for byte; `status` counts it as from
-`htc-zygote install`. A file that anybody else wrote is never changed.
+The installer runs `htc-zygote install -service URL -release-keys FILE`. It
+copies each key to `/etc/htc-zygote/keys/ID.pub`, removes other `.pub` files
+there, writes `/etc/htc-zygote/config.d/00-install.conf`, and writes
+`/etc/htc-zygote/htc-zygote.conf` if it is not there:
 
-`/etc/htc-zygote/config.json` is optional, for configuration management such as
-Puppet. Every setting in it is optional, and each one it has wins over what
-`install` kept and over the default. A file that is not there is not an error.
-Each member must be spelled as below, in lower case, and appear once. The agent
-refuses to run, and stops all components, if the file cannot be read, has a
-member that is not a setting, or anybody but root can change it. `sudo htc-zygote status` lists where each
-setting in effect came from: the file, `htc-zygote install`, or the default.
-
-```json
-{
-  "service": "https://fleet.example.org",
-  "release_keys": ["ml-dsa-87:..."],
-  "self_update": true,
-  "send_logs": true,
-  "log_buffer_mb": 64,
-  "allow": {
-    "images": ["docker.io/htcondor/execute", "ghcr.io/example/"],
-    "docker_socket": true,
-    "host_pid": false,
-    "host_network": false,
-    "gpus": true,
-    "writable_cgroups": true,
-    "custom_profiles": true,
-    "capabilities": ["CHOWN", "SETUID"],
-    "devices": ["/dev/fuse"],
-    "binds": [{"path": "/run/htc-zygote/host"}, {"path": "/srv/jobs", "writable": true}],
-    "network_drivers": [],
-    "isolation": {"required": false, "open_nets": ["10.1.2.0/24"]}
-  }
-}
+```
+# Written by "htc-zygote install". Files after this one win over it.
+FLEETD_URL = https://fleet.example.org
+FLEET_RELEASE_KEYS = /etc/htc-zygote/keys/0123456789abcdef.pub
 ```
 
-`service` and `release_keys` must come from the file or from `install`. The
-values above of the three settings after them are the defaults. Without `allow`, the default in
-[`policy/default.json`](../policy/default.json) applies; with it,
-only what it lists is allowed.
-When `allow` in the file lacks entries of the built-in policy, `status` and
-`policy` name them, and the service is told.
+An administrator's `/etc/htc-zygote/config.d/50-site.conf`:
 
-- An image entry that ends in `/` allows every repository below it.
-- `docker_socket` is control of the whole machine. A release that has it could
-  go around everything else in the policy, so the signature is what protects the
-  machine then.
+```
+ZYGOTE_ALLOWED_IMAGES = $(ZYGOTE_ALLOWED_IMAGES) ghcr.io/example/
+ZYGOTE_ALLOW_HOST_PID = False
+ZYGOTE_SEND_LOGS = False
+```
+
+| Setting | Default | |
+|---|---|---|
+| `FLEETD_URL` | none | The service, `https` |
+| `FLEET_RELEASE_KEYS` | none | Keys that may sign a release: each entry a key, `ml-dsa-87:...`, or the absolute path of a file with a key on each line |
+| `ZYGOTE_ALLOWED_IMAGES` | `ghcr.io/bbockelm/htc-ep`, `ghcr.io/bbockelm/chtc-spark` | Repositories; an entry that ends in `/` allows every repository below it |
+| `ZYGOTE_ALLOW_DOCKER_SOCKET` | `True` | Control of Docker |
+| `ZYGOTE_ALLOW_HOST_PID` | `True` | Seeing the machine's processes |
+| `ZYGOTE_ALLOW_HOST_NETWORK` | `True` | The machine's own network |
+| `ZYGOTE_ALLOW_GPUS` | `True` | |
+| `ZYGOTE_ALLOW_WRITABLE_CGROUPS` | `False` | |
+| `ZYGOTE_ALLOW_CUSTOM_PROFILES` | `True` | Seccomp and AppArmor profiles other than Docker's |
+| `ZYGOTE_ALLOWED_CAPABILITIES` | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `KILL`, `NET_ADMIN`, `SETGID`, `SETUID` | |
+| `ZYGOTE_ALLOWED_DEVICES` | `/dev/net/tun` | |
+| `ZYGOTE_ALLOWED_BINDS` | see `defaults.conf` | Host paths that containers may read, with everything below them |
+| `ZYGOTE_ALLOWED_WRITABLE_BINDS` | see `defaults.conf` | Host paths that containers may write |
+| `ZYGOTE_ALLOWED_NETWORK_DRIVERS` | none | Network drivers besides `bridge` and those a component provides |
+| `ZYGOTE_REQUIRE_ISOLATION` | `False` | Refuse a release whose networks are not isolated |
+| `ZYGOTE_ALLOWED_OPEN_NETWORKS` | none | IPv4 and IPv6 networks that an isolated network may be opened to |
+| `ZYGOTE_SELF_UPDATE` | `True` | Take updates of htc-zygote from the service |
+| `ZYGOTE_SEND_LOGS` | `True` | Send logs to the service |
+| `ZYGOTE_LOG_BUFFER_MB` | `64` | Logs kept until the service has them, 4 to 65536 |
+
+Lists are separated by commas or spaces. A boolean is `True` or `False`, in any
+case, and nothing else. Each setting of the policy replaces only its own
+default; `htc-zygote policy` prints the policy in effect as these settings,
+each with where it was set. When the policy lacks entries of the built-in one,
+`status` and `policy` name them, and the service is told.
+
+- `ZYGOTE_ALLOW_DOCKER_SOCKET` is control of the whole machine. A release that
+  has it could go around everything else in the policy, so the signature is
+  what protects the machine then.
 - A component that asks for the GPUs gets them where the machine's NVIDIA
   driver lists a GPU in `/proc/driver/nvidia/gpus`, and starts without them
   where it lists none. One that started without them is replaced, drained
   first, once a GPU is listed, as after a driver that loads late; until then
   its status says that it started without the GPUs.
-- `custom_profiles` allows seccomp and AppArmor profiles other than Docker's. An
-  AppArmor profile must be named `htc-...` or `chtc-...`.
+- An AppArmor profile must be named `htc-...` or `chtc-...`.
 - Every directory above a bind source must belong to root and be writable only
   by root, and no part of the path may be a symbolic link.
-- The network driver `bridge`, and drivers that a component of the release
-  provides, are always allowed. Others need an entry in `network_drivers`.
-- `isolation` is about a release's isolated networks, which it declares in
-  its own `isolation`. With `required`, a release is refused if it has no
-  isolation, if any network of it is not isolated, or if a component is on
-  Docker's own `bridge` network or on the machine's network. This covers the
-  release's own networks, not containers that a component with the Docker
-  socket starts. `open_nets` lists the IPv4 and IPv6 networks that an
-  isolated network may be opened to, by networks the release names or by a
-  host name that resolves into a blocked range; without it, none. The pool's central
+- `ZYGOTE_REQUIRE_ISOLATION` refuses a release that has no isolation, a
+  network of it that is not isolated, or a component on Docker's own `bridge`
+  network or on the machine's network. This covers the release's own networks,
+  not containers that a component with the Docker socket starts.
+  `ZYGOTE_ALLOWED_OPEN_NETWORKS` lists the IPv4 and IPv6 networks that an isolated network
+  may be opened to, by networks the release names or by a host name that
+  resolves into a blocked range; without it, none. The pool's central
   manager, on 9618/tcp only, is reachable wherever it is.
-  Versions from before `isolation` refuse settings that have it.
 
-The service does not assign a release that the reported `allow` refuses; the
+### Settings of earlier releases
+
+Earlier releases kept the settings in JSON. This release reads them as well:
+
+- Without `/etc/htc-zygote/htc-zygote.conf`, the agent reads the service and
+  release keys that an earlier `install` kept in
+  `/var/lib/htc-zygote/settings.json`. On its first start it writes
+  `htc-zygote.conf`, `config.d/00-install.conf` and the keys from them, and
+  leaves `settings.json` for an earlier version. `install` also keeps writing
+  `settings.json`, and a copy in `/etc/htc-zygote/config.json` where there is
+  no such file or only an earlier copy.
+- `/etc/htc-zygote/config.json`, if an administrator wrote it, is read in this
+  release only, with a warning. Each setting it has wins over the
+  configuration, and its `allow` replaces the whole policy: what it leaves out
+  is not allowed. `status` prints its settings as HTCondor configuration, every
+  setting of the policy included, for a file in `config.d`. The members are
+  `service`, `release_keys`, `allow` (`images`, `docker_socket`, `host_pid`,
+  `host_network`, `gpus`, `writable_cgroups`, `custom_profiles`,
+  `capabilities`, `devices`, `binds` as `{"path", "writable"}`,
+  `network_drivers`, `isolation` as `{"required", "open_nets"}`),
+  `self_update`, `send_logs` and `log_buffer_mb`. A copy that `install` wrote is
+  not read.
+
+The service does not assign a release that the reported policy refuses; the
 machine keeps what it has, and the service shows why.
 
 Docker is reached at `/run/docker.sock`, and the agent's containers are named
 `htc-...`. The directories are under [Files](#files).
 `docker_socket_path`, `state_dir`, `run_dir` and `container_prefix` are no
-longer settings. Until the next release, a file may still have them with the
-values above, with a warning. A file with any other value is refused by every
+longer settings. Until the next release, `config.json` may still have them with
+these values, with a warning. A file with any other value is refused by every
 command, `install` included, before it changes anything; running containers
 are left as they are.
 
@@ -124,7 +150,7 @@ are left as they are.
 
 **Status.** What runs and since when, what went wrong, and the machine's name,
 processors, memory, disk, GPUs and versions. Where each setting comes from, as
-`status` lists it, and the `allow` in effect, unless it is too large. Always.
+`status` lists it, and the policy in effect, unless it is too large. Always.
 
 **Audit trail.** What the agent did to the machine, when, and on whose word.
 Always: this cannot be turned off. The events are:
@@ -147,14 +173,14 @@ Always: this cannot be turned off. The events are:
 | `audit.lost`, `logs.lost` | Something was deleted or dropped before the service had it |
 
 **Logs.** What the agent and the components print, as `htc-zygote logs` shows it.
-The output and files of jobs are not part of that. This is on unless `send_logs`
-is `false`; then logs are neither sent nor collected, and those that waited to be
+The output and files of jobs are not part of that. This is on unless `ZYGOTE_SEND_LOGS`
+is `False`; then logs are neither sent nor collected, and those that waited to be
 sent are deleted.
 
 - Tokens and codes that the agent knows are removed from all of this. It cannot
   know a secret that a component has from elsewhere.
 - What the service does not have yet stays on the machine, also after a restart:
-  up to about 40 MB of the audit trail, and `log_buffer_mb` of logs. Then the
+  up to about 40 MB of the audit trail, and `ZYGOTE_LOG_BUFFER_MB` of logs. Then the
   oldest go first.
 - A component that prints more than 16 KB a second for long loses lines. A line
   in the log says how many. Lines are cut at 8 KB.
@@ -225,7 +251,7 @@ line, each with the hash of the one before. Older files are compressed.
   a NAT64 prefix of its own, are refused only if the release's `block` lists
   them.
 - On a host that reaches IPv4 through DNS64, a zone's host resolves to
-  addresses in 64:ff9b::/96. They are refused unless they lie in `open_nets`
+  addresses in 64:ff9b::/96. They are refused unless they lie in `ZYGOTE_ALLOWED_OPEN_NETWORKS`
   or the host is the pool.
 
 A new release counts as good once every component has run for a minute without
@@ -260,8 +286,11 @@ An agent from a package is left to the package manager.
 
 | | |
 |---|---|
-| `/etc/htc-zygote/config.json` | Settings, if the administrator has any |
-| `/var/lib/htc-zygote/` | Service and release keys from `install`, host key, state, pool token, audit trail, logs that wait to be sent, and the files made for containers |
+| `/etc/htc-zygote/htc-zygote.conf` | The configuration's first file, from `install` |
+| `/etc/htc-zygote/config.d/` | `00-install.conf` from `install`, and the administrator's files |
+| `/etc/htc-zygote/keys/` | Release keys from `install` |
+| `/etc/htc-zygote/config.json` | Settings of earlier releases, if the administrator has any |
+| `/var/lib/htc-zygote/` | Service and release keys that `install` kept in JSON, host key, state, pool token, audit trail, logs that wait to be sent, and the files made for containers |
 | `/run/htc-zygote/` | Control socket, and what containers may know about the machine |
 | `/usr/local/lib/htc-zygote/` | Program, previous version and guard |
 | `/usr/local/sbin/htc-zygote` | Link to the program |

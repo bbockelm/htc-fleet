@@ -116,11 +116,30 @@ func refusals(r *fleetrepo.Release, values map[string]string, settings *api.Sett
 	if !ok {
 		return nil, "" // what is wrong with the values is found elsewhere
 	}
-	by := "its built-in allow settings"
-	if settings.Origins["allow"] == api.FromFile {
-		by = "its allow settings in " + cmp.Or(settings.File, "its settings file")
+	return out, allowBy(settings)
+}
+
+// allowBy names the settings that make a host's allow policy, for a
+// sentence.
+func allowBy(settings *api.Settings) string {
+	if settings.Origins["allow"] == api.FromFile { // a host before the knobs
+		return "its allow settings in " + cmp.Or(settings.File, "its settings file")
 	}
-	return out, by
+	var files []string
+	for name, from := range settings.Origins {
+		if !strings.HasPrefix(name, "ZYGOTE_ALLOW") && name != "ZYGOTE_REQUIRE_ISOLATION" || from == api.FromDefault || from == api.FromInstall {
+			continue
+		}
+		file, _, _ := strings.Cut(from, ":")
+		if !slices.Contains(files, file) {
+			files = append(files, file)
+		}
+	}
+	if len(files) == 0 {
+		return "its built-in allow settings"
+	}
+	slices.Sort(files)
+	return "its ZYGOTE_ALLOW settings in " + strings.Join(files, ", ")
 }
 
 // desired is the assignment as the host receives it.

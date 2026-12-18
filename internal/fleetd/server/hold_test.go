@@ -141,6 +141,19 @@ func TestRefusals(t *testing.T) {
 	if got, by := refusals(r, nil, &api.Settings{Origins: map[string]string{"allow": api.FromFile}, Allow: allow}); by != "its allow settings in its settings file" || len(got) != 1 {
 		t.Errorf("from an unnamed file: %q %q", got, by)
 	}
+	knobs := &api.Settings{File: "/etc/htc-zygote/htc-zygote.conf", Allow: allow, Origins: map[string]string{
+		"FLEETD_URL": "/etc/htc-zygote/config.d/00-install.conf:2", "ZYGOTE_ALLOWED_IMAGES": "/etc/htc-zygote/config.d/50-site.conf:3",
+		"ZYGOTE_ALLOW_GPUS": "/etc/htc-zygote/config.d/60-gpu.conf:1", "ZYGOTE_ALLOWED_BINDS": api.FromDefault}}
+	if _, by := refusals(r, nil, knobs); by != "its ZYGOTE_ALLOW settings in /etc/htc-zygote/config.d/50-site.conf, /etc/htc-zygote/config.d/60-gpu.conf" {
+		t.Errorf("from knobs: %q", by)
+	}
+	if got := allowOf(&api.Status{Settings: knobs}); len(got.Origins) != 3 || got.Origins["FLEETD_URL"] != "" {
+		t.Errorf("allowOf: %+v", got.Origins)
+	}
+	knobs.Origins = map[string]string{"FLEETD_URL": "/etc/x:1", "ZYGOTE_ALLOWED_IMAGES": api.FromDefault}
+	if _, by := refusals(r, nil, knobs); by != "its built-in allow settings" {
+		t.Errorf("default knobs: %q", by)
+	}
 	for _, s := range []*api.Settings{nil, {}, {Origins: map[string]string{"allow": api.FromFile}}} {
 		if got, by := refusals(r, nil, s); got != nil || by != "" {
 			t.Errorf("%+v: %q %q", s, got, by)

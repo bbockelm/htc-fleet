@@ -187,8 +187,8 @@ htc-fleetd demo
   Settings for a test host
     service URL          %[1]s
     release public key   %[2]s
-    it must allow        {"images": ["docker.io/library/busybox"]}
-                         ("allow" in /etc/htc-zygote/config.json)
+    it must allow        ZYGOTE_ALLOWED_IMAGES = docker.io/library/busybox
+                         (in a file in /etc/htc-zygote/config.d)
 
   Configuration repository   %[3]s  (branch main; commit there to change it)
   Release signing key        %[4]s

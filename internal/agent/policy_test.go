@@ -91,7 +91,9 @@ func TestBindSources(t *testing.T) {
 func TestLoadConfig(t *testing.T) {
 	dir := trustedDir(t)
 	path, none := filepath.Join(dir, "config.json"), filepath.Join(dir, "nothing-installed.json")
-	LoadConfig := func(path string) (*Config, error) { return loadConfig(path, none) }
+	LoadConfig := func(path string) (*Config, error) {
+		return loadConfig(places{conf: filepath.Join(dir, "none.conf"), dir: filepath.Join(dir, "config.d"), json: path, installed: none})
+	}
 	signer, err := release.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +115,7 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Service != "https://fleet.test" || c.StateDir() != "/var/lib/htc-zygote" || c.RunDir() != "/run/htc-zygote" ||
-		c.containerPrefix != "htc-" || !c.Allow.DockerSocket || !c.sendsLogs() || c.LogBufferMB != 64 || len(c.Warnings()) != 0 {
+		c.containerPrefix != "htc-" || !c.Allow.DockerSocket || !c.sendsLogs() || c.LogBufferMB != 64 || len(c.Warnings()) != 1 {
 		t.Errorf("%+v", c)
 	}
 	write(fmt.Sprintf(`{"service": "https://fleet.test", "release_keys": [%q], "allow": {"images": []}}`, key), 0o644)
@@ -153,11 +155,14 @@ type installedWorld struct {
 	t            *testing.T
 	path, kept   string
 	mine, theirs string
+	p            places
 }
 
 func newInstalledWorld(t *testing.T) *installedWorld {
 	dir := trustedDir(t)
 	w := &installedWorld{t: t, path: filepath.Join(dir, "config.json"), kept: filepath.Join(dir, "state", "settings.json")}
+	w.p = places{conf: filepath.Join(dir, "htc-zygote.conf"), dir: filepath.Join(dir, "config.d"), keys: filepath.Join(dir, "keys"),
+		json: w.path, installed: w.kept}
 	for _, k := range []*string{&w.mine, &w.theirs} {
 		signer, err := release.GenerateKey()
 		if err != nil {
@@ -175,7 +180,7 @@ func (w *installedWorld) write(text string) {
 	}
 }
 
-func (w *installedWorld) load() (*Config, error) { return loadConfig(w.path, w.kept) }
+func (w *installedWorld) load() (*Config, error) { return loadConfig(w.p) }
 
 // The settings file is optional: what install kept is used for what it does
 // not say.
@@ -200,7 +205,7 @@ func TestSettingsFromInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Service != "https://fleet.test" || !slices.Equal(c.ReleaseKeys, []string{w.mine}) || c.File() != "" || !c.Allow.DockerSocket ||
-		c.Origins()["service"] != FromState || c.Origins()["release_keys"] != FromState || c.Origins()["allow"] != FromDefault {
+		c.Origins()[knobURL] != FromState || c.Origins()[knobReleaseKeys] != FromState || c.Origins()[knobImages] != FromDefault {
 		t.Errorf("from install only: %+v %v", c, c.Origins())
 	}
 	if err := os.Chmod(w.kept, 0o666); err != nil { //nolint:gosec // that is the test
@@ -223,8 +228,8 @@ func TestSettingsFileWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Service != "https://other.test" || !slices.Equal(c.ReleaseKeys, []string{w.mine}) || c.File() != w.path || c.Allow.DockerSocket ||
-		c.Origins()["service"] != FromFile || c.Origins()["release_keys"] != FromState || c.Origins()["allow"] != FromFile ||
-		c.Origins()["send_logs"] != FromDefault {
+		c.Origins()[knobURL] != w.path || c.Origins()[knobReleaseKeys] != FromState || c.Origins()[knobBinds] != w.path ||
+		c.Origins()[knobSendLogs] != FromDefault || len(c.Warnings()) != 1 || !strings.Contains(c.Warnings()[0], "read in this release only") {
 		t.Errorf("with a file: %+v %v", c, c.Origins())
 	}
 	w.write(fmt.Sprintf(`{"release_keys": [%q]}`, w.theirs))
@@ -278,7 +283,7 @@ func TestAllowLacks(t *testing.T) {
 		if got := c.AllowLacks(); got != want {
 			t.Errorf("got  %q\nwant %q", got, want)
 		}
-		if got := c.Report(); got.AllowLacks != want || got.File != w.path || got.Origins["allow"] != FromFile {
+		if got := c.Report(); got.AllowLacks != want || got.File != w.path || got.Origins[knobImages] != w.path {
 			t.Errorf("report = %+v", got)
 		}
 	}
@@ -300,7 +305,7 @@ func TestRemovedPathSettings(t *testing.T) {
 			continue
 		}
 		name, _, _ := strings.Cut(strings.Trim(setting, `"`), `"`)
-		if ws := c.Warnings(); len(ws) != 1 || !strings.HasPrefix(ws[0], name+" in ") || !strings.Contains(ws[0], "no longer a setting") {
+		if ws := c.Warnings(); len(ws) != 2 || !strings.HasPrefix(ws[0], name+" in ") || !strings.Contains(ws[0], "no longer a setting") {
 			t.Errorf("%s: %q", setting, ws)
 		}
 		if c.StateDir() != "/var/lib/htc-zygote" || c.RunDir() != "/run/htc-zygote" || c.containerPrefix != "htc-" {
@@ -369,7 +374,7 @@ func TestInstallersCopy(t *testing.T) {
 		t.Errorf("the copy's mode: %v %v", info, err)
 	}
 	c, err := w.load()
-	if err != nil || c.File() != "" || c.Origins()["service"] != FromState || c.Origins()["release_keys"] != FromState {
+	if err != nil || c.File() != "" || c.Origins()[knobURL] != FromState || c.Origins()[knobReleaseKeys] != FromState {
 		t.Errorf("the copy counts as the file: %+v %v", c, err)
 	}
 	// Install again with other values: the copy follows.
