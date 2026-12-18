@@ -1,5 +1,6 @@
 #!/bin/bash
-# Load the real rules in a container that plays the Spark, and send traffic through them.
+# Load the real rules in a container that plays the Spark, run the real guard, and send
+# traffic through them while the machine's networks change.
 set -euo pipefail
 top=$(cd "$(dirname "$0")/.." && pwd)
 docker build -q -t spark-test-desktop -f "$top/tests/world/Dockerfile.desktop" "$top/tests/world" >/dev/null
@@ -8,49 +9,85 @@ docker run --rm -i --privileged --network none --entrypoint bash -v "$top/files:
 set -euo pipefail
 echo 1 > /proc/sys/net/ipv4/ip_forward
 ip link set lo up
-wire() { # namespace, our end, our address, its address
-    ip netns add "$1"
-    ip link add "$2" type veth peer name eth0 netns "$1"
-    ip addr add "$3" dev "$2"; ip link set "$2" up
-    ip -n "$1" addr add "$4" dev eth0; ip -n "$1" link set eth0 up; ip -n "$1" link set lo up
-    ip -n "$1" route add default via "${3%/*}"
+bridge() { # name, our address
+    ip link add "$1" type bridge; ip addr add "$2" dev "$1"; ip link set "$1" up
 }
-# The desktop's own network uses public addresses, as on campus.
-wire job chtc-jobs0 172.30.0.1/24 172.30.0.2/24
-wire ep htc-ep0 172.31.0.1/24 172.31.0.2/24
-wire oldep chtc-ep0 172.29.0.1/24 172.29.0.2/24   # an earlier release's, still draining
-wire lan eth0 203.0.113.1/24 203.0.113.50/24
-wire internet eth1 198.51.100.1/30 198.51.100.2/30
-ip -n internet addr add 192.0.2.80/32 dev lo; ip route add 192.0.2.80 via 198.51.100.2
-ip -n internet addr add 10.1.2.3/32 dev lo;  ip route add 10.1.2.3 via 198.51.100.2
-for ns in lan internet job ep oldep; do for p in 25 53 80 9618; do ip netns exec $ns nc -lk $p >/dev/null 2>&1 & done; done
+attach() { # namespace, bridge, its address, its gateway or ""
+    ip netns add "$1"
+    ip link add "v$1" type veth peer name eth0 netns "$1"
+    ip link set "v$1" master "$2" up
+    ip -n "$1" addr add "$3" dev eth0; ip -n "$1" link set eth0 up; ip -n "$1" link set lo up
+    [[ -z $4 ]] || ip -n "$1" route add default via "$4"
+}
+# The jobs' and the execution point's bridges, as Docker makes them
+bridge chtc-jobs0 172.30.0.1/24; attach job chtc-jobs0 172.30.0.2/24 172.30.0.1
+bridge htc-ep0 172.31.0.1/24;    attach ep htc-ep0 172.31.0.2/24 172.31.0.1
+bridge chtc-ep0 172.29.0.1/24;   attach oldep chtc-ep0 172.29.0.2/24 172.29.0.1   # an earlier release's, still draining
+# The desktop's own network uses public addresses, as on campus. Its router leads to
+# "the internet", 192.0.2.80, and to a private network further away.
+bridge lan0 203.0.113.1/24
+attach lan lan0 203.0.113.50/24 ""
+attach router lan0 203.0.113.254/24 ""
+ip -n router addr add 192.0.2.80/32 dev lo
+ip -n router addr add 10.1.2.3/32 dev lo
+ip route add default via 203.0.113.254
+masquerade() { # as Docker does
+    nft add table ip nat
+    nft add chain ip nat post '{ type nat hook postrouting priority srcnat; }'
+    nft add rule ip nat post ip saddr 172.16.0.0/12 oifname '!=' '{ "chtc-jobs0", "htc-ep0", "chtc-ep0" }' masquerade
+}
+masquerade
+for ns in lan router job ep oldep; do for p in 25 53 80 9618; do ip netns exec $ns nc -lk $p >/dev/null 2>&1 & done; done
 nc -lk 80 >/dev/null 2>&1 &
 sleep 1
 failed=0
+pass() { echo "  ok      $1"; }
+fail() { echo "  FAILED  $1"; failed=1; }
 try() { # what, yes|no, namespace ("" is the desktop), address, port
     local in=(); [[ -n $3 ]] && in=(ip netns exec "$3")
     local got=no; "${in[@]}" nc -z -w 1 "$4" "$5" 2>/dev/null && got=yes
-    if [[ $got == "$2" ]]; then echo "  ok      $1: $got"; else echo "  FAILED  $1: $got"; failed=1; fi
+    if [[ $got == "$2" ]]; then pass "$1: $got"; else fail "$1: $got"; fi
 }
-mkdir -p /etc/htc-ep
-configure() { printf 'POOL=%s\nALLOW_NETS=%s\nBLOCK_NETS=%s\n' "$1" "$2" "$3" > /etc/htc-ep/network; /files/firewall; }
+within() { # tenths of a second, command...: whether it succeeds in that time
+    local n
+    for ((n = 0; n < $1; n++)); do "${@:2}" && return 0; sleep 0.1; done
+    return 1
+}
+mkdir -p /etc/htc-ep /run/htc-ep
+configure() { printf 'POOL=%s\nALLOW_NETS=%s\nBLOCK_NETS=%s\n' "$1" "$2" "$3" > /etc/htc-ep/network; }
+guard=
+start_guard() {
+    rm -f /run/htc-ep/guard
+    HTC_EP_SHARED=/run/htc-ep setsid /files/guard > /guard.log 2>&1 &
+    guard=$!
+    within 100 test -s /run/htc-ep/guard || { fail "the guard reports"; cat /guard.log; }
+}
+stop_guard() { kill -TERM -- -"$guard" 2>/dev/null || true; wait "$guard" 2>/dev/null || true; }
+pause_guard() { kill -STOP -- -"$guard"; }
+resume_guard() { kill -CONT -- -"$guard"; }
+table() { nft list table inet htc_ep 2>/dev/null; }
+
 echo "Without the firewall"
 for from in job ep oldep; do
     try "$from to the desktop" yes $from 172.30.0.1 80
     try "$from to the desktop's LAN" yes $from 203.0.113.50 80
 done
+try "job to the internet" yes job 192.0.2.80 80
 try "job to the execution point" yes job 172.31.0.2 9618
+
 nft add table inet chtc_spark   # as an earlier release left it
 configure 192.0.2.80 "" ""
+start_guard
 /files/firewall   # loading twice must not stack
-[[ $(nft list table inet htc_ep | grep -c 'jump from_container') == 1 ]] || failed=1
-nft list tables | grep -q chtc_spark && { echo "  FAILED  the earlier release's table is still there"; failed=1; }
+[[ $(table | grep -c 'jump from_container') == 1 ]] || fail "the rules stack"
+nft list tables | grep -q chtc_spark && fail "the earlier release's table is still there"
 echo "With it"
 for from in job ep oldep; do
     try "$from to the internet" yes $from 192.0.2.80 80
     try "$from to the desktop's bridge address" no $from 172.30.0.1 80
     try "$from to the desktop's LAN address" no $from 203.0.113.1 80
     try "$from to a neighbour on the LAN" no $from 203.0.113.50 80
+    try "$from to the LAN's router itself" no $from 203.0.113.254 80
     try "$from to a private network further away" no $from 10.1.2.3 80
     try "$from to a mail server" no $from 192.0.2.80 25
 done
@@ -60,25 +97,76 @@ try "LAN to the job" no lan 172.30.0.2 80
 try "LAN to the execution point" no lan 172.31.0.2 9618
 try "desktop to its LAN" yes "" 203.0.113.50 80
 try "LAN to the desktop" yes lan 203.0.113.1 80
+
+echo "A network and an address that the desktop gets while the guard is held up"
+pause_guard
+ip netns add cafe; ip link add eth2 type veth peer name eth0 netns cafe
+ip addr add 198.51.100.1/24 dev eth2; ip link set eth2 up
+ip -n cafe addr add 198.51.100.50/24 dev eth0; ip -n cafe link set eth0 up; ip -n cafe link set lo up
+ip netns exec cafe nc -lk 80 >/dev/null 2>&1 &
+ip link add dummy0 type dummy; ip addr add 198.18.7.7/32 dev dummy0; ip link set dummy0 up
+within 20 ip netns exec cafe nc -z -w 1 198.51.100.1 80 2>/dev/null || fail "the new network is up"
+for from in job ep; do
+    try "$from to a neighbour on the new network" no $from 198.51.100.50 80
+    try "$from to the desktop's new address" no $from 198.18.7.7 80
+    try "$from to the desktop's address on the new network" no $from 198.51.100.1 80
+done
+try "job to the internet" yes job 192.0.2.80 80
+
+echo "A new router while the guard is held up"
+ip -n router addr add 203.0.113.253/24 dev eth0
+ip route replace default via 203.0.113.253
+try "job to the internet, through a router the guard has yet to see" no job 192.0.2.80 80
+resume_guard
+reaches() { ip netns exec job nc -z -w 1 "$1" "$2" 2>/dev/null; }
+if within 20 reaches 192.0.2.80 80; then pass "job to the internet, once the guard sees the router"; else fail "job to the internet through the new router"; fi
+grep -q '^Gateways = "203.0.113.253"$' /run/htc-ep/guard && pass "the report names the gateway" || fail "the report names the gateway: $(cat /run/htc-ep/guard)"
+grep -q '198.51.100.0/24' /run/htc-ep/guard && pass "the report names the new network" || fail "the report names the new network"
+try "job to the old router" no job 203.0.113.254 80
+try "job to a neighbour on the new network" no job 198.51.100.50 80
+ip route replace default via 203.0.113.254
+within 20 reaches 192.0.2.80 80 || fail "back to the first router"
+
+echo "Rules that something else removes"
+comment=$(table | grep comment || true)
+sleep 2
+[[ $(table | grep comment || true) == "$comment" ]] && pass "the guard does not load the rules again on its own" ||
+    fail "the guard loads the rules again on its own"
+nft flush ruleset
+if within 10 table >/dev/null; then pass "the table is back within a second of a flush"; else fail "the table is back within a second of a flush"; fi
+masquerade   # as Docker does when it starts again
+try "job to a neighbour on the LAN, after the flush" no job 203.0.113.50 80
+try "job to the internet, after the flush" yes job 192.0.2.80 80
+handle=$(nft -a list chain inet htc_ep forward 2>/dev/null | awk '/jump from_container/ {print $NF}' || true)
+nft delete rule inet htc_ep forward handle "${handle:-0}" || fail "the rule to remove is there"
+if within 10 eval 'table | grep -q "jump from_container"'; then pass "a removed rule is back within a second"; else fail "a removed rule is back within a second"; fi
+try "job to a neighbour on the LAN, after the rule was removed" no job 203.0.113.50 80
+nft add element inet htc_ep gateways '{ 203.0.113.50 }' 2>/dev/null || nft add element inet htc_ep blocked '{ 26.0.0.0/8 }' ||
+    fail "an element can be added"
+if within 10 eval '! table | grep -q 203.0.113.50 && ! table | grep -q 26.0.0.0'; then pass "an added element is gone within a second"; else fail "an added element is gone within a second"; fi
+stop_guard
+table >/dev/null && pass "the rules stay when the guard stops" || fail "the rules stay when the guard stops"
+
 echo "With the pool on the LAN"
-configure 203.0.113.50 "" ""
+configure 203.0.113.50 "" ""; /files/firewall
 try "execution point to the pool" yes ep 203.0.113.50 9618
 try "earlier execution point to the pool" yes oldep 203.0.113.50 9618
 try "execution point to the pool's other ports" no ep 203.0.113.50 80
 try "job to the pool" no job 203.0.113.50 9618
 echo "With the LAN's own name server"
 mkdir -p /run/systemd/resolve; echo 'nameserver 203.0.113.50' > /run/systemd/resolve/resolv.conf
-configure 192.0.2.80 "" ""
+configure 192.0.2.80 "" ""; /files/firewall
 try "job to the name server, DNS" yes job 203.0.113.50 53
 try "job to the name server, anything else" no job 203.0.113.50 80
 echo "With allow_nets and block_nets"
-configure 192.0.2.80 10.1.2.0/24 192.0.2.80/32
+configure 192.0.2.80 10.1.2.0/24 192.0.2.80/32; /files/firewall
 try "job to an allowed private network" yes job 10.1.2.3 80
 try "job to a blocked address" no job 192.0.2.80 80
-/files/firewall --blocked | grep -q '192.0.2.80/32.*203.0.113.0/24' && echo "  ok      the blocked networks are reported" || failed=1
+/files/firewall --blocked | grep -q '192.0.2.80/32.*203.0.113.0/24' && pass "the blocked networks are reported" || fail "the blocked networks are reported"
 for profile in ep watch; do
-    apparmor_parser -Q -K /release/$profile.apparmor && echo "  ok      $profile.apparmor parses" || failed=1
+    apparmor_parser -Q -K /release/$profile.apparmor && pass "$profile.apparmor parses" || fail "$profile.apparmor parses"
 done
+[[ $failed == 0 ]] || { echo "The guard said:"; cat /guard.log; }
 exit $failed
 INNER
 echo PASS
