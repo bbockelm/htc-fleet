@@ -3,6 +3,8 @@ package policy
 import (
 	"bytes"
 	"encoding/json"
+	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -202,6 +204,12 @@ func TestIsolationPolicySettings(t *testing.T) {
 	} {
 		if _, err := read(text); err == nil {
 			t.Errorf("%s: accepted", text)
+		}
+	}
+	for _, n := range []string{"FD00:1::/64", "fd00:0001::/64", "fd00:1:0:0::/64", "2001:db8:0:0:0:0:0:7/128"} {
+		_, err := read(`{"isolation": {"open_nets": ["` + n + `"]}}`)
+		if want := netip.MustParsePrefix(n).String(); err == nil || !strings.Contains(err.Error(), strconv.Quote(want)) {
+			t.Errorf("%s: %v", n, err)
 		}
 	}
 	def, err := Default()
