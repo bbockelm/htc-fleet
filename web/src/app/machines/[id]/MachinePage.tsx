@@ -46,7 +46,7 @@ function Details({ machine: m }: { machine: Machine }) {
         </Card>
       )}
 
-      <Card title="Software">
+      <Card title="Status">
         <Facts
           rows={[
             ['Release', m.release || 'none'],
