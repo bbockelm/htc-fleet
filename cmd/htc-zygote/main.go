@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -159,10 +160,29 @@ type flags struct {
 	json, follow, yes, keepSettings bool
 }
 
+// checkSelf refuses, on a Mac, a program that anybody but root could change:
+// launchd runs it as root.
+func checkSelf(goos, self string, rootOnly func(string) error) error {
+	if goos != "darwin" {
+		return nil
+	}
+	path, err := filepath.EvalSymlinks(self)
+	if err == nil {
+		err = rootOnly(path)
+	}
+	if err != nil {
+		return fmt.Errorf("refusing to run %s, which only root may be able to change: %w", self, err)
+	}
+	return nil
+}
+
 func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
 	// Found before the program on disk is replaced.
 	self, err := os.Executable()
 	if err != nil {
+		return err
+	}
+	if err := checkSelf(runtime.GOOS, self, agent.CheckOwnedByRoot); err != nil {
 		return err
 	}
 	ctx, stop := context.WithCancel(ctx)

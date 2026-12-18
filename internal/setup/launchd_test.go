@@ -1,9 +1,12 @@
 package setup
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -66,6 +69,88 @@ func TestPackageFiles(t *testing.T) {
 		"KeepAlive": "true", "RunAtLoad": "true", "StandardErrorPath": DaemonLog} {
 		if got := extract(key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+// macHost is a fake Mac: launchd has nothing loaded, and only root can change
+// a path unless the test says otherwise.
+type macHost struct {
+	*fakeHost
+	writable map[string]bool // paths that somebody else can change
+	checked  []string
+}
+
+func newMacHost(t *testing.T, self string, packaged ...string) *macHost {
+	m := &macHost{fakeHost: newHost(t, self, packaged...), writable: map[string]bool{}}
+	m.mac = true
+	m.launchctl = func(_ context.Context, args ...string) error {
+		m.calls = append(m.calls, args)
+		if args[0] == "print" {
+			return errors.New("not loaded")
+		}
+		return nil
+	}
+	m.rootOnly = func(path string) error {
+		m.checked = append(m.checked, strings.TrimPrefix(path, m.root))
+		if m.writable[strings.TrimPrefix(path, m.root)] {
+			return errors.New("somebody else can change it")
+		}
+		return nil
+	}
+	return m
+}
+
+var bootstrapped = [][]string{{"print", daemonTarget}, {"enable", daemonTarget}, {"bootstrap", "system", daemonPlist}}
+
+func TestMacInstallLocally(t *testing.T) {
+	m := newMacHost(t, "/Users/me/htc-zygote")
+	p, err := m.plan(t.Context())
+	if err != nil || p != planLocal {
+		t.Fatalf("%v %v", p, err)
+	}
+	if err := m.apply(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.EqualFunc(m.calls, bootstrapped, slices.Equal) {
+		t.Errorf("launchctl %v", m.calls)
+	}
+	if !slices.Contains(m.checked, localDir) || !slices.Contains(m.checked, localBinary) {
+		t.Errorf("checked %v", m.checked)
+	}
+	if data, err := os.ReadFile(m.path(daemonPlist)); err != nil || string(data) != daemonFile(localBinary) {
+		t.Errorf("%s: %v", daemonPlist, err)
+	}
+	if target, err := os.Readlink(m.path(macCommand)); err != nil || target != localBinary {
+		t.Errorf("%q %v", target, err)
+	}
+}
+
+// launchd runs the program as root, so it is not started where somebody else
+// can change it, however it was installed.
+func TestMacInstallRefusesAProgramOthersCanChange(t *testing.T) {
+	for name, m := range map[string]*macHost{
+		"local":    newMacHost(t, "/Users/me/htc-zygote"),
+		"packaged": newMacHost(t, localBinary, localBinary, daemonPlist),
+	} {
+		for _, path := range []string{localDir, localBinary} {
+			m.calls, m.checked, m.writable = nil, nil, map[string]bool{path: true}
+			p, err := m.plan(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "packaged" && p != planPackaged {
+				t.Fatalf("%s: plan %v", name, p)
+			}
+			if name == "packaged" && path == localDir {
+				continue // checked as a directory above the program
+			}
+			if err := m.apply(t.Context(), p); err == nil || !strings.Contains(err.Error(), "somebody else") {
+				t.Errorf("%s, %s: %v", name, path, err)
+			}
+			if slices.ContainsFunc(m.calls, func(c []string) bool { return c[0] == "bootstrap" || c[0] == "kill" }) {
+				t.Errorf("%s, %s: launchctl %v", name, path, m.calls)
+			}
 		}
 	}
 }
