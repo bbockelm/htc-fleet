@@ -18,7 +18,8 @@ type Isolation struct {
 	Required bool `json:"required,omitempty"`
 	// OpenNets are the IPv4 networks that a zone may be opened to. Every
 	// network a release's zones reach must lie inside one of them, and so must
-	// an address in a blocked range that a zone's host resolves to.
+	// an address in a blocked range that a zone's host resolves to, unless
+	// that host is the pool (9618/tcp only).
 	OpenNets []string `json:"open_nets,omitempty"`
 }
 

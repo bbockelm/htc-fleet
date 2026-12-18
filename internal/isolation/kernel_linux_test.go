@@ -430,6 +430,8 @@ func (w *world) build() {
 type config struct {
 	mu        sync.Mutex
 	pool      []netip.Addr
+	host      []netip.Addr // another host the execution point reaches, on 80/tcp
+	open      []netip.Prefix
 	allow     []netip.Prefix
 	block     []netip.Prefix
 	resolvers string // a resolv.conf
@@ -456,12 +458,14 @@ func (c *config) spec(netns int, dir string) (*Spec, error) {
 		Zones: []Zone{
 			{Name: "ep", Bridges: []string{"htc-ep0", "chtc-ep0"}, Reach: append([]Reach{
 				{Resolvers: true},
-				{Host: "pool.example", Addrs: c.pool, Ports: []Port{{"tcp", 9618}}},
+				{Host: "pool.example", Addrs: c.pool, Ports: []Port{PoolPort}, Pool: true},
+				{Host: "printer.example", Addrs: c.host, Ports: []Port{{"tcp", 80}}},
 			}, allow()...)},
 			{Name: "jobs", Bridges: []string{"chtc-jobs0"}, Reach: append([]Reach{{Resolvers: true}}, allow()...)},
 		},
 		BlockNets:  c.block,
 		BlockPorts: []Port{{"tcp", 25}},
+		OpenNets:   c.open,
 		Resolvers:  ReadResolvers(conf),
 		Network:    n,
 		Supersede:  []string{"inet chtc_spark", "inet htc_ep"},
@@ -583,6 +587,11 @@ func TestKernel(t *testing.T) {
 		}
 		if slices.ContainsFunc(tables, func(x *nftables.Table) bool { return x.Name == "chtc_spark" }) {
 			t.Error("the earlier release's table is still there")
+		}
+		// The keeper starts from no table, so that what it loads, and not
+		// what this left, is what "ports the host publishes" tests.
+		if err := (&NFTables{NetNS: host}).Remove(nil); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -731,10 +740,22 @@ func TestKernel(t *testing.T) {
 		kp.k.Poke()
 		kp.loaded(t, what, anyStatus)
 	}
+	t.Run("another host on the LAN", func(t *testing.T) {
+		w.t = t
+		// With an address outside too, so that the rules change and load.
+		reload(t, "a host on the LAN, not open", func(c *config) {
+			c.host = []netip.Addr{netip.MustParseAddr("203.0.113.50"), netip.MustParseAddr("192.0.2.80")}
+		})
+		w.try("execution point to the host, which is not open", false, "ep", "203.0.113.50", 80)
+		reload(t, "a host on the LAN, open", func(c *config) { c.open = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")} })
+		w.try("execution point to the host, open", true, "ep", "203.0.113.50", 80)
+		w.try("execution point to the host's other ports", false, "ep", "203.0.113.50", 9618)
+		reload(t, "no host", func(c *config) { c.host, c.open = nil, nil })
+	})
 	t.Run("the pool on the LAN", func(t *testing.T) {
 		w.t = t
 		// As spark/tests/firewall.sh: the pool's port, and nothing else, from
-		// the execution point only, though the LAN is refused.
+		// the execution point only, though the LAN is refused and not open.
 		reload(t, "the pool on the LAN", func(c *config) { c.pool = []netip.Addr{netip.MustParseAddr("203.0.113.50")} })
 		w.try("execution point to the pool", true, "ep", "203.0.113.50", 9618)
 		w.try("earlier execution point to the pool", true, "oldep", "203.0.113.50", 9618)

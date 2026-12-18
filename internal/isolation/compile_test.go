@@ -23,7 +23,7 @@ func sparkSpec() *Spec {
 		Zones: []Zone{
 			{Name: "ep", Bridges: []string{"htc-ep0", "chtc-ep0"}, Reach: []Reach{
 				{Resolvers: true},
-				{Host: "cm.example.org", Addrs: []netip.Addr{addr("192.0.2.81"), addr("192.0.2.80"), addr("192.0.2.80")}, Ports: []Port{{"tcp", 9618}}},
+				{Host: "cm.example.org", Addrs: []netip.Addr{addr("192.0.2.81"), addr("192.0.2.80"), addr("192.0.2.80")}, Ports: []Port{{"tcp", 9618}}, Pool: true},
 				{Nets: []netip.Prefix{pfx("10.1.2.0/24")}},
 			}},
 			{Name: "jobs", Bridges: []string{"chtc-jobs0"}, Reach: []Reach{
@@ -133,25 +133,62 @@ func TestNothingToReach(t *testing.T) {
 	}
 }
 
-func TestHostAddressesInRefusedRanges(t *testing.T) {
+// refusedSpec is sparkSpec with the host exception's addresses on the LAN, in
+// a fixed range, in a blocked network and outside, and 10.1/16 open.
+func refusedSpec(pool bool) *Spec {
 	spec := sparkSpec()
-	spec.Zones[0].Reach[1].Addrs = []netip.Addr{addr("203.0.113.9"), addr("10.1.2.3"), addr("198.51.100.7"), addr("192.0.2.80")}
+	spec.Zones[0].Reach[1].Pool = pool
+	spec.Zones[0].Reach[1].Addrs = []netip.Addr{addr("203.0.113.9"), addr("10.1.2.3"), addr("198.51.100.7"), addr("192.0.2.80"), addr("2001:db8::1")}
 	spec.OpenNets = []netip.Prefix{pfx("10.1.0.0/16")}
-	r, err := Compile(spec)
+	return spec
+}
+
+func reachSet(r *Rules, name string) Set {
+	for _, s := range r.Sets {
+		if s.Name == name {
+			return s
+		}
+	}
+	return Set{}
+}
+
+func TestHostAddressesInRefusedRanges(t *testing.T) {
+	r, err := Compile(refusedSpec(false))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var set Set
-	for _, s := range r.Sets {
-		if s.Name == "reach_ep_2" {
-			set = s
-		}
-	}
-	if want := points([]netip.Addr{addr("10.1.2.3"), addr("192.0.2.80")}); !slices.Equal(set.Elements, want) {
-		t.Errorf("elements %v, want %v", set.Elements, want)
+	if want := points([]netip.Addr{addr("10.1.2.3"), addr("192.0.2.80")}); !slices.Equal(reachSet(r, "reach_ep_2").Elements, want) {
+		t.Errorf("elements %v, want %v", reachSet(r, "reach_ep_2").Elements, want)
 	}
 	if len(r.Dropped) != 2 || !strings.Contains(r.Dropped[0], "203.0.113.9") || !strings.Contains(r.Dropped[1], "198.51.100.7") {
 		t.Errorf("Dropped = %q", r.Dropped)
+	}
+}
+
+// TestPoolInRefusedRanges: as the guard's pool rule, the pool's addresses
+// are used wherever they are, on 9618/tcp only. IPv6 addresses are left out.
+func TestPoolInRefusedRanges(t *testing.T) {
+	r, err := Compile(refusedSpec(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := points([]netip.Addr{addr("10.1.2.3"), addr("192.0.2.80"), addr("198.51.100.7"), addr("203.0.113.9")})
+	if got := reachSet(r, "reach_ep_2").Elements; !slices.Equal(got, want) {
+		t.Errorf("elements %v, want %v", got, want)
+	}
+	if len(r.Dropped) != 0 {
+		t.Errorf("Dropped = %q", r.Dropped)
+	}
+	var ports []Port
+	for _, c := range r.Chains {
+		for _, x := range c.Rules {
+			if x.DAddr == "reach_ep_2" {
+				ports = append(ports, x.Port)
+			}
+		}
+	}
+	if !slices.Equal(ports, []Port{PoolPort}) {
+		t.Errorf("the pool is reached on %v", ports)
 	}
 }
 
@@ -169,7 +206,14 @@ func TestCompileRefuses(t *testing.T) {
 		{"two kinds", func(s *Spec) { s.Zones[0].Reach[0].Nets = []netip.Prefix{pfx("10.1.2.0/24")} }, "exactly one"},
 		{"no kind", func(s *Spec) { s.Zones[0].Reach[0] = Reach{} }, "exactly one"},
 		{"resolver ports", func(s *Spec) { s.Zones[0].Reach[0].Ports = []Port{{"udp", 53}} }, "takes no ports"},
-		{"port zero", func(s *Spec) { s.Zones[0].Reach[1].Ports = []Port{{"tcp", 0}} }, "is not N/tcp"},
+		{"port zero", func(s *Spec) { s.Zones[0].Reach[1].Pool, s.Zones[0].Reach[1].Ports = false, []Port{{"tcp", 0}} }, "is not N/tcp"},
+		{"pool on another port", func(s *Spec) { s.Zones[0].Reach[1].Ports = []Port{{"tcp", 22}} }, "on 9618/tcp only"},
+		{"pool on more ports", func(s *Spec) { s.Zones[0].Reach[1].Ports = append(s.Zones[0].Reach[1].Ports, Port{"tcp", 22}) }, "on 9618/tcp only"},
+		{"pool on every port", func(s *Spec) { s.Zones[0].Reach[1].Ports = nil }, "on 9618/tcp only"},
+		{"pool nets", func(s *Spec) { s.Zones[0].Reach[2].Pool, s.Zones[0].Reach[2].Ports = true, []Port{PoolPort} }, "on 9618/tcp only"},
+		{"two pools", func(s *Spec) {
+			s.Zones[1].Reach = append(s.Zones[1].Reach, Reach{Host: "cm.example.org", Addrs: []netip.Addr{addr("192.0.2.80")}, Ports: []Port{PoolPort}, Pool: true})
+		}, "at most one"},
 		{"protocol", func(s *Spec) { s.BlockPorts = []Port{{"sctp", 25}} }, "is not N/tcp"},
 		{"IPv6 nets", func(s *Spec) { s.Zones[0].Reach[2].Nets = []netip.Prefix{pfx("2001:db8::/32")} }, "not an IPv4 network"},
 		{"IPv6 block", func(s *Spec) { s.BlockNets = []netip.Prefix{pfx("2001:db8::/32")} }, "not an IPv4 network"},

@@ -23,7 +23,7 @@ func isolated() *Release {
 		Zones: []Zone{
 			{Name: "ep", Network: "htc-ep", Reach: []Reach{
 				{Resolvers: true},
-				{Host: "{{pool}}", Ports: []string{"9618/tcp"}},
+				{Host: "{{pool}}", Ports: []string{"9618/tcp"}, Pool: true},
 				{Nets: "{{allow_nets}}"},
 			}},
 			{Name: "jobs", Network: "chtc-jobs", Reach: []Reach{{Resolvers: true}, {Nets: "{{allow_nets}}"}}},
@@ -39,13 +39,16 @@ func TestIsolationValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok := map[string]func(*Release){
-		"no isolation":         func(r *Release) { r.Isolation = nil },
-		"no zones":             func(r *Release) { r.Isolation.Zones = nil },
-		"no block":             func(r *Release) { r.Isolation.Block = nil },
-		"zone without reach":   func(r *Release) { r.Isolation.Zones[1].Reach = nil },
-		"literal nets":         func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "10.1.2.0/24,192.168.7.7" },
-		"nets with ports":      func(r *Release) { r.Isolation.Zones[0].Reach[2].Ports = []string{"443/tcp", "53/udp"} },
-		"literal host":         func(r *Release) { r.Isolation.Zones[0].Reach[1].Host = "cm.example.org" },
+		"no isolation":       func(r *Release) { r.Isolation = nil },
+		"no zones":           func(r *Release) { r.Isolation.Zones = nil },
+		"no block":           func(r *Release) { r.Isolation.Block = nil },
+		"zone without reach": func(r *Release) { r.Isolation.Zones[1].Reach = nil },
+		"literal nets":       func(r *Release) { r.Isolation.Zones[0].Reach[2].Nets = "10.1.2.0/24,192.168.7.7" },
+		"nets with ports":    func(r *Release) { r.Isolation.Zones[0].Reach[2].Ports = []string{"443/tcp", "53/udp"} },
+		"literal host":       func(r *Release) { r.Isolation.Zones[0].Reach[1].Host = "cm.example.org" },
+		"host, not the pool": func(r *Release) {
+			r.Isolation.Zones[0].Reach[1].Pool, r.Isolation.Zones[0].Reach[1].Ports = false, []string{"22/tcp"}
+		},
 		"host with hyphens":    func(r *Release) { r.Isolation.Zones[0].Reach[1].Host = "cm-1.x-y.example.org" },
 		"host, numeric label":  func(r *Release) { r.Isolation.Zones[0].Reach[1].Host = "cm.123.example.org" },
 		"host, longest label":  func(r *Release) { r.Isolation.Zones[0].Reach[1].Host = strings.Repeat("a", 63) + ".org" },
@@ -64,22 +67,32 @@ func TestIsolationValidate(t *testing.T) {
 		}
 	}
 	for name, change := range map[string]func(*Release){
-		"zone name":                        func(r *Release) { r.Isolation.Zones[0].Name = "Ep" },
-		"empty zone name":                  func(r *Release) { r.Isolation.Zones[0].Name = "" },
-		"repeated zone name":               func(r *Release) { r.Isolation.Zones[1].Name = "ep" },
-		"unknown network":                  func(r *Release) { r.Isolation.Zones[0].Network = "other" },
-		"builtin network":                  func(r *Release) { r.Isolation.Zones[0].Network = "bridge" },
-		"network in two zones":             func(r *Release) { r.Isolation.Zones[1].Network = "htc-ep" },
-		"not a bridge":                     func(r *Release) { r.Isolation.Zones[0].Network = "jobs" },
-		"no bridge name":                   func(r *Release) { delete(r.Networks[1].Options, bridgeOption) },
-		"bridge name too long":             func(r *Release) { r.Networks[1].Options[bridgeOption] = strings.Repeat("b", 16) },
-		"bridge name with a slash":         func(r *Release) { r.Networks[1].Options[bridgeOption] = "a/b" },
-		"bridge in two zones":              func(r *Release) { r.Networks[2].Options[bridgeOption] = "htc-ep0" },
-		"reach with nothing":               func(r *Release) { r.Isolation.Zones[0].Reach[0] = Reach{} },
-		"resolvers and host":               func(r *Release) { r.Isolation.Zones[0].Reach[0].Host = "cm.example.org" },
-		"host and nets":                    func(r *Release) { r.Isolation.Zones[0].Reach[1].Nets = "10.0.0.0/8" },
-		"resolvers with ports":             func(r *Release) { r.Isolation.Zones[0].Reach[0].Ports = []string{"53/udp"} },
-		"host without ports":               func(r *Release) { r.Isolation.Zones[0].Reach[1].Ports = nil },
+		"zone name":                func(r *Release) { r.Isolation.Zones[0].Name = "Ep" },
+		"empty zone name":          func(r *Release) { r.Isolation.Zones[0].Name = "" },
+		"repeated zone name":       func(r *Release) { r.Isolation.Zones[1].Name = "ep" },
+		"unknown network":          func(r *Release) { r.Isolation.Zones[0].Network = "other" },
+		"builtin network":          func(r *Release) { r.Isolation.Zones[0].Network = "bridge" },
+		"network in two zones":     func(r *Release) { r.Isolation.Zones[1].Network = "htc-ep" },
+		"not a bridge":             func(r *Release) { r.Isolation.Zones[0].Network = "jobs" },
+		"no bridge name":           func(r *Release) { delete(r.Networks[1].Options, bridgeOption) },
+		"bridge name too long":     func(r *Release) { r.Networks[1].Options[bridgeOption] = strings.Repeat("b", 16) },
+		"bridge name with a slash": func(r *Release) { r.Networks[1].Options[bridgeOption] = "a/b" },
+		"bridge in two zones":      func(r *Release) { r.Networks[2].Options[bridgeOption] = "htc-ep0" },
+		"reach with nothing":       func(r *Release) { r.Isolation.Zones[0].Reach[0] = Reach{} },
+		"resolvers and host":       func(r *Release) { r.Isolation.Zones[0].Reach[0].Host = "cm.example.org" },
+		"host and nets":            func(r *Release) { r.Isolation.Zones[0].Reach[1].Nets = "10.0.0.0/8" },
+		"resolvers with ports":     func(r *Release) { r.Isolation.Zones[0].Reach[0].Ports = []string{"53/udp"} },
+		"host without ports":       func(r *Release) { r.Isolation.Zones[0].Reach[1].Ports = nil },
+		"pool on another port":     func(r *Release) { r.Isolation.Zones[0].Reach[1].Ports = []string{"22/tcp"} },
+		"pool on more ports":       func(r *Release) { r.Isolation.Zones[0].Reach[1].Ports = []string{"9618/tcp", "22/tcp"} },
+		"pool on udp":              func(r *Release) { r.Isolation.Zones[0].Reach[1].Ports = []string{"9618/udp"} },
+		"pool nets": func(r *Release) {
+			r.Isolation.Zones[0].Reach[2].Pool, r.Isolation.Zones[0].Reach[2].Ports = true, []string{"9618/tcp"}
+		},
+		"pool resolvers": func(r *Release) { r.Isolation.Zones[0].Reach[0].Pool = true },
+		"two pools": func(r *Release) {
+			r.Isolation.Zones[1].Reach = append(r.Isolation.Zones[1].Reach, Reach{Host: "{{pool}}", Ports: []string{"9618/tcp"}, Pool: true})
+		},
 		"host undeclared variable":         func(r *Release) { r.Isolation.Zones[0].Reach[1].Host = "{{nope}}" },
 		"host not a name":                  func(r *Release) { r.Isolation.Zones[0].Reach[1].Host = "cm example" },
 		"host with a port":                 func(r *Release) { r.Isolation.Zones[0].Reach[1].Host = "cm.example.org:9618" },
@@ -233,7 +246,7 @@ func TestParseNets(t *testing.T) {
 
 // TestIsolationJSON checks the field names, which signed releases depend on.
 func TestIsolationJSON(t *testing.T) {
-	text := `{"zones":[{"name":"ep","network":"htc-ep","reach":[{"resolvers":true},{"host":"{{pool}}","ports":["9618/tcp"]},{"nets":"{{allow_nets}}"}]}],` +
+	text := `{"zones":[{"name":"ep","network":"htc-ep","reach":[{"resolvers":true},{"host":"{{pool}}","pool":true,"ports":["9618/tcp"]},{"nets":"{{allow_nets}}"}]}],` +
 		`"block":{"nets":"{{block_nets}}","ports":["25/tcp"]},"supersedes":["inet chtc_spark"]}`
 	var iso Isolation
 	if err := decode([]byte(text), &iso); err != nil {

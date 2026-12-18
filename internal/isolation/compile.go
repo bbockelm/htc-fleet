@@ -161,8 +161,14 @@ func Compile(spec *Spec) (*Rules, error) {
 	}}
 	var reaches []Chain
 	names, seen := map[string]bool{}, map[string]string{}
+	pools := 0
 	for i := range spec.Zones {
 		z := &spec.Zones[i]
+		for _, x := range z.Reach {
+			if x.Pool {
+				pools++
+			}
+		}
 		if !zoneRE.MatchString(z.Name) || names[z.Name] {
 			bad("zone name %q is malformed or repeated", z.Name)
 			continue
@@ -195,6 +201,9 @@ func Compile(spec *Spec) (*Rules, error) {
 		for _, b := range bridges {
 			zone.Rules = append(zone.Rules, Rule{IIf: b, Verdict: Verdict{Kind: Jump, Chain: chain.Name}})
 		}
+	}
+	if pools > 1 {
+		bad("%d exceptions are the pool; at most one may be", pools)
 	}
 	zone.Rules = append(zone.Rules,
 		Rule{DAddr: setBlocked, Verdict: Verdict{Kind: RejectAdmin4}},
@@ -251,6 +260,9 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 		if kinds != 1 {
 			return chain, nil, nil, fmt.Errorf("reach %d: needs exactly one of resolvers, host and nets", j+1)
 		}
+		if x.Pool && (x.Resolvers || x.Nets != nil || !slices.Equal(x.Ports, []Port{PoolPort})) {
+			return chain, nil, nil, fmt.Errorf("reach %d: the pool is a host on %s only", j+1, PoolPort)
+		}
 		for _, p := range x.Ports {
 			if err := checkPort(p); err != nil {
 				return chain, nil, nil, fmt.Errorf("reach %d: %w", j+1, err)
@@ -286,6 +298,10 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 				a = a.Unmap()
 				switch {
 				case !a.Is4():
+				case x.Pool:
+					// The guard's pool rule: the pool may be on a network
+					// the host is on.
+					addrs = append(addrs, a)
 				case inAny(a, refused) && !inAny(a, spec.OpenNets):
 					dropped = append(dropped, fmt.Sprintf("zone %s: %s is %s, which is refused and not open", z.Name, x.Host, a))
 				default:

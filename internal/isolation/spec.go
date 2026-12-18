@@ -37,6 +37,7 @@ type Spec struct {
 	Network Network
 	// OpenNets bound Reach.Host: an address that a host name resolves to and
 	// that lies in a refused range (Blocked) is used only inside one of these.
+	// The pool's addresses are not bound by them.
 	OpenNets []netip.Prefix
 	// Supersede names tables, as "inet NAME", deleted in the transaction that
 	// loads the rules.
@@ -62,11 +63,19 @@ type Reach struct {
 	// Host is a name, for messages; Addrs are its IPv4 addresses.
 	Host  string
 	Addrs []netip.Addr
+	// Pool marks Host as the pool's central manager, as the guard's pool
+	// rule: Ports must be exactly PoolPort, and its addresses are used
+	// wherever they are, outside OpenNets too. At most one exception of a
+	// Spec is the pool.
+	Pool bool
 	// Nets are IPv4 networks.
 	Nets []netip.Prefix
 	// Ports limit the exception; without them every port is open.
 	Ports []Port
 }
+
+// PoolPort is the one port on which a zone reaches the pool.
+var PoolPort = Port{Proto: "tcp", Number: 9618}
 
 // Port is a TCP or UDP port.
 type Port struct {
