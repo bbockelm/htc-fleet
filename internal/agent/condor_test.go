@@ -185,16 +185,23 @@ func TestConfRefusals(t *testing.T) {
 	}
 }
 
-// A name that looks like a setting but is not one is named in a warning.
+// A name that looks like a setting of the fleet but is not one is named in a
+// warning; one that looks like htc-zygote's own is refused.
 func TestConfUnknownKnob(t *testing.T) {
 	w := newConfWorld(t)
-	w.site("ZYGOTE_ALLOW_GPU = False\nSTARTD.FLEET_THING = 1\nOTHER = 1\n")
+	w.site("STARTD.FLEET_THING = 1\nFLEETD_X = 2\nOTHER = 1\n")
 	c, err := w.load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ws := c.Warnings(); len(ws) != 2 || !strings.Contains(ws[0], "FLEET_THING") || !strings.Contains(ws[1], "ZYGOTE_ALLOW_GPU ") {
+	if ws := c.Warnings(); len(ws) != 2 || !strings.Contains(ws[0], "FLEETD_X") || !strings.Contains(ws[1], "FLEET_THING") {
 		t.Errorf("%q", ws)
+	}
+	for _, line := range []string{"ZYGOTE_ALLOW_GPU = False", "zygote_allow_gpu = False", "ZYGOTE.ZYGOTE_ALLOW_GPU = False"} {
+		w.site(line + "\n")
+		if _, err := w.load(); err == nil || !strings.Contains(err.Error(), line[:strings.Index(line, " ")]) || !strings.Contains(err.Error(), ":1") {
+			t.Errorf("%s: %v", line, err)
+		}
 	}
 }
 

@@ -41,8 +41,9 @@ as in HTCondor, and `ZYGOTE.NAME` wins over `NAME`. `include`, a
 `LOCAL_CONFIG_FILE` that is a command, and `$ENV()` and the other `$`
 functions are refused. The agent refuses to run, and stops all components, if
 any file it reads, or any directory above one, is not root's, can be changed by
-anybody but root, or is a symbolic link. A name that starts with `ZYGOTE_`,
-`FLEET_` or `FLEETD_` and is not a setting is named in a warning.
+anybody but root, or is a symbolic link, or if a name that starts with
+`ZYGOTE_` is not a setting. One that starts with `FLEET_` or `FLEETD_` and is
+not a setting is named in a warning.
 `sudo htc-zygote status` lists the file and line of each setting in effect.
 
 The installer runs `htc-zygote install -service URL -release-keys FILE`. It

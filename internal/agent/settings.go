@@ -102,8 +102,21 @@ func loadConfig(p places) (*Config, error) {
 			return nil, fmt.Errorf("%s: %w", p.conf, err)
 		}
 		c.file, c.files = p.conf, files
+		var unknown []string
 		for _, name := range unknownKnobs(cc) {
+			bare := strings.ToUpper(name)
+			if _, rest, ok := strings.Cut(bare, "."); ok {
+				bare = rest
+			}
+			if strings.HasPrefix(bare, "ZYGOTE_") {
+				o, _ := cc.Origin(name)
+				unknown = append(unknown, location(o)+": "+name)
+				continue
+			}
 			c.warnings = append(c.warnings, fmt.Sprintf("%s is not a setting of htc-zygote, and is ignored", name))
+		}
+		if len(unknown) > 0 {
+			return nil, fmt.Errorf("not settings of htc-zygote: %s", strings.Join(unknown, ", "))
 		}
 	case errors.Is(err, fs.ErrNotExist):
 		cc := newConf()
