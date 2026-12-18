@@ -68,7 +68,8 @@ func fakeService(t *testing.T) *httptest.Server {
 			answer(w, api.MachineDetail{MachineSummary: machine, OwnerPrincipal: "olive@idp",
 				Components: []api.ComponentStatus{{Name: "main", State: "running", Image: "example.org/x"},
 					{Name: "evil", State: "running", Program: evil}},
-				Logs: []api.LogSource{{Name: "main", Bytes: 10}}, Events: []api.MachineEvent{{At: seen, Text: "Joined."}}})
+				Logs: []api.LogSource{{Name: "main", Bytes: 10}}, Events: []api.MachineEvent{{At: seen, Text: "Joined."}},
+				Held: "r 2 because it refuses", Settings: []api.SettingOrigin{{Name: "allow", From: "built-in default"}}})
 		case api.MachinesPath + "/h-1/logs":
 			if r.URL.Query().Get("source") != "main" {
 				t.Errorf("logs %v", r.URL.Query())
@@ -147,7 +148,8 @@ func TestToolCommands(t *testing.T) {
 		t.Errorf("status -json: %v\n%s", err, out)
 	}
 	out, err = runTool(t, file, "status", "ONE.example.org")
-	if err != nil || !strings.Contains(out, "Joined.") || !strings.Contains(out, "example.org/x") {
+	if err != nil || !strings.Contains(out, "Joined.") || !strings.Contains(out, "example.org/x") ||
+		!strings.Contains(strings.Join(strings.Fields(out), " "), "Held: r 2 because it refuses SETTING FROM allow built-in default") {
 		t.Errorf("status: %v\n%s", err, out)
 	}
 	out, err = runTool(t, file, "logs", "one", "main", "--tail", "2", "-raw")

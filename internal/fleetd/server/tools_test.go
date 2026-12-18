@@ -16,6 +16,7 @@ import (
 	"github.com/bbockelm/htc-fleet/internal/fleetclient"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/bbockelm/htc-fleet/policy"
 )
 
 // toolClient is a command-line tool's HTTP client, with connections of its
@@ -348,5 +349,23 @@ func TestToolReadsCleanStatus(t *testing.T) {
 	c := m.Components[len(m.Components)-1]
 	if c.Name != "x[2J" || c.Program != "]52;c;ZXZpbA==evil" {
 		t.Errorf("%q %q", c.Name, c.Program)
+	}
+}
+
+// A tool reads why a machine is held, and where its settings come from, but
+// not its allow policy.
+func TestToolReadsHeld(t *testing.T) {
+	f := newFleet(t)
+	stan := f.staff()
+	h := f.joined(stan, "held")
+	reportAllow(t, h, f.desired(h), policy.Bind{Path: "/run/htc-ep"})
+	f.commit(map[string]any{"releases/2.json": binding(),
+		"profiles/default.json": profile{"release": "r/2", "values": profile{"a": "a1"}, "owner_may_set": []string{"b"}}})
+	f.srv.Sync(t.Context())
+	m, err := f.reader(stan).Machine(t.Context(), h.Token.HostID)
+	must(t, err)
+	want := []api.SettingOrigin{{Name: "allow", From: "from /etc/htc-zygote/config.json (replaces the built-in policy)"}}
+	if m.Held != "r 2 because "+heldReason || !slices.Equal(m.Settings, want) {
+		t.Errorf("held %q, settings %+v", m.Held, m.Settings)
 	}
 }

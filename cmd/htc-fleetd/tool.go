@@ -342,6 +342,17 @@ func printMachines(w io.Writer, list []api.MachineSummary) {
 	}
 }
 
+// printSettings prints where the machine's settings come from.
+func printSettings(w io.Writer, m *api.MachineDetail) {
+	if len(m.Settings) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(w, "\nSETTING\tFROM")
+	for _, o := range m.Settings {
+		_, _ = fmt.Fprintf(w, "%s\t%s\n", o.Name, o.From)
+	}
+}
+
 func printMachine(w io.Writer, m *api.MachineDetail) {
 	say := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
 	line := func(k, v string) {
@@ -378,6 +389,7 @@ func printMachine(w io.Writer, m *api.MachineDetail) {
 	if m.RevokedAt != nil {
 		line("Revoked", m.RevokedAt.Local().Format(time.RFC3339))
 	}
+	line("Held", m.Held)
 	line("Docker problem", m.DockerProblem)
 	line("Sending problem", m.SendProblem)
 	if m.ClockOff != 0 {
@@ -387,6 +399,8 @@ func printMachine(w io.Writer, m *api.MachineDetail) {
 		line("Logs", "the owner turned off sending them")
 	}
 	line("Key", m.Key)
+	line("Allow lacks", m.AllowLacks)
+	printSettings(w, m)
 	if len(m.Components) > 0 {
 		say("\nCOMPONENT\tSTATE\tSINCE\tRUNS\tERROR\n")
 		for _, c := range m.Components {

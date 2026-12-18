@@ -91,6 +91,21 @@ type MachineDetail struct {
 	SendsLogs *bool          `json:"sends_logs"`
 	Logs      []LogSource    `json:"logs"`
 	Events    []MachineEvent `json:"events"` // newest first
+	// Held is the release that the machine's allow settings keep from it,
+	// and why.
+	Held string `json:"held,omitempty"`
+	// Settings say where each of the machine's settings comes from; nil if
+	// the machine did not say.
+	Settings []SettingOrigin `json:"settings,omitempty"`
+	// AllowLacks says what the machine's own allow policy lacks of the
+	// built-in one.
+	AllowLacks string `json:"allow_lacks,omitempty"`
+}
+
+// SettingOrigin is where one of a machine's settings comes from.
+type SettingOrigin struct {
+	Name string `json:"name"`
+	From string `json:"from"` // such as "from /etc/htc-zygote/settings" or "built-in default"
 }
 
 // MachineEvent is a change that the service noticed.

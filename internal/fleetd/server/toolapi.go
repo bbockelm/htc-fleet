@@ -59,7 +59,13 @@ func (s *Server) apiMachine(w http.ResponseWriter, r *http.Request, q *request) 
 	out := api.MachineDetail{MachineSummary: apiSummary(m.webHost), OwnerPrincipal: m.Principal, Key: m.Key, Suspended: m.Suspended,
 		RevokedAt: m.RevokedAt, Machine: m.Machine, ReportedAt: m.ReportedAt, Components: m.Components, DockerProblem: m.DockerProblem,
 		SendProblem: m.SendProblem, ClockOff: m.ClockOff, SendsLogs: m.SendsLogs, Logs: make([]api.LogSource, len(m.Logs)),
-		Events: make([]api.MachineEvent, len(m.Events))}
+		Events: make([]api.MachineEvent, len(m.Events)), Held: m.Held}
+	if hs := m.HostSettings; hs != nil {
+		out.AllowLacks = hs.AllowLacks
+		for _, o := range hs.Origins {
+			out.Settings = append(out.Settings, api.SettingOrigin(o))
+		}
+	}
 	for i, l := range m.Logs {
 		out.Logs[i] = api.LogSource(l)
 	}

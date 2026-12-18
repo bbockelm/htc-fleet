@@ -539,7 +539,8 @@ for staff, as the pages decide at each request. It cannot change anything. The
 token lasts an hour, and ends sooner when the person signs out of the browser
 session that allowed it. It is kept in `htc-fleet/logins.json` in the person's
 configuration directory, readable only by them. `-json` prints what the API
-returns.
+returns. `status` shows a release that the machine's allow settings hold back,
+and where each of its settings comes from, but not its allow policy.
 
 The service URL is `https`; `http` only to the same machine. The tool prints
 the control characters in what a machine sends as escapes such as `\x1b`.
