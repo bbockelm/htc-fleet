@@ -16,9 +16,10 @@ import (
 
 // signingKeys are the HTCondor signing keys under which the database's key is
 // kept: pool_tokens.signing_key_file, if it is set, and
-// database.signing_key_files, each once. A file that is named and cannot be
-// read is an error, which names it; but for pool_tokens.signing_key_file that
-// does not exist while pool tokens are off.
+// database.signing_key_files, or in the HTCondor form every key in
+// SEC_PASSWORD_DIRECTORY, each once. A file that is named and cannot be read
+// is an error, which names it; but for pool_tokens.signing_key_file that does
+// not exist while pool tokens are off.
 func (s *Server) signingKeys() ([]seal.SigningKey, error) {
 	var keys []seal.SigningKey
 	fail := func(err error) ([]seal.SigningKey, error) {
@@ -27,7 +28,12 @@ func (s *Server) signingKeys() ([]seal.SigningKey, error) {
 		}
 		return nil, err
 	}
+	inDir, err := s.cfg.Database.DirectoryKeys()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", s.cfg.Setting("database.signing_key_files"), err)
+	}
 	files := append([]string{s.cfg.PoolTokens.SigningKeyFile}, s.cfg.Database.SigningKeyFiles...)
+	files = append(files, inDir...)
 	for i, path := range files {
 		if path == "" && i == 0 {
 			continue

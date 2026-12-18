@@ -3,6 +3,7 @@ package config
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -116,6 +117,20 @@ func (r *reader) oneFile(k condorconfig.StringKnob) string {
 
 func (r *reader) seconds(k condorconfig.SecondsKnob) Duration { return Duration(k.Get(r.cc)) }
 
+// duration reads a Go duration, which must be positive.
+func (r *reader) duration(k condorconfig.DurationKnob) Duration {
+	raw, ok := r.cc.Get(k.Name())
+	if raw = strings.TrimSpace(raw); !ok || raw == "" {
+		return Duration(k.Default())
+	}
+	d, err := ParseDuration(raw)
+	if err != nil {
+		r.errs = append(r.errs, fmt.Errorf("%s = %s: %w", k.Name(), raw, err))
+		return Duration(k.Default())
+	}
+	return Duration(d)
+}
+
 func (r *reader) mb(k condorconfig.IntKnob) int {
 	n := k.Get(r.cc)
 	if n < math.MinInt32 || n > math.MaxInt32 {
@@ -139,7 +154,7 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 		TLSKeyFile:     r.oneFile(knobKeyFile),
 		BehindTLSProxy: knobBehindTLSProxy.Get(cc),
 		TrustedProxies: knobTrustedProxies.Get(cc),
-		DataDir:        r.own(knobSpool),
+		DataDir:        cmp.Or(r.own(knobDataDir), r.own(knobSpool)),
 		ZygoteDir:      knobZygoteDir.Get(cc),
 		OIDC: OIDC{
 			Issuer:           knobIssuer.Get(cc),
@@ -150,8 +165,8 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 			GroupsClaim:      knobGroupsClaim.Get(cc),
 			StaffGroups:      knobStaffGroups.Get(cc),
 			EnrollGroups:     knobEnrollGroups.Get(cc),
-			SessionIdle:      r.seconds(knobSessionIdle),
-			SessionLifetime:  r.seconds(knobSessionLifetime),
+			SessionIdle:      r.duration(knobSessionIdle),
+			SessionLifetime:  r.duration(knobSessionLifetime),
 		},
 		Git: Git{
 			Repository:        knobRepository.Get(cc),
@@ -164,17 +179,17 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 		},
 		ReleaseKeys: knobReleaseKeys.Get(cc),
 		Database:    Database{KEKFile: knobKEKFile.Get(cc)},
-		Enrollment:  Enrollment{ApprovalLifetime: r.seconds(knobApprovalLifetime)},
+		Enrollment:  Enrollment{ApprovalLifetime: r.duration(knobApprovalLifetime)},
 		Audit: Audit{
-			KeepRoutine:  r.seconds(knobAuditKeepRoutine),
-			KeepPeople:   r.seconds(knobAuditKeepPeople),
-			KeepMachines: r.seconds(knobAuditKeepMachines),
+			KeepRoutine:  r.duration(knobAuditKeepRoutine),
+			KeepPeople:   r.duration(knobAuditKeepPeople),
+			KeepMachines: r.duration(knobAuditKeepMachines),
 			PerMachineMB: r.mb(knobAuditMachineMB),
 			MachinesMB:   r.mb(knobAuditTotalMB),
 			ReadAddress:  knobCommandListen.Get(cc),
 		},
 		Logs: Logs{
-			Keep:         r.seconds(knobLogsKeep),
+			Keep:         r.duration(knobLogsKeep),
 			PerMachineMB: r.mb(knobLogsMachineMB),
 			TotalMB:      r.mb(knobLogsTotalMB),
 		},
@@ -228,16 +243,15 @@ func (r *reader) poolTokens(c *Config) {
 	p.Identity = knobPoolTokenIdentity.Get(cc)
 	p.Scopes = knobPoolTokenAuthz.Get(cc)
 	p.Lifetime = r.seconds(knobTokenLifetime)
-	for _, k := range knobDatabaseSigningKeys.Get(cc) {
-		switch {
-		case strings.EqualFold(k, "POOL"):
-			r.errs = append(r.errs, fmt.Errorf("%s: POOL would be the pool's signing key, SEC_TOKEN_POOL_SIGNING_KEY_FILE: "+
-				"give the path of a key file", knobDatabaseSigningKeys.Name()))
-			continue
-		case !strings.Contains(k, "/"):
-			k = filepath.Join(dir, k)
-		}
-		c.Database.SigningKeyFiles = append(c.Database.SigningKeyFiles, k)
+	// Every key in the directory keeps the database's key. The directory is
+	// htc-fleetd's if the configuration names it, or if it holds the issuer's
+	// key.
+	if configured(cc, knobPasswordDirectory.Name()) || p.SigningKeyFile != "" {
+		c.Database.SigningKeyDir, c.Database.dirRequired = dir, p.Enabled
+	}
+	if configured(cc, "FLEETD_DATABASE_SIGNING_KEYS") {
+		r.warnings = append(r.warnings, "FLEETD_DATABASE_SIGNING_KEYS is no longer read, and is ignored: "+
+			"every key in SEC_PASSWORD_DIRECTORY keeps the database's key")
 	}
 }
 
@@ -283,12 +297,20 @@ func (r *reader) advertise(c *Config) {
 		return
 	}
 	for _, other := range []struct{ name, dir string }{
-		{knobPasswordDirectory.Name(), knobPasswordDirectory.Get(cc)}, {knobSpool.Name(), c.DataDir}, {knobZygoteDir.Name(), c.ZygoteDir},
+		{knobPasswordDirectory.Name(), knobPasswordDirectory.Get(cc)}, {dataDirKnob(cc), c.DataDir}, {knobZygoteDir.Name(), c.ZygoteDir},
 	} {
 		if overlap(a.TokenDir, other.dir) {
 			r.errs = append(r.errs, fmt.Errorf("%s must be a directory of its own, apart from %s", tokenDirectory, other.name))
 		}
 	}
+}
+
+// dataDirKnob names the knob that gives the data directory.
+func dataDirKnob(cc *condorconfig.Config) string {
+	if !configured(cc, knobDataDir.Name()) && configured(cc, knobSpool.Name()) {
+		return knobSpool.Name()
+	}
+	return knobDataDir.Name()
 }
 
 // overlap reports whether one directory is the other or is inside it.
@@ -318,7 +340,8 @@ func unknownKnobs(cc *condorconfig.Config) []string {
 	for _, key := range cc.Keys() {
 		name := strings.ToUpper(key)
 		name = strings.TrimPrefix(name, Subsystem+".")
-		if (strings.HasPrefix(name, "FLEETD_") || strings.HasPrefix(name, "FLEET_")) && !known[name] && !daemonKnob(name) && configured(cc, key) {
+		if (strings.HasPrefix(name, "FLEETD_") || strings.HasPrefix(name, "FLEET_")) && !known[name] && !daemonKnob(name) &&
+			name != "FLEETD_DATABASE_SIGNING_KEYS" && configured(cc, key) {
 			out = append(out, key+" is not a setting of htc-fleetd, and is ignored")
 		}
 	}
@@ -345,7 +368,7 @@ func daemonKnob(name string) bool {
 var knobNames = map[string]string{
 	"public_url": knobURL.Name(), "listen": knobListen.Name(), "tls_cert_file": knobCertFile.Name(),
 	"tls_key_file": knobKeyFile.Name(), "behind_tls_proxy": knobBehindTLSProxy.Name(),
-	"trusted_proxies": knobTrustedProxies.Name(), "data_dir": knobSpool.Name(), "zygote_dir": knobZygoteDir.Name(),
+	"trusted_proxies": knobTrustedProxies.Name(), "data_dir": knobDataDir.Name(), "zygote_dir": knobZygoteDir.Name(),
 	"release_keys": knobReleaseKeys.Name(),
 
 	"oidc.issuer": knobIssuer.Name(), "oidc.client_id": knobClientID.Name(),
@@ -362,7 +385,7 @@ var knobNames = map[string]string{
 	"pool_tokens.trust_domain": knobTrustDomain.Name(), "pool_tokens.identity": knobPoolTokenIdentity.Name(),
 	"pool_tokens.scopes": knobPoolTokenAuthz.Name(), "pool_tokens.lifetime": knobTokenLifetime.Name(),
 
-	"database.kek_file": knobKEKFile.Name(), "database.signing_key_files": knobDatabaseSigningKeys.Name(),
+	"database.kek_file": knobKEKFile.Name(), "database.signing_key_files": knobPasswordDirectory.Name(),
 
 	"enrollment.approval_lifetime": knobApprovalLifetime.Name(),
 

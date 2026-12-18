@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/netip"
 	"net/url"
@@ -129,8 +130,37 @@ type Database struct {
 	KEKFile string `json:"kek_file"`
 	// SigningKeyFiles are other HTCondor signing keys, such as the one that
 	// pool_tokens.signing_key_file named before, under which the database's
-	// key is also kept. They sign nothing.
+	// key is also kept. They sign nothing. Only the JSON form has them.
 	SigningKeyFiles []string `json:"signing_key_files"`
+	// SigningKeyDir is SEC_PASSWORD_DIRECTORY, in the HTCondor form: every
+	// key in it keeps the database's key. It is empty if the configuration
+	// neither names the directory nor names a key in it.
+	SigningKeyDir string `json:"-"`
+	dirRequired   bool   // pool tokens are on, so SigningKeyDir must be there
+}
+
+// DirectoryKeys are the files in SigningKeyDir, as HTCondor takes them for
+// signing keys: all but directories and names that start with '.'. A
+// directory that is not there has none while pool tokens are off.
+func (d *Database) DirectoryKeys() ([]string, error) {
+	if d.SigningKeyDir == "" {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(d.SigningKeyDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && !d.dirRequired:
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		out = append(out, filepath.Join(d.SigningKeyDir, e.Name()))
+	}
+	return out, nil
 }
 
 // Enrollment is about machines nobody has authorized yet.
@@ -514,6 +544,17 @@ func (c *Config) checkRest() error {
 		clear(key)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", n("database.signing_key_files"), err))
+		}
+	}
+	if files, err := c.Database.DirectoryKeys(); err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", n("database.signing_key_files"), err))
+	} else {
+		for _, f := range files {
+			key, err := mint.ReadKey(f)
+			clear(key)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", n("database.signing_key_files"), err))
+			}
 		}
 	}
 	if c.Enrollment.ApprovalLifetime <= 0 {

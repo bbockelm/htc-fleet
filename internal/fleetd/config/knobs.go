@@ -13,6 +13,9 @@ import (
 // HTCondor's own knobs are used where one has the meaning. Their defaults
 // here are htc-fleetd's: an HTCondor default that would point htc-fleetd at
 // the pool's files, such as SPOOL's, is not used.
+//
+// Times of htc-fleetd's own knobs are Go durations, such as 8h or 90s. Those
+// of HTCondor's knobs are seconds, as in HTCondor.
 
 const day = 24 * time.Hour
 
@@ -29,8 +32,10 @@ var (
 		"Allow plain http on an address other than loopback.")
 	knobTrustedProxies = condorconfig.DefineList("FLEETD_TRUSTED_PROXIES", []string{"127.0.0.1", "::1"}, condorconfig.Startup,
 		"Addresses or prefixes of proxies whose X-Forwarded-For is believed.")
+	knobDataDir = condorconfig.DefineString("FLEETD_DATA_DIR", "", condorconfig.Startup,
+		"Where the database is. Required, unless SPOOL is set.")
 	knobSpool = condorconfig.DefineString("SPOOL", "", condorconfig.Startup,
-		"Where the database is. Required; HTCondor's default is not used.")
+		"Where the database is if FLEETD_DATA_DIR is not set. HTCondor's default is not used.")
 	knobZygoteDir = condorconfig.DefineString("FLEETD_ZYGOTE_DIR", "", condorconfig.Startup,
 		"Builds of htc-zygote to offer.")
 
@@ -50,9 +55,9 @@ var (
 		"Groups that may do everything. Required. Separated by commas only.")
 	knobEnrollGroups = condorconfig.DefineCommaList("FLEETD_ENROLL_GROUPS", nil, condorconfig.Startup,
 		"Groups that may add machines without approval. Separated by commas only.")
-	knobSessionIdle = condorconfig.DefineSeconds("FLEETD_SESSION_IDLE", 2*day, condorconfig.Startup,
+	knobSessionIdle = condorconfig.DefineDuration("FLEETD_SESSION_IDLE", 2*day, condorconfig.Startup,
 		"A session ends this long after its last use.")
-	knobSessionLifetime = condorconfig.DefineSeconds("FLEETD_SESSION_LIFETIME", 30*day, condorconfig.Startup,
+	knobSessionLifetime = condorconfig.DefineDuration("FLEETD_SESSION_LIFETIME", 30*day, condorconfig.Startup,
 		"A session ends at the latest this long after the sign-in. At most 30 days.")
 
 	knobRepository = condorconfig.DefineString("FLEETD_REPOSITORY", "", condorconfig.Startup,
@@ -76,7 +81,7 @@ var (
 	knobPoolTokens = condorconfig.DefineBool("FLEETD_POOL_TOKENS", false, condorconfig.Startup,
 		"Give machines HTCondor IDTOKENs.")
 	knobPasswordDirectory = condorconfig.DefineString("SEC_PASSWORD_DIRECTORY", "", condorconfig.Startup,
-		"Where the signing keys are. HTCondor's default applies.")
+		"Where the signing keys are. The database's key is kept under each. HTCondor's default applies.")
 	knobIssuerKey = condorconfig.DefineString("SEC_TOKEN_ISSUER_KEY", "", condorconfig.Startup,
 		"The name of the key that signs pool tokens, read only as FLEETD.SEC_TOKEN_ISSUER_KEY. POOL is refused.")
 	knobTrustDomain = condorconfig.DefineString("TRUST_DOMAIN", "", condorconfig.Startup,
@@ -90,17 +95,15 @@ var (
 
 	knobKEKFile = condorconfig.DefineString("FLEETD_DATABASE_KEK_FILE", "", condorconfig.Startup,
 		"A key that you make, from which the database's key is derived.")
-	knobDatabaseSigningKeys = condorconfig.DefineList("FLEETD_DATABASE_SIGNING_KEYS", nil, condorconfig.Startup,
-		"Other signing keys under which the database's key is kept: names in SEC_PASSWORD_DIRECTORY, or paths.")
 
-	knobApprovalLifetime = condorconfig.DefineSeconds("FLEETD_APPROVAL_LIFETIME", 14*day, condorconfig.Startup,
+	knobApprovalLifetime = condorconfig.DefineDuration("FLEETD_APPROVAL_LIFETIME", 14*day, condorconfig.Startup,
 		"How long a machine waits for staff.")
 
-	knobAuditKeepRoutine = condorconfig.DefineSeconds("FLEETD_AUDIT_KEEP_ROUTINE", 90*day, condorconfig.Startup,
+	knobAuditKeepRoutine = condorconfig.DefineDuration("FLEETD_AUDIT_KEEP_ROUTINE", 90*day, condorconfig.Startup,
 		"Sign-ins, refusals, tokens and offers.")
-	knobAuditKeepPeople = condorconfig.DefineSeconds("FLEETD_AUDIT_KEEP_PEOPLE", 400*day, condorconfig.Startup,
+	knobAuditKeepPeople = condorconfig.DefineDuration("FLEETD_AUDIT_KEEP_PEOPLE", 400*day, condorconfig.Startup,
 		"Names of people who have not signed in since.")
-	knobAuditKeepMachines = condorconfig.DefineSeconds("FLEETD_AUDIT_KEEP_MACHINES", 400*day, condorconfig.Startup,
+	knobAuditKeepMachines = condorconfig.DefineDuration("FLEETD_AUDIT_KEEP_MACHINES", 400*day, condorconfig.Startup,
 		"Machines' audit trails.")
 	knobAuditMachineMB = condorconfig.DefineInt("FLEETD_AUDIT_MACHINE_MB", 20, condorconfig.Startup,
 		"Audit trail of one machine, in MB.")
@@ -118,7 +121,7 @@ var (
 	knobTokenDirectory = condorconfig.DefineString("SEC_TOKEN_DIRECTORY", "", condorconfig.Startup,
 		"The directory of the token for the collectors, read only as FLEETD.SEC_TOKEN_DIRECTORY.")
 
-	knobLogsKeep = condorconfig.DefineSeconds("FLEETD_MACHINE_LOGS_KEEP", 14*day, condorconfig.Startup,
+	knobLogsKeep = condorconfig.DefineDuration("FLEETD_MACHINE_LOGS_KEEP", 14*day, condorconfig.Startup,
 		"How long machines' logs are kept.")
 	knobLogsMachineMB = condorconfig.DefineInt("FLEETD_MACHINE_LOGS_MACHINE_MB", 50, condorconfig.Startup,
 		"Logs of one machine, in MB.")
@@ -134,14 +137,14 @@ type knob interface {
 
 // knobs are all the settings, in the order of docs/fleetd.md.
 var knobs = []knob{
-	knobURL, knobListen, knobCertFile, knobKeyFile, knobBehindTLSProxy, knobTrustedProxies, knobSpool, knobZygoteDir,
+	knobURL, knobListen, knobCertFile, knobKeyFile, knobBehindTLSProxy, knobTrustedProxies, knobDataDir, knobSpool, knobZygoteDir,
 	knobIssuer, knobClientID, knobClientSecretFile, knobScopes, knobIdentityClaim, knobGroupsClaim, knobStaffGroups,
 	knobEnrollGroups, knobSessionIdle, knobSessionLifetime,
 	knobRepository, knobBranch, knobTokenFile, knobTokenUser, knobSSHKeyFile, knobSSHKnownHostsFile, knobWebhookSecretFile,
 	knobReleaseKeys,
 	knobPoolTokens, knobPasswordDirectory, knobIssuerKey, knobTrustDomain, knobPoolTokenIdentity, knobPoolTokenAuthz,
 	knobTokenLifetime,
-	knobKEKFile, knobDatabaseSigningKeys,
+	knobKEKFile,
 	knobApprovalLifetime,
 	knobAuditKeepRoutine, knobAuditKeepPeople, knobAuditKeepMachines, knobAuditMachineMB, knobAuditTotalMB, knobCommandListen,
 	knobAdvertise, knobCollectorHost, knobUpdateInterval, knobTokenDirectory,

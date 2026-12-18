@@ -21,7 +21,7 @@ import (
 // minimal is a configuration with only what is required.
 func minimal() string {
 	return `FLEETD_URL = https://Fleet.example.org:443/
-SPOOL = data
+FLEETD_DATA_DIR = data
 FLEETD_OAUTH2_ISSUER = https://idp.example.org
 FLEETD_OAUTH2_CLIENT_ID = x
 FLEETD_STAFF_GROUPS = s
@@ -43,6 +43,17 @@ func loadConf(t *testing.T, text string) (*Config, error) {
 func sameForms(c *Config) Config {
 	v := *c
 	v.condor, v.warnings, v.Audit.CondorConfig, v.DefaultProfile = nil, nil, "", ""
+	// The JSON form names the database's keys; the HTCondor form takes every
+	// key in a directory.
+	keys := slices.Clone(v.Database.SigningKeyFiles)
+	if inDir, err := v.Database.DirectoryKeys(); err == nil {
+		keys = append(keys, inDir...)
+	}
+	if f := v.PoolTokens.SigningKeyFile; f != "" {
+		keys = append(keys, f)
+	}
+	slices.Sort(keys)
+	v.Database.SigningKeyFiles, v.Database.SigningKeyDir, v.Database.dirRequired = slices.Compact(keys), "", false
 	if !v.PoolTokens.Enabled {
 		// Only pool tokens use them. The condor form reads the trust domain
 		// only for them, and the audit reader's configuration may set it
@@ -85,7 +96,7 @@ func TestKnobDefaults(t *testing.T) {
 		"AUTH_SSL_SERVER_CERTFILE":       c.TLSCertFile == "" && c.TLSKeyFile == "",
 		"FLEETD_BEHIND_TLS_PROXY":        !c.BehindTLSProxy,
 		"FLEETD_TRUSTED_PROXIES":         slices.Equal(c.TrustedProxies, []string{"127.0.0.1", "::1"}),
-		"SPOOL":                          c.DataDir == "data",
+		"FLEETD_DATA_DIR":                c.DataDir == "data",
 		"FLEETD_OAUTH2_SCOPES":           slices.Equal(c.OIDC.Scopes, []string{"openid", "profile", "email"}),
 		"FLEETD_OAUTH2_IDENTITY_CLAIM":   c.OIDC.IdentityClaim == "sub",
 		"FLEETD_OAUTH2_GROUPS_CLAIM":     c.OIDC.GroupsClaim == "groups",
@@ -97,7 +108,7 @@ func TestKnobDefaults(t *testing.T) {
 		"FLEETD_POOL_TOKENS":             !c.PoolTokens.Enabled && c.PoolTokens.SigningKeyFile == "" && c.PoolTokens.TrustDomain == "",
 		"FLEETD_POOL_TOKEN_AUTHZ":        slices.Equal(c.PoolTokens.Scopes, []string{"ADVERTISE_STARTD"}),
 		"SEC_ISSUED_TOKEN_EXPIRATION":    c.PoolTokens.Lifetime.D() == day,
-		"FLEETD_DATABASE_SIGNING_KEYS":   c.Database.SigningKeyFiles == nil && c.Database.KEKFile == "",
+		"FLEETD_DATABASE_KEK_FILE":       c.Database.SigningKeyDir == "" && c.Database.KEKFile == "",
 		"FLEETD_APPROVAL_LIFETIME":       c.Enrollment.ApprovalLifetime.D() == 14*day,
 		"FLEETD_AUDIT_KEEP_ROUTINE":      c.Audit.KeepRoutine.D() == 90*day,
 		"FLEETD_AUDIT_KEEP_PEOPLE":       c.Audit.KeepPeople.D() == 400*day,
@@ -163,7 +174,9 @@ func TestKnobs(t *testing.T) {
 			return slices.Equal(c.TrustedProxies, []string{"10.0.0.0/8", "192.0.2.1", "::1"}) && len(c.Proxies()) == 3
 		}},
 		{"FLEETD_TRUSTED_PROXIES = []", func(c *Config) bool { return c.TrustedProxies != nil && len(c.Proxies()) == 0 }},
-		{"FLEETD.SPOOL = /var/lib/x", func(c *Config) bool { return c.DataDir == "/var/lib/x" }},
+		{"FLEETD_DATA_DIR =\nFLEETD.SPOOL = /var/lib/x", func(c *Config) bool { return c.DataDir == "/var/lib/x" }},
+		{"FLEETD_DATA_DIR =\nSPOOL = /var/lib/x", func(c *Config) bool { return c.DataDir == "/var/lib/x" }},
+		{"FLEETD_DATA_DIR = /var/lib/y\nSPOOL = /var/lib/x", func(c *Config) bool { return c.DataDir == "/var/lib/y" }},
 		{"FLEETD_ZYGOTE_DIR = /z", func(c *Config) bool { return c.ZygoteDir == "/z" }},
 		{"FLEETD_OAUTH2_CLIENT_SECRET_FILE = secret", func(c *Config) bool { return c.OIDC.ClientSecretFile == "secret" }},
 		{"FLEETD_OAUTH2_SCOPES = openid email\n", func(c *Config) bool { return slices.Equal(c.OIDC.Scopes, []string{"openid", "email"}) }},
@@ -173,12 +186,13 @@ func TestKnobs(t *testing.T) {
 		{"FLEETD_STAFF_GROUPS = smith lab, jones lab\nFLEETD_ENROLL_GROUPS = [\"a, b\", \"c\"]", func(c *Config) bool {
 			return slices.Equal(c.OIDC.StaffGroups, []string{"smith lab", "jones lab"}) && slices.Equal(c.OIDC.EnrollGroups, []string{"a, b", "c"})
 		}},
-		{"FLEETD_SESSION_IDLE = 8 * $(HOUR)\nFLEETD_SESSION_LIFETIME = 20 * 24 * $(HOUR)", func(c *Config) bool {
+		{"FLEETD_SESSION_IDLE = 8h\nFLEETD_SESSION_LIFETIME = 480h", func(c *Config) bool {
 			return c.OIDC.SessionIdle.D() == 8*time.Hour && c.OIDC.SessionLifetime.D() == 20*day
 		}},
-		{"FLEETD_SESSION_LIFETIME = 30 * 24 * $(HOUR)", func(c *Config) bool { return c.OIDC.SessionLifetime.D() == 30*day }},
-		{"FLEETD_SESSION_IDLE = 90", func(c *Config) bool { return c.OIDC.SessionIdle.D() == 90*time.Second }},
-		{"FLEETD_SESSION_IDLE = 0", func(c *Config) bool { return c.OIDC.SessionIdle.D() == 48*time.Hour }},
+		{"FLEETD_SESSION_LIFETIME = 720h", func(c *Config) bool { return c.OIDC.SessionLifetime.D() == 30*day }},
+		{"FLEETD_SESSION_IDLE = 90s", func(c *Config) bool { return c.OIDC.SessionIdle.D() == 90*time.Second }},
+		{"FLEETD_SESSION_IDLE = 1h30m", func(c *Config) bool { return c.OIDC.SessionIdle.D() == 90*time.Minute }},
+		{"FLEETD.FLEETD_SESSION_IDLE = 1.5h", func(c *Config) bool { return c.OIDC.SessionIdle.D() == 90*time.Minute }},
 		{"FLEETD_REPOSITORY = git@git.example.org:fleet\nFLEETD_REPOSITORY_TOKEN_FILE =\nFLEETD_REPOSITORY_SSH_KEY_FILE = k\nFLEETD_REPOSITORY_SSH_KNOWN_HOSTS_FILE = /kh",
 			func(c *Config) bool {
 				return c.Git.SSH() && c.Git.SSHKeyFile == "k" && c.Git.SSHKnownHostsFile == "/kh"
@@ -188,8 +202,8 @@ func TestKnobs(t *testing.T) {
 		}},
 		{"FLEETD_WEBHOOK_SECRET_FILE = /w", func(c *Config) bool { return c.Git.WebhookSecretFile == "/w" }},
 		{"FLEET_RELEASE_KEYS = " + key + ", " + key, func(c *Config) bool { return len(c.Keys()) == 2 }},
-		{"FLEETD_APPROVAL_LIFETIME = 3 * 24 * $(HOUR)", func(c *Config) bool { return c.Enrollment.ApprovalLifetime.D() == 3*day }},
-		{"FLEETD_AUDIT_KEEP_ROUTINE = 2 * $(HOUR)\nFLEETD_AUDIT_KEEP_PEOPLE = 3 * $(HOUR)\nFLEETD_AUDIT_KEEP_MACHINES = 90 * $(MINUTE)",
+		{"FLEETD_APPROVAL_LIFETIME = 72h", func(c *Config) bool { return c.Enrollment.ApprovalLifetime.D() == 3*day }},
+		{"FLEETD_AUDIT_KEEP_ROUTINE = 2h\nFLEETD_AUDIT_KEEP_PEOPLE = 3h\nFLEETD_AUDIT_KEEP_MACHINES = 90m",
 			func(c *Config) bool {
 				a := c.Audit
 				return a.KeepRoutine.D() == 2*time.Hour && a.KeepPeople.D() == 3*time.Hour && a.KeepMachines.D() == 90*time.Minute
@@ -197,7 +211,7 @@ func TestKnobs(t *testing.T) {
 		{"FLEETD_AUDIT_MACHINE_MB = 2 * 10\nFLEETD_AUDIT_TOTAL_MB = 2500\nFLEETD_COMMAND_LISTEN_ADDR = :9618", func(c *Config) bool {
 			return c.Audit.PerMachineMB == 20 && c.Audit.MachinesMB == 2500 && c.Audit.ReadAddress == ":9618"
 		}},
-		{"FLEETD_MACHINE_LOGS_KEEP = 3 * 24 * $(HOUR)\nFLEETD_MACHINE_LOGS_MACHINE_MB = 10\nFLEETD_MACHINE_LOGS_TOTAL_MB = 100", func(c *Config) bool {
+		{"FLEETD_MACHINE_LOGS_KEEP = 72h\nFLEETD_MACHINE_LOGS_MACHINE_MB = 10\nFLEETD_MACHINE_LOGS_TOTAL_MB = 100", func(c *Config) bool {
 			return c.Logs.Keep.D() == 3*day && c.Logs.PerMachineMB == 10 && c.Logs.TotalMB == 100
 		}},
 	})
@@ -235,9 +249,18 @@ func TestPoolTokenKnobs(t *testing.T) {
 			w := c.Warnings()
 			return c.PoolTokens.SigningKeyFile == "" && len(w) == 1 && strings.Contains(w[0], "htc-fleetd's own key is FLEETD.SEC_TOKEN_ISSUER_KEY")
 		}},
-		{"SEC_PASSWORD_DIRECTORY = " + filepath.Dir(poolKey) + "\nFLEETD_DATABASE_SIGNING_KEYS = fleet-key, " + poolKey, func(c *Config) bool {
-			return slices.Equal(c.Database.SigningKeyFiles, []string{poolKey, poolKey}) && c.PoolTokens.SigningKeyFile == ""
+		// Every key in SEC_PASSWORD_DIRECTORY keeps the database's key.
+		{"SEC_PASSWORD_DIRECTORY = " + filepath.Dir(poolKey), func(c *Config) bool {
+			files, err := c.Database.DirectoryKeys()
+			return err == nil && slices.Equal(files, []string{poolKey}) && c.PoolTokens.SigningKeyFile == "" && len(c.Warnings()) == 0
 		}},
+		{"SEC_PASSWORD_DIRECTORY = " + filepath.Dir(poolKey) + "\nFLEETD_DATABASE_SIGNING_KEYS = fleet-key", func(c *Config) bool {
+			w := c.Warnings()
+			return len(w) == 1 && strings.Contains(w[0], "FLEETD_DATABASE_SIGNING_KEYS is no longer read")
+		}},
+		// Without either, there is no directory: HTCondor's default is the
+		// pool's.
+		{"", func(c *Config) bool { return c.Database.SigningKeyDir == "" }},
 	})
 }
 
@@ -275,7 +298,7 @@ func TestAdvertiseKnobs(t *testing.T) {
 		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = <cm:x":                                                                 `COLLECTOR_HOST: "<cm:x" is not a collector's address`,
 		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nUPDATE_INTERVAL = 0":                                               "UPDATE_INTERVAL must be at least 1",
 		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nSEC_TOKEN_DIRECTORY = /t":                                          "read only from FLEETD.SEC_TOKEN_DIRECTORY",
-		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nFLEETD.SEC_TOKEN_DIRECTORY = data/t":                               "apart from SPOOL",
+		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nFLEETD.SEC_TOKEN_DIRECTORY = data/t":                               "apart from FLEETD_DATA_DIR",
 		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nFLEETD.SEC_TOKEN_DIRECTORY = /k\nSEC_PASSWORD_DIRECTORY = /k/pool": "apart from SEC_PASSWORD_DIRECTORY",
 		"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm\nFLEETD.SEC_TOKEN_DIRECTORY = /k/\nSEC_PASSWORD_DIRECTORY = /k":     "apart from SEC_PASSWORD_DIRECTORY",
 	} {
@@ -326,14 +349,22 @@ func TestParseCollector(t *testing.T) {
 func TestKnobsRefused(t *testing.T) {
 	for set, want := range map[string]string{
 		"FLEETD_URL = http://fleet.example.org":                                   "FLEETD_URL must be https",
-		"SPOOL =":                                                                 "SPOOL is required",
+		"FLEETD_DATA_DIR =":                                                       "FLEETD_DATA_DIR is required",
+		"FLEETD_DATA_DIR =\nSPOOL =":                                              "FLEETD_DATA_DIR is required",
 		"FLEETD_LISTEN_ADDR = :8080":                                              "FLEETD_LISTEN_ADDR: give AUTH_SSL_SERVER_CERTFILE",
 		"AUTH_SSL_SERVER_CERTFILE = c":                                            "AUTH_SSL_SERVER_CERTFILE and AUTH_SSL_SERVER_KEYFILE go together",
 		"FLEETD_BEHIND_TLS_PROXY = maybe":                                         "FLEETD_BEHIND_TLS_PROXY = maybe",
 		"FLEETD_TRUSTED_PROXIES = x":                                              `FLEETD_TRUSTED_PROXIES: "x"`,
-		"FLEETD_SESSION_IDLE = 8h":                                                "FLEETD_SESSION_IDLE = 8h",
-		"FLEETD_SESSION_LIFETIME = 31 * 24 * $(HOUR)":                             "FLEETD_SESSION_LIFETIME must be between a minute and 30d",
-		"FLEETD_SESSION_IDLE = -1":                                                "FLEETD_SESSION_IDLE must be positive",
+		"FLEETD_SESSION_IDLE = 8 * $(HOUR)":                                       `FLEETD_SESSION_IDLE = 8 * 3600: "8 * 3600" is not a duration`,
+		"FLEETD_SESSION_IDLE = 90":                                                `"90" is not a duration`,
+		"FLEETD_SESSION_IDLE = 0":                                                 `"0" is not a duration`,
+		"FLEETD_SESSION_IDLE = 0s":                                                "a duration must be more than 0",
+		"FLEETD_SESSION_IDLE = 8H":                                                `"8H" is not a duration`,
+		"FLEETD_SESSION_IDLE = 8 h":                                               `"8 h" is not a duration`,
+		"FLEETD_SESSION_IDLE = 14d":                                               `"14d" is not a duration`,
+		"FLEETD_SESSION_IDLE = 9999999999h":                                       "FLEETD_SESSION_IDLE = 9999999999h",
+		"FLEETD_SESSION_LIFETIME = 744h":                                          "FLEETD_SESSION_LIFETIME must be between a minute and 30d",
+		"FLEETD_SESSION_IDLE = -1h":                                               `"-1h" is not a duration`,
 		"FLEETD_STAFF_GROUPS = ,":                                                 "FLEETD_STAFF_GROUPS is required",
 		"FLEETD_OAUTH2_IDENTITY_CLAIM = email":                                    "FLEETD_OAUTH2_IDENTITY_CLAIM must not be email",
 		"FLEETD_REPOSITORY = git@git.example.org:x":                               "needs FLEETD_REPOSITORY_SSH_KEY_FILE and FLEETD_REPOSITORY_SSH_KNOWN_HOSTS_FILE",
@@ -344,15 +375,15 @@ func TestKnobsRefused(t *testing.T) {
 		"FLEETD_POOL_TOKENS = True\nFLEETD.SEC_TOKEN_ISSUER_KEY = a/b":            "FLEETD.SEC_TOKEN_ISSUER_KEY must name a file in SEC_PASSWORD_DIRECTORY",
 		"FLEETD_POOL_TOKENS = True\nFLEETD.SEC_TOKEN_ISSUER_KEY = pool":           "FLEETD.SEC_TOKEN_ISSUER_KEY = pool would be the pool's signing key",
 		"FLEETD.SEC_TOKEN_ISSUER_KEY = POOL":                                      "FLEETD.SEC_TOKEN_ISSUER_KEY = POOL would be the pool's signing key",
-		"FLEETD_DATABASE_SIGNING_KEYS = /k/a, POOL":                               "FLEETD_DATABASE_SIGNING_KEYS: POOL would be the pool's signing key",
+		"SEC_PASSWORD_DIRECTORY = /dev/null":                                      "SEC_PASSWORD_DIRECTORY: ",
 		"AUTH_SSL_SERVER_CERTFILE = a.pem,b.pem\nAUTH_SSL_SERVER_KEYFILE = k.pem": "AUTH_SSL_SERVER_CERTFILE lists more than one file",
 		"FLEETD_DATABASE_KEK_FILE = /none":                                        "FLEETD_DATABASE_KEK_FILE",
 		"FLEETD_DATABASE_KEK_FILE = /srv/data_dir/oidc.issuer":                    "FLEETD_DATABASE_KEK_FILE: the KEK file /srv/data_dir/oidc.issuer does not",
 		"FLEETD_AUDIT_MACHINE_MB = many":                                          "FLEETD_AUDIT_MACHINE_MB = many",
 		"FLEETD_AUDIT_MACHINE_MB = -1":                                            "FLEETD_AUDIT_MACHINE_MB and FLEETD_MACHINE_LOGS_MACHINE_MB must be positive",
 		"FLEETD_MACHINE_LOGS_TOTAL_MB = 1":                                        "FLEETD_MACHINE_LOGS_TOTAL_MB must be at least",
-		"FLEETD_MACHINE_LOGS_KEEP = 5 * $(MINUTE)":                                "FLEETD_MACHINE_LOGS_KEEP must be at least",
-		"FLEETD_APPROVAL_LIFETIME = -5":                                           "FLEETD_APPROVAL_LIFETIME must be positive",
+		"FLEETD_MACHINE_LOGS_KEEP = 5m":                                           "FLEETD_MACHINE_LOGS_KEEP must be at least",
+		"FLEETD_APPROVAL_LIFETIME = -5m":                                          `FLEETD_APPROVAL_LIFETIME = -5m: "-5m" is not a duration`,
 		"FLEETD_COMMAND_LISTEN_ADDR = 9618":                                       "FLEETD_COMMAND_LISTEN_ADDR",
 		"FLEETD_AUDIT_TOTAL_MB = 3000000000":                                      "FLEETD_AUDIT_TOTAL_MB is too large",
 		"include : /nonexistent/x.conf":                                           "x.conf",
@@ -506,7 +537,7 @@ func TestConvert(t *testing.T) {
 		"release_keys": []string{"a.pub", key},
 		"pool_tokens": map[string]any{"enabled": true, "signing_key_file": "pool/fleet-key", "trust_domain": "cm.example.org",
 			"identity": "fleet-{host}@cm.example.org", "scopes": []string{"ADVERTISE_STARTD", "ADVERTISE_MASTER"}, "lifetime": "12h"},
-		"database":   map[string]any{"kek_file": "kek", "signing_key_files": []string{"pool/old-key", "elsewhere"}},
+		"database":   map[string]any{"kek_file": "kek", "signing_key_files": []string{"pool/old-key"}},
 		"enrollment": map[string]any{"approval_lifetime": "36h", "per_minute": 3},
 		"audit": map[string]any{"keep_routine": "30d", "keep_people": "100d", "keep_machines": "2h", "per_machine_mb": 5,
 			"machines_mb": 50},
@@ -542,7 +573,7 @@ func TestConvert(t *testing.T) {
 			"default_profile is left out: set default_profile in the repository's fleet.json"}},
 		"empty lists":        {v: empty},
 		"sample":             {v: sample, warnings: []string{"pool_tokens.signing_key_file is in /etc/htc-fleetd, which holds other files"}},
-		"reader, tokens off": {v: reader},
+		"reader, tokens off": {v: reader, warnings: []string{"SEC_PASSWORD_DIRECTORY is /etc/condor/passwords.d for the audit reader; every key there"}},
 	} {
 		// Relative names are those of the configuration's own directory.
 		_, b, _, warnings := roundTrip(t, name, writeJSON(t, dir, tc.v))
@@ -588,7 +619,7 @@ func TestConvertReaderFirst(t *testing.T) {
 		m["data_dir"] = "/var/lib/fleet"
 		m["audit"] = map[string]any{"read_address": ":9618", "condor_config": old}
 		_, _, conf, _ := roundTrip(t, fmt.Sprint("include ", include), writeJSON(t, dir, m))
-		if i, j := strings.Index(conf, "ALLOW_AUDIT"), strings.Index(conf, "SPOOL"); include && !strings.Contains(conf, "include : "+old) ||
+		if i, j := strings.Index(conf, "ALLOW_AUDIT"), strings.Index(conf, "FLEETD_DATA_DIR"); include && !strings.Contains(conf, "include : "+old) ||
 			!include && strings.Contains(conf, "include :") || i < 0 && !include || j < 0 || i > j {
 			t.Errorf("include %v:\n%s", include, conf)
 		}
@@ -628,20 +659,23 @@ func TestConvertIncludedLater(t *testing.T) {
 	// Each of htc-fleetd's settings that is HTCondor's, in the reader's
 	// file, which comes first, and in its LOCAL_CONFIG_DIR, which HTCondor
 	// reads last.
-	var toOld, toLocal strings.Builder
-	n := 0
-	for _, k := range knobs {
-		name := k.Name()
-		if strings.HasPrefix(name, "FLEETD_") || strings.HasPrefix(name, "FLEET_") {
-			continue
+	later := func(skip string) (string, string) {
+		var toOld, toLocal strings.Builder
+		n := 0
+		for _, k := range knobs {
+			name := k.Name()
+			if strings.HasPrefix(name, "FLEETD_") || strings.HasPrefix(name, "FLEET_") || name == skip {
+				continue
+			}
+			n++
+			v := laterValue(t, k)
+			fmt.Fprintf(&toOld, "%s = %s\n%s.%s = %s\n", name, v, Subsystem, name, v)
+			fmt.Fprintf(&toLocal, "%s = %s\n", name, v)
 		}
-		n++
-		v := laterValue(t, k)
-		fmt.Fprintf(&toOld, "%s = %s\n%s.%s = %s\n", name, v, Subsystem, name, v)
-		fmt.Fprintf(&toLocal, "%s = %s\n", name, v)
-	}
-	if n < 7 {
-		t.Fatalf("%d of HTCondor's knobs", n)
+		if n < 7 {
+			t.Fatalf("%d of HTCondor's knobs", n)
+		}
+		return toOld.String(), toLocal.String()
 	}
 	for name, tc := range map[string]struct {
 		tokens map[string]any
@@ -667,10 +701,17 @@ func TestConvertIncludedLater(t *testing.T) {
 			m["pool_tokens"] = tc.tokens
 		}
 		_, b, conf, _ := roundTrip(t, name, writeJSON(t, dir, m))
-		if err := os.WriteFile(old, []byte(text+toOld.String()), 0o600); err != nil {
+		// Without a key of its own, htc-fleetd keeps the database under the
+		// audit reader's keys, wherever they are.
+		skip := ""
+		if tc.tokens == nil {
+			skip = knobPasswordDirectory.Name()
+		}
+		toOld, toLocal := later(skip)
+		if err := os.WriteFile(old, []byte(text+toOld), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(local, "50-later"), []byte(toLocal.String()), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(local, "50-later"), []byte(toLocal), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		c, err := Load(filepath.Join(dir, "htc-fleetd.conf"))
@@ -760,14 +801,18 @@ func TestConvertRefuses(t *testing.T) {
 		want, wantW string
 	}{
 		"a macro": {change: func(m map[string]any, _ string) { m["oidc"].(map[string]any)["client_id"] = "a$(B)" }, want: "convert by hand"},
-		"a fraction": {change: func(m map[string]any, _ string) { m["oidc"].(map[string]any)["session_idle"] = "1500ms" },
+		"a fraction": {change: func(m map[string]any, _ string) { m["pool_tokens"] = map[string]any{"lifetime": "1500ms"} },
 			want: "not a whole number of seconds"},
+		"a key elsewhere": {change: func(m map[string]any, dir string) {
+			m["pool_tokens"] = map[string]any{"signing_key_file": filepath.Join(dir, "pool", "key")}
+			m["database"] = map[string]any{"signing_key_files": []string{filepath.Join(dir, "old-key")}}
+		}, want: "the database's key is kept under the keys in SEC_PASSWORD_DIRECTORY"},
 		"a setting left out": {change: func(m map[string]any, _ string) { reader(m) },
 			condor: "FLEETD_ZYGOTE_DIR = /z\n", want: "FLEETD_ZYGOTE_DIR in "},
 		"one set for htc-fleetd": {change: func(m map[string]any, _ string) {
 			reader(m)
-			m["data_dir"] = "/var/lib/x"
-		}, condor: "FLEETD.SPOOL = /var/lib/condor/spool\n", want: `FLEETD.SPOOL in `},
+			m["pool_tokens"] = map[string]any{"enabled": true, "signing_key_file": "/k/key", "trust_domain": "x"}
+		}, condor: "SEC_PASSWORD_DIRECTORY = /k\nFLEETD.FLEETD_POOL_TOKEN_IDENTITY = a\n", want: `FLEETD.FLEETD_POOL_TOKEN_IDENTITY in `},
 		"a certificate": {change: func(m map[string]any, _ string) { reader(m) },
 			condor: "AUTH_SSL_SERVER_CERTFILE = /c.pem\n", want: "would also turn on https for htc-fleetd's web listener"},
 		"another key directory": {change: func(m map[string]any, dir string) {
@@ -1005,6 +1050,8 @@ func defaultText(t *testing.T, k knob) string {
 			t.Fatal(err)
 		}
 		return s
+	case condorconfig.DurationKnob:
+		return FormatDuration(k.Default())
 	case condorconfig.ListKnob:
 		return strings.Join(k.Default(), ", ")
 	case condorconfig.CommaListKnob:

@@ -79,7 +79,7 @@ wrong list, all hosts share one rate limit, or a client can choose its address.
 
 ### Run one copy
 
-The state is an SQLite database, `fleet.db`, in `SPOOL`. Run one copy of the
+The state is an SQLite database, `fleet.db`, in `FLEETD_DATA_DIR`. Run one copy of the
 service, on a local file system. To back it up while it runs:
 
 ```
@@ -101,14 +101,16 @@ A file whose name ends in `.json`, or that starts with `{`, is [the JSON
 form](#the-json-form).
 
 File names are used as written, as in HTCondor: a relative one is taken from
-the directory that htc-fleetd runs in. Times are seconds, and may be written
-like `8 * $(HOUR)`. Lists are separated by commas or spaces; lists of groups by
+the directory that htc-fleetd runs in. Times of settings that start with
+`FLEETD_` are Go durations with a unit, such as `90s`, `15m`, `8h` or `1h30m`;
+times of HTCondor's own settings are seconds, and may be written like
+`8 * $(HOUR)`. Lists are separated by commas or spaces; lists of groups by
 commas only. A list may also be a JSON array. A name that starts with `FLEETD_`
 or `FLEET_` and is not a setting is a warning, but for HTCondor's settings of
 every daemon, such as `FLEETD_LOG` and `FLEETD_ARGS`.
 
 On a central manager, `-config /etc/condor/condor_config` reads the pool's own
-configuration. Then set `FLEETD.SPOOL`, not `SPOOL`, and likewise any other
+configuration. Then set `FLEETD_DATA_DIR`, and set `FLEETD.NAME`, not `NAME`, for any other
 setting that the pool has. htc-fleetd reads its signing key's name only from
 `FLEETD.SEC_TOKEN_ISSUER_KEY`: `SEC_TOKEN_ISSUER_KEY` alone is the pool's.
 
@@ -119,7 +121,8 @@ setting that the pool has. htc-fleetd reads its signing key's name only from
 | `AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE` | none | Certificate and key, one file each. Setting them turns on https for the web listener; the audit reader uses them too. HTCondor's default is not used |
 | `FLEETD_BEHIND_TLS_PROXY` | `False` | Allow plain http on an address other than loopback |
 | `FLEETD_TRUSTED_PROXIES` | `127.0.0.1, ::1` | Addresses or prefixes of proxies |
-| `SPOOL` | required | Where the database is. HTCondor's default is not used |
+| `FLEETD_DATA_DIR` | required | Where the database is |
+| `SPOOL` | none | Where the database is if `FLEETD_DATA_DIR` is not set. HTCondor's default is not used |
 | `FLEET_RELEASE_KEYS` | required | Public keys that may sign: file names, or the keys themselves |
 | `FLEETD_ZYGOTE_DIR` | see [Installing htc-zygote](#installing-htc-zygote) | Builds of `htc-zygote` to offer |
 
@@ -142,7 +145,10 @@ in its `LOCAL_CONFIG_DIR`, change these only by setting `FLEETD.NAME`; they
 can change any setting named `FLEETD_`.
 A conversion that would change a setting of the audit reader, or one of
 htc-fleetd's, is an error, and so is a signing key in a directory with other
-files of htc-fleetd's.
+files of htc-fleetd's. Each of `database.signing_key_files` must be in the
+directory of `pool_tokens.signing_key_file`, which becomes
+`SEC_PASSWORD_DIRECTORY`; other files there are named in a warning, since they
+keep the database's key as well.
 `default_profile` is left out: set it in [`fleet.json`](#fleetjson). Check the
 result with `htc-fleetd check -config htc-fleetd.conf`, put it in place, and
 remove the `.json`.
@@ -167,8 +173,8 @@ a warning:
 | `FLEETD_OAUTH2_GROUPS_CLAIM` | `groups` | Claim with the list of groups |
 | `FLEETD_STAFF_GROUPS` | required | May do everything |
 | `FLEETD_ENROLL_GROUPS` | none | May add machines without approval |
-| `FLEETD_SESSION_IDLE` | `48 * $(HOUR)` | A session ends this long after its last use |
-| `FLEETD_SESSION_LIFETIME` | `30 * 24 * $(HOUR)` | and at the latest this long after the sign-in; at most 30 days |
+| `FLEETD_SESSION_IDLE` | `48h` | A session ends this long after its last use |
+| `FLEETD_SESSION_LIFETIME` | `720h` | and at the latest this long after the sign-in; at most 30 days |
 
 Each use of a session moves its end. Its cookie ends with it, so a session
 outlasts a browser restart.
@@ -283,7 +289,7 @@ is slow to answer holds up no other.
 
 htc-fleetd connects with HTCondor's `SEC_CLIENT_*` settings and offers only the
 token in `FLEETD.SEC_TOKEN_DIRECTORY`, which must be apart from
-`SEC_PASSWORD_DIRECTORY`, `SPOOL` and `FLEETD_ZYGOTE_DIR`. Issue the token on
+`SEC_PASSWORD_DIRECTORY`, `FLEETD_DATA_DIR` and `FLEETD_ZYGOTE_DIR`. Issue the token on
 the central manager, for an identity outside the machines' trust domain, and
 allow it only `DAEMON` at the collector:
 
@@ -331,7 +337,7 @@ Sessions and sign-ins in flight are kept in the database encrypted: who the
 person is, their groups, what the identity provider sent, the CSRF token, and
 the PKCE verifier and return address of a sign-in. So is the key with which
 codes and access tokens for machines are made, which earlier versions kept in
-`oauth.key` in `SPOOL`; that file is taken in at the first start with a
+`oauth.key` in `FLEETD_DATA_DIR`; that file is taken in at the first start with a
 key, and removed. A file of all zeros, a link, or one that others may read is
 refused. Cookies and the `state` of a sign-in are stored only as
 hashes. What is deleted from the database is overwritten.
@@ -339,14 +345,15 @@ hashes. What is deleted from the database is overwritten.
 Each row has its own key, which is encrypted under the database's key with
 AES-256-GCM. The database's key is made when the service first starts with a
 signing key, and is kept in the database encrypted under each available
-signing key: the one that `FLEETD.SEC_TOKEN_ISSUER_KEY` names, if it is set, and
-those in `FLEETD_DATABASE_SIGNING_KEYS`. Any one of them opens it. A signing key that has no copy
+signing key: every file in `SEC_PASSWORD_DIRECTORY` but directories and names
+that start with `.`, as HTCondor reads it. The directory is used if the
+configuration sets it, or if `FLEETD.SEC_TOKEN_ISSUER_KEY` names a key in it.
+Any one of the keys opens the database's key. A signing key that has no copy
 yet gets one at the next start.
 
 | Setting | Default | |
 |---|---|---|
 | `FLEETD_DATABASE_KEK_FILE` | none | A key that you make, from which the database's key is derived instead. It is never created |
-| `FLEETD_DATABASE_SIGNING_KEYS` | none | Other signing keys, such as the previous pool key: names in `SEC_PASSWORD_DIRECTORY`, or paths. They sign nothing |
 
 Make a `FLEETD_DATABASE_KEK_FILE` with `openssl rand -hex 32 > FILE`. Like a signing key, it
 must belong to the service's user or to `root`, and only a file of `root`'s
@@ -354,13 +361,14 @@ may also be readable by the service's group. With signing keys as well, the
 database's key is also kept under them, so that the file can later be removed. A database whose key was made
 under the signing keys cannot be given a `FLEETD_DATABASE_KEK_FILE` later.
 
-To change the pool key, list the old one in `FLEETD_DATABASE_SIGNING_KEYS`, start the
-service once, and then remove it.
+To change the pool key, add the new key to `SEC_PASSWORD_DIRECTORY`, start the
+service once, and then remove the old one.
 
-Both settings are optional. A file named in either that cannot be read keeps
-the service from starting, and the error names it; so does
-the key that `FLEETD.SEC_TOKEN_ISSUER_KEY` names, unless pool tokens are off and the
-file does not exist.
+Both are optional. A key file that cannot be read keeps the service from
+starting, and the error names it; but with pool tokens off, a
+`SEC_PASSWORD_DIRECTORY` or a key of `FLEETD.SEC_TOKEN_ISSUER_KEY` that does
+not exist is not used. `FLEETD_DATABASE_SIGNING_KEYS`, of an earlier release,
+is ignored with a warning.
 
 Without a signing key or a `FLEETD_DATABASE_KEK_FILE`, sessions are stored unencrypted, the
 OAuth key stays in `oauth.key`, and the log says so. They are encrypted when a
@@ -390,14 +398,14 @@ version has used, so nobody can sign in to it.
 
 | Setting | Default | |
 |---|---|---|
-| `FLEETD_APPROVAL_LIFETIME` | `14 * 24 * $(HOUR)` | How long a machine waits for staff |
-| `FLEETD_AUDIT_KEEP_ROUTINE` | `90 * 24 * $(HOUR)` | Sign-ins, refusals, tokens and offers. Entries about changes are kept for good |
-| `FLEETD_AUDIT_KEEP_PEOPLE` | `400 * 24 * $(HOUR)` | Name, `email` and `eppn` of a person who has not signed in since, unless they own a machine or have or gave a grant. The audit log keeps the principal |
-| `FLEETD_AUDIT_KEEP_MACHINES` | `400 * 24 * $(HOUR)` | Machines' audit trails |
+| `FLEETD_APPROVAL_LIFETIME` | `336h` | How long a machine waits for staff |
+| `FLEETD_AUDIT_KEEP_ROUTINE` | `2160h` | Sign-ins, refusals, tokens and offers. Entries about changes are kept for good |
+| `FLEETD_AUDIT_KEEP_PEOPLE` | `9600h` | Name, `email` and `eppn` of a person who has not signed in since, unless they own a machine or have or gave a grant. The audit log keeps the principal |
+| `FLEETD_AUDIT_KEEP_MACHINES` | `9600h` | Machines' audit trails |
 | `FLEETD_AUDIT_MACHINE_MB` | `20` | Trail of one machine |
 | `FLEETD_AUDIT_TOTAL_MB` | `10000` | Trails of all machines |
 | `FLEETD_COMMAND_LISTEN_ADDR` | off | Address on which HTCondor's audit collector may read the journal |
-| `FLEETD_MACHINE_LOGS_KEEP` | `14 * 24 * $(HOUR)` | Machines' logs |
+| `FLEETD_MACHINE_LOGS_KEEP` | `336h` | Machines' logs |
 | `FLEETD_MACHINE_LOGS_MACHINE_MB` | `50` | Logs of one machine |
 | `FLEETD_MACHINE_LOGS_TOTAL_MB` | `20000` | Logs of all machines |
 
@@ -468,7 +476,7 @@ only counted, in `fleet.audit.omitted`.
 
 ### The journal
 
-The same entries go to `audit/` in `SPOOL` as an HTCondor audit journal, whose
+The same entries go to `audit/` in `FLEETD_DATA_DIR` as an HTCondor audit journal, whose
 records are numbered and each hold the hash of the one before. There the names
 start with `app.`, as in `app.fleet.machine.authorized`.
 
@@ -510,7 +518,7 @@ Machines send the logs of `htc-zygote` and of the components they run, but not t
 output of jobs. The machine's owner can turn that off on the machine. Staff and
 the owner can read, search, follow and download them on the machine's page.
 
-They are kept as files in `logs/` in `SPOOL`. Lines are cut at 8 KiB, and
+They are kept as files in `logs/` in `FLEETD_DATA_DIR`. Lines are cut at 8 KiB, and
 control characters are removed. Where a machine dropped lines, the log says how
 many. A machine that sends too much is told to wait.
 
