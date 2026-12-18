@@ -15,6 +15,9 @@ startd() {
     [[ $a == '<'* ]] && echo "$a"
 }
 
+# What evict takes from the settings, which it reads every second
+save_limits() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import htc_ep; htc_ep.save_limits()' "$lib"; }
+
 case ${1:-} in
     drain)
         touch "$run/draining" || exit
@@ -35,7 +38,10 @@ case ${1:-} in
         # The startd learns of the drain within a few seconds.
         [[ -e $run/draining && $(($(date +%s) - $(stat -c %Y "$run/draining"))) -ge 15 ]] && ! pgrep -x condor_starter >/dev/null
         exit ;;
-    reload) [[ ! -d $run/tokens ]] || "$0" token; pkill -HUP -x condor_master; exit 0 ;;   # which tells the others; before it runs there is nothing to reload
+    reload)
+        [[ ! -d $run/tokens ]] || "$0" token
+        save_limits
+        pkill -HUP -x condor_master; exit 0 ;;   # which tells the others; before it runs there is nothing to reload
     token)
         # htc-ccb shows the token to its peer, and does not run as root.
         install -d -o condor -g condor -m 700 "$run/tokens" &&
@@ -77,6 +83,7 @@ echo "PRIVATE_NETWORK_NAME = spark-$(< /proc/sys/kernel/random/uuid)" >> "$run/n
 for log in ContainerLog MemoryLog PolicyLog; do install -o condor -g condor -m 640 /dev/null "/var/log/condor/$log"; done
 rm -f "$run/logs-started"
 while :; do "$lib/logs"; sleep 10; done &
+save_limits
 while :; do "$lib/evict"; sleep 1; done &
 master=
 start() { condor_master -f & master=$!; }

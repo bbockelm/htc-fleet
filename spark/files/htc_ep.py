@@ -86,6 +86,25 @@ def settings():
     return out
 
 
+LIMITS = os.path.join(LOCAL, "limits")
+
+
+def save_limits():
+    """Keep in LIMITS what evict, which looks every second, takes from the settings."""
+    found = settings()
+    try:
+        with open(LIMITS + ".new", "w") as f:
+            f.writelines(f"{name} = {found[name]}\n" for name in ("KILL_FREE_MB",) if name in found)
+        os.replace(LIMITS + ".new", LIMITS)
+    except OSError:
+        pass
+
+
+def limits():
+    """What save_limits kept, by name; {} if nothing was kept."""
+    return dict(re.findall(r"^([A-Z_]+) = (.*)$", read(LIMITS) or "", re.M))
+
+
 def uptime():
     return float((read("/proc/uptime") or "0").split()[0])
 
