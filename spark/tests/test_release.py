@@ -81,14 +81,20 @@ class Release(unittest.TestCase):
             variables = release["variables"]
             self.assertEqual(variables["StartIdleTime"], {
                 "type": "int", "description": "Seconds without the owner before a job may start",
-                "min": 60, "max": 86400, "default": "900"})
+                "min": 60, "max": 86400, "reload": True, "default": "900"})
             self.assertEqual(variables["START"]["type"], "expr")
             self.assertEqual(variables["DEFAULT_CONTAINER_IMAGE"]["default"], f'"docker://{IMAGES[0]}"')
             ep = next(c for c in release["components"] if c["name"] == "ep")
             paths = [f["path"] for f in ep["files"]]
-            self.assertEqual(paths[-4:], ["condor.d/30-defaults.conf", "condor.d/40-profile.conf",
-                                          "condor.d/50-machine.conf", "condor.d/90-release.conf"])
-            self.assertEqual([f.get("layer") for f in ep["files"][-4:]], ["defaults", "profile", "machine", None])
+            self.assertEqual(paths[-6:], ["condor.d/30-defaults.conf", "condor.d/40-profile.conf", "condor.d/41-profile.conf",
+                                          "condor.d/50-machine.conf", "condor.d/51-machine.conf", "condor.d/90-release.conf"])
+            self.assertEqual([(f.get("layer"), f.get("reload", False)) for f in ep["files"][-6:]],
+                             [("defaults", False), ("profile", False), ("profile", True), ("machine", False), ("machine", True),
+                              (None, False)])
+            # What reloaded in place before reloads still; the rest replaces the container.
+            self.assertEqual(sorted(n for n, v in variables.items() if v.get("reload")),
+                             ["EvictFreeMemory", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS", "HurryFreeMemory",
+                              "KillFreeMemory", "START", "StartFreeMemory", "StartIdleTime"])
             # Only the guard's file, which is not HTCondor's, has values filled in.
             for name in os.listdir(out):
                 with open(os.path.join(out, name), encoding="utf-8") as f:

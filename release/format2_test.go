@@ -2,6 +2,7 @@ package release
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -242,5 +243,71 @@ func TestLookupFolds(t *testing.T) {
 	r.Variables["startidletime"] = Variable{Type: "string"}
 	if _, _, ok := r.Lookup("STARTIDLETIME"); ok {
 		t.Error("an ambiguous name was found")
+	}
+}
+
+// reloading is knobbed() with StartIdleTime and START marked Reload, and
+// layer files for them.
+func reloading() *Release {
+	r := knobbed()
+	for _, name := range []string{"StartIdleTime", "START"} {
+		v := r.Variables[name]
+		v.Reload = true
+		r.Variables[name] = v
+	}
+	files := r.Components[0].Files
+	r.Components[0].Files = slices.Concat(files[:4], []File{
+		{Path: "condor.d/41-profile.conf", Layer: LayerProfile, Reload: true},
+		{Path: "condor.d/51-machine.conf", Layer: LayerMachine, Reload: true},
+	}, files[4:])
+	return r
+}
+
+func TestReloadLayers(t *testing.T) {
+	r := reloading()
+	out, err := r.RenderLayers(Layers{
+		Profile: map[string]string{"CCB_OUTBOUND_NEXT_HOP": "wss://x", "START": "$(START) && Foo", "StartIdleTime": "120"},
+		Machine: map[string]string{"StartIdleTime": "300", "CONDOR_HOST": "cm.chtc.wisc.edu"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := files(out)
+	for name, want := range map[string]string{
+		"condor.d/40-profile.conf": "CCB_OUTBOUND_NEXT_HOP = wss://x\n",
+		"condor.d/41-profile.conf": "START = $(START) && Foo\nStartIdleTime = 120\n",
+		"condor.d/50-machine.conf": "CONDOR_HOST = cm.chtc.wisc.edu\n",
+		"condor.d/51-machine.conf": "StartIdleTime = 300\n",
+	} {
+		_, text, _ := strings.Cut(got[name], "\n") // after the comment
+		if text != want {
+			t.Errorf("%s: %q, want %q", name, text, want)
+		}
+	}
+	if !strings.Contains(got["condor.d/30-defaults.conf"], "StartIdleTime = 900\n") {
+		t.Errorf("defaults: %q", got["condor.d/30-defaults.conf"])
+	}
+
+	for name, change := range map[string]func(*Release){
+		"no file for reloaded values": func(r *Release) { r.Components[0].Files = slices.Delete(r.Components[0].Files, 4, 5) },
+		"no file for the others":      func(r *Release) { r.Components[0].Files = slices.Delete(r.Components[0].Files, 2, 3) },
+		"reloaded defaults":           func(r *Release) { r.Components[0].Files[1].Reload = true },
+		"two reloaded profile layers": func(r *Release) { r.Components[0].Files[2].Reload = true },
+	} {
+		r := reloading()
+		change(r)
+		if r.Validate() == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Without reloaded variables, a reload file is not needed.
+	if err := knobbed().Validate(); err != nil {
+		t.Error(err)
+	}
+	// The first format has no layers to put them in.
+	r = sample()
+	r.Variables["vpn"] = Variable{Type: "bool", Default: ptr("false"), Reload: true}
+	if r.Validate() == nil {
+		t.Error("format 1 took a reloaded variable")
 	}
 }

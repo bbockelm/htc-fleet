@@ -1,6 +1,8 @@
 # The settings of the chtc-spark releases, in the format of HTCondor's param_info.in. tools/release
 # writes them into release.json. values= lists what a setting may be; pattern= is a regular
 # expression for the whole value; type=expr is a ClassAd expression that may refer to itself.
+# A change of a setting with reload=true reloads the execution point's configuration; a change of
+# any other replaces its container.
 
 [CONDOR_HOST]
 default=cm.chtc.wisc.edu
@@ -9,11 +11,13 @@ pattern=[A-Za-z0-9.-]+
 description=The pool's central manager
 
 [START]
+reload=true
 default=$(START)
 type=expr
 description=When a job may start here. The release's own conditions (the owner is away, the job asks for a GPU and may be interrupted) apply as well.
 
 [StartIdleTime]
+reload=true
 default=15 * $(MINUTE)
 type=int
 range=60,86400
@@ -32,24 +36,28 @@ range=1024,
 description=Free disk space, in MB, below which no job runs
 
 [StartFreeMemory]
+reload=true
 default=32768
 type=int
 range=1024,
 description=Free memory, in MB, that a job needs before it may start
 
 [EvictFreeMemory]
+reload=true
 default=16384
 type=int
 range=512,
 description=Free memory, in MB, below which the job is asked to leave, with a minute to save its work
 
 [HurryFreeMemory]
+reload=true
 default=10240
 type=int
 range=512,
 description=Free memory, in MB, below which the job is killed
 
 [KillFreeMemory]
+reload=true
 default=6144
 type=int
 range=256,
@@ -62,12 +70,14 @@ values=nat,none
 description=What jobs can reach. nat: the internet, from the owner's address, but not this machine or its networks. none: nothing.
 
 [HTC_EP_ALLOWED_NETWORKS]
+reload=true
 default=
 type=string
 pattern=([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?
 description=Private or local networks that jobs and HTCondor may reach: IPv4 CIDRs separated by commas
 
 [HTC_EP_BLOCKED_NETWORKS]
+reload=true
 default=
 type=string
 pattern=([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?

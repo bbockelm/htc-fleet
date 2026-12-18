@@ -67,12 +67,15 @@ SETTABLE_ATTRS_OWNER = StartIdleTime
 
 htc-zygote writes the release's defaults, the profile's values and the machine's
 own values to `condor.d/30-defaults.conf`, `40-profile.conf` and
-`50-machine.conf`; `condor_config_val -v` in the `ep` container shows which one
+`50-machine.conf` (and `41-` and `51-`, below); `condor_config_val -v` in the `ep` container shows which one
 set a value. `90-release.conf` adds the release's own conditions to `START`.
 
-A change of a setting replaces the execution point's container once the running
-job has finished, or after four hours. Changes to `HTC_EP_ALLOWED_NETWORKS`,
-`HTC_EP_BLOCKED_NETWORKS` and `CONDOR_HOST` reach the firewall at once.
+Settings marked `reload=true` in `variables.info` (`START`, `StartIdleTime`, the
+`*FreeMemory` thresholds and the two network lists) are written to
+`41-profile.conf` and `51-machine.conf`, and a change of them takes effect at
+once. A change of any other setting replaces the execution point's container
+once the running job has finished, or after four hours. `CONDOR_HOST` and the
+network lists reach the firewall at once.
 
 ## On the machine
 

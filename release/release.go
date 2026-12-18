@@ -66,6 +66,10 @@ type Variable struct {
 	Enum        []string `json:"enum,omitempty"`
 	Min         *int64   `json:"min,omitempty"`
 	Max         *int64   `json:"max,omitempty"`
+	// Reload, in FormatConf, puts the variable's profile and machine values
+	// in the layer files marked Reload, so that a change of them reloads the
+	// component rather than replacing it.
+	Reload bool `json:"reload,omitempty"`
 }
 
 // TypeExpr is the type of a variable whose value is a ClassAd expression in
@@ -175,7 +179,9 @@ type Mount struct {
 // "defaults" has the default of each variable that has one, "profile" the
 // values of the host's profile, and "machine" the host's own values. A
 // release puts them in the order in which they are read, so that the
-// machine's win.
+// machine's win. A profile or machine layer marked Reload has the values of
+// the variables marked Reload, and one not marked has the others; a
+// component has each that its variables need.
 type File struct {
 	Path       string `json:"path"` // relative to ConfigDir
 	Template   string `json:"template"`
@@ -317,21 +323,12 @@ func (c *Component) validate(r *Release) (errs []error) {
 			bad("file path %q is unsafe or repeated", f.Path)
 		}
 		seen[f.Path] = true
-		switch f.Layer {
-		case "":
-		case LayerDefaults, LayerProfile, LayerMachine:
-			if r.Format != FormatConf {
-				bad("file %s: a layer needs format %d", f.Path, FormatConf)
-			}
-			if f.Template != "" || f.Executable {
-				bad("file %s: a layer has no template and is not executable", f.Path)
-			}
-		default:
-			bad("file %s: layer %q is not defaults, profile or machine", f.Path, f.Layer)
-		}
 		for _, err := range r.checkTemplate(f.Template) {
 			bad("file %s: %w", f.Path, err)
 		}
+	}
+	for _, err := range c.checkLayers(r) {
+		bad("%w", err)
 	}
 	for name, value := range c.Env {
 		if name == "" || strings.ContainsAny(name, "=\x00") {
@@ -390,6 +387,52 @@ func (v *Variable) validate(format int, name string) error {
 // the first format.
 func (v *Variable) Check(value string) error { return v.CheckAs(Format, "", value) }
 
+// checkLayers checks a component's layer files: each is of FormatConf, has
+// no template, and there is one for each layer and kind of variable that the
+// component's profile or machine layers need.
+func (c *Component) checkLayers(r *Release) (errs []error) {
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	type kind struct {
+		layer  string
+		reload bool
+	}
+	have := map[kind]bool{}
+	for _, f := range c.Files {
+		switch f.Layer {
+		case "":
+			continue
+		case LayerDefaults, LayerProfile, LayerMachine:
+		default:
+			add("file %s: layer %q is not defaults, profile or machine", f.Path, f.Layer)
+			continue
+		}
+		k := kind{f.Layer, f.Reload}
+		switch {
+		case r.Format != FormatConf:
+			add("file %s: a layer needs format %d", f.Path, FormatConf)
+		case f.Template != "" || f.Executable:
+			add("file %s: a layer has no template and is not executable", f.Path)
+		case f.Layer == LayerDefaults && f.Reload:
+			add("file %s: the defaults change with the release, so their layer is not reloaded", f.Path)
+		case have[k]:
+			add("file %s: a second file for layer %s", f.Path, f.Layer)
+		}
+		have[k] = true
+	}
+	for _, layer := range []string{LayerProfile, LayerMachine} {
+		if !have[kind{layer, false}] && !have[kind{layer, true}] {
+			continue
+		}
+		for _, name := range slices.Sorted(maps.Keys(r.Variables)) {
+			reload := r.Variables[name].Reload
+			if !have[kind{layer, reload}] {
+				add("variable %s (reload %t) has no file in the %s layer", name, reload, layer)
+			}
+		}
+	}
+	return errs
+}
+
 // checkVariables checks the declarations of the variables.
 func (r *Release) checkVariables() (errs []error) {
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
@@ -407,8 +450,8 @@ func (r *Release) checkVariables() (errs []error) {
 			add("variables %s and %s differ only in case", folded[strings.ToUpper(name)], name)
 		}
 		folded[strings.ToUpper(name)] = name
-		if v.Type == TypeExpr && r.Format != FormatConf {
-			add("variable %s: type expr needs format %d", name, FormatConf)
+		if (v.Type == TypeExpr || v.Reload) && r.Format != FormatConf {
+			add("variable %s: type expr and reload need format %d", name, FormatConf)
 		}
 		if err := v.validate(r.Format, name); err != nil {
 			add("variable %s: %w", name, err)
@@ -586,9 +629,9 @@ func (r *Release) RenderLayers(l Layers) (*Release, error) {
 				}
 				f.Template = layerText("the release's defaults", defaults)
 			case LayerProfile:
-				f.Template = layerText("the values of the machine's profile", l.Profile)
+				f.Template = layerText("the values of the machine's profile", r.reloading(l.Profile, f.Reload))
 			case LayerMachine:
-				f.Template = layerText("the machine's own values", l.Machine)
+				f.Template = layerText("the machine's own values", r.reloading(l.Machine, f.Reload))
 			default:
 				f.Template = fill(f.Template)
 			}
@@ -607,6 +650,17 @@ func (r *Release) RenderLayers(l Layers) (*Release, error) {
 		out.Isolation = iso
 	}
 	return &out, nil
+}
+
+// reloading are the values of the variables whose Reload is reload.
+func (r *Release) reloading(values map[string]string, reload bool) map[string]string {
+	out := map[string]string{}
+	for name, v := range values {
+		if r.Variables[name].Reload == reload {
+			out[name] = v
+		}
+	}
+	return out
 }
 
 // layerText writes values as HTCondor configuration, in the order of their

@@ -50,7 +50,7 @@ def variables(text):
     out = {}
     for name in info.sections():
         decl = dict(info[name])
-        unknown = set(decl) - {"default", "type", "pattern", "values", "range", "description"}
+        unknown = set(decl) - {"default", "type", "pattern", "values", "range", "description", "reload"}
         if unknown:
             raise ValueError(f"{name}: unknown keys {sorted(unknown)}")
         var = {"type": decl["type"], "description": decl.get("description", "")}
@@ -66,6 +66,10 @@ def variables(text):
                 var["min"] = int(low)
             if high:
                 var["max"] = int(high)
+        if decl.get("reload", "false") not in ("true", "false"):
+            raise ValueError(f"{name}: reload= must be true or false")
+        if decl.get("reload") == "true":
+            var["reload"] = True
         if "default" in decl:
             var["default"] = str(integer(decl["default"])) if var["type"] == "int" else decl["default"]
         out[name] = var

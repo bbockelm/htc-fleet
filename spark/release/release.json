@@ -182,8 +182,18 @@
           "layer": "profile"
         },
         {
+          "path": "condor.d/41-profile.conf",
+          "layer": "profile",
+          "reload": true
+        },
+        {
           "path": "condor.d/50-machine.conf",
           "layer": "machine"
+        },
+        {
+          "path": "condor.d/51-machine.conf",
+          "layer": "machine",
+          "reload": true
         },
         {
           "path": "condor.d/90-release.conf",

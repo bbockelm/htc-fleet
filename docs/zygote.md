@@ -257,7 +257,9 @@ line, each with the hash of the one before. Older files are compressed.
   variables are HTCondor configuration names, and a file with a `layer` is
   written by htc-zygote as `NAME = value` lines: `defaults` has each
   variable's default, `profile` the values of the machine's profile, and
-  `machine` the machine's own values.
+  `machine` the machine's own values. A `profile` or `machine` layer marked
+  `reload` has the values of the variables marked `reload`, and the other has
+  the rest, so that a change of those values reloads the component.
 
 A new release counts as good once every component has run for a minute without
 exiting. If a component fails three times before that, the previous release
