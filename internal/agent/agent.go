@@ -22,6 +22,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/bbockelm/htc-fleet/internal/isolation"
 )
 
 // Agent is the running program.
@@ -43,7 +44,7 @@ type Agent struct {
 
 	kick     chan struct{} // makes the sync loop try now
 	changed  chan struct{} // the status is worth reporting
-	problems chan struct{} // DockerProblem or SendProblem came or went
+	problems chan struct{} // DockerProblem, SendProblem or IsolationProblem came or went
 	enrolled sync.Mutex    // held during an interactive enrollment
 
 	mu      sync.Mutex
@@ -61,6 +62,9 @@ type Options struct {
 	Log       *slog.Logger
 	// Program allows updates of the running program; nil forbids them.
 	Program *Program
+
+	// isolation replaces what the isolator uses of the host, for tests.
+	isolation func(*isolator)
 }
 
 // ErrRunning means that another agent has the state directory.
@@ -161,6 +165,9 @@ func (a *Agent) build(opts Options) error {
 	}
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.stateDir, "apparmor"))
 	a.engine.publish = a.publish
+	if opts.isolation != nil {
+		opts.isolation(a.engine.iso)
+	}
 	if opts.Program != nil {
 		a.engine.program = opts.Program
 		if err := opts.Program.open(context.Background()); err != nil {
@@ -239,7 +246,7 @@ func (a *Agent) publish(r report) {
 	}
 	// Only whether there is a problem: its text, which may differ with each
 	// attempt, goes with the next report.
-	if (r.docker != "") != (a.last.docker != "") {
+	if (r.docker != "") != (a.last.docker != "") || (r.isolation != "") != (a.last.isolation != "") {
 		notify(a.problems)
 	}
 	a.last = r
@@ -613,13 +620,13 @@ func (a *Agent) nextReport(ctx context.Context, wait time.Duration, problemsAt *
 // status is the report to send now.
 func (a *Agent) status(machine api.Machine) api.Status {
 	a.mu.Lock()
-	st, docker := a.last.status, a.last.docker
+	st, docker, isolation := a.last.status, a.last.docker, a.last.isolation
 	a.mu.Unlock()
 	st.Machine, st.Time = machine, time.Now().UTC()
 	if st.Components == nil {
 		st.Components = []api.ComponentStatus{}
 	}
-	st.DockerProblem, st.Settings = docker, a.settings
+	st.DockerProblem, st.IsolationProblem, st.Settings = docker, isolation, a.settings
 	st.AuditWaiting, st.LogsWaiting, st.SendProblem = a.sender.state()
 	return fitStatus(st)
 }
@@ -651,10 +658,14 @@ func PublicKey(cfg *Config) (*mldsa.PublicKey, error) {
 	return key.PublicKey(), nil
 }
 
-// StopAll removes every container, network and, if purge is set, volume, image
-// and profile that this program has made, without an agent running. It also
-// removes what components left behind.
+// StopAll removes every container, network and, if purge is set, volume, image,
+// profile and isolation table that this program has made, without an agent
+// running. It also removes what components left behind.
 func StopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool) error {
+	return stopAll(ctx, cfg, d, purge, &isolation.NFTables{})
+}
+
+func stopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool, kernel tableKernel) error {
 	st, err := openStore(cfg.stateDir)
 	if err != nil {
 		return err
@@ -677,6 +688,8 @@ func StopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool) error {
 		_, err := removeLabelled(ctx, d, label)
 		errs = append(errs, err)
 	}
+	// The table stays while anything that it isolates may still run.
+	stopped := errors.Join(errs...) == nil
 	nets, err := d.Networks(ctx, labelNetwork)
 	errs = append(errs, err)
 	for _, n := range nets {
@@ -697,10 +710,30 @@ func StopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool) error {
 		}
 	}
 	errs = append(errs, unloadProfiles(ctx, filepath.Join(cfg.stateDir, "apparmor")))
+	errs = append(errs, removeTable(cfg.stateDir, kernel, stopped))
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
 	return st.update(func(s *State) { s.JobLabels, s.Pulled, s.Profiles = nil, nil, nil })
+}
+
+// removeTable deletes the isolation table if it may be in the kernel and
+// nothing that it isolates runs.
+func removeTable(stateDir string, kernel tableKernel, stopped bool) error {
+	marker := tableMarker(stateDir)
+	if _, err := os.Stat(marker); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if !stopped {
+		return errors.New("the isolation table stays: not every container could be removed")
+	}
+	if err := kernel.Remove(nil); err != nil {
+		return err
+	}
+	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func unloadProfiles(ctx context.Context, dir string) error {

@@ -407,6 +407,7 @@ func TestHostAdsHaveNoMessages(t *testing.T) {
 	reportWith(f, h, func(s *api.Status) {
 		s.DockerProblem = "dial unix " + marker + ": no such file"
 		s.SendProblem = "read tcp 192.0.2.23:52344->" + marker + ":443: connection reset by peer"
+		s.IsolationProblem = "isolation: resolving " + marker
 		s.Refused = "cannot reach " + marker
 		s.UpdateError = "download from " + marker + " failed"
 		s.Components = append(s.Components, api.ComponentStatus{Name: marker, State: "failed"})
@@ -422,7 +423,7 @@ func TestHostAdsHaveNoMessages(t *testing.T) {
 	if strings.Contains(ad.String(), marker) {
 		t.Errorf("the ad has a message: %s", ad)
 	}
-	for _, name := range []string{"FleetDockerFailing", "FleetSendFailing", "FleetRefused", "FleetUpdateFailing"} {
+	for _, name := range []string{"FleetDockerFailing", "FleetSendFailing", "FleetIsolationFailing", "FleetRefused", "FleetUpdateFailing"} {
 		if v, ok := ad.EvaluateAttrBool(name); !ok || !v {
 			t.Errorf("%s = %v", name, ad.EvaluateAttr(name))
 		}
@@ -503,7 +504,7 @@ func checkHostAd(t *testing.T, ad *classad.ClassAd, id string) {
 		"FleetStateText": "Running the latest configuration.", "FleetProfile": "here", "FleetPool": "cm.example.org",
 		"FleetSuspended": false, "FleetArch": "arm64", "FleetRolledBack": false, "FleetOwnerPaused": false, "FleetRefused": false,
 		"FleetSelfUpdate": api.SelfUpdateOn, "FleetSendsLogs": true, "FleetAuditWaiting": int64(0), "FleetLogsWaiting": int64(0),
-		"FleetUpdateFailing": false, "FleetDockerFailing": false, "FleetSendFailing": false,
+		"FleetUpdateFailing": false, "FleetDockerFailing": false, "FleetSendFailing": false, "FleetIsolationFailing": false,
 	} {
 		v := ad.EvaluateAttr(name)
 		var have any

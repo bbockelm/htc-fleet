@@ -1,0 +1,143 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/internal/isolation"
+)
+
+// fakeHost is the host's nftables, routes, name servers and lookups for the
+// isolator. Its state is guarded by the fake Docker's lock, so that its loads
+// are in the log of changes, in order.
+type fakeHost struct {
+	docker *fakeDocker
+	rules  *isolation.Rules // what the kernel has
+	loads  []fakeLoad
+	noLoad string // why rules cannot be loaded
+	// noLoadErr, if set, is the error of every load.
+	noLoadErr error
+	// removes are the deletions of the table, and the components that ran
+	// during each, as in loads.
+	removes  [][]string
+	noRemove string                   // why the table cannot be deleted
+	names    map[string][]netip.Addr  // what lookups give
+	looked   map[string]int           // lookups made, by name
+	slow     map[string]time.Duration // how long a lookup of a name takes
+}
+
+// fakeLoad is one load, and the components that ran during it, as
+// "name image".
+type fakeLoad struct {
+	rules   *isolation.Rules
+	running []string
+}
+
+func newFakeHost(d *fakeDocker) *fakeHost {
+	return &fakeHost{docker: d, names: map[string][]netip.Addr{}, looked: map[string]int{}, slow: map[string]time.Duration{}}
+}
+
+// use makes the isolator use h.
+func (h *fakeHost) use(i *isolator) {
+	i.kernel, i.follow = h, nil
+	began := time.Now()
+	i.uptime = func() time.Duration { return time.Since(began) }
+	i.network = func() (isolation.Network, error) {
+		return isolation.Network{Gateways: []netip.Addr{netip.MustParseAddr("192.168.1.1")}}, nil
+	}
+	i.resolvers = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.168.1.1")} }
+	i.lookup = func(_ context.Context, name string) []netip.Addr {
+		h.docker.mu.Lock()
+		slow := h.slow[name]
+		h.docker.mu.Unlock()
+		time.Sleep(slow) // on the clock of the fake world
+		h.docker.mu.Lock()
+		defer h.docker.mu.Unlock()
+		h.looked[name]++
+		return slices.Clone(h.names[name])
+	}
+}
+
+func (h *fakeHost) Load(r *isolation.Rules) error {
+	h.docker.mu.Lock()
+	defer h.docker.mu.Unlock()
+	if h.noLoadErr != nil {
+		return h.noLoadErr
+	}
+	if h.noLoad != "" {
+		return errors.New(h.noLoad)
+	}
+	h.rules = r
+	h.loads = append(h.loads, fakeLoad{rules: r, running: h.running()})
+	h.docker.log = append(h.docker.log, "nft load "+strings.Join(r.Bridges, ","))
+	return nil
+}
+
+// running lists the containers that run, as "name image". h.docker.mu is
+// held.
+func (h *fakeHost) running() []string {
+	var running []string
+	for _, c := range h.docker.containers {
+		if c.Running() {
+			running = append(running, c.Labels[labelComponent]+" "+c.Image)
+		}
+	}
+	slices.Sort(running)
+	return running
+}
+
+func (h *fakeHost) Remove(supersede []string) error {
+	h.docker.mu.Lock()
+	defer h.docker.mu.Unlock()
+	if len(supersede) != 0 {
+		h.docker.problems = append(h.docker.problems, "removed other tables too: "+strings.Join(supersede, ", "))
+	}
+	if h.noRemove != "" {
+		return errors.New(h.noRemove)
+	}
+	h.rules = nil
+	h.removes = append(h.removes, h.running())
+	h.docker.log = append(h.docker.log, "nft remove")
+	return nil
+}
+
+func (h *fakeHost) Has(r *isolation.Rules) (bool, error) {
+	h.docker.mu.Lock()
+	defer h.docker.mu.Unlock()
+	return h.rules != nil && reflect.DeepEqual(h.rules, r), nil
+}
+
+// uncovered lists the loads and deletions of the table during which a
+// container ran on a bridge that the table left out. bridges maps an image,
+// without its digest, to the bridge it is on. h.docker.mu is held.
+func (h *fakeHost) uncovered(bridges map[string]string) []string {
+	var out []string
+	check := func(what string, have, running []string) {
+		for _, r := range running {
+			for img, bridge := range bridges {
+				if strings.Contains(r, " "+img+"@") && !slices.Contains(have, bridge) {
+					out = append(out, fmt.Sprintf("%s without %s while %s ran", what, bridge, r))
+				}
+			}
+		}
+	}
+	for n, l := range h.loads {
+		check(fmt.Sprintf("load %d", n+1), l.rules.Bridges, l.running)
+	}
+	for n, running := range h.removes {
+		check(fmt.Sprintf("deletion %d", n+1), nil, running)
+	}
+	return out
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}

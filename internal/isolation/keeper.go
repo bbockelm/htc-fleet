@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+// ErrUnsupported is why nothing can be isolated on this system: it is not
+// Linux. The errors of NFTables, Follow and ReadNetwork wrap it there.
+var ErrUnsupported = errors.New("isolation needs Linux")
+
 // Kernel loads rules and tells whether it has them. NFTables is the real one.
 type Kernel interface {
 	// Load replaces the table with the rules and deletes the tables they

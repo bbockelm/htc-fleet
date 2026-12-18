@@ -85,6 +85,8 @@ type MachineDetail struct {
 	Components    []ComponentStatus `json:"components"`
 	DockerProblem string            `json:"docker_problem,omitempty"`
 	SendProblem   string            `json:"send_problem,omitempty"`
+	// IsolationProblem: the isolation of the release's networks is not in place.
+	IsolationProblem string `json:"isolation_problem,omitempty"`
 	// ClockOff is how many seconds the machine's clock is off, if far.
 	ClockOff int `json:"clock_off,omitempty"`
 	// SendsLogs is nil until the machine has reported.

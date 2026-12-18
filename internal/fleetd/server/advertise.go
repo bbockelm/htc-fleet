@@ -634,6 +634,7 @@ func (s *Server) hostAd(h *store.Host, st webState, conf applied, lifetime time.
 		ad.InsertAttrBool("FleetSendsLogs", r.SendsLogs)
 		ad.InsertAttrBool("FleetDockerFailing", r.DockerProblem != "")
 		ad.InsertAttrBool("FleetSendFailing", r.SendProblem != "")
+		ad.InsertAttrBool("FleetIsolationFailing", r.IsolationProblem != "")
 	}
 	sig = ad.String()
 	if !h.SeenAt.IsZero() {

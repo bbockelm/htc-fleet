@@ -392,6 +392,7 @@ func printMachine(w io.Writer, m *api.MachineDetail) {
 	line("Held", m.Held)
 	line("Docker problem", m.DockerProblem)
 	line("Sending problem", m.SendProblem)
+	line("Isolation problem", m.IsolationProblem)
 	if m.ClockOff != 0 {
 		line("Clock", fmt.Sprintf("off by %ds", m.ClockOff))
 	}

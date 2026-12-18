@@ -16,7 +16,8 @@ func TestIsolationView(t *testing.T) {
 		Isolation: &release.Isolation{
 			Zones: []release.Zone{{Name: "ep", Network: "htc-ep", Reach: []release.Reach{
 				{Resolvers: true},
-				{Host: "cm.test", Ports: []string{"9618/tcp"}},
+				{Host: "cm.test", Pool: true, Ports: []string{"9618/tcp"}},
+				{Host: "www.test", Ports: []string{"443/tcp"}},
 				{Nets: "10.1.2.0/24,10.9.9.9"},
 				{Nets: "192.168.1.0/24", Ports: []string{"443/tcp", "53/udp"}},
 			}}},
@@ -24,7 +25,8 @@ func TestIsolationView(t *testing.T) {
 		},
 	}
 	data, err := json.Marshal(isolation(r))
-	want := `{"zones":[{"name":"ep","network":"htc-ep","bridge":"htc-ep0","reaches":["the machine's DNS resolvers","cm.test on 9618/tcp",` +
+	want := `{"zones":[{"name":"ep","network":"htc-ep","bridge":"htc-ep0","reaches":["the machine's DNS resolvers",` +
+		`"the pool, cm.test on 9618/tcp, on the machine's own networks too","www.test on 443/tcp",` +
 		`"10.1.2.0/24","10.9.9.9/32","192.168.1.0/24 on 443/tcp, 53/udp"]}],"blocks":["240.0.0.0/4","port 25/tcp anywhere"]}`
 	if err != nil || string(data) != want {
 		t.Errorf("got  %s\nwant %s", data, want)

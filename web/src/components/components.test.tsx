@@ -154,13 +154,14 @@ describe('CopyLine', () => {
 
 describe('HostProblems', () => {
   it('shows what the machine reported', () => {
-    render(<HostProblems machine={{ docker_problem: 'cannot reach Docker', send_problem: 'the service answered: busy' }} />);
+    render(<HostProblems machine={{ docker_problem: 'cannot reach Docker', send_problem: 'the service answered: busy', isolation_problem: 'nftables is missing' }} />);
     expect(screen.getByRole('alert')).toHaveTextContent('Docker: cannot reach Docker');
+    expect(screen.getByRole('alert')).toHaveTextContent("Isolating the release's networks: nftables is missing");
     expect(screen.getByRole('alert')).toHaveTextContent('Sending audit trail and logs: the service answered: busy');
   });
 
   it('shows nothing without problems', () => {
-    const { container } = render(<HostProblems machine={{ docker_problem: '', send_problem: '' }} />);
+    const { container } = render(<HostProblems machine={{ docker_problem: '', send_problem: '', isolation_problem: '' }} />);
     expect(container).toBeEmptyDOMElement();
   });
 });

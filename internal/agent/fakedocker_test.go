@@ -33,6 +33,7 @@ type fakeDocker struct {
 	noReload   bool
 	noRemove   bool   // containers of jobs cannot be removed
 	noNetwork  string // why networks cannot be created
+	noStop     string // why containers cannot be stopped
 	volumes    map[string]docker.Volume
 	watchers   map[int]func(docker.Event)
 	spoke      chan struct{} // closed when a container writes or ends
@@ -317,6 +318,9 @@ func (s *session) Stop(_ context.Context, id string, _ time.Duration) error {
 		}
 		if c.foreign || c.job {
 			s.bad("stopped %s, which is not ours", c.Name)
+		}
+		if s.noStop != "" {
+			return errors.New(s.noStop)
 		}
 		if c.Running() {
 			s.did("stop %s drained=%t", c.Labels[labelComponent], c.drained)

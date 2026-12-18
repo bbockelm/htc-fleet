@@ -4,10 +4,9 @@ package isolation
 
 import (
 	"context"
-	"errors"
 )
 
-var errLinux = errors.New("isolation needs Linux")
+var errLinux = ErrUnsupported
 
 // NFTables loads rules with nftables, on Linux only.
 type NFTables struct {
