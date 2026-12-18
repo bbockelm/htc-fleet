@@ -356,6 +356,8 @@ type webHostSettings struct {
 	Origins    []webOrigin    `json:"origins"`
 	Allow      *policy.Policy `json:"allow"` // nil if the machine did not say
 	AllowLacks string         `json:"allow_lacks,omitempty"`
+	// AllowLeftOut says that the policy was too large to report or keep.
+	AllowLeftOut bool `json:"allow_left_out,omitempty"`
 }
 
 // webOrigin is where one setting comes from.
@@ -368,7 +370,7 @@ func hostSettings(in *api.Settings) *webHostSettings {
 	if in == nil {
 		return nil
 	}
-	out := &webHostSettings{Origins: []webOrigin{}, Allow: in.Allow, AllowLacks: in.AllowLacks}
+	out := &webHostSettings{Origins: []webOrigin{}, Allow: in.Allow, AllowLacks: in.AllowLacks, AllowLeftOut: in.AllowLeftOut}
 	for _, name := range sortedKeys(in.Origins) {
 		out.Origins = append(out.Origins, webOrigin{name, originText(name, in.Origins[name], in.File)})
 	}

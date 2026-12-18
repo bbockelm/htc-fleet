@@ -96,7 +96,7 @@ func cleanSettings(in *api.Settings) *api.Settings {
 	if in == nil {
 		return nil
 	}
-	out := &api.Settings{File: cleanText(in.File, maxField), AllowLacks: cleanText(in.AllowLacks, maxMessage)}
+	out := &api.Settings{File: cleanText(in.File, maxField), AllowLacks: cleanText(in.AllowLacks, maxMessage), AllowLeftOut: in.AllowLeftOut}
 	for _, name := range slices.Sorted(maps.Keys(in.Origins)) {
 		if len(out.Origins) == maxOrigins {
 			break
@@ -108,6 +108,8 @@ func cleanSettings(in *api.Settings) *api.Settings {
 	}
 	if in.Allow != nil && faithful(in.Allow) {
 		out.Allow = in.Allow
+	} else if in.Allow != nil {
+		out.AllowLeftOut = true
 	}
 	return out
 }

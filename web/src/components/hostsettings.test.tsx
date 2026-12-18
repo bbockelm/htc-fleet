@@ -26,4 +26,10 @@ describe('HostSettings', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('binds: /var/lib/htc-ep (writable)');
     expect(screen.queryByText('What it allows')).toBeNull();
   });
+
+  it('says when the policy was too large to report', () => {
+    render(<HostSettings settings={{ origins: [], allow: null, allow_left_out: true }} />);
+    expect(screen.getByText('Its allow policy is too large to report.')).toBeInTheDocument();
+    expect(screen.queryByText('What it allows')).toBeNull();
+  });
 });

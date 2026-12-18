@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -860,4 +862,26 @@ func TestReportsSettings(t *testing.T) {
 			t.Errorf("settings = %+v", st.Settings)
 		}
 	})
+}
+
+// A policy too large for a report is left out, and the rest goes.
+func TestFitStatus(t *testing.T) {
+	small := &api.Settings{File: "/etc/x", Allow: &Policy{Images: []string{"reg.test/"}}}
+	if got := fitStatus(api.Status{Settings: small}); got.Settings != small {
+		t.Errorf("small: %+v", got.Settings)
+	}
+	big := &Policy{}
+	for i := range 20000 {
+		big.Images = append(big.Images, fmt.Sprintf("reg.test/image-%d", i))
+	}
+	settings := &api.Settings{File: "/etc/x", Allow: big, Origins: map[string]string{"allow": FromFile}}
+	got := fitStatus(api.Status{Generation: "g", Settings: settings})
+	b, err := json.Marshal(got)
+	if err != nil || len(b) > api.MaxStatusBytes/2 || got.Generation != "g" || got.Settings.Allow != nil || !got.Settings.AllowLeftOut ||
+		got.Settings.File != "/etc/x" || got.Settings.Origins["allow"] != FromFile {
+		t.Errorf("big: %d bytes, %+v", len(b), got.Settings)
+	}
+	if settings.Allow == nil || settings.AllowLeftOut {
+		t.Error("changed the agent's own settings")
+	}
 }

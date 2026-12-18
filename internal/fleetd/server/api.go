@@ -18,7 +18,7 @@ import (
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
-const maxStatusBody = 256 << 10
+const maxStatusBody = api.MaxStatusBytes
 
 // Error codes: OAuth's, and a few for what it does not cover.
 const (

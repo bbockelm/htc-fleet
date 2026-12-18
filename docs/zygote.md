@@ -119,7 +119,7 @@ are left as they are.
 
 **Status.** What runs and since when, what went wrong, and the machine's name,
 processors, memory, disk, GPUs and versions. Where each setting comes from, as
-`status` lists it, and the `allow` in effect. Always.
+`status` lists it, and the `allow` in effect, unless it is too large. Always.
 
 **Audit trail.** What the agent did to the machine, when, and on whose word.
 Always: this cannot be turned off. The events are:

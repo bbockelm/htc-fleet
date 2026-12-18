@@ -11,6 +11,7 @@ export function HostSettings({ settings: s }: { settings: Settings }) {
         </Notice>
       )}
       <Facts rows={s.origins.map((o) => [o.name, o.from])} />
+      {s.allow_left_out && <p className="text-sm text-muted">Its allow policy is too large to report.</p>}
       {s.allow && (
         <details className="text-sm">
           <summary className="min-h-8 cursor-pointer font-medium">What it allows</summary>

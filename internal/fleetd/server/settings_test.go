@@ -96,3 +96,37 @@ func TestCleanSettings(t *testing.T) {
 		t.Error("made settings of none")
 	}
 }
+
+// Without its policy, or with one that cannot be kept, the rest of a report
+// is taken all the same.
+func TestReportWithoutPolicy(t *testing.T) {
+	f := newFleet(t)
+	olive := f.owner()
+	h := f.joined(olive, "one")
+	s, err := h.StatusFor(f.desired(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	many := make([]string, maxAllowEntries+1)
+	for i := range many {
+		many[i] = "example.org/x"
+	}
+	for name, settings := range map[string]*api.Settings{
+		"left out by the machine": {File: "/etc/htc-zygote/config.json", AllowLeftOut: true, Origins: map[string]string{"allow": api.FromFile}},
+		"too large to keep":       {File: "/etc/htc-zygote/config.json", Allow: &policy.Policy{Images: many}, Origins: map[string]string{"allow": api.FromFile}},
+	} {
+		s.Settings = settings
+		s.Components[0].State = "failed"
+		if err := h.Report(t.Context(), s); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		m := olive.machine(h.Token.HostID)
+		if m.HostSettings == nil || m.HostSettings.Allow != nil || !m.HostSettings.AllowLeftOut || len(m.Components) != 1 || m.Components[0].State != "failed" {
+			t.Errorf("%s: %+v %+v", name, m.HostSettings, m.Components)
+		}
+		s.Components[0].State = "running"
+		if err := h.Report(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

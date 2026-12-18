@@ -243,6 +243,7 @@ export interface HostSettings {
   origins: { name: string; from: string }[];
   allow: Record<string, unknown> | null;
   allow_lacks?: string;
+  allow_left_out?: boolean;
 }
 
 export interface Enrollment {

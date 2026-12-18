@@ -223,7 +223,13 @@ type Settings struct {
 	// AllowLacks is set when Allow comes from File and lacks what the
 	// built-in policy allows. It says what.
 	AllowLacks string `json:"allow_lacks,omitempty"`
+	// AllowLeftOut says that Allow was left out because it is too large.
+	AllowLeftOut bool `json:"allow_left_out,omitempty"`
 }
+
+// MaxStatusBytes is the largest report that StatusPath takes. A host leaves
+// Settings.Allow out of a report that would come near it.
+const MaxStatusBytes = 256 << 10
 
 // Where a setting came from.
 const (

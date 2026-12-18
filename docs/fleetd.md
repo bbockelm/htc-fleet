@@ -569,7 +569,8 @@ once it reports an `allow` that takes it. A machine that has not reported its
 A machine's page shows where each of its settings comes from, and what its
 `allow` lets a release do, as the machine reported them. Versions of
 htc-zygote before this one do not report them. A policy with more than 128
-entries in a list, or entries that are too long, is not kept.
+entries in a list, or entries that are too long, is not kept, and a machine
+leaves out a policy that would make its report too large; the page says so.
 
 The Configuration page lists the machines whose last report refused their
 configuration or rolled it back, each with the commit that was in force when
