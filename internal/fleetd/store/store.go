@@ -589,8 +589,9 @@ func (s *Store) auditLapsed(ctx context.Context, t *sql.Tx, now time.Time, keep 
 		query  string
 		before time.Time
 	}{
+		// A command-line tool's request is no machine's, and lapses unrecorded.
 		{EnrollmentLapsed, `SELECT '', json_extract(machine, '$.hostname'), source_ip FROM device_codes WHERE ` + undecided + ` AND expires_at < ?
-			AND client_id NOT IN (SELECT client_id FROM hosts) ORDER BY created_at`, now.Add(-keepRequests)},
+			AND client_id ` + withoutHost + ` ORDER BY created_at`, now.Add(-keepRequests)},
 		{MachineLapsed, `SELECT id, label, source_ip FROM hosts WHERE state = 'awaiting' AND created_at < ? ORDER BY id`, now.Add(-keep.Approval)},
 	} {
 		rows, err := t.QueryContext(ctx, q.query, millis(q.before))
@@ -599,11 +600,13 @@ func (s *Store) auditLapsed(ctx context.Context, t *sql.Tx, now time.Time, keep 
 		}
 		var lapsed [][3]string
 		for rows.Next() {
-			var l [3]string
-			if err := rows.Scan(&l[0], &l[1], &l[2]); err != nil {
+			// A value that is missing is empty: a row that cannot be read must
+			// not keep everything else from being pruned.
+			var n [3]sql.NullString
+			if err := rows.Scan(&n[0], &n[1], &n[2]); err != nil {
 				return errors.Join(err, rows.Close())
 			}
-			lapsed = append(lapsed, l)
+			lapsed = append(lapsed, [3]string{n[0].String, n[1].String, n[2].String})
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err

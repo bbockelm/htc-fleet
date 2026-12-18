@@ -310,3 +310,26 @@ func TestToolLimits(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A tool's request that nobody answered goes like any other, unrecorded, and
+// does not keep anything else from going.
+func TestAbandonedToolLogin(t *testing.T) { synctest.Test(t, testAbandonedToolLogin) }
+
+func testAbandonedToolLogin(t *testing.T) {
+	f := newFleet(t)
+	var out struct {
+		UserCode string `json:"user_code"`
+	}
+	must(t, f.post("/oauth/device", formType, "client_id=htc-fleet-cli&scope=person", &out))
+	f.host("x")                                           // a machine's request that nobody answers either
+	pass(24*time.Hour + deviceCodeLifetime + time.Minute) // store.keepRequests after the codes expire
+	must(t, f.srv.pruneOnce(t.Context()))
+	signature, err := f.srv.oauth.codes.RFC8628UserCodeSignature(t.Context(), out.UserCode)
+	must(t, err)
+	if _, err := f.srv.store.ToolLoginByUserCode(t.Context(), signature); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the tool's request is still there: %v", err)
+	}
+	if log := f.audit(store.AuditFilter{Events: []string{store.EnrollmentLapsed.Name}}); len(log) != 1 || !strings.Contains(log[0].Detail, `"x"`) {
+		t.Errorf("lapsed requests: %+v", log)
+	}
+}
