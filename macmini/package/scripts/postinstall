@@ -1,6 +1,7 @@
 #!/bin/bash
-# Makes the accounts, the volume for jobs and the directories, and starts the
-# daemons. Running it again changes nothing that is already there.
+# Makes the accounts, the volume for jobs and the directories, and starts
+# htc-zygote if it was set up. Running it again changes nothing that is already
+# there.
 set -euo pipefail
 var=/private/var/htc-mac
 etc=/opt/htc-mac/etc
@@ -38,8 +39,8 @@ uid=$(dscl . -read /Users/_htcondor UniqueID | awk '{ print $2 }')
 
 install -d -o root -g wheel -m 755 "$var" "$var/execute"
 install -d -o _htcondor -g _htcondor -m 700 "$var/log" "$var/spool" "$var/lock"
-install -d -o root -g wheel -m 700 "$var/tokens.d" "$var/passwords.d"
-install -d -o root -g wheel -m 755 "$var/run" "$var/pool.d"
+install -d -o root -g wheel -m 700 "$var/passwords.d"
+install -d -o root -g wheel -m 755 "$var/run"
 
 # The settings, unless somebody has decided already: no users, no jobs while
 # anybody is logged in, no network, and five eighths of the memory.
@@ -74,6 +75,28 @@ if ! diskutil info "$(cat "$etc/volume" 2> /dev/null)" > /dev/null 2>&1; then
     diskutil info -plist "$disk" | plutil -extract VolumeUUID raw -o - - > "$etc/volume"
 fi
 
+# What htc-zygote may run, unless the administrator has settings of their own.
+settings=/etc/htc-zygote/config.json
+if [ ! -e "$settings" ]; then
+    install -d -o root -g wheel -m 755 /etc/htc-zygote
+    cat > "$settings" <<EOF
+{
+  "allow": {
+    "programs": ["/opt/htc-mac/bin/htc-mac", "/opt/htc-mac/libexec/start-condor", "/opt/htc-mac/libexec/reload-condor"],
+    "config_dirs": ["$var/pool.d", "$var/tokens.d"]
+  }
+}
+EOF
+    chmod 644 "$settings"
+fi
+
+# htc-zygote starts the guard and HTCondor, as its release says.
 for name in guard condor; do
-    launchctl bootstrap system "/Library/LaunchDaemons/edu.wisc.chtc.htc-mac.$name.plist"
+    file=/Library/LaunchDaemons/edu.wisc.chtc.htc-mac.$name.plist
+    [ ! -e "$file" ] || unlink "$file"
 done
+if [ -e /private/var/db/htc-zygote/settings.json ]; then
+    /usr/local/lib/htc-zygote/htc-zygote install
+else
+    echo "To set it up: sudo htc-zygote install -service URL -release-keys /usr/local/share/htc-zygote/release-keys"
+fi

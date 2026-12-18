@@ -41,7 +41,7 @@ const usage = `Usage: sudo htc-zygote COMMAND
   policy                   Show what this machine allows
   remove                   Stop everything and delete all that was installed
 
-Used by the installer, packages and systemd:
+Used by the installer, packages, systemd and launchd:
   install -service URL -release-keys FILE    Set up and start the agent. FILE has a
                                              key on each line; "-" is standard input
   package-files DIR                          Write the files a package needs
@@ -261,8 +261,10 @@ func install(ctx context.Context, f flags) error {
 			return fmt.Errorf("want -service and -release-keys: %w", err)
 		}
 	}
-	if _, err := docker.New(agent.DockerSocket).Info(ctx); err != nil {
-		return fmt.Errorf("%w. Install Docker 25 or later, or start it, and try again", err)
+	if runtime.GOOS != "darwin" {
+		if _, err := docker.New(agent.DockerSocket).Info(ctx); err != nil {
+			return fmt.Errorf("%w. Install Docker 25 or later, or start it, and try again", err)
+		}
 	}
 	return setup.Install(ctx, f.service, keys)
 }
@@ -585,11 +587,17 @@ func policy(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
 
 func logs(ctx context.Context, cfg *agent.Config, f flags, args []string) error {
 	if len(args) == 0 {
-		argv := []string{"--unit", "htc-zygote", "--lines", "200", "--no-pager"}
+		name, argv := "journalctl", []string{"--unit", "htc-zygote", "--lines", "200", "--no-pager"}
 		if f.follow {
 			argv = append(argv, "--follow")
 		}
-		cmd := exec.CommandContext(ctx, "journalctl", argv...) //nolint:gosec // fixed arguments
+		if runtime.GOOS == "darwin" {
+			name, argv = "/usr/bin/tail", []string{"-n", "200", setup.DaemonLog}
+			if f.follow {
+				argv = append([]string{"-F"}, argv...)
+			}
+		}
+		cmd := exec.CommandContext(ctx, name, argv...) //nolint:gosec // fixed arguments
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		return cmd.Run()
 	}

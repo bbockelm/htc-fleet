@@ -2,8 +2,13 @@
 # Removes everything that the package installed. Run as root.
 set -u
 [ "$(id -u)" = 0 ] || { echo "run this with sudo"; exit 1; }
-for name in condor guard; do
-    launchctl bootout "system/edu.wisc.chtc.htc-mac.$name" 2> /dev/null
+zygote=/usr/local/lib/htc-zygote/htc-zygote
+[ -x "$zygote" ] && "$zygote" remove -yes
+# What is left if that failed, and the LaunchDaemons of earlier versions.
+launchctl bootout system/edu.wisc.chtc.htc-zygote 2> /dev/null
+for label in $(launchctl list | awk '$3 ~ /^edu\.wisc\.chtc\.htc-fleet\./ { print $3 }') \
+    edu.wisc.chtc.htc-mac.condor edu.wisc.chtc.htc-mac.guard; do
+    launchctl bootout "system/$label" 2> /dev/null
 done
 pkill -9 -U _htcjob1
 if volume=$(cat /opt/htc-mac/etc/volume 2> /dev/null) && [ -n "$volume" ]; then
@@ -17,5 +22,8 @@ for name in _htcjob1 _htcondor; do
 done
 rm -rf /Library/LaunchDaemons/edu.wisc.chtc.htc-mac.guard.plist \
     /Library/LaunchDaemons/edu.wisc.chtc.htc-mac.condor.plist \
+    /Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist \
+    /usr/local/lib/htc-zygote /usr/local/bin/htc-zygote /usr/local/share/htc-zygote \
+    /etc/htc-zygote /private/var/db/htc-zygote /private/var/run/htc-zygote /private/var/log/htc-zygote.log \
     /private/var/htc-mac /opt/htc-mac
 pkgutil --forget edu.wisc.chtc.htc-mac

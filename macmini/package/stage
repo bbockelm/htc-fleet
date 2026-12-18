@@ -1,0 +1,51 @@
+#!/bin/bash
+# Puts what the installer package holds into DIR, which must not exist.
+#
+#   package/stage HTCONDOR VERSION DIR
+#
+# HTCONDOR is a release directory built for arm64 macOS. DIR/make-pkg then
+# makes the package from DIR alone. COMMIT, if set, goes into htc-zygote's
+# version.
+set -euo pipefail
+[ $# = 3 ] || { sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+condor=$(cd "$1" && pwd) version=$2
+mkdir "$3"
+out=$(cd "$3" && pwd)
+root=$out/root
+opt=$root/opt/htc-mac
+zygote=$root/usr/local/lib/htc-zygote
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/htc-mac.XXXXXX")
+trap 'rm -r "${tmp:?}"' EXIT
+
+mkdir -p "$opt"/{bin,etc/condor,libexec,condor} "$zygote" "$root/usr/local/bin" "$root/usr/local/share/htc-zygote"
+# Nobody's own settings for Go take part, apart from where its caches are.
+modcache=$(go env GOMODCACHE)
+cache=$(go env GOCACHE)
+build() { # DIR GOARCH CGO OUTPUT PACKAGE [FLAGS...]
+    local dir=$1 arch=$2 cgo=$3 output=$4 package=$5
+    shift 5
+    (cd "$dir" && env -i PATH="$PATH" HOME="$tmp/home" TMPDIR="$tmp" GOMODCACHE="$modcache" GOCACHE="$cache" \
+        GOARCH="$arch" CGO_ENABLED="$cgo" go build -buildvcs=false -trimpath "$@" -o "$output" "$package")
+}
+build "$here/.." arm64 1 "$opt/bin/htc-mac" ./cmd/htc-mac -ldflags=-s
+module=github.com/bbockelm/htc-fleet
+build "$repo" arm64 0 "$zygote/htc-zygote" ./cmd/htc-zygote \
+    -ldflags="-s -w -X $module/version.Version=$version -X $module/version.Commit=${COMMIT:-}"
+# package-files runs here, so it is built for this Mac.
+build "$repo" "$(go env GOHOSTARCH)" 0 "$tmp/htc-zygote" ./cmd/htc-zygote
+"$tmp/htc-zygote" package-files "$root"
+ln -s /usr/local/lib/htc-zygote/htc-zygote "$root/usr/local/bin/htc-zygote"
+cat "$repo/keys/ci.pub" "$repo/keys/offline.pub" > "$root/usr/local/share/htc-zygote/release-keys"
+
+ln -s htc-mac "$opt/bin/job-wrapper"
+ln -s htc-mac "$opt/bin/prepare-job"
+cp "$here/../condor/"*.conf "$opt/etc/condor/"
+cp "$here/condor_config" "$opt/etc/"
+cp "$here/start-condor" "$here/reload-condor" "$here/remove" "$opt/libexec/"
+for d in bin sbin lib libexec; do cp -R "$condor/$d" "$opt/condor/"; done
+
+cp -R "$here/scripts" "$out/scripts"
+cp "$here/make-pkg" "$out/make-pkg"
+echo "${version#v}" > "$out/version"

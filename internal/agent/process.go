@@ -74,6 +74,10 @@ func checkProcessPaths(r *release.Release) error {
 	return fmt.Errorf("this machine's settings do not allow it: %w", errors.Join(errs...))
 }
 
+// CheckOwnedByRoot reports an error unless only root can change path and the
+// directories above it.
+func CheckOwnedByRoot(path string) error { return checkOwnedByRoot(path, true) }
+
 // hostDir makes a process's directory, which only root can change, with
 // nothing in it if empty is set.
 func hostDir(dir string, mode fs.FileMode, empty bool) error {

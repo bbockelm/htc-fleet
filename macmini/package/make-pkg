@@ -1,0 +1,65 @@
+#!/bin/bash
+# Signs what package/stage put in DIR, and makes the installer package.
+#
+#   DIR/make-pkg OUT.pkg
+#
+# A package that Macs accept from an MDM needs all of these; without them the
+# result is unsigned, for tests:
+#   DEVELOPER_ID_APPLICATION  the name of a "Developer ID Application" identity
+#   DEVELOPER_ID_INSTALLER    the name of a "Developer ID Installer" identity
+#   NOTARY_KEY                an App Store Connect API key for notarytool (.p8)
+#   NOTARY_KEY_ID             its key ID
+#   NOTARY_ISSUER             its issuer ID
+set -euo pipefail
+[ $# = 1 ] || { sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 2; }
+dir=$(cd "$(dirname "$0")" && pwd)
+out=$1
+root=$dir/root
+app=${DEVELOPER_ID_APPLICATION:-}
+installer=${DEVELOPER_ID_INSTALLER:-}
+notary=
+if [ -n "${NOTARY_KEY:-}${NOTARY_KEY_ID:-}${NOTARY_ISSUER:-}" ]; then
+    if [ -z "${NOTARY_KEY:-}" ] || [ -z "${NOTARY_KEY_ID:-}" ] || [ -z "${NOTARY_ISSUER:-}" ]; then
+        echo "notarizing needs all of NOTARY_KEY, NOTARY_KEY_ID and NOTARY_ISSUER"; exit 1
+    fi
+    if [ -z "$app" ] || [ -z "$installer" ]; then
+        echo "notarizing needs DEVELOPER_ID_APPLICATION and DEVELOPER_ID_INSTALLER"; exit 1
+    fi
+    notary=1
+fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/htc-mac.XXXXXX")
+trap 'rm -r "${tmp:?}"' EXIT
+
+sign() {
+    codesign --force "$@" 2> "$tmp/err" || { cat "$tmp/err"; exit 1; }
+}
+[ -n "$app" ] || echo "note: DEVELOPER_ID_APPLICATION is not set; the programs are signed ad hoc"
+# The hardened runtime keeps a job's DYLD_ variables out of the wrapper.
+# HTCondor gets it only with a certificate: without one, macOS would not let it
+# load its own libraries.
+find "$root/opt/htc-mac/condor" -type f -print0 | while IFS= read -r -d '' f; do
+    case $(file -b "$f") in
+        *Mach-O*) sign ${app:+--options runtime --timestamp} --sign "${app:--}" "$f" ;;
+    esac
+done
+for f in "$root/opt/htc-mac/bin/htc-mac" "$root/usr/local/lib/htc-zygote/htc-zygote"; do
+    sign --options runtime ${app:+--timestamp} --sign "${app:--}" "$f"
+done
+
+[ -n "$installer" ] || echo "note: DEVELOPER_ID_INSTALLER is not set; the package is not signed"
+pkgbuild --root "$root" --scripts "$dir/scripts" --identifier edu.wisc.chtc.htc-mac \
+    --version "$(cat "$dir/version")" --ownership recommended --min-os-version 26.0 \
+    ${installer:+--sign "$installer" --timestamp} "$out"
+
+if [ -z "$notary" ]; then
+    echo "note: NOTARY_KEY, NOTARY_KEY_ID and NOTARY_ISSUER are not set; the package is not notarized"
+    exit 0
+fi
+auth=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+xcrun notarytool submit "$out" "${auth[@]}" --wait --output-format json > "$tmp/notary.json"
+if [ "$(plutil -extract status raw -o - "$tmp/notary.json")" != Accepted ]; then
+    cat "$tmp/notary.json"; echo
+    xcrun notarytool log "$(plutil -extract id raw -o - "$tmp/notary.json")" "${auth[@]}" || true
+    exit 1
+fi
+xcrun stapler staple "$out"

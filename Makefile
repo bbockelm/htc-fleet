@@ -25,7 +25,7 @@ WEB_DIST := internal/fleetd/webui/dist
 BUILDS   := internal/fleetd/builds/staged
 
 .PHONY: all build tools zygote dev-update web stage-web stage-zygote fleetd fleetd-files \
-	test race e2e rpm deb stage-packages clean
+	test race e2e rpm deb stage-packages mac-pkg clean
 
 all: build
 
@@ -127,6 +127,16 @@ stage-packages:
 			cp "$$f" $(ZYGOTE_DIR)/packages/; \
 		done; \
 	done
+
+# The installer package for arm64 Macs, unsigned unless the settings that
+# macmini/package/make-pkg names are set. HTCONDOR is a release directory of
+# HTCondor built for arm64 macOS.
+MAC_PKG ?= $(PKG_DIR)/htc-mac-$(VERSION).pkg
+
+mac-pkg:
+	@test -n "$(HTCONDOR)" || { echo "set HTCONDOR to an HTCondor release directory for arm64 macOS"; exit 1; }
+	@mkdir -p $(dir $(MAC_PKG))
+	$(HOSTGO) COMMIT=$(COMMIT) macmini/package/build "$(HTCONDOR)" "$(VERSION)" $(MAC_PKG)
 
 clean:
 	rm -rf bin dist $(PKG_STAGE) $(WEB_DIST)

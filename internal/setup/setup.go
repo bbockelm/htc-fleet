@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -53,6 +52,9 @@ func exists(path string) bool {
 // ownedByPackage asks the package managers on this machine whether a file is
 // theirs. If one cannot answer, the file counts as owned.
 func ownedByPackage(ctx context.Context, path string) bool {
+	if onMac {
+		return pkgutilOwns(ctx, path)
+	}
 	for _, query := range [][]string{{"dpkg-query", "--search", path}, {"rpm", "--query", "--file", path}} {
 		if _, err := exec.LookPath(query[0]); err != nil {
 			continue
@@ -74,9 +76,16 @@ type host struct {
 	self      func() (string, error)
 	owned     func(ctx context.Context, path string) bool
 	systemctl func(ctx context.Context, args ...string) error
+
+	// On a Mac launchd runs the agent, and only root may be able to change
+	// the program.
+	mac       bool
+	launchctl func(ctx context.Context, args ...string) error
+	rootOnly  func(path string) error
 }
 
-var machine = &host{self: os.Executable, owned: ownedByPackage, systemctl: systemctl}
+var machine = &host{self: os.Executable, owned: ownedByPackage, systemctl: systemctl,
+	mac: onMac, launchctl: launchctl, rootOnly: agent.CheckOwnedByRoot}
 
 func (h *host) path(p string) string { return filepath.Join(h.root, p) }
 
@@ -87,6 +96,9 @@ func Packaged(ctx context.Context) bool { return machine.packaged(ctx) }
 
 func (h *host) packaged(ctx context.Context) bool {
 	unit := filepath.Join(packagedUnits, serviceUnit)
+	if h.mac {
+		unit = daemonPlist
+	}
 	self, err := h.self()
 	return err != nil || h.owned(ctx, self) || h.exists(unit) && h.owned(ctx, unit)
 }
@@ -94,13 +106,16 @@ func (h *host) packaged(ctx context.Context) bool {
 // local reports whether the installer's kind of installation, or a unit of
 // it, is here.
 func (h *host) local() bool {
+	if h.mac { // the package's program is at localBinary too
+		return h.exists(localReceipt)
+	}
 	return h.exists(localReceipt) || h.exists(localBinary) || h.exists(filepath.Join(localUnits, serviceUnit))
 }
 
 // SelfUpdate says whether this program may replace itself. On a Mac only a
 // package replaces it.
 func SelfUpdate(ctx context.Context, cfg *agent.Config) string {
-	if runtime.GOOS == "darwin" || Packaged(ctx) {
+	if onMac || Packaged(ctx) {
 		return api.SelfUpdatePackage
 	}
 	self, err := os.Executable()
@@ -120,7 +135,7 @@ func Stale() string {
 	if !exists(localReceipt) {
 		return ""
 	}
-	for path, text := range localFiles() {
+	for path, text := range localFiles(onMac) {
 		if data, err := os.ReadFile(path); err != nil || string(data) != text { //nolint:gosec // fixed paths
 			return fmt.Sprintf("version %s is in use, but %s is from another version; run the installer again", version.Version, path)
 		}
@@ -136,7 +151,10 @@ func units(binary, guardLine, writable string) map[string]string {
 	}
 }
 
-func localFiles() map[string]string {
+func localFiles(mac bool) map[string]string {
+	if mac {
+		return map[string]string{daemonPlist: daemonFile(localBinary)}
+	}
 	files := map[string]string{localGuard: guard}
 	for name, text := range units(localBinary, "ExecStartPre=/bin/sh "+localGuard+"\n", "ReadWritePaths="+localDir+"\n") {
 		files[filepath.Join(localUnits, name)] = text
@@ -157,14 +175,25 @@ func replace(path string, data []byte, mode fs.FileMode) error {
 }
 
 // PackageFiles writes below root the files that a package owns, apart from
-// PackagedBinary.
+// the program: PackagedBinary, or on a Mac localBinary.
 func PackageFiles(root string) error {
+	if onMac {
+		return replace(filepath.Join(root, daemonPlist), []byte(daemonFile(localBinary)), 0o644)
+	}
 	for name, text := range units(PackagedBinary, "", "") {
 		if err := replace(filepath.Join(root, packagedUnits, name), []byte(text), 0o644); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// command is the link to localBinary that people type.
+func (h *host) command() string {
+	if h.mac {
+		return macCommand
+	}
+	return localCommand
 }
 
 // installLocally puts this program and what belongs to it in place.
@@ -186,12 +215,12 @@ func (h *host) installLocally() error {
 			return err
 		}
 	}
-	for path, text := range localFiles() {
+	for path, text := range localFiles(h.mac) {
 		if err := replace(h.path(path), []byte(text), 0o644); err != nil {
 			return err
 		}
 	}
-	command := h.path(localCommand)
+	command := h.path(h.command())
 	if err := os.MkdirAll(filepath.Dir(command), 0o755); err != nil { //nolint:gosec // a system directory
 		return err
 	}
@@ -208,10 +237,10 @@ func (h *host) installLocally() error {
 // command, guard and units. The settings, state and enrollment stay.
 func (h *host) removeLocal() error {
 	var errs []error
-	for path := range localFiles() {
+	for path := range localFiles(h.mac) {
 		errs = append(errs, os.RemoveAll(h.path(path)))
 	}
-	return errors.Join(append(errs, os.RemoveAll(h.path(localCommand)), os.RemoveAll(h.path(localDir)))...)
+	return errors.Join(append(errs, os.RemoveAll(h.path(h.command())), os.RemoveAll(h.path(localDir)))...)
 }
 
 // plan is what Install does with the programs.
@@ -243,6 +272,9 @@ func (h *host) plan(ctx context.Context) (plan, error) {
 
 // apply puts the programs in place as p says, and starts the agent.
 func (h *host) apply(ctx context.Context, p plan) error {
+	if h.mac {
+		return h.applyOnMac(ctx, p)
+	}
 	switch p {
 	case planLocal:
 		if err := h.installLocally(); err != nil {
@@ -281,7 +313,10 @@ func (h *host) apply(ctx context.Context, p plan) error {
 // file in agent.ConfigDir that names others wins over them. Without, the
 // settings must be there already.
 func Install(ctx context.Context, service string, keys []string) error {
-	if !exists("/run/systemd/system") {
+	switch {
+	case onMac && !exists("/bin/launchctl"):
+		return errors.New("this machine has no launchd")
+	case !onMac && !exists("/run/systemd/system"):
 		return errors.New("this machine does not run systemd")
 	}
 	p, err := machine.plan(ctx)
@@ -321,6 +356,9 @@ func Install(ctx context.Context, service string, keys []string) error {
 
 // Stop stops the agent for good, and with it every container.
 func Stop(ctx context.Context) error {
+	if onMac {
+		return machine.stopDaemon(ctx)
+	}
 	if !exists("/run/systemd/system") || systemctl(ctx, "cat", serviceUnit) != nil {
 		return nil
 	}
@@ -331,11 +369,17 @@ func Stop(ctx context.Context) error {
 // a package stays.
 func RemoveFiles(ctx context.Context, cfg *agent.Config) error {
 	var errs []error
-	if !Packaged(ctx) || machine.local() {
+	switch {
+	case onMac && Packaged(ctx):
+		errs = append(errs, os.RemoveAll(localReceipt)) // the rest is the package's
+	case !Packaged(ctx) || machine.local():
 		errs = append(errs, machine.removeLocal())
-		if exists("/run/systemd/system") {
+		if !onMac && exists("/run/systemd/system") {
 			errs = append(errs, systemctl(ctx, "daemon-reload"))
 		}
+	}
+	if onMac {
+		errs = append(errs, os.RemoveAll(DaemonLog))
 	}
 	for _, d := range []string{cfg.StateDir(), cfg.RunDir(), filepath.Dir(agent.DefaultConfigPath)} {
 		errs = append(errs, os.RemoveAll(d))

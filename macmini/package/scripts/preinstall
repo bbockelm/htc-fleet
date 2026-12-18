@@ -1,5 +1,6 @@
 #!/bin/bash
-# Stops what an earlier version left running.
+# Stops the LaunchDaemons of versions before htc-zygote started the guard and
+# HTCondor.
 for name in condor guard; do
     launchctl bootout "system/edu.wisc.chtc.htc-mac.$name" 2> /dev/null
 done
