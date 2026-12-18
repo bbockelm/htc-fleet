@@ -66,11 +66,34 @@ func ownedByPackage(ctx context.Context, path string) bool {
 	return false
 }
 
+// host is the machine that setup changes. Paths are as the machine names
+// them; root, which tests set, goes before each when a file is touched.
+type host struct {
+	root      string
+	self      func() (string, error)
+	owned     func(ctx context.Context, path string) bool
+	systemctl func(ctx context.Context, args ...string) error
+}
+
+var machine = &host{self: os.Executable, owned: ownedByPackage, systemctl: systemctl}
+
+func (h *host) path(p string) string { return filepath.Join(h.root, p) }
+
+func (h *host) exists(p string) bool { return exists(h.path(p)) }
+
 // Packaged reports whether a package looks after this installation.
-func Packaged(ctx context.Context) bool {
+func Packaged(ctx context.Context) bool { return machine.packaged(ctx) }
+
+func (h *host) packaged(ctx context.Context) bool {
 	unit := filepath.Join(packagedUnits, serviceUnit)
-	self, err := os.Executable()
-	return err != nil || ownedByPackage(ctx, self) || exists(unit) && ownedByPackage(ctx, unit)
+	self, err := h.self()
+	return err != nil || h.owned(ctx, self) || h.exists(unit) && h.owned(ctx, unit)
+}
+
+// local reports whether the installer's kind of installation, or a unit of
+// it, is here.
+func (h *host) local() bool {
+	return h.exists(localReceipt) || h.exists(localBinary) || h.exists(filepath.Join(localUnits, serviceUnit))
 }
 
 // SelfUpdate says whether this program may replace itself.
@@ -143,39 +166,112 @@ func PackageFiles(root string) error {
 }
 
 // installLocally puts this program and what belongs to it in place.
-func installLocally() error {
-	self, err := os.Executable()
+func (h *host) installLocally() error {
+	self, err := h.self()
 	if err != nil {
 		return err
 	}
 	// A person has decided, so whatever an update was doing is over.
-	if err := os.RemoveAll(filepath.Join(localDir, "update")); err != nil {
+	if err := os.RemoveAll(h.path(filepath.Join(localDir, "update"))); err != nil {
 		return err
 	}
 	if self != localBinary {
-		data, err := os.ReadFile(self) //nolint:gosec // ourselves
+		data, err := os.ReadFile(h.path(self)) //nolint:gosec // ourselves
 		if err != nil {
 			return err
 		}
-		if err := replace(localBinary, data, 0o755); err != nil {
+		if err := replace(h.path(localBinary), data, 0o755); err != nil {
 			return err
 		}
 	}
 	for path, text := range localFiles() {
-		if err := replace(path, []byte(text), 0o644); err != nil {
+		if err := replace(h.path(path), []byte(text), 0o644); err != nil {
 			return err
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(localCommand), 0o755); err != nil { //nolint:gosec // a system directory
+	command := h.path(localCommand)
+	if err := os.MkdirAll(filepath.Dir(command), 0o755); err != nil { //nolint:gosec // a system directory
 		return err
 	}
-	if err := os.Symlink(localBinary, localCommand+".new"); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := os.Symlink(localBinary, command+".new"); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	if err := os.Rename(localCommand+".new", localCommand); err != nil {
+	if err := os.Rename(command+".new", command); err != nil {
 		return err
 	}
-	return replace(localReceipt, []byte(version.Version+"\n"), 0o644)
+	return replace(h.path(localReceipt), []byte(version.Version+"\n"), 0o644)
+}
+
+// removeLocal deletes the installer's kind of installation: the program, its
+// command, guard and units. The settings, state and enrollment stay.
+func (h *host) removeLocal() error {
+	var errs []error
+	for path := range localFiles() {
+		errs = append(errs, os.RemoveAll(h.path(path)))
+	}
+	return errors.Join(append(errs, os.RemoveAll(h.path(localCommand)), os.RemoveAll(h.path(localDir)))...)
+}
+
+// plan is what Install does with the programs.
+type plan int
+
+const (
+	planLocal        plan = iota // put this program in place, as the installer does
+	planPackaged                 // use the package's
+	planReplaceLocal             // use the package's, and remove the installer's
+)
+
+// plan decides, before anything is written, what Install does.
+func (h *host) plan(ctx context.Context) (plan, error) {
+	if !h.packaged(ctx) {
+		return planLocal, nil
+	}
+	self, err := h.self()
+	switch {
+	case err == nil && h.owned(ctx, self) && h.local():
+		return planReplaceLocal, nil
+	case err == nil && h.owned(ctx, self):
+		return planPackaged, nil
+	case err == nil && strings.HasPrefix(self, localDir+"/") && h.exists(PackagedBinary) && h.owned(ctx, PackagedBinary):
+		return 0, fmt.Errorf("htc-zygote is also installed as a package. Run the same command as sudo %s install: "+
+			"it replaces this installation with the package's, and keeps the machine's enrollment", PackagedBinary)
+	}
+	return 0, errors.New("htc-zygote was installed as a package; upgrade it with the package manager")
+}
+
+// apply puts the programs in place as p says, and starts the agent.
+func (h *host) apply(ctx context.Context, p plan) error {
+	switch p {
+	case planLocal:
+		if err := h.installLocally(); err != nil {
+			return err
+		}
+	case planReplaceLocal:
+		// Disabled first: what enabled it names the unit that goes.
+		if err := h.systemctl(ctx, "disable", "--quiet", serviceUnit); err != nil {
+			return err
+		}
+		if err := h.removeLocal(); err != nil {
+			return err
+		}
+		fmt.Println("Replaced the installation by the installer with the package's.")
+	}
+	// A reload runs the program that is running again, so the package's
+	// program takes over only by a restart. Containers keep running.
+	start := "reload-or-restart" // starts it if it is not running
+	if p == planReplaceLocal {
+		start = "restart"
+	}
+	for _, args := range [][]string{
+		{"daemon-reload"},
+		{"enable", "--quiet", serviceUnit},
+		{start, serviceUnit},
+	} {
+		if err := h.systemctl(ctx, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Install sets this machine up and starts the agent. With a service and keys
@@ -185,9 +281,9 @@ func Install(ctx context.Context, service string, keys []string) error {
 	if !exists("/run/systemd/system") {
 		return errors.New("this machine does not run systemd")
 	}
-	packaged := Packaged(ctx)
-	if self, err := os.Executable(); packaged && (err != nil || !ownedByPackage(ctx, self)) {
-		return errors.New("htc-zygote was installed as a package; upgrade it with the package manager")
+	p, err := machine.plan(ctx)
+	if err != nil {
+		return err
 	}
 	path := agent.DefaultConfigPath
 	// A file that would be refused stops this before anything is written.
@@ -210,21 +306,7 @@ func Install(ctx context.Context, service string, keys []string) error {
 	if service != "" && from["release_keys"] == agent.FromFile {
 		fmt.Printf("%s has release_keys of its own, which it keeps.\n", path)
 	}
-	if !packaged {
-		if err := installLocally(); err != nil {
-			return err
-		}
-	}
-	for _, args := range [][]string{
-		{"daemon-reload"},
-		{"enable", "--quiet", serviceUnit},
-		{"reload-or-restart", serviceUnit}, // starts it if it is not running
-	} {
-		if err := systemctl(ctx, args...); err != nil {
-			return err
-		}
-	}
-	return nil
+	return machine.apply(ctx, p)
 }
 
 // Stop stops the agent for good, and with it every container.
@@ -239,11 +321,8 @@ func Stop(ctx context.Context) error {
 // a package stays.
 func RemoveFiles(ctx context.Context, cfg *agent.Config) error {
 	var errs []error
-	if !Packaged(ctx) {
-		for path := range localFiles() {
-			errs = append(errs, os.RemoveAll(path))
-		}
-		errs = append(errs, os.RemoveAll(localCommand), os.RemoveAll(localDir))
+	if !Packaged(ctx) || machine.local() {
+		errs = append(errs, machine.removeLocal())
 		if exists("/run/systemd/system") {
 			errs = append(errs, systemctl(ctx, "daemon-reload"))
 		}

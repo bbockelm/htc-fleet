@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { authorize, expect, signIn, signOut, test, zygoteVersion, type Host } from '../fixtures';
 
 // The tests share one demo, and each builds on those before it.
@@ -208,8 +209,9 @@ test('the line that installs htc-zygote is shown when the service has it', async
     expect(session.install).toBe(line);
     expect((await page.request.get(demo.url + '/install.sh')).status()).toBe(200);
   } else {
-    // This build has no installer.
-    await expect(page.getByText('htc-zygote package')).toBeVisible();
+    // The demo has no installer, since its address is not https.
+    await expect(page.getByRole('radio', { name: 'Debian or Ubuntu (.deb)' })).toBeChecked();
+    await expect(page.getByText(line)).toHaveCount(0);
     await page.route('**/web/v1/session', async (route) => {
       const response = await route.fetch();
       await route.fulfill({ response, json: { ...(await response.json()), install: line, arches: ['amd64', 'arm64'] } });
@@ -217,12 +219,50 @@ test('the line that installs htc-zygote is shown when the service has it', async
     await page.reload();
   }
   await expect(page.getByText(line)).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'One-line installer' })).toBeChecked();
   if (browserName === 'chromium') {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.getByRole('button', { name: 'Copy' }).click();
     await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(line);
   }
+});
+
+test('the packages of htc-zygote are offered, with the commands that install them', async ({ page, demo, browserName }) => {
+  await signIn(page, demo, 'olive', '/add');
+  await page.getByText('RHEL, Fedora or Rocky (.rpm)').click();
+  await page.getByText('ARM (aarch64)').click();
+  const name = 'htc-zygote-1.2.0-1.aarch64.rpm';
+  const url = `${demo.url}/download/packages/${name}`;
+  const download = await page.request.get(url);
+  expect(download.status()).toBe(200);
+  expect(download.headers()['content-type']).toBe('application/x-rpm');
+  const body = await download.body();
+  expect(body.toString()).toBe(`the package ${name}\n`);
+  const sum = createHash('sha256').update(body).digest('hex');
+  const fetchLine = `curl -fLO ${url}\necho '${sum}  ${name}' | sha256sum -c`;
+  const steps = page.getByRole('main').getByRole('listitem');
+  await expect(steps).toHaveCount(4);
+  await expect(steps.nth(0).locator('pre')).toHaveText(fetchLine);
+  await expect(steps.nth(1).locator('pre')).toHaveText(`sudo dnf install ./${name}`);
+  // The keys are the service's own, as the installer has them.
+  const session = await (await page.request.get(demo.url + '/web/v1/session')).json();
+  expect(session.release_keys.length).toBeGreaterThan(0);
+  for (const key of session.release_keys) expect(key).toMatch(/^ml-dsa-87:[A-Za-z0-9+/=]+$/);
+  await expect(steps.nth(2).locator('pre')).toHaveText(
+    `printf '%s\\n' ${session.release_keys.join(' ')} | sudo /usr/sbin/htc-zygote install -service ${demo.url} -release-keys -`,
+  );
+  await expect(steps.nth(3).locator('pre')).toHaveText('sudo htc-zygote enroll');
+  expect((await (await page.request.get(`${demo.url}/download/packages/SHA256SUMS`)).text()).split('\n')).toContain(`${sum}  ${name}`);
+  if (browserName === 'chromium') {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await steps.nth(0).getByRole('button', { name: 'Copy' }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(fetchLine);
+  }
+
+  await page.getByText('Debian or Ubuntu (.deb)').click();
+  await expect(page.getByRole('radio', { name: 'x86_64 (Intel or AMD)' })).toBeChecked();
+  await expect(steps.nth(1).locator('pre')).toHaveText('sudo apt install ./htc-zygote_1.2.0-1_amd64.deb');
 });
 
 test('an owner revokes a machine, which loses its access', async ({ page, demo }) => {

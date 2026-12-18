@@ -25,7 +25,7 @@ WEB_DIST := internal/fleetd/webui/dist
 BUILDS   := internal/fleetd/builds/staged
 
 .PHONY: all build tools zygote dev-update web stage-web stage-zygote fleetd fleetd-files \
-	test race e2e rpm deb clean
+	test race e2e rpm deb stage-packages clean
 
 all: build
 
@@ -115,6 +115,18 @@ rpm:
 
 deb:
 	$(call package,deb)
+
+# htc-fleetd offers the packages of htc-zygote in $(ZYGOTE_DIR)/packages to
+# machines. Run it after "make rpm deb" for each of $(ZYGOTE_ARCHES).
+stage-packages:
+	rm -rf $(ZYGOTE_DIR)/packages && mkdir -p $(ZYGOTE_DIR)/packages
+	set -e; for arch in $(ZYGOTE_ARCHES); do \
+		case $$arch in amd64) rpm=x86_64 ;; arm64) rpm=aarch64 ;; *) rpm=$$arch ;; esac; \
+		for f in $(PKG_DIR)/htc-zygote_*_$$arch.deb $(PKG_DIR)/htc-zygote-*.$$rpm.rpm; do \
+			test -f "$$f" || { echo "no $$f; run make rpm deb PKG_ARCH=$$arch"; exit 1; }; \
+			cp "$$f" $(ZYGOTE_DIR)/packages/; \
+		done; \
+	done
 
 clean:
 	rm -rf bin dist $(PKG_STAGE) $(WEB_DIST)

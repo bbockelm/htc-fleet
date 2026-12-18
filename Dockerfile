@@ -3,6 +3,9 @@
 #   make zygote dev-update web
 #   make fleetd-files GOOS=linux GOARCH=arm64
 #   docker build --platform linux/arm64 -t htc-fleetd .
+#
+# bin/zygote/packages holds the packages of htc-zygote that machines may
+# install, if "make stage-packages" put them there.
 FROM docker.io/library/debian:trixie-slim
 ARG TARGETARCH
 RUN apt-get update \

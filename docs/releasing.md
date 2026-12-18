@@ -21,7 +21,7 @@
 | `htc-zygote` RPM and deb | For hosts that a package manager looks after |
 | `chtc-spark-VERSION.json`, `chtc-spark-vpn-VERSION.json` | Signed releases for a fleet's configuration repository |
 | `SHA256SUMS` | Checksums |
-| `ghcr.io/bbockelm/htc-fleetd` | The web service as a container |
+| `ghcr.io/bbockelm/htc-fleetd` | The web service as a container, with `htc-zygote` and its RPM and deb packages for hosts in `/usr/share/htc-fleet/zygote` |
 | `ghcr.io/bbockelm/htc-ep` | The execution point that the Spark releases run |
 
 ## Signing
@@ -37,6 +37,11 @@ make web zygote dev-update     # needs Node 24
 make fleetd                    # one file, for this machine: dist/single
 make fleetd-files GOOS=linux   # for packages: dist/files
 make rpm deb                   # dist/packages
+make stage-packages            # bin/zygote/packages, for the container
 ```
+
+`stage-packages` wants the `htc-zygote` packages for both architectures:
+`make fleetd-files GOOS=linux GOARCH=arm64` and `make rpm deb PKG_ARCH=arm64`
+make them for ARM.
 
 `dev-update` signs with a key made on the spot, which no host trusts.

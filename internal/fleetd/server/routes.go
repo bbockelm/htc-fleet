@@ -65,6 +65,7 @@ func (s *Server) routes() []route {
 		{"GET", "/login/callback", visitor, s.finishLogin},
 		{"GET", "/install.sh", anyone, s.installScript},
 		{"GET", api.DownloadPath + "{file}", anyone, s.download},
+		{"GET", packagesPath + "{file}", anyone, s.downloadPackage},
 		{"POST", "/webhook/git", anyone, s.webhook},
 
 		{"GET", api.MetadataPath, anyone, s.oauthMetadata},

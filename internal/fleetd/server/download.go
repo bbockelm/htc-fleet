@@ -106,3 +106,62 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, _ *request) {
 	slices.Sort(have)
 	http.Error(w, "There is no such file. There is "+strings.Join(have, ", ")+" and SHA256SUMS.", http.StatusNotFound)
 }
+
+// packagesPath is followed by a package's file name.
+const packagesPath = api.DownloadPath + builds.PackagesDir + "/"
+
+// packages returns the packages of htc-zygote that machines may install. It
+// logs a problem when it is not the one it logged last.
+func (s *Server) packages() []*builds.Package {
+	all, err := s.builds.Packages(s.cfg.Keys())
+	problem := ""
+	if err != nil {
+		problem = err.Error()
+	}
+	s.packagesMu.Lock()
+	defer s.packagesMu.Unlock()
+	if problem != s.packagesProblem {
+		if problem != "" {
+			s.log.Warn("some packages of htc-zygote are not offered", "err", err)
+		} else {
+			s.log.Info("the packages of htc-zygote are as they should be")
+		}
+		s.packagesProblem = problem
+	}
+	return all
+}
+
+// downloadPackage serves the packages and their digests. It serves only the
+// files that Packages names.
+func (s *Server) downloadPackage(w http.ResponseWriter, r *http.Request, _ *request) {
+	if !s.downloadAllowed(w, r) {
+		return
+	}
+	all := s.packages()
+	if len(all) == 0 {
+		http.Error(w, "This service offers no packages of htc-zygote.", http.StatusNotFound)
+		return
+	}
+	file := r.PathValue("file")
+	if file == "SHA256SUMS" {
+		var out bytes.Buffer
+		for _, p := range all {
+			fmt.Fprintf(&out, "%s  %s\n", p.SHA256, p.Name)
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(out.Bytes()))
+		return
+	}
+	var have []string
+	for _, p := range all {
+		if p.Name == file {
+			if err := p.Serve(w, r); err != nil {
+				s.log.Error("serving a package", "file", file, "err", err)
+				http.Error(w, "The file could not be read.", http.StatusInternalServerError)
+			}
+			return
+		}
+		have = append(have, p.Name)
+	}
+	http.Error(w, "There is no such file. There is "+strings.Join(have, ", ")+" and SHA256SUMS.", http.StatusNotFound)
+}

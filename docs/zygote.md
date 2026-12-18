@@ -16,6 +16,32 @@ machine are yours. If staff have to approve machines that you add, it says so
 and waits for them; it starts by itself once they do, also if you close it.
 Run the same line again to upgrade.
 
+### From a package
+
+The service's Add a machine page offers RPM and deb packages, for x86_64 and
+ARM, with their SHA-256 sums and the commands that install them. With a deb:
+
+```
+curl -fLO https://fleet.example.org/download/packages/htc-zygote_1.2.3-1_amd64.deb
+echo 'SHA256  htc-zygote_1.2.3-1_amd64.deb' | sha256sum -c
+sudo apt install ./htc-zygote_1.2.3-1_amd64.deb
+printf '%s\n' KEY... | sudo /usr/sbin/htc-zygote install -service https://fleet.example.org -release-keys -
+sudo htc-zygote enroll
+```
+
+With an RPM, `sudo dnf install ./htc-zygote-1.2.3-1.x86_64.rpm` takes the place
+of `apt`. The package installs the program and the units, and starts nothing.
+`htc-zygote install` keeps the service and the release keys that the service
+trusts, then enables and starts `htc-zygote.service`. `enroll` shows the
+address and the code. To upgrade, install the newer package; the running agent
+is reloaded, and containers keep running.
+
+On a machine that has the installer's kind of installation, `install` from the
+package removes the installer's program, command, guard and units, as `remove`
+does, keeps the settings, the state and the enrollment, and restarts the
+agent as the package's program; containers keep running. The installer's
+program, run while the package is there, says to run the package's instead.
+
 | `sudo htc-zygote ...` | |
 |---|---|
 | `status` | What the machine is doing, and why |

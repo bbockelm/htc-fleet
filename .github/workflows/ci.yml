@@ -112,11 +112,14 @@ jobs:
           (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/goreleaser/nfpm/v2/cmd/nfpm)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: make zygote dev-update stage-web stage-zygote
-      - name: Test what is embedded
-        run: .github/scripts/embedded-tests.sh bin/dev-key/key.pub
       - run: make fleetd GOOS=linux GOARCH=amd64
       - run: make fleetd-files GOOS=linux GOARCH=amd64
+      - run: make fleetd-files GOOS=linux GOARCH=arm64
       - run: make rpm deb PKG_ARCH=amd64
+      - run: make rpm deb PKG_ARCH=arm64
+      - run: make stage-packages
+      - name: Test what is embedded
+        run: .github/scripts/embedded-tests.sh bin/dev-key/key.pub
       - name: Download the previous release's packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -126,6 +129,8 @@ jobs:
       - name: Build the container
         run: docker build -t htc-fleetd:test .
       - run: docker run --rm htc-fleetd:test version
+      - name: Test what the image holds
+        run: .github/scripts/image-tests.sh htc-fleetd:test
 
   browser:
     name: Browser tests

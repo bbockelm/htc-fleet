@@ -4,7 +4,8 @@
 // A build is a file named htc-zygote-linux-<arch>; the update is update.json
 // beside them. They all come from the first of these places that has a build:
 // the configured directory, the directory a package installs (build tag
-// package_files), and what is compiled in (build tag embed_zygote).
+// package_files), and what is compiled in (build tag embed_zygote). Packages of
+// htc-zygote are in the directory PackagesDir beside builds on disk.
 package builds
 
 import (
@@ -185,33 +186,73 @@ func (s *Set) sumBody(arch string, body []byte) string {
 
 // file describes a build on disk, or returns nil if there is none.
 func (s *Set) file(path, arch string) (*Build, error) {
-	fi, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+	sum, err := s.sumFile(path, true)
+	if sum == "" || err != nil {
 		return nil, err
 	}
+	return &Build{Arch: arch, SHA256: sum, path: path}, nil
+}
+
+// sumFile returns the SHA-256 of a file, or "" if there is no file. With
+// follow false, a symbolic link is refused.
+func (s *Set) sumFile(path string, follow bool) (string, error) {
+	stat := os.Stat
+	if !follow {
+		stat = os.Lstat
+	}
+	fi, err := stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
 	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return "", fmt.Errorf("%s is not a regular file", path)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if d, ok := s.digests[path]; ok && d.size == fi.Size() && d.mod.Equal(fi.ModTime()) {
-		return &Build{Arch: arch, SHA256: d.sum, path: path}, nil
+		return d.sum, nil
 	}
-	f, err := os.Open(path) //nolint:gosec // a build in the operator's directory
+	var f *os.File
+	if follow {
+		f, err = os.Open(path) //nolint:gosec // a file in the operator's directory
+	} else {
+		f, err = openRegular(path)
+	}
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return nil, err
+		return "", err
 	}
 	d := digest{size: fi.Size(), mod: fi.ModTime(), sum: hex.EncodeToString(h.Sum(nil))}
 	s.digests[path] = d
-	return &Build{Arch: arch, SHA256: d.sum, path: path}, nil
+	return d.sum, nil
+}
+
+// openRegular opens a file that is not a symbolic link, and that is the file
+// that was looked at, should the name have been replaced in between.
+func openRegular(path string) (*os.File, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	f, err := os.Open(path) //nolint:gosec // checked above, and again below
+	if err != nil {
+		return nil, err
+	}
+	if after, err := f.Stat(); err != nil || !os.SameFile(before, after) {
+		_ = f.Close()
+		return nil, errors.Join(fmt.Errorf("%s changed while it was opened", path), err)
+	}
+	return f, nil
 }
 
 // Serve answers a GET or HEAD with the build.

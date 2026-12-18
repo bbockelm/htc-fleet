@@ -101,14 +101,32 @@ type webSessionInfo struct {
 	// Provider is where people sign in.
 	Provider string `json:"provider"`
 	Version  string `json:"version"`
+	// Service is the address that machines connect to, and ReleaseKeys
+	// the keys that it trusts to sign releases.
+	Service     string   `json:"service"`
+	ReleaseKeys []string `json:"release_keys"`
 	// Install is the command that installs a machine, if there is one.
-	Install  string   `json:"install,omitempty"`
-	Arches   []string `json:"arches,omitempty"`
-	Awaiting int      `json:"awaiting,omitempty"` // for staff
+	Install  string       `json:"install,omitempty"`
+	Arches   []string     `json:"arches,omitempty"`
+	Packages []webPackage `json:"packages,omitempty"`
+	Awaiting int          `json:"awaiting,omitempty"` // for staff
+}
+
+// webPackage is a package of htc-zygote that machines may install.
+type webPackage struct {
+	Name    string `json:"name"`
+	Format  string `json:"format"` // deb or rpm
+	Arch    string `json:"arch"`   // amd64 or arm64
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
+	URL     string `json:"url"`
 }
 
 func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) {
-	out := webSessionInfo{Version: version.Version}
+	out := webSessionInfo{Version: version.Version, Service: s.cfg.PublicURL, ReleaseKeys: []string{}}
+	for _, k := range s.cfg.Keys() {
+		out.ReleaseKeys = append(out.ReleaseKeys, release.FormatPublicKey(k))
+	}
 	if u, err := url.Parse(s.cfg.OIDC.Issuer); err == nil {
 		out.Provider = u.Hostname()
 	}
@@ -119,6 +137,10 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 				out.Arches = append(out.Arches, a)
 			}
 		}
+	}
+	for _, p := range s.packages() {
+		out.Packages = append(out.Packages, webPackage{Name: p.Name, Format: p.Format, Arch: p.Arch, Version: p.Version,
+			SHA256: p.SHA256, URL: s.cfg.PublicURL + packagesPath + p.Name})
 	}
 	if err := s.readGrant(r.Context(), q); err != nil {
 		s.webFail(w, r, err)

@@ -29,6 +29,7 @@ var rules = map[string]access{
 	"GET /login/callback":                     visitor,
 	"GET /install.sh":                         anyone,
 	"GET /download/{file}":                    anyone,
+	"GET /download/packages/{file}":           anyone,
 	"POST /webhook/git":                       anyone,
 	"GET " + api.MetadataPath:                 anyone,
 	"POST /oauth/register":                    anyone,

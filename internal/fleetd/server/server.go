@@ -115,9 +115,13 @@ type Server struct {
 	prompt      chan struct{}
 	previewing  sync.Mutex
 
-	update       atomic.Pointer[updateState]
-	updating     sync.Mutex // held while the update is read or offered
-	promptUpdate chan struct{}
+	update   atomic.Pointer[updateState]
+	updating sync.Mutex // held while the update is read or offered
+	// packagesProblem is the last problem with the packages that was
+	// logged.
+	packagesMu      sync.Mutex
+	packagesProblem string
+	promptUpdate    chan struct{}
 
 	stopping chan struct{} // closed when shutdown starts, to end the long polls
 
@@ -221,6 +225,14 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	}
 	if _, _, why := s.distribution(); why != "" {
 		s.log.Info("machines are not offered an installation", "reason", why)
+	}
+	// Hashed now, so that the first person to ask does not wait.
+	if pkgs := s.packages(); len(pkgs) > 0 {
+		names := make([]string, 0, len(pkgs))
+		for _, p := range pkgs {
+			names = append(names, p.Name)
+		}
+		s.log.Info("machines are offered packages of htc-zygote", "packages", names)
 	}
 	files, err := webui.Export()
 	if err == nil {

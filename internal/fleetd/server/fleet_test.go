@@ -1,12 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,6 +16,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -427,31 +430,51 @@ type answered struct {
 	Length     int64
 }
 
-func TestDownloads(t *testing.T) {
-	get := func(f *fleet, method, path, etag string) (answered, string) {
-		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), method, f.url+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Host = "evil.example.org"
-		if etag != "" {
-			req.Header.Set("If-None-Match", etag)
-		}
-		resp, err := f.client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		b, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return answered{resp.StatusCode, resp.Header, resp.ContentLength}, string(b)
+// lockedBuffer collects a log.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// fetch asks for a download as a machine would, naming another host.
+func fetch(t *testing.T, f *fleet, method, path, etag string) (answered, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, f.url+path, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	req.Host = "evil.example.org"
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	resp, err := f.client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answered{resp.StatusCode, resp.Header, resp.ContentLength}, string(b)
+}
+
+func TestDownloads(t *testing.T) {
 	none := newFleet(t)
 	for _, p := range []string{"/install.sh", "/download/SHA256SUMS", "/download/htc-zygote-linux-arm64"} {
-		if resp, body := get(none, "GET", p, ""); resp.StatusCode != 404 || !strings.Contains(body, "without builds") {
+		if resp, body := fetch(t, none, "GET", p, ""); resp.StatusCode != 404 || !strings.Contains(body, "without builds") {
 			t.Errorf("%s: %d %s", p, resp.StatusCode, body)
 		}
 	}
@@ -462,35 +485,35 @@ func TestDownloads(t *testing.T) {
 		}
 		f.opts.Installer = func(p InstallerParams) ([]byte, error) { return json.Marshal(p) }
 	})
-	resp, body := get(f, "GET", "/download/htc-zygote-linux-arm64", "")
+	resp, body := fetch(t, f, "GET", "/download/htc-zygote-linux-arm64", "")
 	etag := resp.Header.Get("ETag")
 	if resp.StatusCode != 200 || body != "arm build" || len(etag) != 66 || !strings.HasPrefix(resp.Header.Get("Cache-Control"), "public") {
 		t.Errorf("%d %q %v", resp.StatusCode, body, resp.Header)
 	}
-	if resp, body := get(f, "HEAD", "/download/htc-zygote-linux-arm64", ""); resp.StatusCode != 200 || body != "" || resp.Length != 9 {
+	if resp, body := fetch(t, f, "HEAD", "/download/htc-zygote-linux-arm64", ""); resp.StatusCode != 200 || body != "" || resp.Length != 9 {
 		t.Errorf("HEAD: %d %q", resp.StatusCode, body)
 	}
-	if resp, _ := get(f, "GET", "/download/htc-zygote-linux-arm64", etag); resp.StatusCode != 304 {
+	if resp, _ := fetch(t, f, "GET", "/download/htc-zygote-linux-arm64", etag); resp.StatusCode != 304 {
 		t.Errorf("with its ETag: %d", resp.StatusCode)
 	}
 	digest := strings.Trim(etag, `"`)
 	if want := sha256.Sum256([]byte("arm build")); digest != hex.EncodeToString(want[:]) {
 		t.Errorf("digest = %s", digest)
 	}
-	if _, body := get(f, "GET", "/download/SHA256SUMS", ""); body != digest+"  htc-zygote-linux-arm64\n" {
+	if _, body := fetch(t, f, "GET", "/download/SHA256SUMS", ""); body != digest+"  htc-zygote-linux-arm64\n" {
 		t.Errorf("SHA256SUMS = %q", body)
 	}
 	for _, p := range []string{"/download/htc-zygote-linux-amd64", "/download/update.json", "/download/..%2fsecret"} {
-		if resp, _ := get(f, "GET", p, ""); resp.StatusCode != 404 {
+		if resp, _ := fetch(t, f, "GET", p, ""); resp.StatusCode != 404 {
 			t.Errorf("%s: %d", p, resp.StatusCode)
 		}
 	}
 	for _, p := range []string{"/install.sh", "/download/SHA256SUMS"} {
-		if resp, _ := get(f, "POST", p, ""); resp.StatusCode != 405 {
+		if resp, _ := fetch(t, f, "POST", p, ""); resp.StatusCode != 405 {
 			t.Errorf("POST %s: %d", p, resp.StatusCode)
 		}
 	}
-	_, script := get(f, "GET", "/install.sh", "")
+	_, script := fetch(t, f, "GET", "/install.sh", "")
 	var p InstallerParams
 	if err := json.Unmarshal([]byte(script), &p); err != nil || p.ServiceURL != f.url || len(p.ReleaseKeys) != 1 ||
 		p.Builds["arm64"] != (InstallerBuild{f.url + "/download/htc-zygote-linux-arm64", digest}) {
@@ -499,6 +522,169 @@ func TestDownloads(t *testing.T) {
 	var s webSessionInfo
 	f.owner().get("/session", &s)
 	if s.Install != "curl -fsSL "+f.url+"/install.sh | sh" || len(s.Arches) != 1 {
+		t.Errorf("session = %+v", s)
+	}
+}
+
+// packageNames are the packages that packageFleet offers.
+var packageNames = []string{"htc-zygote_1.2.3-1_amd64.deb", "htc-zygote_1.2.3-1_arm64.deb", "htc-zygote-1.2.3-1.x86_64.rpm", "htc-zygote-1.2.3-1.aarch64.rpm"}
+
+// packageFleet is a service with builds of v1.2.3 and their packages, a
+// package of an older version, and a file that is not a package. It trusts
+// two keys.
+func packageFleet(t *testing.T) (f *fleet, dir string, logs *lockedBuffer) {
+	t.Helper()
+	names := packageNames
+	logs = &lockedBuffer{}
+	other, _ := newKey(t)
+	f = newFleet(t, func(f *fleet) {
+		f.opts.Logger = slog.New(slog.NewTextHandler(logs, nil))
+		f.cfg.ReleaseKeys = append(f.cfg.ReleaseKeys, release.FormatPublicKey(other))
+		f.cfg.ZygoteDir = t.TempDir()
+		f.putUpdate("v1.2.3", f.key)
+		dir = filepath.Join(f.cfg.ZygoteDir, "packages")
+		if err := os.Mkdir(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		// Left from an earlier version, so not offered.
+		if err := os.WriteFile(filepath.Join(dir, "htc-zygote_1.2.2-1_amd64.deb"), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("package "+name), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(f.cfg.ZygoteDir, "secret"), []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.opts.Installer = func(p InstallerParams) ([]byte, error) { return json.Marshal(p) }
+	})
+	return f, dir, logs
+}
+
+func packageDigest(name string) string {
+	s := sha256.Sum256([]byte("package " + name))
+	return hex.EncodeToString(s[:])
+}
+
+func TestDownloadPackages(t *testing.T) {
+	names := packageNames
+	f, _, _ := packageFleet(t)
+	digest := packageDigest
+	types := map[string]string{".deb": "application/vnd.debian.binary-package", ".rpm": "application/x-rpm"}
+	for _, name := range names {
+		resp, body := fetch(t, f, "GET", "/download/packages/"+name, "")
+		if resp.StatusCode != 200 || body != "package "+name || resp.Header.Get("Content-Type") != types[filepath.Ext(name)] ||
+			resp.Header.Get("ETag") != `"`+digest(name)+`"` || !strings.Contains(resp.Header.Get("Content-Disposition"), name) {
+			t.Errorf("%s: %d %q %v", name, resp.StatusCode, body, resp.Header)
+		}
+		if resp, body := fetch(t, f, "HEAD", "/download/packages/"+name, ""); resp.StatusCode != 200 || body != "" {
+			t.Errorf("HEAD %s: %d", name, resp.StatusCode)
+		}
+	}
+	_, sums := fetch(t, f, "GET", "/download/packages/SHA256SUMS", "")
+	want := ""
+	for _, name := range names {
+		want += digest(name) + "  " + name + "\n"
+	}
+	if sums != want {
+		t.Errorf("SHA256SUMS = %q, want %q", sums, want)
+	}
+	// Only the files that are packages are served, and nothing outside.
+	for _, p := range []string{"/download/packages/secret", "/download/packages/..%2fsecret", "/download/packages/../secret",
+		"/download/packages/%2e%2e/secret", "/download/packages/htc-zygote-linux-arm64", "/download/packages/htc-zygote_1.2.3-1_i386.deb",
+		"/download/htc-zygote_1.2.3-1_amd64.deb", "/download/packages/x/htc-zygote_1.2.3-1_amd64.deb"} {
+		if resp, body := fetch(t, f, "GET", p, ""); resp.StatusCode == 200 || strings.Contains(body, "secret") {
+			t.Errorf("%s: %d %q", p, resp.StatusCode, body)
+		}
+	}
+	if resp, body := fetch(t, f, "GET", "/download/packages/nothing.deb", ""); resp.StatusCode != 404 || !strings.Contains(body, names[2]) {
+		t.Errorf("a missing package: %d %q", resp.StatusCode, body)
+	}
+	if resp, _ := fetch(t, f, "POST", "/download/packages/"+names[0], ""); resp.StatusCode != 405 {
+		t.Errorf("POST: %d", resp.StatusCode)
+	}
+
+}
+
+// A package of another version, or a link, is not served. Each problem is
+// logged once, however often the packages are read.
+func TestDownloadPackagesRefused(t *testing.T) {
+	names := packageNames
+	f, dir, logs := packageFleet(t)
+	if resp, _ := fetch(t, f, "GET", "/download/packages/htc-zygote_1.2.2-1_amd64.deb", ""); resp.StatusCode != 404 {
+		t.Errorf("the old package: %d", resp.StatusCode)
+	}
+
+	for range 3 {
+		var s webSessionInfo
+		f.owner().get("/session", &s)
+	}
+	// The old package was found on every request, and logged once.
+	if n := strings.Count(logs.String(), "htc-zygote_1.2.2-1_amd64.deb is not offered"); n != 1 {
+		t.Errorf("logged %d times:\n%s", n, logs.String())
+	}
+	// A symbolic link is not followed.
+	if err := os.WriteFile(filepath.Join(f.cfg.ZygoteDir, "elsewhere"), []byte("package "+names[3]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, names[3])); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.cfg.ZygoteDir, "elsewhere"), filepath.Join(dir, names[3])); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := fetch(t, f, "GET", "/download/packages/"+names[3], ""); resp.StatusCode != 404 {
+		t.Errorf("a link: %d %q", resp.StatusCode, body)
+	}
+	if err := os.Remove(filepath.Join(dir, names[3])); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, names[3]), []byte("package "+names[3]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPackagesInTheSession(t *testing.T) {
+	names := packageNames
+	f, dir, _ := packageFleet(t)
+	digest := packageDigest
+	var s webSessionInfo
+	f.owner().get("/session", &s)
+	if s.Service != f.url || len(s.Packages) != 4 {
+		t.Fatalf("session = %+v", s)
+	}
+	// The keys are the service's, which the package does not know.
+	if want := f.cfg.ReleaseKeys; !slices.Equal(s.ReleaseKeys, want) || len(want) != 2 {
+		t.Errorf("release keys %v, want %v", s.ReleaseKeys, want)
+	}
+	if p := s.Packages[2]; p != (webPackage{Name: names[2], Format: "rpm", Arch: "amd64", Version: "1.2.3-1", SHA256: digest(names[2]),
+		URL: f.url + "/download/packages/" + names[2]}) {
+		t.Errorf("%+v", p)
+	}
+
+	// The packages may go; then none are offered.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := fetch(t, f, "GET", "/download/packages/"+names[0], ""); resp.StatusCode != 404 || !strings.Contains(body, "no packages") {
+		t.Errorf("without packages: %d %q", resp.StatusCode, body)
+	}
+	var after webSessionInfo
+	if f.owner().get("/session", &after); len(after.Packages) != 0 || after.Install == "" {
+		t.Errorf("session = %+v", after)
+	}
+}
+
+// A service without builds offers no packages either.
+func TestNoPackagesWithoutBuilds(t *testing.T) {
+	f := newFleet(t)
+	if resp, body := fetch(t, f, "GET", "/download/packages/SHA256SUMS", ""); resp.StatusCode != 404 || !strings.Contains(body, "no packages") {
+		t.Errorf("%d %q", resp.StatusCode, body)
+	}
+	var s webSessionInfo
+	if f.owner().get("/session", &s); len(s.Packages) != 0 || s.Service != f.url {
 		t.Errorf("session = %+v", s)
 	}
 }

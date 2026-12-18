@@ -4,9 +4,110 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { CopyLine } from '@/components/CopyLine';
 import { Card, Page, SignedElsewhere } from '@/components/ui';
+import type { Session, ZygotePackage } from '@/lib/api';
 import { useSession } from '@/lib/hooks';
+import { archNames, packageSteps } from '@/lib/install';
 
 const arches: Record<string, string> = { amd64: 'Intel or AMD', arm64: 'ARM' };
+
+type Method = 'script' | 'deb' | 'rpm';
+
+const methods: { id: Method; label: string; about: string }[] = [
+  { id: 'script', label: 'One-line installer', about: 'Installs htc-zygote in one step. It updates itself when this service has a newer version.' },
+  { id: 'deb', label: 'Debian or Ubuntu (.deb)', about: 'For machines that you look after with apt. To upgrade, install a newer package from this page.' },
+  { id: 'rpm', label: 'RHEL, Fedora or Rocky (.rpm)', about: 'For machines that you look after with dnf. To upgrade, install a newer package from this page.' },
+];
+
+const unavailable = <p>Install the htc-zygote package on the machine and start it with this service&rsquo;s address.</p>;
+
+// Choice is a row of radio buttons that look like buttons.
+function Choice<T extends string>({
+  legend,
+  name,
+  options,
+  value,
+  onChange,
+}: {
+  legend: string;
+  name: string;
+  options: { id: T; label: string }[];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <fieldset>
+      <legend className="mb-1 text-sm font-medium">{legend}</legend>
+      <div className="flex flex-wrap gap-2">
+        {options.map((o) => (
+          <label
+            key={o.id}
+            className="btn cursor-pointer has-checked:border-brand-600 has-checked:bg-brand-600 has-checked:text-white has-focus-visible:outline-2 has-focus-visible:outline-brand-500"
+          >
+            <input type="radio" name={name} className="sr-only" checked={value === o.id} onChange={() => onChange(o.id)} />
+            {o.label}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function Script({ session }: { session: Session }) {
+  return (
+    <div className="space-y-3">
+      <p>Run this on the machine:</p>
+      <CopyLine text={session.install ?? ''} />
+      <p className="text-sm text-muted">
+        Requires Linux with systemd and Docker 25 or later, on a 64-bit {(session.arches ?? []).map((a) => arches[a] ?? a).join(', or ')} processor.
+      </p>
+    </div>
+  );
+}
+
+function Package({ service, keys, packages }: { service: string; keys: string[]; packages: ZygotePackage[] }) {
+  const [arch, setArch] = useState(packages[0].arch);
+  const pkg = packages.find((p) => p.arch === arch) ?? packages[0];
+  return (
+    <div className="space-y-3">
+      {packages.length > 1 && (
+        <Choice
+          legend="Processor"
+          name="arch"
+          options={packages.map((p) => ({ id: p.arch, label: archNames[p.arch] ?? p.arch }))}
+          value={pkg.arch}
+          onChange={setArch}
+        />
+      )}
+      <p className="text-sm text-muted">
+        htc-zygote {pkg.version}, for {archNames[pkg.arch] ?? pkg.arch}. Requires systemd and Docker 25 or later.
+      </p>
+      <ol className="list-decimal space-y-3 pl-5">
+        {packageSteps(service, keys, pkg).map((s) => (
+          <li key={s.what} className="space-y-1">
+            <p>{s.what}</p>
+            <CopyLine text={s.command} scroll={s.long} />
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+function Install({ session }: { session: Session }) {
+  const packages = (format: Method) => (session.packages ?? []).filter((p) => p.format === format);
+  const keys = session.release_keys ?? [];
+  const offered = methods.filter((m) => (m.id === 'script' ? !!session.install : !!session.service && keys.length > 0 && packages(m.id).length > 0));
+  const [picked, setPicked] = useState<Method>('script');
+  const method = offered.find((m) => m.id === picked) ?? offered[0];
+  if (!method) return unavailable;
+  return (
+    <div className="space-y-4">
+      {offered.length > 1 && <Choice legend="How to install it" name="method" options={offered} value={method.id} onChange={setPicked} />}
+      <p className="text-sm text-muted">{method.about}</p>
+      {method.id === 'script' ? <Script session={session} /> : <Package key={method.id} service={session.service ?? ''} keys={keys} packages={packages(method.id)} />}
+    </div>
+  );
+}
 
 export default function AddMachine() {
   const session = useSession().data;
@@ -14,19 +115,7 @@ export default function AddMachine() {
   const [code, setCode] = useState('');
   return (
     <Page title="Add a machine">
-      <Card title="1. Install htc-zygote">
-        {session?.install ? (
-          <div className="space-y-3">
-            <p>Run this on the machine:</p>
-            <CopyLine text={session.install} />
-            <p className="text-sm text-muted">
-              Requires Linux on a 64-bit {(session.arches ?? []).map((a) => arches[a] ?? a).join(', or ')} processor.
-            </p>
-          </div>
-        ) : (
-          <p>Install the htc-zygote package on the machine and start it with this service&rsquo;s address.</p>
-        )}
-      </Card>
+      <Card title="1. Install htc-zygote">{session ? <Install session={session} /> : unavailable}</Card>
       <Card title="2. Enter the machine's code">
         <form
           className="space-y-3"
