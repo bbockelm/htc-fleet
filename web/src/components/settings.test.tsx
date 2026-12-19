@@ -263,6 +263,18 @@ describe('SettingsForm', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
 
+  it('lets an owner only add conditions to START', () => {
+    const s: Setting = { ...base, name: 'START', type: 'expr', min: undefined, max: undefined, inherited: '$(START) && (A)', from: 'profile',
+      limit: { way: 'adds', value: '$(START) && (A)', binds: true } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    type('START', '$(START) || true');
+    expect(screen.getByLabelText('START')).toHaveAccessibleDescription(/You can only add conditions to the profile's START, written as \$\(START\) && \(conditions\)./);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    type('START', '$(START) && (TARGET.B =?= true)');
+    save();
+    expect(saved()).toEqual({ START: '$(START) && (TARGET.B =?= true)' });
+  });
+
   it('says when the profile limits the machine\'s own value', () => {
     const s: Setting = { ...base, name: 'StartIdleTime', kind: 'duration', inherited: '900', from: 'profile', own: '600', set_by: 'Olive', effective: '900',
       limit: { way: 'at_least', value: '900', binds: true } };

@@ -171,8 +171,9 @@ export interface Setting {
 // gives the same as its own, or less.
 export interface SettingLimit {
   // way is how values compare: at_least, as a higher value gives less;
-  // at_most; subset, as fewer networks give less; superset; or order.
-  way: 'at_least' | 'at_most' | 'subset' | 'superset' | 'order';
+  // at_most; subset, as fewer networks give less; superset; order; adds,
+  // as $(NAME) && (conditions); or exact, the limit's value only.
+  way: 'at_least' | 'at_most' | 'subset' | 'superset' | 'order' | 'adds' | 'exact';
   value: string;
   // order, for way order, are the values from the one that gives least.
   order?: string[];

@@ -203,7 +203,7 @@ function Row({
           </option>
         )}
         {choices.map((c) => (
-          <option key={c} value={c} disabled={!!s.limit?.binds && !within(s.limit, c)}>
+          <option key={c} value={c} disabled={!!s.limit?.binds && !within(s.limit, c, s.name)}>
             {show(s, c)}
           </option>
         ))}

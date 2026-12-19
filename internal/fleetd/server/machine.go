@@ -61,7 +61,8 @@ type webSetting struct {
 type webLimit struct {
 	// Way is how values compare: "at_least" (a higher value gives less),
 	// "at_most", "subset" (networks within the limit's), "superset" (the
-	// limit's networks and more) or "order".
+	// limit's networks and more), "order", "adds" ($(NAME) && (conditions))
+	// or "exact" (the limit's value only).
 	Way   string `json:"way"`
 	Value string `json:"value"`
 	// Order, for "order", are the values from the one that gives least.
@@ -102,11 +103,16 @@ func settings(a *assignment, own map[string]store.Value, who people, q *request)
 		} else if d.Default != nil {
 			v.Inherited, v.From = d.Default, "release"
 		}
-		v.Editable = staff || v.OwnerMaySet
-		if slices.Contains(a.Unused, name) {
+		l, hasLimit := a.limitOf(name)
+		unset := hasLimit && l.unset
+		v.Editable = staff || v.OwnerMaySet && !unset
+		switch {
+		case slices.Contains(a.Unused, name) && unset:
+			v.Unused = "Only staff can set this: the profile has no value for it."
+		case slices.Contains(a.Unused, name):
 			v.Unused = "The profile no longer lets the owner set this."
 		}
-		if l, ok := a.limitOf(name); ok {
+		if hasLimit && !unset {
 			v.Limit = &webLimit{Way: string(l.way), Value: l.value, Order: l.order, Binds: !staff}
 		}
 		if i := slices.IndexFunc(a.Limited, func(l limited) bool { return l.Name == name }); i >= 0 {
@@ -486,7 +492,8 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 		value := in.Changes[name]
 		old, had := own[name]
 		mine := had && !old.ByStaff && value == nil // an owner may always take back a value
-		if !q.staff && !mine && !slices.Contains(before.Profile.OwnerMaySet, name) {
+		l, limited := before.limitOf(name)
+		if !q.staff && !mine && (!slices.Contains(before.Profile.OwnerMaySet, name) || limited && l.unset) {
 			s.refused(r, q.actor(), store.AccessRefused, h.ID, "staff_only", "Only staff can change "+cleanText(name, maxField)+".")
 			webError(w, http.StatusForbidden, "staff_only", "Only staff can change "+cleanText(name, maxField)+".")
 			return
@@ -496,7 +503,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 			continue
 		}
 		// An owner may only give the same as the profile, or less.
-		if l, ok := before.limitOf(name); ok && !q.staff && !l.within(*value) {
+		if limited && !q.staff && !l.within(*value) {
 			bad = append(bad, fleetrepo.Problem{Variable: name, Reason: l.refusal(*value)})
 		}
 		own[name] = store.Value{Value: *value, ByStaff: q.staff}

@@ -41,7 +41,7 @@ function addr(a: string): { n: bigint; len: number } | null {
 export function parseNet(item: string): Net | null {
   const [a, b, more] = item.trim().split('/');
   const x = addr(a);
-  if (!x || more !== undefined || (b !== undefined && !/^\d{1,3}$/.test(b))) return null;
+  if (!x || more !== undefined || (b !== undefined && !/^(0|[1-9]\d{0,2})$/.test(b))) return null;
   const bits = b === undefined ? x.len : Number(b);
   if (bits > x.len) return null;
   const host = (1n << BigInt(x.len - bits)) - 1n;
@@ -78,10 +78,37 @@ function outside(l: SettingLimit, value: string): string | null {
   return i < 0 ? null : inner.items[i];
 }
 
-// within says whether value gives the fleet the same as the limit or less.
-export function within(l: SettingLimit, value: string): boolean {
+// addsConditions says whether value is $(name) && (conditions): the value
+// before it, with more conditions. The service reads it as a ClassAd.
+export function addsConditions(name: string, value: string): boolean {
+  const v = value.trim();
+  const head = new RegExp(`^\\$\\(${name.replace(/[^A-Za-z0-9_]/g, '')}\\)\\s*&&\\s*\\(`, 'i').exec(v);
+  if (!head) return false;
+  let depth = 1;
+  let quote = '';
+  for (let i = head[0].length; i < v.length; i++) {
+    const c = v[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = '';
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === '(') {
+      depth++;
+    } else if (c === ')' && --depth === 0) {
+      return i === v.length - 1 && v.slice(head[0].length, i).trim() !== '';
+    }
+  }
+  return false;
+}
+
+// within says whether value of the setting name gives the fleet the same as
+// the limit or less.
+export function within(l: SettingLimit, value: string, name = ''): boolean {
   if (value === l.value) return true;
   switch (l.way) {
+    case 'adds':
+      return addsConditions(name, value);
     case 'at_least':
     case 'at_most': {
       if (!/^-?\d+$/.test(value) || !/^-?\d+$/.test(l.value)) return false;
@@ -126,6 +153,9 @@ export function choices(s: Setting, l: SettingLimit): string {
   return shown;
 }
 
+// form is how conditions are added to a setting's value.
+const form = (s: Setting) => `$(${s.name}) && (conditions)`;
+
 // whose names where the limit comes from.
 const whose = (s: Setting) => (s.from === 'profile' ? 'Profile' : 'Default');
 
@@ -134,17 +164,24 @@ export function limitNote(s: Setting): string {
   const l = s.limit;
   if (!l) return '';
   const who = l.binds ? 'You' : 'The owner';
+  if (l.way === 'adds') return `${whose(s)}: ${show(s, l.value)}. ${who} may only add conditions, written as ${form(s)}.`;
+  if (l.way === 'exact') return `${whose(s)}: ${show(s, l.value)}. ${who} may only choose the same value.`;
   return `${whose(s)}: ${show(s, l.value)}. ${who} may choose ${choices(s, l)}.`;
 }
 
 // limitProblem says why the person may not choose value, or ''.
 export function limitProblem(s: Setting, value: string): string {
   const l = s.limit;
-  if (!l?.binds || within(l, value)) return '';
+  if (!l?.binds || within(l, value, s.name)) return '';
   const start = s.from === 'profile' ? "The profile's value is" : 'The default is';
+  if (l.way === 'adds') return `You can only add conditions to the ${s.from === 'profile' ? "profile's" : 'default'} ${s.name}, written as ${form(s)}.`;
+  if (l.way === 'exact') return `${start} ${show(s, l.value)}. You can only choose the same value.`;
   let text = `${start} ${show(s, l.value)}. You can only choose a value that gives the same or less: ${choices(s, l)}.`;
-  const n = l.way === 'subset' || l.way === 'superset' ? outside(l, value) : null;
-  if (n) text += l.way === 'subset' ? ` ${n} is not within it.` : ` ${n} is missing.`;
+  const lists = l.way === 'subset' || l.way === 'superset';
+  const bad = lists ? splitList(value).find((n) => parseNet(n) === null) : undefined;
+  const n = lists && !bad ? outside(l, value) : null;
+  if (bad) text += ` ${bad} is not an IPv4 or IPv6 network.`;
+  else if (n) text += l.way === 'subset' ? ` ${n} is not within it.` : ` ${n} is missing.`;
   return text;
 }
 

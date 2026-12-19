@@ -135,9 +135,49 @@ func TestLimitRefusal(t *testing.T) {
 			"The default is none. You can only choose a value that gives the same or less: no networks. 10.0.0.0/8 is not within it."},
 		{limit{giving: giving{way: waySuperset}, kind: kindNetworks, value: "192.168.0.0/16", fromProfile: true}, "192.168.0.0/17",
 			"The profile's value is 192.168.0.0/16. You can only choose a value that gives the same or less: these networks and any others. 192.168.0.0/16 is missing."},
+		{limit{giving: giving{way: waySubset}, kind: kindNetworks, value: "10.0.0.0/8", fromProfile: true}, "10.1.0.0/16,10.0.0.0/08",
+			"The profile's value is 10.0.0.0/8. You can only choose a value that gives the same or less: networks within these. 10.0.0.0/08 is not an IPv4 or IPv6 network."},
+		{limit{giving: giving{way: wayAdds}, name: "START", value: "$(START) && (x)", fromProfile: true}, "$(START) || true",
+			"You can only add conditions to the profile's START, written as $(START) && (conditions)."},
+		{limit{giving: giving{way: wayAdds}, name: "START", value: "$(START)"}, "true",
+			"You can only add conditions to the default START, written as $(START) && (conditions)."},
+		{limit{giving: giving{way: wayExact}, kind: kindDuration, value: "120", fromProfile: true}, "600",
+			"The profile's value is 2m. You can only choose the same value."},
 	} {
 		if got := c.l.refusal(c.value); got != c.want {
 			t.Errorf("refusal(%q) =\n%s\nwant\n%s", c.value, got, c.want)
+		}
+	}
+}
+
+func TestAddsConditions(t *testing.T) {
+	for value, ok := range map[string]bool{
+		"$(START) && (TARGET.WantTest =?= true)":     true,
+		"$(start) && ( a || b )":                     true,
+		"  $(START)&&(x)  ":                          true,
+		"$(START) && ((a) && (b))":                   true,
+		`$(START) && (Owner == ")" || Owner == "(")`: true,
+		"$(START) && ($(START) || true)":             true, // no more than $(START)
+		"$(START) || (x)":                            false,
+		"$(START) && (x) || true":                    false,
+		"$(START) && (x) && (y)":                     false,
+		"$(START) && (x) || $(START)":                false,
+		"$(START) && (x)) || ((y)":                   false,
+		"$(START) && x":                              false,
+		"$(START) && (x":                             false,
+		"$(START) && ()":                             false,
+		"(x) && $(START)":                            false,
+		"x && $(START) && (y)":                       false,
+		"$(START)":                                   false,
+		"$(START) && $(START)":                       false,
+		"$(OTHER) && (x)":                            false,
+		"true":                                       false,
+		"":                                           false,
+		"! $(START) && (x)":                          false,
+		"$(START) ? (true) : (x)":                    false,
+	} {
+		if got := addsConditions("START", value); got != ok {
+			t.Errorf("addsConditions(%q) = %v, want %v", value, got, ok)
 		}
 	}
 }
@@ -328,5 +368,87 @@ func TestOwnerValueLimitedByProfile(t *testing.T) {
 	f.srv.Sync(t.Context())
 	if d := f.desired(h); d.MachineValues["StartIdleTime"] != "600" {
 		t.Errorf("machine values = %v", d.MachineValues)
+	}
+}
+
+// An owner's value of a knob that cannot be compared is held to the limit's,
+// or left to staff; the conditions of START may only be added to; and a
+// value in effect is one that the release takes.
+func TestOwnerLimitsFailClosed(t *testing.T) {
+	f := newFleet(t)
+	olive, stan := f.owner(), f.staff()
+	h := f.joined(olive, "one")
+	id := h.Token.HostID
+	r := knobRelease()
+	r.Variables = map[string]release.Variable{
+		"START":                   {Type: release.TypeExpr, Default: ptr("$(START)")},
+		"StartIdleTime":           {Type: release.TypeExpr, Default: ptr("900")}, // not the int its direction needs
+		"RESERVED_DISK":           {Type: "int"},                                 // no default
+		"HTC_EP_ALLOWED_NETWORKS": {Type: "string", Pattern: "[0-9./,]+", Default: ptr("10.0.0.0/8")},
+	}
+	const settable = "FLEET_RELEASE = k/1\nSETTABLE_ATTRS_OWNER = START StartIdleTime RESERVED_DISK HTC_EP_ALLOWED_NETWORKS\n"
+	f.commit(map[string]any{
+		"releases/k1.json":      r,
+		"profiles/default.json": nil,
+		"profiles/default.conf": settable + "START = $(START) && (TARGET.A =?= true)\nStartIdleTime = 120\n",
+	})
+	f.srv.Sync(t.Context())
+	reportFormats(t, h, f.desired(h), release.Formats)
+	refused := func(change map[string]any, says string) {
+		t.Helper()
+		if body := olive.expect(422, "POST", "/machines/"+id+"/values", map[string]any{"changes": change}, nil); !strings.Contains(body, says) {
+			t.Errorf("%v: %s", change, body)
+		}
+	}
+
+	refused(map[string]any{"START": "$(START) || true"}, "You can only add conditions to the profile's START, written as $(START) \\u0026\\u0026 (conditions).")
+	refused(map[string]any{"START": "$(START) && (TARGET.B =?= true) || true"}, "You can only add conditions")
+	olive.set(200, id, map[string]any{"START": "$(START) && (TARGET.B =?= true)"})
+
+	refused(map[string]any{"StartIdleTime": "600"}, "The profile's value is 120. You can only choose the same value.")
+	olive.set(200, id, map[string]any{"StartIdleTime": "120"})
+
+	olive.set(403, id, map[string]any{"RESERVED_DISK": "2048"})
+	if s := setting(olive.machine(id), "RESERVED_DISK"); s.Editable || s.Limit != nil {
+		t.Errorf("RESERVED_DISK: %+v", s)
+	}
+	stan.set(200, id, map[string]any{"RESERVED_DISK": "4096"})
+
+	// An owner may replace a value that staff set, only with one that gives less.
+	stan.set(200, id, map[string]any{"HTC_EP_ALLOWED_NETWORKS": "0.0.0.0/0"})
+	refused(map[string]any{"HTC_EP_ALLOWED_NETWORKS": "192.168.0.0/16"}, "192.168.0.0/16 is not within it.")
+	olive.set(200, id, map[string]any{"HTC_EP_ALLOWED_NETWORKS": "10.2.0.0/16"})
+	if v := mustHost(f, h).Values["HTC_EP_ALLOWED_NETWORKS"]; v.ByStaff || v.Value != "10.2.0.0/16" {
+		t.Fatalf("stored %+v", v)
+	}
+	before := f.desired(h)
+	if before.MachineValues["HTC_EP_ALLOWED_NETWORKS"] != "10.2.0.0/16" || before.MachineValues["START"] != "$(START) && (TARGET.B =?= true)" {
+		t.Fatalf("machine values = %v", before.MachineValues)
+	}
+
+	// What both allow is nothing, which the release refuses: the limit's own
+	// value is in effect, and the machine takes the commit.
+	f.commit(map[string]any{"profiles/default.conf": settable + "START = $(START) && (TARGET.A =?= true)\nStartIdleTime = 120\n" +
+		"HTC_EP_ALLOWED_NETWORKS = 10.1.0.0/16\n"})
+	f.srv.Sync(t.Context())
+	d := f.desired(h)
+	if d.Generation == before.Generation || d.Values["HTC_EP_ALLOWED_NETWORKS"] != "10.1.0.0/16" || d.MachineValues["HTC_EP_ALLOWED_NETWORKS"] != "" {
+		t.Errorf("values = %v, machine values = %v", d.Values, d.MachineValues)
+	}
+	m := olive.machine(id)
+	if s := setting(m, "HTC_EP_ALLOWED_NETWORKS"); m.Held != "" || s.Problem != "" || s.Effective == nil || *s.Effective != "10.1.0.0/16" {
+		t.Errorf("held %q, setting %+v", m.Held, s)
+	}
+
+	// A START saved before it had to add conditions is not in effect.
+	if err := f.srv.store.SetValues(t.Context(), olive.who, id, map[string]*string{"START": ptr("true")}, false); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.hub.changed(id)
+	if d := f.desired(h); d.Values["START"] != "$(START) && (TARGET.A =?= true)" || d.MachineValues["START"] != "" {
+		t.Errorf("values = %v, machine values = %v", d.Values, d.MachineValues)
+	}
+	if s := setting(olive.machine(id), "START"); s.Effective == nil || s.Limit == nil || s.Limit.Way != "adds" {
+		t.Errorf("START: %+v", s)
 	}
 }

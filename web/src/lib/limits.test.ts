@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Setting, SettingLimit } from './api';
-import { covered, effectNote, limitNote, limitProblem, parseNet, within } from './limits';
+import { addsConditions, covered, effectNote, limitNote, limitProblem, parseNet, within } from './limits';
 
 const order = ['none', 'vpn', 'nat'];
 const lim = (way: SettingLimit['way'], value: string, binds = true): SettingLimit => ({ way, value, binds, ...(way === 'order' ? { order } : {}) });
@@ -42,6 +42,8 @@ describe('limits', () => {
     expect(parseNet('10.1.2.3/16')).toEqual({ n: 0x0a010000n, bits: 16, len: 32 });
     expect(parseNet('2001:db8::1')?.bits).toBe(128);
     expect(parseNet('10.0.0.0/33')).toBeNull();
+    expect(parseNet('10.0.0.0/08')).toBeNull();
+    expect(parseNet('10.0.0.0/0')?.bits).toBe(0);
     expect(parseNet('010.0.0.0/8')).toBeNull();
     expect(parseNet('::ffff:1.2.3.4')).toBeNull();
     expect(covered(parseNet('fd00::/8')!, [parseNet('fd00::/9')!, parseNet('fd80::/9')!])).toBe(true);
@@ -79,5 +81,42 @@ describe('limits', () => {
     const allowed = setting({ kind: 'networks', type: 'string', inherited: '10.1.2.0/24,10.2.0.0/16', own: '10.1.0.0/16', effective: '10.1.2.0/24', limit: lim('subset', '10.1.2.0/24,10.2.0.0/16') });
     expect(effectNote(allowed)).toBe("In effect: 10.1.2.0/24, what both allow. This machine's value, 10.1.0.0/16, gives more than the profile allows.");
     expect(effectNote({ ...s, effective: undefined })).toBe('');
+  });
+
+  it.each([
+    ['$(START) && (TARGET.WantTest =?= true)', true],
+    ['$(start) && ( a || b )', true],
+    ['  $(START)&&(x)  ', true],
+    ['$(START) && ((a) && (b))', true],
+    ['$(START) && (Owner == ")" || Owner == "(")', true],
+    ["$(START) && ('a)b' == 1)", true],
+    ['$(START) || (x)', false],
+    ['$(START) && (x) || true', false],
+    ['$(START) && (x) && (y)', false],
+    ['$(START) && (x)) || ((y)', false],
+    ['$(START) && x', false],
+    ['$(START) && (x', false],
+    ['$(START) && ()', false],
+    ['(x) && $(START)', false],
+    ['$(START)', false],
+    ['$(OTHER) && (x)', false],
+    ['true', false],
+  ] as const)('START = %s adds conditions: %s', (v, ok) => {
+    expect(addsConditions('START', v)).toBe(ok);
+  });
+
+  it('hold START to added conditions, and an odd knob to its limit', () => {
+    const start = setting({ name: 'START', type: 'expr', inherited: '$(START) && (A)', limit: { way: 'adds', value: '$(START) && (A)', binds: true } });
+    expect(limitNote(start)).toBe('Profile: $(START) && (A). You may only add conditions, written as $(START) && (conditions).');
+    expect(limitProblem(start, '$(START) || true')).toBe("You can only add conditions to the profile's START, written as $(START) && (conditions).");
+    expect(limitProblem(start, '$(START) && (B)')).toBe('');
+    const odd = setting({ name: 'StartIdleTime', type: 'expr', inherited: '120', limit: { way: 'exact', value: '120', binds: true } });
+    expect(limitNote(odd)).toBe('Profile: 120. You may only choose the same value.');
+    expect(limitProblem(odd, '600')).toBe("The profile's value is 120. You can only choose the same value.");
+    expect(limitProblem(odd, '120')).toBe('');
+    const allowed = setting({ kind: 'networks', type: 'string', inherited: '10.0.0.0/8', limit: lim('subset', '10.0.0.0/8') });
+    expect(limitProblem(allowed, '10.1.0.0/16,10.0.0.0/08')).toBe(
+      "The profile's value is 10.0.0.0/8. You can only choose a value that gives the same or less: networks within these. 10.0.0.0/08 is not an IPv4 or IPv6 network.",
+    );
   });
 });

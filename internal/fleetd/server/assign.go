@@ -117,8 +117,17 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 			continue
 		}
 		value := v.Value
-		if l, ok := a.limitOf(name); ok && !v.ByStaff && !l.within(value) {
-			value = l.tighter(value)
+		l, ok := a.limitOf(name)
+		if ok && !v.ByStaff && l.unset {
+			a.Unused = append(a.Unused, name)
+			continue
+		}
+		if ok && !v.ByStaff && !l.within(value) {
+			// What the release refuses gives way to the limit's own.
+			decl := a.Release.Variables[name]
+			if value = l.tighter(value); decl.CheckAs(a.Release.Format, name, value) != nil {
+				value = l.value
+			}
 			a.Limited = append(a.Limited, limited{Name: name, Own: v.Value, Limit: l.value, Effective: value})
 			if value == l.value {
 				continue // the profile's, or the release's, is in effect
