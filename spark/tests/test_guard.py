@@ -56,7 +56,7 @@ class Notifications(unittest.TestCase):
 
 class FakeState:
     def __init__(self, name):
-        self.name, self.gateways, self.bare_default = name, [], False
+        self.name, self.gateways, self.tunnels, self.bare_default = name, [], [], False
 
     def __eq__(self, other):
         return isinstance(other, FakeState) and other.name == self.name
@@ -76,10 +76,10 @@ class Passes(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         g = guard.Guard.__new__(guard.Guard)
-        g.lock, g.pool, g.transactions, g.said = threading.Lock(), [], guard.Transactions(), {}
+        g.lock, g.pool, g.broker, g.transactions, g.said = threading.Lock(), [], (0, [], ""), guard.Transactions(), {}
         g.state, g.listing, g.news, g.bare_default = FakeState("a"), "as loaded", "old news", False
         self.guard = g
-        self.fw = mock.patch.multiple(guard.firewall, routes=mock.DEFAULT, State=mock.DEFAULT, listed=mock.DEFAULT,
+        self.fw = mock.patch.multiple(guard.firewall, routes=mock.DEFAULT, links=mock.DEFAULT, peers=mock.DEFAULT, State=mock.DEFAULT, listed=mock.DEFAULT,
                                       load=mock.DEFAULT)
         self.mocks = self.fw.start()
         self.addCleanup(self.fw.stop)

@@ -5,14 +5,25 @@
     firewall --print     print them instead
     firewall --blocked   print the networks they block
 
+Jobs never reach this machine's networks, its own VPNs included. The exceptions: the
+pool on port 9618 at any address; the broker on its port at its public addresses, or
+at those in ALLOW_NETS; the networks of ALLOW_NETS; and the machine's resolvers on
+port 53.
+
 The rules decide each packet as it comes, without a list of this machine's networks:
 a packet from the jobs or the execution point is let out only if the route it takes
 leads to one of the machine's gateways. A packet for a network the machine is directly
 on goes to its destination itself, not to a gateway, and is refused, even when the
-machine joined that network a moment ago. The gateways are the only list, and one that
-is missing refuses traffic rather than letting it through. guard keeps it current.
+machine joined that network a moment ago. A gateway counts only if it is reached
+through an interface that is not point-to-point, such as a VPN's tunnel, and that is
+known; the far end of a point-to-point address never counts. A network that a route
+spreads over a tunnel and another way is refused outright. The gateways are the only
+list, and one that is missing refuses traffic rather than letting it through. guard
+keeps it current. The private, shared and reserved ranges are refused wherever they
+lead. The exceptions come before all of that.
 """
 
+import collections
 import ipaddress
 import os
 import socket
@@ -20,6 +31,7 @@ import struct
 import subprocess
 import sys
 import threading
+import urllib.parse
 
 CONF = os.environ.get("HTC_EP_CONF", "/etc/htc-ep/network")
 TABLE = "htc_ep"
@@ -29,8 +41,8 @@ COMMENT = "htc-ep guard"
 EPS = ("htc-ep0", "chtc-ep0")
 JOBS = "chtc-jobs0"
 # Never reachable, whatever the routes say.
-PRIVATE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16",
-           "127.0.0.0/8", "224.0.0.0/4")
+PRIVATE = ("0.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16",
+           "127.0.0.0/8", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4")
 
 # Netlink, from linux/netlink.h and linux/rtnetlink.h. The numbers are the kernel's, so
 # that this loads where the socket module lacks them, as on the machines that run the
@@ -38,9 +50,26 @@ PRIVATE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "16
 AF_NETLINK, NETLINK_ROUTE, SOCK_CLOEXEC = 16, 0, 0o2000000
 NLMSG_ERROR, NLMSG_DONE = 2, 3
 NLM_F_REQUEST, NLM_F_DUMP, NLM_F_DUMP_INTR = 0x1, 0x300, 0x10
-RTM_NEWROUTE, RTM_GETROUTE = 24, 26
-RTA_DST, RTA_GATEWAY, RTA_MULTIPATH = 1, 5, 9
+RTM_NEWLINK, RTM_GETLINK, RTM_NEWADDR, RTM_GETADDR, RTM_NEWROUTE, RTM_GETROUTE = 16, 18, 20, 22, 24, 26
+IFA_ADDRESS, IFA_LOCAL = 1, 2
+RTA_DST, RTA_OIF, RTA_GATEWAY, RTA_MULTIPATH = 1, 4, 5, 9
 RTN_UNICAST, RT_SCOPE_LINK = 1, 253
+IFLA_IFNAME = 3
+IFF_LOOPBACK, IFF_POINTOPOINT = 0x8, 0x10
+
+# What the rules need of this machine's routes, interfaces and addresses
+Network = collections.namedtuple("Network", "gateways refused_gateways local bare_default tunnels tunnelled multipath")
+
+
+class Route(collections.namedtuple("Route", "destination kind scope hops")):
+    """A route. hops are the ways it goes: (index of the interface, gateway or None) each.
+    An index of 0 is an interface that the route does not name, as a route over a
+    nexthop object does not."""
+    __slots__ = ()
+
+    @property
+    def gateways(self):
+        return [g for _, g in self.hops if g is not None]
 
 
 def messages(data):
@@ -66,37 +95,50 @@ def attributes(data):
 
 
 def route(payload):
-    """A route from an RTM_NEWROUTE message: (destination, type, scope, gateways)."""
+    """A route from an RTM_NEWROUTE message."""
     family, dst_len, _, _, _, _, scope, kind, _ = struct.unpack_from("=BBBBBBBBI", payload)
     size = 4 if family == socket.AF_INET else 16
-    destination, gateways = None, []
+    destination, gateway, oif, hops = None, None, 0, []
     for attr, value in attributes(payload[12:]):
         if attr == RTA_DST and len(value) == size:
             destination = ipaddress.ip_network((value, dst_len), strict=False)
+        elif attr == RTA_OIF and len(value) == 4:
+            oif = struct.unpack("=i", value)[0]
         elif attr == RTA_GATEWAY and len(value) == size:
-            gateways.append(ipaddress.ip_address(value))
+            gateway = ipaddress.ip_address(value)
         elif attr == RTA_MULTIPATH:
+            # rtnexthop structures, each followed by its attributes
             offset = 0
             while offset + 8 <= len(value):
-                length = struct.unpack_from("=H", value, offset)[0]
-                if length < 8:
+                length, _, _, index = struct.unpack_from("=HBBi", value, offset)
+                if length < 8 or offset + length > len(value):
                     break
-                gateways += [ipaddress.ip_address(v) for a, v in attributes(value[offset + 8:offset + length])
-                             if a == RTA_GATEWAY and len(v) == size]
+                found = [ipaddress.ip_address(v) for a, v in attributes(value[offset + 8:offset + length])
+                         if a == RTA_GATEWAY and len(v) == size]
+                hops.append((index, found[0] if found else None))
                 offset += (length + 3) & ~3
     if destination is None:
         destination = ipaddress.ip_network((b"\0" * size, 0))
-    return destination, kind, scope, gateways
+    return Route(destination, kind, scope, tuple(hops) or ((oif, gateway),))
 
 
-def routes(family=socket.AF_INET):
-    """Every route of a family, in every table, as the kernel has them now."""
+def link(payload):
+    """An interface from an RTM_NEWLINK message: (index, name, flags)."""
+    _, _, index, flags, _ = struct.unpack_from("=BxHiII", payload)
+    name = ""
+    for attr, value in attributes(payload[16:]):
+        if attr == IFLA_IFNAME:
+            name = value.split(b"\0", 1)[0].decode("utf-8", "replace")
+    return index, name, flags
+
+
+def dump(what, request_type, request, answer_type, keep):
+    """The payloads of the kernel's answers to a dump request."""
     for _ in range(10):
         found, interrupted = [], False
         with socket.socket(AF_NETLINK, socket.SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE) as s:
             s.bind((0, 0))
-            request = struct.pack("=BBBBBBBBI", family, 0, 0, 0, 0, 0, 0, 0, 0)
-            s.send(struct.pack("=IHHII", 16 + len(request), RTM_GETROUTE, NLM_F_REQUEST | NLM_F_DUMP, 1, 0) + request)
+            s.send(struct.pack("=IHHII", 16 + len(request), request_type, NLM_F_REQUEST | NLM_F_DUMP, 1, 0) + request)
             done = False
             while not done:
                 for kind, flags, payload in messages(s.recv(1 << 20)):
@@ -106,29 +148,103 @@ def routes(family=socket.AF_INET):
                     elif kind == NLMSG_ERROR:
                         error = -struct.unpack_from("=i", payload)[0]
                         if error:
-                            raise OSError(error, "listing the routes: " + os.strerror(error))
+                            raise OSError(error, f"listing the {what}: " + os.strerror(error))
                         done = True
-                    # A kernel without the family asked for, such as IPv6 when it is
-                    # turned off, answers with the routes of every family.
-                    elif kind == RTM_NEWROUTE and payload[:1] == bytes([family]):
-                        found.append(route(payload))
+                    elif kind == answer_type and keep(payload):
+                        found.append(payload)
         if not interrupted:
             return found
-    raise OSError("the routes kept changing while they were listed")
+    raise OSError(f"the {what} kept changing while they were listed")
 
 
-def network_state(found):
-    """This machine's gateways, the networks it is directly on, and whether a default
-    route has no gateway, from its routes."""
-    gateways, local, bare_default = set(), set(), False
-    for destination, kind, scope, via in found:
-        gateways.update(via)
-        if kind == RTN_UNICAST and scope == RT_SCOPE_LINK and not via:
-            if destination.prefixlen:
-                local.add(destination)
+def routes(family=socket.AF_INET):
+    """Every route of a family, in every table, as the kernel has them now."""
+    request = struct.pack("=BBBBBBBBI", family, 0, 0, 0, 0, 0, 0, 0, 0)
+    # A kernel without the family asked for, such as IPv6 when it is turned off,
+    # answers with the routes of every family.
+    return [route(p) for p in dump("routes", RTM_GETROUTE, request, RTM_NEWROUTE, lambda p: p[:1] == bytes([family]))]
+
+
+def links():
+    """Every interface, as the kernel has them now: {index: (name, flags)}."""
+    request = struct.pack("=BxHiII", 0, 0, 0, 0, 0)
+    found = (link(p) for p in dump("interfaces", RTM_GETLINK, request, RTM_NEWLINK, lambda p: len(p) >= 16))
+    return {index: (name, flags) for index, name, flags in found}
+
+
+def peer(payload):
+    """The far end of a point-to-point address, from an RTM_NEWADDR message, or None: its
+    IFA_ADDRESS where that is not its IFA_LOCAL."""
+    family = payload[0]
+    size = 4 if family == socket.AF_INET else 16
+    found = {a: v for a, v in attributes(payload[8:]) if a in (IFA_ADDRESS, IFA_LOCAL) and len(v) == size}
+    if IFA_LOCAL in found and IFA_ADDRESS in found and found[IFA_LOCAL] != found[IFA_ADDRESS]:
+        return ipaddress.ip_address(found[IFA_ADDRESS])
+    return None
+
+
+def peers(family=socket.AF_INET):
+    """The far ends of this machine's point-to-point addresses of a family."""
+    request = struct.pack("=BBBBI", family, 0, 0, 0, 0)
+    found = (peer(p) for p in dump("addresses", RTM_GETADDR, request, RTM_NEWADDR, lambda p: p[:1] == bytes([family])))
+    return sorted({p for p in found if p is not None})
+
+
+def point_to_point(interfaces):
+    """The point-to-point interfaces, such as VPNs' tunnels: {index: name}. Loopback is
+    not one."""
+    return {index: name for index, (name, flags) in interfaces.items()
+            if flags & IFF_POINTOPOINT and not flags & IFF_LOOPBACK}
+
+
+def network_state(found, interfaces, far_ends=()):
+    """What the rules need of this machine's routes, interfaces and addresses. Each way a
+    route goes is judged by its interface: one that is point-to-point, or that is not
+    in interfaces, is a tunnel.
+    - gateways: those that jobs may leave through: reached through an interface that is
+      not a tunnel, and neither reached through a tunnel too nor a far end;
+    - refused_gateways: every gateway, and the far ends of point-to-point addresses;
+    - local: the networks the machine is directly on, which routes without a gateway
+      lead to through interfaces that are not tunnels;
+    - bare_default: whether a default route has no gateway or goes through a tunnel, so
+      that jobs cannot use it;
+    - tunnels: the names of the point-to-point interfaces that a route leads through,
+      other than to their far ends alone;
+    - tunnelled: the networks that routes lead to through a tunnel;
+    - multipath: those of them whose routes also go other ways, which the rules refuse
+      outright."""
+    ptp = point_to_point(interfaces)
+    ends = set(far_ends)
+
+    def tunnel(index):
+        return index in ptp or index not in interfaces
+    out, through, refused, local, bare_default = set(), set(), set(ends), set(), False
+    used, tunnelled, multipath = set(), set(), set()
+    for r in found:
+        for index, g in r.hops:
+            if g is not None:
+                refused.add(g)
+                (through if tunnel(index) else out).add(g)
+        if r.kind != RTN_UNICAST:
+            continue
+        tunnels = [index for index, _ in r.hops if tunnel(index)]
+        if tunnels:
+            if not r.destination.prefixlen:
+                bare_default = True
+            # A route to the far end alone does not count as one through the tunnel.
+            if not r.destination.is_multicast and \
+                    not (r.destination.num_addresses == 1 and r.destination.network_address in ends):
+                used.update(ptp[i] for i in tunnels if i in ptp)
+                tunnelled.add(r.destination)
+                if len(r.hops) > 1:
+                    multipath.add(r.destination)
+        elif r.scope == RT_SCOPE_LINK and not r.gateways:
+            if r.destination.prefixlen:
+                local.add(r.destination)
             else:
                 bare_default = True
-    return sorted(gateways), sorted(local), bare_default
+    return Network(sorted(out - through - ends), sorted(refused), sorted(local), bare_default, sorted(used),
+                   sorted(tunnelled), sorted(multipath))
 
 
 def setting(name):
@@ -173,6 +289,32 @@ def pool_name():
     return found[0] if found else ""
 
 
+PORTS = {"wss": 443, "https": 443, "ws": 80, "http": 80}
+
+
+def broker():
+    """The broker's host and port, from its URL, or ("", 0) if there is none. A URL
+    whose port cannot be told is an error."""
+    found = setting("BROKER")
+    if not found:
+        return "", 0
+    url = urllib.parse.urlsplit(found[0])
+    port = url.port or PORTS.get(url.scheme)
+    if not url.hostname or not port:
+        raise ValueError(f"the broker {found[0]} has no host or port")
+    return url.hostname, port
+
+
+def broker_state():
+    """The broker's port and addresses, read together, and why they cannot be told, if
+    they cannot: (port, addresses, error)."""
+    try:
+        host, port = broker()
+    except ValueError as e:
+        return 0, [], str(e)
+    return port, lookup(host), ""
+
+
 def resolvers(version=4):
     """This machine's own name servers, to which Docker sends the containers' lookups."""
     path = "/run/systemd/resolve/resolv.conf"
@@ -198,21 +340,36 @@ def resolvers(version=4):
 class State:
     """What the rules are made from. Equal states make the same rules."""
 
-    def __init__(self, pool, found_routes):
-        self.gateways, self.local, self.bare_default = network_state(found_routes)
+    def __init__(self, pool, found_routes, interfaces, broker=(0, (), ""), far_ends=()):
+        network = network_state(found_routes, interfaces, far_ends)
+        self.gateways, self.refused_gateways, self.local = network.gateways, network.refused_gateways, network.local
+        self.bare_default, self.tunnels, self.tunnelled = network.bare_default, network.tunnels, network.tunnelled
+        self.multipath = network.multipath
         self.pool = sorted({ipaddress.ip_address(a) for a in pool})
         self.resolvers = resolvers()
         self.allow = networks(setting("ALLOW_NETS"))
         self.block = networks(setting("BLOCK_NETS"))
+        self.broker_port, addresses, error = broker
+        if error:
+            raise ValueError(error)
+        # Only the broker's public addresses, and those the owner allows
+        refused = self.refused()
+        self.broker = sorted(a for a in {ipaddress.ip_address(a) for a in addresses}
+                             if any(a in n for n in self.allow) or not any(a in n for n in refused))
 
     def __eq__(self, other):
         return isinstance(other, State) and rules(self) == rules(other)
 
-    def blocked(self):
-        """Every network the rules keep the jobs from, as the report gives them."""
+    def refused(self):
+        """The networks that the broker may not be in: the private and reserved ranges,
+        BLOCK_NETS, the networks this machine is on and the gateways."""
         nets = {ipaddress.ip_network(n) for n in PRIVATE} | set(self.block) | set(self.local)
-        nets |= {ipaddress.ip_network(g) for g in self.gateways}
-        return ",".join(str(n) for n in sorted(nets))
+        return sorted(nets | {ipaddress.ip_network(g) for g in self.refused_gateways})
+
+    def blocked(self):
+        """Every network the rules keep the jobs from, those through point-to-point
+        interfaces included, as the report gives them."""
+        return ",".join(str(n) for n in sorted(set(self.refused()) | set(self.tunnelled)))
 
 
 def elements(items):
@@ -227,12 +384,15 @@ def rules(state, comment=COMMENT):
     # Docker looks names up at this machine's own resolvers, which may be local.
     if state.resolvers:
         exceptions.append(f"ip daddr {{ {elements(state.resolvers)} }} meta l4proto {{ tcp, udp }} th dport 53 accept")
-    # The pool may be on a network this machine is on.
+    # The pool and the broker may be on a network this machine is on, or in a private range.
     if state.pool:
         exceptions.append(f"iifname {{ {eps} }} ip daddr {{ {elements(state.pool)} }} tcp dport 9618 accept")
+    if state.broker and state.broker_port:
+        exceptions.append(f"iifname {{ {eps} }} ip daddr {{ {elements(state.broker)} }} tcp dport {state.broker_port} accept")
     if state.allow:
         exceptions.append(f"ip daddr {{ {elements(state.allow)} }} accept")
-    blocked = [ipaddress.ip_network(n) for n in PRIVATE] + state.block
+    # A network that a route spreads over a tunnel and another way is refused outright.
+    blocked = [ipaddress.ip_network(n) for n in PRIVATE] + state.block + state.multipath
     gateways = f"elements = {{ {elements(state.gateways)} }}" if state.gateways else ""
     indent = "\n        "
     # Earlier releases loaded these rules as the table chtc_spark, which the first two lines
@@ -249,7 +409,8 @@ table inet {TABLE} {{
         auto-merge
         elements = {{ {elements(blocked)} }}
     }}
-    # Where this machine's routes lead to, other than to their destinations themselves
+    # Where this machine's routes lead to, other than to their destinations themselves,
+    # and not through a point-to-point interface
     set gateways {{
         type ipv4_addr
         {gateways}
@@ -312,7 +473,7 @@ def load(state, nonce):
 
 
 def main():
-    state = State(lookup(pool_name()), routes())
+    state = State(lookup(pool_name()), routes(), links(), broker_state(), peers())
     if sys.argv[1:] == ["--blocked"]:
         print(state.blocked())
     elif sys.argv[1:] == ["--print"]:

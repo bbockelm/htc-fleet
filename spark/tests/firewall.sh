@@ -55,7 +55,7 @@ within() { # tenths of a second, command...: whether it succeeds in that time
     return 1
 }
 mkdir -p /etc/htc-ep /run/htc-ep
-configure() { printf 'POOL=%s\nALLOW_NETS=%s\nBLOCK_NETS=%s\n' "$1" "$2" "$3" > /etc/htc-ep/network; }
+configure() { printf 'POOL=%s\nALLOW_NETS=%s\nBLOCK_NETS=%s\nBROKER=%s\n' "$1" "$2" "$3" "${4:-}" > /etc/htc-ep/network; }
 guard=
 start_guard() {
     rm -f /run/htc-ep/guard
@@ -111,11 +111,11 @@ ip netns add cafe; ip link add eth2 type veth peer name eth0 netns cafe
 ip addr add 198.51.100.1/24 dev eth2; ip link set eth2 up
 ip -n cafe addr add 198.51.100.50/24 dev eth0; ip -n cafe link set eth0 up; ip -n cafe link set lo up
 ip netns exec cafe nc -lk 80 >/dev/null 2>&1 &
-ip link add dummy0 type dummy; ip addr add 198.18.7.7/32 dev dummy0; ip link set dummy0 up
+ip link add dummy0 type dummy; ip addr add 128.104.7.7/32 dev dummy0; ip link set dummy0 up
 within 20 ip netns exec cafe nc -z -w 1 198.51.100.1 80 2>/dev/null || fail "the new network is up"
 for from in job ep; do
     try "$from to a neighbour on the new network" no $from 198.51.100.50 80
-    try "$from to the desktop's new address" no $from 198.18.7.7 80
+    try "$from to the desktop's new address" no $from 128.104.7.7 80
     try "$from to the desktop's address on the new network" no $from 198.51.100.1 80
 done
 try "job to the internet" yes job 192.0.2.80 80
@@ -191,6 +191,63 @@ configure 192.0.2.80 10.1.2.0/24 192.0.2.80/32; /files/firewall
 try "job to an allowed private network" yes job 10.1.2.3 80
 try "job to a blocked address" no job 192.0.2.80 80
 /files/firewall --blocked | grep -q '192.0.2.80/32.*203.0.113.0/24' && pass "the blocked networks are reported" || fail "the blocked networks are reported"
+echo "Through the desktop's own VPN, as a split-tunnel VPN routes it"
+# A point-to-point tunnel to the router, whose far end has a public address, with a public
+# network, a private one and a gateway behind it, and no gateway of its own
+ip link add vpn0 type ipip local 203.0.113.1 remote 203.0.113.254
+ip -n router link add vpn0 type ipip local 203.0.113.254 remote 203.0.113.1
+ip addr add 10.99.0.1 peer 128.105.82.1 dev vpn0; ip link set vpn0 up
+ip -n router addr add 128.105.82.1 peer 10.99.0.1 dev vpn0; ip -n router link set vpn0 up
+for a in 128.105.82.217 10.88.0.5 10.88.0.6 128.104.9.9 198.18.82.217 240.0.0.9; do ip -n router addr add $a/32 dev lo; done
+ip route add 128.105.82.0/23 dev vpn0
+ip route add 10.88.0.0/16 dev vpn0
+ip route add 128.104.9.0/24 via 128.105.82.1 dev vpn0
+ip route add 198.18.0.0/15 dev vpn0
+ip route add 240.0.0.0/4 dev vpn0
+configure 192.0.2.80 "" ""; /files/firewall
+for from in job ep; do
+    try "$from to a public network through the tunnel" no $from 128.105.82.217 80
+    try "$from to a public network through the tunnel's far end" no $from 128.104.9.9 80
+    try "$from to the tunnel's far end itself" no $from 128.105.82.1 80
+    try "$from to a private network through the tunnel" no $from 10.88.0.5 80
+    try "$from to the benchmarking range through the tunnel" no $from 198.18.82.217 80
+    try "$from to the reserved range through the tunnel" no $from 240.0.0.9 80
+    try "$from to a neighbour on the LAN" no $from 203.0.113.50 80
+    try "$from to the LAN's router itself" no $from 203.0.113.254 80
+done
+blocked=$(/files/firewall --blocked)
+[[ ,$blocked, == *,128.105.82.0/23,* ]] && pass "the tunnel's public network is reported" || fail "the tunnel's public network is reported: $blocked"
+[[ ,$blocked, == *,128.105.82.1/32,* ]] && pass "the tunnel's far end is reported" || fail "the tunnel's far end is reported: $blocked"
+[[ ,$blocked, == *,203.0.113.0/24,* ]] && pass "the LAN is reported" || fail "the LAN is reported: $blocked"
+echo "With the pool in the tunnel's private network and the broker behind the tunnel"
+configure 10.88.0.5 "" "" wss://128.105.82.217:9618/ccb/tunnel; /files/firewall
+try "execution point to the pool" yes ep 10.88.0.5 9618
+try "execution point to the pool's other ports" no ep 10.88.0.5 80
+try "execution point to the broker" yes ep 128.105.82.217 9618
+try "execution point to the broker's other ports" no ep 128.105.82.217 80
+try "job to the pool" no job 10.88.0.5 9618
+try "job to the broker" no job 128.105.82.217 9618
+echo "With allowed networks through the tunnel"
+configure 192.0.2.80 128.105.82.0/23,10.88.0.0/24 ""; /files/firewall
+try "job to an allowed public network through the tunnel" yes job 128.105.82.217 80
+try "job to an allowed private network through the tunnel" yes job 10.88.0.5 80
+try "job to another public network through the tunnel" no job 128.104.9.9 80
+# The same addresses, allowed, show that the refusals above are the rules' doing.
+configure 192.0.2.80 128.104.9.0/24,128.105.82.1/32,198.18.0.0/15,240.0.0.0/4 ""; /files/firewall
+for from in job ep; do
+    try "$from to an allowed network through the tunnel's far end" yes $from 128.104.9.9 80
+    try "$from to the tunnel's far end, allowed" yes $from 128.105.82.1 80
+    try "$from to the benchmarking range through the tunnel, allowed" yes $from 198.18.82.217 80
+    try "$from to the reserved range through the tunnel, allowed" yes $from 240.0.0.9 80
+done
+echo "With the broker where it may not be reached"
+for broker in 10.88.0.6 203.0.113.50 203.0.113.254 128.105.82.1; do
+    configure 192.0.2.80 "" "" "wss://$broker:80/ccb/tunnel"; /files/firewall
+    try "execution point to a broker at $broker" no ep $broker 80
+done
+configure 192.0.2.80 10.88.0.0/24 "" wss://10.88.0.6:80/ccb/tunnel; /files/firewall
+try "execution point to a broker in an allowed network" yes ep 10.88.0.6 80
+ip link del vpn0
 for profile in ep watch; do
     apparmor_parser -Q -K /release/$profile.apparmor && pass "$profile.apparmor parses" || fail "$profile.apparmor parses"
 done
