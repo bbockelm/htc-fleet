@@ -365,7 +365,7 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 	}
 	if q.staff {
 		if snap := s.snapshot(); snap != nil {
-			out.Profiles = snap.ProfileNames()
+			out.Profiles = profilesFor(snap, h)
 		}
 	}
 	tokens, err := s.store.LivePoolTokens(ctx, h.ID)
@@ -476,7 +476,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 		s.webFail(w, r, err)
 		return
 	}
-	before := assign(snap, h.Profile, h.Values, h.Status)
+	before := assign(snap, h.Profile, h.Values, h)
 	if before.Profile == nil {
 		webError(w, http.StatusConflict, "no_profile", "The machine needs a profile first.")
 		return
@@ -519,7 +519,7 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	// The change must not bring a problem of its own. One that was there
 	// before may stay, so that several can be put right one at a time.
-	after := assign(snap, h.Profile, own, h.Status)
+	after := assign(snap, h.Profile, own, h)
 	for _, p := range after.Problems {
 		_, touched := in.Changes[p.Variable]
 		same := slices.ContainsFunc(before.Problems, func(b fleetrepo.Problem) bool { return b == p })
@@ -603,7 +603,7 @@ func (s *Server) profileChange(h *store.Host, snap *fleetrepo.Snapshot, profile 
 	for _, n := range remove {
 		delete(own, n)
 	}
-	old, next := assign(snap, h.Profile, h.Values, h.Status), assign(snap, profile, own, h.Status)
+	old, next := assign(snap, h.Profile, h.Values, h), assign(snap, profile, own, h)
 	out := &webProfileChange{Profile: profile, From: old.releaseName(), To: next.releaseName(), Values: []webDiff{},
 		Problems: []webProblem{}, Waiting: []webProblem{}, Unused: append([]string{}, next.Unused...)}
 	if next.Profile != nil {
@@ -693,6 +693,10 @@ func (s *Server) webProfile(w http.ResponseWriter, r *http.Request, q *request) 
 			return
 		}
 	}
+	if a := assign(snap, in.Profile, nil, h); a.OtherKind != "" {
+		webError(w, http.StatusUnprocessableEntity, "other_kind", "The profile was not changed: its release "+a.OtherKind+".")
+		return
+	}
 	change := s.profileChange(h, snap, in.Profile, in.Remove)
 	if len(change.Problems) > 0 {
 		writeJSON(w, http.StatusUnprocessableEntity, webFailure{Error: "invalid", Problems: change.Problems,
@@ -707,7 +711,7 @@ func (s *Server) webProfile(w http.ResponseWriter, r *http.Request, q *request) 
 	for _, n := range in.Remove {
 		delete(own, n)
 	}
-	s.logLimited(h, in.Profile, snap.Commit, newlyLimited(assign(snap, h.Profile, h.Values, h.Status), assign(snap, in.Profile, own, h.Status)))
+	s.logLimited(h, in.Profile, snap.Commit, newlyLimited(assign(snap, h.Profile, h.Values, h), assign(snap, in.Profile, own, h)))
 	s.hub.changed(h.ID)
 	writeJSON(w, http.StatusOK, struct{}{})
 }

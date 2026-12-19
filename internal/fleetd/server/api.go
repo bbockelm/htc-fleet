@@ -293,7 +293,7 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	s.logEvents(r.Context(), q.host, st.Machine.Hostname, happened)
-	if allowChanged {
+	if allowChanged || q.host.Machine.Host != st.Machine.Host {
 		s.hub.changed(q.host.ID) // what it should run may differ now
 	}
 	if st.UpdateError != "" {

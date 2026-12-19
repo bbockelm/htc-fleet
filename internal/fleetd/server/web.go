@@ -276,7 +276,7 @@ func display(name, principal string) string {
 
 func (s *Server) assignment(h *store.Host) *assignment {
 	if snap := s.snapshot(); snap != nil {
-		return assign(snap, h.Profile, h.Values, h.Status)
+		return assign(snap, h.Profile, h.Values, h)
 	}
 	return nil
 }
@@ -525,7 +525,7 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 		label = "unnamed machine"
 	}
 	h, err := s.answer(r.Context(), q.actor(), info.Code, e, func(ctx context.Context) (*store.Host, error) {
-		return s.store.Claim(ctx, q.actor(), e, label, s.defaultProfile(s.snapshot()), basis)
+		return s.store.Claim(ctx, q.actor(), e, label, s.profileOfNew(s.snapshot(), &e.Machine), basis)
 	})
 	switch {
 	case notOpen(err):
@@ -673,6 +673,8 @@ type webProfile struct {
 	OwnerMaySet []string          `json:"owner_may_set"`
 	Machines    int               `json:"machines"`
 	Default     bool              `json:"default"`
+	DefaultWSL  bool              `json:"default_wsl"` // of new Windows PCs
+	Host        string            `json:"host"`        // release.HostWSL if its release is for Windows PCs
 	File        string            `json:"file"`
 }
 
@@ -702,7 +704,8 @@ func webSnapshot(snap *fleetrepo.Snapshot, hosts []*store.Host, defaultProfile s
 	}
 	for _, n := range snap.ProfileNames() {
 		p := snap.Profiles[n]
-		profiles = append(profiles, webProfile{n, p.Description, p.Release, p.Values, p.OwnerMaySet, perProfile[n], n == defaultProfile, p.File})
+		profiles = append(profiles, webProfile{n, p.Description, p.Release, p.Values, p.OwnerMaySet, perProfile[n], n == defaultProfile,
+			n == snap.Fleet.DefaultProfileWSL, snap.Releases[p.Release].Host, p.File})
 	}
 	return releases, profiles
 }
@@ -730,7 +733,7 @@ func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *req
 			if h.State != store.StateActive {
 				continue
 			}
-			if a := assign(snap, h.Profile, h.Values, h.Status); !a.ok() {
+			if a := assign(snap, h.Profile, h.Values, h); !a.ok() {
 				held = append(held, webImpact{ID: h.ID, Label: h.Label, Problem: a.why()})
 			}
 		}

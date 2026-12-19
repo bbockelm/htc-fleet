@@ -2,6 +2,7 @@ package fleetrepo
 
 import (
 	"crypto/mldsa"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -170,6 +171,39 @@ func TestFleetConf(t *testing.T) {
 		_, err := Parse("c", files, []*mldsa.PublicKey{pub})
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "fleet.conf") {
 			t.Errorf("%q: err = %v, want one with %q", text, err, want)
+		}
+	}
+}
+
+func TestFleetConfWindows(t *testing.T) {
+	pub, key := newKey(t)
+	w := testRelease("w")
+	w.Host = release.HostWSL
+	e, err := release.Sign(w, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedW, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]string{
+		"w":    "",
+		"p":    `FLEET_DEFAULT_PROFILE_WSL names "p", whose release sample/1 is not for Windows PCs`,
+		"nope": `FLEET_DEFAULT_PROFILE_WSL names "nope"`,
+	} {
+		s, err := Parse("c", map[string][]byte{"releases/a.json": signed(t, key, "1"), "releases/w.json": signedW,
+			"profiles/p.json": []byte(goodProfile), "profiles/w.conf": []byte("FLEET_RELEASE = sample/w\nsite = a\n"),
+			"fleet.conf": []byte("FLEET_DEFAULT_PROFILE = p\nFLEET_DEFAULT_PROFILE_WSL = " + value + "\n")}, []*mldsa.PublicKey{pub})
+		switch {
+		case want != "":
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: err = %v, want one with %q", value, err, want)
+			}
+		case err != nil:
+			t.Errorf("%s: %v", value, err)
+		case s.Fleet.DefaultProfileWSL != value || s.Fleet.DefaultProfile != "p":
+			t.Errorf("%s: %+v", value, s.Fleet)
 		}
 	}
 }

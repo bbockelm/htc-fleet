@@ -9,6 +9,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/policy"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // What a host says is shown to people, so it is cut to size and stripped of
@@ -60,6 +61,16 @@ func cleanMachine(m api.Machine) api.Machine {
 		*f = cleanText(*f, maxField)
 	}
 	m.CPUs, m.MemoryMB = max(m.CPUs, 0), max(m.MemoryMB, 0)
+	if m.Host != release.HostWSL {
+		m.Host, m.WindowsBuild, m.ReportingKey = "", "", ""
+		return m
+	}
+	m.WindowsBuild = cleanText(m.WindowsBuild, maxField)
+	if pub, err := release.ParsePublicKey(m.ReportingKey); err == nil {
+		m.ReportingKey = release.FormatPublicKey(pub)
+	} else {
+		m.ReportingKey = ""
+	}
 	return m
 }
 
