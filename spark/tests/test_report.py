@@ -103,6 +103,20 @@ class Report(unittest.TestCase):
         self.assertEqual(got, {"JobsDone": 3, "JobsCut": 1, "BytesIn": 0, "BytesOut": 0, "JobsBlockedBy": "vpn",
                                "JobsReason": "waiting for the VPN: the VPN's broker or its Docker driver is not running"})
 
+    def test_in_time(self):
+        given = []
+
+        def run(command, timeout, **_):
+            given.append(timeout)
+            report._DEADLINE[0] -= 5  # pylint: disable=protected-access
+            raise subprocess.TimeoutExpired(command, timeout)
+        with mock.patch.object(subprocess, "run", side_effect=run):
+            report._DEADLINE[0] = report.time.monotonic() + report.LIMIT  # pylint: disable=protected-access
+            report.startd()
+            report.query("<a>", ("State",))
+            report.query("<a>", ("State",))
+        self.assertTrue(given[0] <= report.LIMIT and given[1] <= report.LIMIT - 5 and given[2] <= report.LIMIT - 10, given)
+
     def test_printed(self):
         with mock.patch.object(report, "report", return_value={"CpusBusy": 2, "JobsBlockedBy": "owner", "JobsReason": 'a "b"\nc'}), \
                 mock.patch("builtins.print") as said:
@@ -112,19 +126,22 @@ class Report(unittest.TestCase):
 
 
 def ad(cluster, **attrs):
-    """A job's ad as the startd writes it to its history."""
+    """A job's ad as the startd writes it to its history, here one that ran and ended on its own."""
     attrs = {"BadputCausedByDraining": "false", "BadputCausedByPreemption": "false", "ClusterId": cluster,
-             "ExitBySignal": "false", "JobStatus": 4, "Owner": '"alice"', "ProcId": 0, **attrs}
-    lines = "".join(f"{name} = {value}\n" for name, value in attrs.items() if value is not None)
+             "ExitBySignal": "false", "ExitCode": 0, "JobDuration": 61.5, "JobPid": 4242, "JobStatus": 4,
+             "Owner": '"alice"', "ProcId": 0, "StarterExitStatus": 0, **attrs}
+    lines = "".join(f"{name} = {value}\n" for name, value in sorted(attrs.items(), key=lambda a: len(a[0])) if value is not None)
     return f'{lines}*** Offset = 0 ClusterId = {cluster} ProcId = 0 Owner = "alice" CompletionDate = 1766160000 CurrentTime = 1766160000\n'
 
 
-DONE = ad(1, ExitCode=0)
+DONE = ad(1)
 FAILED = ad(2, ExitCode=1)  # the job's own exit status says nothing of whether it was cut short
-PREEMPTED = ad(3, ExitBySignal="true", ExitSignal=15, BadputCausedByPreemption="true")
-DRAINED = ad(4, ExitCode=0, BadputCausedByDraining="true")
-KILLED = ad(5, ExitBySignal="true", ExitSignal=9)
-NO_EXIT = ad(6, JobStatus=3)  # the starter went away first
+SEGFAULT = ad(3, ExitBySignal="true", ExitSignal=11, ExitCode=None)
+PREEMPTED = ad(4, ExitBySignal="true", ExitSignal=15, ExitCode=None, BadputCausedByPreemption="true")
+DRAINED = ad(5, BadputCausedByDraining="true")
+STARTER_KILLED = ad(6, StarterExitStatus=9, JobDuration=None)
+UNFINISHED = ad(7, JobDuration=None)  # an ExitCode from an earlier run, but this one did not end
+NEVER_RAN = ad(8, JobPid=None, JobDuration=None, ExitCode=None, JobStatus=3)
 
 
 class History(unittest.TestCase):
@@ -143,9 +160,9 @@ class History(unittest.TestCase):
 
     def test_done_or_cut(self):
         self.assertEqual(self.counts(), (0, 0))
-        self.write(DONE + FAILED + PREEMPTED + DRAINED + KILLED + NO_EXIT)
-        self.assertEqual(self.counts(), (2, 4))
-        self.assertEqual(self.counts(), (2, 4))
+        self.write(DONE + FAILED + SEGFAULT + PREEMPTED + DRAINED + STARTER_KILLED + UNFINISHED + NEVER_RAN)
+        self.assertEqual(self.counts(), (3, 4))
+        self.assertEqual(self.counts(), (3, 4))
 
     def test_read_once(self):
         self.write(DONE + PREEMPTED[:40])
@@ -158,7 +175,7 @@ class History(unittest.TestCase):
             self.assertEqual(json.load(f)["files"].popitem()[1]["read"], len(DONE + PREEMPTED + DONE))
 
     def test_rotated(self):
-        self.write(DONE + KILLED)
+        self.write(DONE + STARTER_KILLED)
         self.assertEqual(self.counts(), (1, 1))
         os.rename(self.path, self.path + ".20261219T100000")
         self.write(DONE + DONE)
@@ -168,19 +185,19 @@ class History(unittest.TestCase):
         self.assertEqual(self.counts(), (3, 2))
 
     def test_inode_used_again(self):
-        self.write(DONE + KILLED)
+        # Writing a file anew keeps its inode, as a new file may get a deleted one's.
+        self.write(DONE + STARTER_KILLED)
         self.assertEqual(self.counts(), (1, 1))
-        with open(self.counted) as f:
-            state = json.load(f)
-        inode = str(os.stat(self.path).st_ino)
-        state["files"][inode]["head"] = "MyType = " + state["files"][inode]["head"][9:]
-        with open(self.counted, "w") as f:
-            json.dump(state, f)
-        self.assertEqual(self.counts(), (2, 2))  # the old file's counts stay, and the new one counts from its start
+        self.write(DONE, mode="w")  # shorter than what was read
+        self.assertEqual(self.counts(), (2, 1))
+        other = ad(9)  # the same at the start but for the job's ID in the banner
+        self.write(other + PREEMPTED + DONE, mode="w")
+        self.assertEqual(self.counts(), (4, 2))
 
     def test_counts_kept_elsewhere_are_bad(self):
         self.write(DONE)
-        for bad in ("", "[]", '{"files": {"1": {"read": "x"}}, "gone": [0, 0]}', '{"files": {}, "gone": [1]}'):
+        for bad in ("", "[]", '{"files": {"1": {"read": "x"}}, "gone": [0, 0]}', '{"files": {}, "gone": [1]}',
+                    '{"files": {"%d": {"read": -5, "done": 0, "cut": 0, "banner": ""}}, "gone": [0, 0]}' % os.stat(self.path).st_ino):
             with open(self.counted, "w") as f:
                 f.write(bad)
             self.assertEqual(self.counts(), (1, 0), bad)

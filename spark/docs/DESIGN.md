@@ -164,10 +164,13 @@ before it last started, kept in `/run/htc-ep-local`), and `JobsBlockedBy` and
 problem, then draining, then the owner) and owner-probe's `JobsBlockedReason`
 for them; `starting` before owner-probe has run; before the startd runs,
 `selftest` or `vpn`.
-It also counts the jobs that ended since the container started, from the
-startd's history: `JobsCut` if the startd preempted or drained the job or it
-ended without an exit code of its own, `JobsDone` otherwise. It keeps how far
-it has read each history file in `/run/htc-ep-local`.
+It also counts the jobs that ran and ended since the container started, from
+the startd's history: `JobsCut` if the startd preempted or drained the job,
+its starter failed (`StarterExitStatus`), or it had not ended when its starter
+did (no `JobDuration`); `JobsDone` if it ended on its own, whatever its exit
+status. A job that never ran (no `JobPid`) counts as neither. It keeps how far
+it has read each history file in `/run/htc-ep-local`, and tells a file by its
+inode and its first ad's banner line. The report takes at most 12 seconds.
 
 ## When the execution point dies
 

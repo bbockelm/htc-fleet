@@ -5,20 +5,23 @@ CpusBusy and GpusBusy are what running jobs have. BytesIn and BytesOut are what
 HTCondor's file transfer moved into and out of jobs since the container started:
 the startd counts them as jobs end, and the report adds what it counted before
 the startd last started.
-JobsDone and JobsCut count the jobs that ended here since the container started,
-from the startd's history: a job is cut short if the startd preempted it or
-drained it away, or if it ended without an exit code of its own (killed by a
-signal, or its starter went away). JobsBlockedBy and JobsReason say why no job
+JobsDone and JobsCut count the jobs that ran here and ended since the container
+started, from the startd's history, as the starter saw them: a job is cut short
+if the startd preempted it or drained it away, if its starter failed, or if it
+had not ended when its starter did. A job that ended on its own is done,
+whatever its exit status. One that never ran counts as neither. JobsBlockedBy and JobsReason say why no job
 may start: what owner-probe says, of the categories that decide the machine's
 state; that owner-probe has yet to run; or that the startd has yet to start or
 does not answer.
 """
 
 import glob
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
@@ -32,13 +35,22 @@ HISTORY = os.path.join(cs.LOGS, "startd_history")
 COUNTED = os.path.join(cs.LOCAL, "history-counted.json")
 # The bytes the startd counted before it last started, and what it said last
 MOVED = os.path.join(cs.LOCAL, "bytes-moved.json")
-HEAD = 256  # how much of the start of a history file tells it from another
+FIRST = 1 << 16  # how far into a history file its first ad's banner must be
+LIMIT = 12  # seconds that the report may take
+
+
+_DEADLINE = [time.monotonic() + LIMIT]
+
+
+def left():
+    """The seconds that a command may take, for the report to end in time."""
+    return max(0.1, _DEADLINE[0] - time.monotonic())
 
 
 def startd():
     """The startd's own address, or None."""
     try:
-        path = subprocess.run(["condor_config_val", "STARTD_ADDRESS_FILE"], capture_output=True, text=True, timeout=10,
+        path = subprocess.run(["condor_config_val", "STARTD_ADDRESS_FILE"], capture_output=True, text=True, timeout=left(),
                               check=True).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None
@@ -52,7 +64,7 @@ def query(address, attrs, daemon=False):
     if daemon:
         command.insert(1, "-startd")
     try:
-        out = subprocess.run(command, capture_output=True, text=True, timeout=10, check=True).stdout
+        out = subprocess.run(command, capture_output=True, text=True, timeout=left(), check=True).stdout
         ads = json.loads(out, parse_constant=lambda _: None) if out.strip() else []
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -122,15 +134,20 @@ def moved(daemon):
 
 
 def ended(ad):
-    """Whether the job of an ad in the history was done or cut short."""
+    """Whether the job of an ad in the history was done or cut short, or None
+    if it never ran. The startd writes the ad as its starter exits:
+    StarterExitStatus and the Badput attributes are its own, and the starter
+    adds JobPid once the job runs and JobDuration once it has exited."""
     attrs = {}
     for line in ad.splitlines():
         name, sep, value = line.partition(b" = ")
         if sep:
             attrs[name.strip().lower()] = value.strip().lower()
+    if b"jobpid" not in attrs:
+        return None
     if b"true" in (attrs.get(b"badputcausedbypreemption"), attrs.get(b"badputcausedbydraining")):
         return "cut"
-    if attrs.get(b"exitbysignal") == b"true" or not attrs.get(b"exitcode", b"").isdigit():
+    if attrs.get(b"starterexitstatus", b"0") != b"0" or b"jobduration" not in attrs:
         return "cut"
     return "done"
 
@@ -142,12 +159,19 @@ def count(text):
     for line in text.splitlines(keepends=True):
         at += len(line)
         if line.startswith(b"*** ") and line.endswith(b"\n"):
-            if ended(text[used:at - len(line)]) == "done":
-                done += 1
-            else:
-                cut += 1
+            how = ended(text[used:at - len(line)])
+            done, cut = done + (how == "done"), cut + (how == "cut")
             used = at
     return done, cut, used
+
+
+def banner(start):
+    """What tells a history file from another: a hash of its first ad's last
+    line, which has the job's ID and the time, or "" if no ad is whole yet."""
+    for line in start.splitlines(keepends=True):
+        if line.startswith(b"*** ") and line.endswith(b"\n"):
+            return hashlib.sha256(line).hexdigest()
+    return ""
 
 
 def history(path=HISTORY, counted=COUNTED):
@@ -159,28 +183,28 @@ def history(path=HISTORY, counted=COUNTED):
         with open(counted) as f:
             known = json.load(f)
         files, gone = dict(known["files"]), [int(n) for n in known["gone"]]
-        if len(gone) != 2 or any([type(v[k]) for k in ("read", "done", "cut", "head")] != [int, int, int, str]
-                                 for v in files.values()):
+        if len(gone) != 2 or min(gone) < 0 or any(
+                [type(v[k]) for k in ("read", "done", "cut", "banner")] != [int, int, int, str]
+                or min(v["read"], v["done"], v["cut"]) < 0 for v in files.values()):
             raise ValueError("not what this program writes")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         files, gone = {}, [0, 0]
     for name in glob.glob(glob.escape(path) + "*"):
         try:
             with open(name, "rb") as f:
-                inode = str(os.fstat(f.fileno()).st_ino)
-                head = f.read(HEAD)
-                seen = files.get(inode) or {"read": 0, "done": 0, "cut": 0, "head": ""}
-                if not head.startswith(seen["head"].encode("latin-1")):  # another file has the inode
+                stat = os.fstat(f.fileno())
+                inode, first = str(stat.st_ino), banner(f.read(FIRST))
+                seen = files.get(inode) or {"read": 0, "done": 0, "cut": 0, "banner": ""}
+                if seen["read"] > stat.st_size or seen["banner"] not in ("", first):  # another file has the inode
                     gone = [gone[0] + seen["done"], gone[1] + seen["cut"]]
-                    seen = {"read": 0, "done": 0, "cut": 0, "head": ""}
+                    seen = {"read": 0, "done": 0, "cut": 0, "banner": ""}
                 f.seek(seen["read"])
                 text = f.read()
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (OSError, ValueError):
             continue
         done, cut, used = count(text)
-        read = seen["read"] + used
-        files[inode] = {"read": read, "done": seen["done"] + done, "cut": seen["cut"] + cut,
-                        "head": head[:min(read, HEAD)].decode("latin-1")}
+        files[inode] = {"read": seen["read"] + used, "done": seen["done"] + done, "cut": seen["cut"] + cut,
+                        "banner": first if seen["read"] + used else ""}
     try:
         new = f"{counted}.{os.getpid()}"
         with open(new, "w") as f:
@@ -193,6 +217,7 @@ def history(path=HISTORY, counted=COUNTED):
 
 def report():
     """The values of the report, from wherever they are known."""
+    _DEADLINE[0] = time.monotonic() + LIMIT
     out = dict(zip(("JobsDone", "JobsCut"), history()))
     if "ReadyDaemons" not in (cs.read(os.path.join(cs.LOCAL, "detected.conf")) or ""):
         out["BytesIn"], out["BytesOut"] = moved([])
