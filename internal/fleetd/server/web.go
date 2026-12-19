@@ -109,7 +109,11 @@ type webSessionInfo struct {
 	Install  string       `json:"install,omitempty"`
 	Arches   []string     `json:"arches,omitempty"`
 	Packages []webPackage `json:"packages,omitempty"`
-	Awaiting int          `json:"awaiting,omitempty"` // for staff
+	// Repository has, by format, the address of the file that adds this
+	// service's repository to a machine, if the repository holds the
+	// packages.
+	Repository map[string]string `json:"repository,omitempty"`
+	Awaiting   int               `json:"awaiting,omitempty"` // for staff
 }
 
 // webPackage is a package of htc-zygote that machines may install.
@@ -138,10 +142,12 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 			}
 		}
 	}
-	for _, p := range s.packages() {
+	pkgs := s.packages()
+	for _, p := range pkgs {
 		out.Packages = append(out.Packages, webPackage{Name: p.Name, Format: p.Format, Arch: p.Arch, Version: p.Version,
 			SHA256: p.SHA256, URL: s.cfg.PublicURL + packagesPath + p.Name})
 	}
+	out.Repository = s.repositoryOffers(pkgs)
 	if err := s.readGrant(r.Context(), q); err != nil {
 		s.webFail(w, r, err)
 		return

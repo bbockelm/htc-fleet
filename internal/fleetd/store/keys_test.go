@@ -551,6 +551,56 @@ func TestSecrets(t *testing.T) {
 	}
 }
 
+func TestBlobs(t *testing.T) {
+	k := newKeyed(t)
+	k.start("")
+	none := func() ([]byte, error) { return nil, nil }
+	asked := func() ([]byte, error) { return nil, errors.New("asked") }
+	if _, err := k.s.Blob(t.Context(), "key", none, none); !errors.Is(err, ErrNoKey) {
+		t.Errorf("without a key: %v", err)
+	}
+	pool := signingKey(t, "pool")
+	k.start("", pool)
+	made := []byte("a key of any length")
+	got, err := k.s.Blob(t.Context(), "key", none, func() ([]byte, error) { return made, nil })
+	if err != nil || !bytes.Equal(got, made) {
+		t.Fatalf("%q %v", got, err)
+	}
+	var data []byte
+	if err := k.s.db.QueryRowContext(t.Context(), `SELECT data FROM secrets WHERE name = 'key'`).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, made) {
+		t.Error("the secret is stored in the clear")
+	}
+	// Kept, and neither is asked again.
+	k.start("", pool)
+	if got, err = k.s.Blob(t.Context(), "key", asked, asked); err != nil || !bytes.Equal(got, made) {
+		t.Errorf("%q %v", got, err)
+	}
+	// The previous one comes first, and nothing is made.
+	if got, err = k.s.Blob(t.Context(), "moved", func() ([]byte, error) { return []byte("from a file"), nil }, asked); err != nil ||
+		string(got) != "from a file" {
+		t.Errorf("%q %v", got, err)
+	}
+	// One made while another was being made is the one kept.
+	got, err = k.s.Blob(t.Context(), "raced", none, func() ([]byte, error) {
+		if _, err := k.s.Blob(t.Context(), "raced", none, func() ([]byte, error) { return []byte("first"), nil }); err != nil {
+			return nil, err
+		}
+		return []byte("second"), nil
+	})
+	if err != nil || string(got) != "first" {
+		t.Errorf("%q %v", got, err)
+	}
+	if _, err := k.s.Blob(t.Context(), "empty", none, none); err == nil {
+		t.Error("an empty secret was kept")
+	}
+	if _, err := k.s.Blob(t.Context(), "failed", none, asked); err == nil || err.Error() != "asked" {
+		t.Errorf("%v", err)
+	}
+}
+
 // A KEK file that is not the one the database was encrypted with is refused,
 // also when no signing key could tell, and also when a new key would be
 // given the wrong KEK.

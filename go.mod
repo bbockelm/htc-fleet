@@ -12,6 +12,7 @@ require (
 	authelia.com/provider/jose v0.2.1
 	authelia.com/provider/oauth2 v0.4.7
 	github.com/PelicanPlatform/classad v0.55.0
+	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/google/nftables v0.3.0
 	github.com/htcondor/cedar v0.7.27
 	github.com/htcondor/golang-htcondor v0.39.0
@@ -27,6 +28,7 @@ require (
 require (
 	github.com/bbockelm/gosssd v0.0.4 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/dgraph-io/ristretto/v2 v2.4.2 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/golang-jwt/jwt/v5 v5.4.0 // indirect

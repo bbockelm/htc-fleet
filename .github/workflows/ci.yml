@@ -111,12 +111,15 @@ jobs:
         run: |
           (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/goreleaser/nfpm/v2/cmd/nfpm)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - run: make zygote dev-update stage-web stage-zygote
+      # In a release's order: the htc-zygote packages, the update that
+      # lists them, then htc-fleetd around both.
+      - run: make zygote zygote-packages
+      - run: make dev-update stage-web stage-zygote UPDATE_PACKAGES=dist/packages
       - run: make fleetd GOOS=linux GOARCH=amd64
       - run: make fleetd-files GOOS=linux GOARCH=amd64
       - run: make fleetd-files GOOS=linux GOARCH=arm64
-      - run: make rpm deb PKG_ARCH=amd64
-      - run: make rpm deb PKG_ARCH=arm64
+      - run: make rpm deb PKG_ARCH=amd64 PKG_NAMES=htc-fleetd
+      - run: make rpm deb PKG_ARCH=arm64 PKG_NAMES=htc-fleetd
       - run: make stage-packages
       - name: Test what is embedded
         run: .github/scripts/embedded-tests.sh bin/dev-key/key.pub
@@ -131,6 +134,8 @@ jobs:
       - run: docker run --rm htc-fleetd:test version
       - name: Test what the image holds
         run: .github/scripts/image-tests.sh htc-fleetd:test
+      - name: Install htc-zygote from the image's repository with dnf and apt
+        run: .github/scripts/repo-tests.sh htc-fleetd:test bin/dev-key/key.pub
 
   browser:
     name: Browser tests

@@ -172,7 +172,7 @@ func (s *Server) oauthKey(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return key, removeOAuthKeyFile(file)
+	return key, removeKeyFile(file)
 }
 
 // readOAuthKeyFile returns the key in a file, or nil if there is none. The
@@ -226,10 +226,10 @@ func oauthKeyInFile(name string) ([]byte, error) {
 	return key, os.Rename(tmp, name)
 }
 
-// removeOAuthKeyFile removes the file of a key that the database now holds.
+// removeKeyFile removes the file of a key that the database now holds.
 // It is renamed first, so that no part of it is ever read as a key; a link is
 // removed, not what it names.
-func removeOAuthKeyFile(name string) error {
+func removeKeyFile(name string) error {
 	dead := name + ".dead"
 	if err := os.Rename(name, dead); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
