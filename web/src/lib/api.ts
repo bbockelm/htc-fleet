@@ -535,7 +535,8 @@ export interface InstitutionAsk {
   team: Ref;
   team_visible: boolean;
   institution: Ref;
-  asked_by: Person;
+  // Only staff and the team's members are told who asked.
+  asked_by?: Person;
   note: string;
   asked_at: string;
 }
@@ -546,6 +547,9 @@ export interface TeamDetail {
   // for its leads and staff
   requests?: TeamRequest[];
   institution_request?: InstitutionAsk;
+  // for staff, of a team that is not visible: the visible teams whose names
+  // look the same, which keep it from being made visible
+  lookalikes?: Ref[];
 }
 
 // MachineTeam is what a machine counts toward, and what its owner may choose.
@@ -696,6 +700,9 @@ export const api = {
   removeMember: (t: string, member: number) => call('POST', `/teams/${id(t)}/remove`, { member }),
   setLead: (t: string, member: number, lead: boolean) => call('POST', `/teams/${id(t)}/lead`, { member, lead }),
   setTeamVisible: (t: string, visible: boolean) => call('POST', `/teams/${id(t)}/visible`, { visible }),
+  renameTeam: (t: string, title: string) => call('POST', `/teams/${id(t)}/rename`, { title }),
+  deleteTeam: (t: string) => call('POST', `/teams/${id(t)}/delete`),
+  withdrawInstitutionAsk: (t: string) => call('POST', `/teams/${id(t)}/institution`, { withdraw: true }),
   // An empty institution leaves the team's institution.
   teamInstitution: (t: string, institution: string, note = '') => call('POST', `/teams/${id(t)}/institution`, { institution, note }),
   machineTeam: (m: string) => call<MachineTeam>('GET', `/machines/${id(m)}/team`),
@@ -706,5 +713,7 @@ export const api = {
   decideInstitution: (i: string, team: string, accept: boolean) => call('POST', `/institutions/${id(i)}/decide`, { team, accept }),
   removeInstitutionTeam: (i: string, team: string) => call('POST', `/institutions/${id(i)}/remove`, { team }),
   setInstitutionAdmins: (i: string, people: string[], groups: string[]) => call('POST', `/institutions/${id(i)}/admins`, { people, groups }),
+  renameInstitution: (i: string, title: string) => call('POST', `/institutions/${id(i)}/rename`, { title }),
+  deleteInstitution: (i: string) => call('POST', `/institutions/${id(i)}/delete`),
   board: (unit: BoardUnit, period: BoardPeriod, by: BoardBy) => call<Board>('GET', `/leaderboard/teams?unit=${unit}&period=${period}&by=${by}`),
 };

@@ -56,6 +56,8 @@ test('a team is made visible, takes members, joins an institution and gets machi
   await accessible(page);
   await asking.getByRole('button', { name: 'Approve Otto Outsider' }).click();
   await expect(page.getByRole('region', { name: 'Members' })).toContainText('Otto Outsider');
+  // With otto in it, olive, its only lead, cannot leave.
+  await expect(page.getByRole('button', { name: 'Leave Chen Lab' })).toBeDisabled();
 
   await otto.reload();
   await expect(otto.getByRole('region', { name: 'Members' })).toContainText('Olive Owner');

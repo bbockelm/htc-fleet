@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { api, type Team } from '@/lib/api';
-import { useChange } from '@/lib/hooks';
+import { useChange, useSession } from '@/lib/hooks';
 import type { Column, Filter } from '@/lib/table';
 import { useView } from '@/lib/useView';
 import { DataTable } from './DataTable';
@@ -19,6 +19,14 @@ export function TeamLink({ team }: { team: { id: string; title: string } }) {
   );
 }
 
+// TeamName links to a team that the viewer may open: a visible one, or one
+// they are in or asked to join, or any for staff.
+function TeamName({ team: t }: { team: Team }) {
+  const staff = useSession().data?.staff ?? false;
+  if (t.visible || t.member || t.asked || staff) return <TeamLink team={t} />;
+  return <span className="font-semibold wrap-anywhere">{t.title}</span>;
+}
+
 const columns: Column<Team>[] = [
   {
     key: 'title',
@@ -26,7 +34,7 @@ const columns: Column<Team>[] = [
     sort: (t) => t.title,
     cell: (t) => (
       <>
-        <TeamLink team={t} />
+        <TeamName team={t} />
         {!t.visible && (
           <span className="ml-2">
             <Badge tone="idle">Not yet visible</Badge>

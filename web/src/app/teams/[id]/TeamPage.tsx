@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DataTable } from '@/components/DataTable';
 import { PersonName, personWords } from '@/components/Person';
+import { StaffTitle } from '@/components/StaffTitle';
 import { role } from '@/components/Teams';
 import { Ago, Badge, Card, ErrorText, Facts, Loaded, Page } from '@/components/ui';
 import { api, type Team, type TeamDetail, type TeamMember, type TeamRequest } from '@/lib/api';
@@ -58,8 +59,8 @@ function TeamView({ detail: d, staff }: { detail: TeamDetail; staff: boolean }) 
       {d.requests && <Requests team={t} requests={d.requests} />}
       {d.members && <Members team={t} members={d.members} manage={t.lead || staff} />}
       {(t.lead || staff) && <InstitutionCard detail={d} />}
-      {t.member && <Leave team={t} />}
-      {staff && <Visible team={t} />}
+      {t.member && <Leave team={t} members={d.members ?? []} />}
+      {staff && <Staff detail={d} />}
     </>
   );
 }
@@ -148,6 +149,9 @@ function Decide({ team: t, request: r }: { team: Team; request: TeamRequest }) {
   );
 }
 
+// soleLead says whether m is the team's only lead while others are in it.
+const soleLead = (members: TeamMember[], m: TeamMember) => m.lead && members.length > 1 && members.filter((x) => x.lead).length === 1;
+
 function Members({ team: t, members, manage }: { team: Team; members: TeamMember[]; manage: boolean }) {
   const view = useView('members');
   const columns: Column<TeamMember>[] = [
@@ -155,7 +159,7 @@ function Members({ team: t, members, manage }: { team: Team; members: TeamMember
     { key: 'role', head: 'Role', sort: (m) => (m.lead ? 'Lead' : 'Member'), cell: (m) => (m.lead ? 'Lead' : 'Member') },
     { key: 'since', head: 'Since', kind: 'time', sort: (m) => m.since, cell: (m) => day(m.since) },
     { key: 'machines', head: 'Machines counting', kind: 'number', down: true, sort: (m) => m.machines, cell: (m) => m.machines },
-    ...(manage ? [{ key: 'manage', head: 'Change', cell: (m: TeamMember) => <Manage team={t} member={m} /> }] : []),
+    ...(manage ? [{ key: 'manage', head: 'Change', cell: (m: TeamMember) => <Manage team={t} member={m} only={soleLead(members, m)} /> }] : []),
   ];
   return (
     <Card title="Members">
@@ -176,15 +180,21 @@ function Members({ team: t, members, manage }: { team: Team; members: TeamMember
   );
 }
 
-function Manage({ team: t, member: m }: { team: Team; member: TeamMember }) {
+// Manage changes a member. The only lead of a team that others are in stays
+// one until there is another.
+function Manage({ team: t, member: m, only }: { team: Team; member: TeamMember; only: boolean }) {
   const [asking, setAsking] = useState(false);
-  const lead = useChange(() => api.setLead(t.id, m.id, !m.lead));
+  const [demoting, setDemoting] = useState(false);
+  const lead = useChange(() => api.setLead(t.id, m.id, !m.lead), () => setDemoting(false));
   const remove = useChange(() => api.removeMember(t.id, m.id), () => setAsking(false));
   const who = personText(m.person);
+  if (only) {
+    return <p className="text-sm text-muted">The only lead. Make someone else a lead to change this.</p>;
+  }
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn" disabled={lead.isPending} onClick={() => lead.mutate(undefined)}>
+        <button type="button" className="btn" disabled={lead.isPending} onClick={() => (m.lead ? setDemoting(true) : lead.mutate(undefined))}>
           {m.lead ? 'Make member' : 'Make lead'} <span className="sr-only">{who}</span>
         </button>
         <button type="button" className="btn" onClick={() => setAsking(true)}>
@@ -192,6 +202,18 @@ function Manage({ team: t, member: m }: { team: Team; member: TeamMember }) {
         </button>
       </div>
       <ErrorText error={lead.error} />
+      {demoting && (
+        <ConfirmDialog
+          title={`Make ${who} no longer a lead of ${t.title}?`}
+          confirmLabel="Make member"
+          onConfirm={() => lead.mutate(undefined)}
+          onClose={() => setDemoting(false)}
+          pending={lead.isPending}
+          error={lead.error}
+        >
+          <p>They can no longer let people in, remove members or ask an institution.</p>
+        </ConfirmDialog>
+      )}
       {asking && (
         <ConfirmDialog
           title={`Remove ${who} from ${t.title}?`}
@@ -238,16 +260,27 @@ function InstitutionCard({ detail: d }: { detail: TeamDetail }) {
         </>
       ) : (
         <>
-          {ask && (
-            <p className="mb-3 text-sm">
-              Asked to join <b>{ask.institution.title}</b> <Ago at={ask.asked_at} />. Its admins decide. Asking another institution replaces this request.
-            </p>
-          )}
+          {ask && <Asked team={t} institution={ask.institution.title} at={ask.asked_at} />}
           <AskInstitution team={t} />
         </>
       )}
       <p className="mt-3 text-sm text-muted">A team belongs to at most one institution. To move, leave and ask another; its admins decide.</p>
     </Card>
+  );
+}
+
+function Asked({ team: t, institution, at }: { team: Team; institution: string; at: string }) {
+  const withdraw = useChange(() => api.withdrawInstitutionAsk(t.id));
+  return (
+    <div className="mb-4 space-y-2">
+      <p className="text-sm">
+        Asked to join <b>{institution}</b> <Ago at={at} />. Its admins decide. Asking another institution replaces this request.
+      </p>
+      <button type="button" className="btn" disabled={withdraw.isPending} onClick={() => withdraw.mutate(undefined)}>
+        Withdraw the request
+      </button>
+      <ErrorText error={withdraw.error} />
+    </div>
   );
 }
 
@@ -301,8 +334,11 @@ function AskInstitution({ team: t }: { team: Team }) {
   );
 }
 
-function Leave({ team: t }: { team: Team }) {
+function Leave({ team: t, members }: { team: Team; members: TeamMember[] }) {
   const [asking, setAsking] = useState(false);
+  // The person asking is the only lead if the team has one lead and they lead it.
+  const only = t.lead && members.length > 1 && members.filter((m) => m.lead).length === 1;
+  const last = members.length <= 1;
   const router = useRouter();
   const leave = useChange(
     () => api.leaveTeam(t.id),
@@ -314,9 +350,10 @@ function Leave({ team: t }: { team: Team }) {
   return (
     <Card title="Leave the team">
       <p className="mb-3 text-sm">Your machines stop counting toward {t.title} from now. What they did until now stays with the team.</p>
-      <button type="button" className="btn" onClick={() => setAsking(true)}>
+      <button type="button" className="btn" disabled={only} onClick={() => setAsking(true)}>
         Leave {t.title}
       </button>
+      {only && <p className="mt-2 text-sm text-bad">You are the team&apos;s only lead. Make someone else a lead before you leave.</p>}
       {asking && (
         <ConfirmDialog
           title={`Leave ${t.title}?`}
@@ -326,23 +363,64 @@ function Leave({ team: t }: { team: Team }) {
           pending={leave.isPending}
           error={leave.error}
         >
-          <p>{t.visible ? 'To join again, a lead must approve.' : 'The team is not yet visible: you cannot ask to join it again until it is.'}</p>
+          {only && <p>You are the team&apos;s only lead. Make someone else a lead first, or the team will refuse.</p>}
+          {!only && last && !t.visible && <p>Nobody else is in the team, and it is not visible yet: it will be deleted.</p>}
+          {!only && !(last && !t.visible) && (
+            <p>{t.visible ? 'To join again, a lead must approve.' : 'The team is not yet visible: you cannot ask to join it again until it is.'}</p>
+          )}
         </ConfirmDialog>
       )}
     </Card>
   );
 }
 
-function Visible({ team: t }: { team: Team }) {
+function Staff({ detail: d }: { detail: TeamDetail }) {
+  const t = d.team;
   const set = useChange((visible: boolean) => api.setTeamVisible(t.id, visible));
+  const same = d.lookalikes ?? [];
+  const blocked = !t.visible && same.length > 0;
   return (
     <Card title="Staff">
-      <label className="flex items-start gap-3 text-sm">
-        <input type="checkbox" className="mt-1" checked={t.visible} disabled={set.isPending} onChange={(e) => set.mutate(e.target.checked)} />
-        <span>Visible: anyone signed in can see this team and ask to join, and it is ranked.</span>
-      </label>
-      <p className="mt-2 text-sm text-muted">{count(t.machines, 'machine')} count toward it.</p>
-      <ErrorText error={set.error} />
+      <div className="space-y-4">
+        <div>
+          <label className="flex items-start gap-3 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={t.visible}
+              disabled={set.isPending || blocked}
+              onChange={(e) => set.mutate(e.target.checked)}
+            />
+            <span>Visible: anyone signed in can see this team and ask to join, and it is ranked.</span>
+          </label>
+          {blocked && (
+            <div className="mt-2 text-sm text-bad">
+              <p>A visible team has a name that looks the same. Rename one of them first:</p>
+              <ul className="list-disc pl-5">
+                {same.map((x) => (
+                  <li key={x.id}>
+                    <Link href={`/teams/${x.id}`} prefetch={false} className="link">
+                      {x.title}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <p className="mt-2 text-sm text-muted">{count(t.machines, 'machine')} count toward it.</p>
+          <ErrorText error={set.error} />
+        </div>
+        <StaffTitle
+          id="team"
+          what="team"
+          title={t.title}
+          rename={(title) => api.renameTeam(t.id, title)}
+          remove={() => api.deleteTeam(t.id)}
+          after="/teams"
+        >
+          <p>Its members and requests go. Its machines stop counting toward it; what they did stays with it.</p>
+        </StaffTitle>
+      </div>
     </Card>
   );
 }

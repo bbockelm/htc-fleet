@@ -97,7 +97,10 @@ export function AdminsFields({
           Admin groups, one to a line
         </label>
         <textarea id={`${id}-groups`} className="field min-h-20 font-mono" spellCheck={false} value={groups} onChange={(e) => setGroups(e.target.value)} />
-        <p className="mt-1 text-sm text-muted">Members of a group count as admins from their next sign-in.</p>
+        <p className="mt-1 text-sm text-muted">
+          Use only groups that CILogon&apos;s COmanage manages, so that nobody can add themselves. Members of a group count as admins from their next
+          sign-in.
+        </p>
       </div>
     </>
   );

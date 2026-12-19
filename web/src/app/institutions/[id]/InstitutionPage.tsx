@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { AdminsFields, splitGroups } from '@/components/Institutions';
 import { PersonName } from '@/components/Person';
+import { StaffTitle } from '@/components/StaffTitle';
 import { TeamLink, TeamTable } from '@/components/Teams';
 import { Ago, Badge, Card, ErrorText, Loaded, Page } from '@/components/ui';
 import { api, type InstitutionAsk, type InstitutionDetail, type Person, type Team } from '@/lib/api';
@@ -45,7 +46,14 @@ function InstitutionView({ detail: d, staff }: { detail: InstitutionDetail; staf
                       )}
                     </p>
                     <p>
-                      Asked by <PersonName person={r.asked_by} />, <Ago at={r.asked_at} />
+                      {r.asked_by ? (
+                        <>
+                          Asked by <PersonName person={r.asked_by} />,{' '}
+                        </>
+                      ) : (
+                        'Asked by its lead, '
+                      )}
+                      <Ago at={r.asked_at} />
                     </p>
                     {r.note && <p className="wrap-anywhere">{r.note}</p>}
                   </div>
@@ -62,6 +70,20 @@ function InstitutionView({ detail: d, staff }: { detail: InstitutionDetail; staf
         {manage && d.teams.length > 0 && <RemoveTeam institution={x.id} teams={d.teams} />}
       </Card>
       {d.admins && <Admins institution={x.id} admins={d.admins} staff={staff} />}
+      {staff && (
+        <Card title="Staff">
+          <StaffTitle
+            id="institution"
+            what="institution"
+            title={x.title}
+            rename={(title) => api.renameInstitution(x.id, title)}
+            remove={() => api.deleteInstitution(x.id)}
+            after="/institutions"
+          >
+            <p>Its admins and the requests to join it go. Its teams leave it; what they did stays with it.</p>
+          </StaffTitle>
+        </Card>
+      )}
     </>
   );
 }

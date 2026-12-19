@@ -31,6 +31,10 @@ vi.mock('next/navigation', async () => {
 
 const show = (ui: React.ReactNode) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>);
 beforeEach(() => act(() => window.history.replaceState(null, '', '/teams')));
+// jsdom has no modal dialogs.
+HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+  this.setAttribute('open', '');
+};
 afterEach(() => vi.restoreAllMocks());
 
 const team = (id: string, title: string, more: Partial<Team> = {}): Team => ({
@@ -196,6 +200,56 @@ describe('TeamPage', () => {
     open({ team: team('h', 'Hidden', { visible: false }), members: [], requests: [] }, { ...session, staff: true });
     fireEvent.click(await screen.findByRole('checkbox', { name: /Visible/ }));
     await waitFor(() => expect(visible).toHaveBeenCalledWith('h', true));
+  });
+});
+
+describe('TeamPage, its leads and staff', () => {
+  const session: Session = { signed_in: true, name: 'Mei', staff: false, may_enroll: true, provider: 'idp', version: 'v1' };
+  const open = (detail: TeamDetail, s = session) => {
+    act(() => window.history.replaceState(null, '', `/teams/${detail.team.id}`));
+    vi.spyOn(api, 'session').mockResolvedValue(s);
+    vi.spyOn(api, 'team').mockResolvedValue(detail);
+    vi.spyOn(api, 'institutions').mockResolvedValue([]);
+    show(<TeamPage />);
+  };
+  const lead = { id: 1, person: { name: 'Mei Chen' }, lead: true, since: '2026-10-02T00:00:00Z', machines: 0 };
+  const member = { id: 2, person: { name: 'Olive' }, lead: false, since: '2026-11-02T00:00:00Z', machines: 0 };
+  it('keeps the only lead from leaving or stepping down while others are in it', async () => {
+    open({ team: teams[0], members: [lead, member], requests: [] });
+    expect(await screen.findByRole('button', { name: 'Leave Chen Lab' })).toBeDisabled();
+    expect(screen.getByText(/only lead. Make someone else a lead before you leave/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Make member Mei Chen' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove Mei Chen' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Make lead Olive' })).toBeInTheDocument();
+  });
+  it('asks before a lead steps down, when there is another', async () => {
+    const set = vi.spyOn(api, 'setLead').mockResolvedValue({});
+    open({ team: teams[0], members: [lead, { ...member, lead: true }], requests: [] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Make member Mei Chen' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Make member' }));
+    await waitFor(() => expect(set).toHaveBeenCalledWith('a', 1, false));
+  });
+  it('warns that leaving an empty hidden team deletes it', async () => {
+    open({ team: team('h', 'Solo', { visible: false, member: true, lead: true }), members: [lead], requests: [] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Leave Solo' }));
+    expect(await screen.findByText(/it will be deleted/)).toBeInTheDocument();
+  });
+  it('withdraws the request to join an institution', async () => {
+    const withdraw = vi.spyOn(api, 'withdrawInstitutionAsk').mockResolvedValue({});
+    const ask = { team: { id: 'a', title: 'Chen Lab' }, team_visible: true, institution: uw, note: '', asked_at: '2026-12-17T00:00:00Z' };
+    open({ team: { ...teams[0], institution: null }, members: [lead], requests: [], institution_request: ask });
+    fireEvent.click(await screen.findByRole('button', { name: 'Withdraw the request' }));
+    await waitFor(() => expect(withdraw).toHaveBeenCalledWith('a'));
+  });
+  it('shows staff the visible team whose name looks the same, and keeps the team hidden', async () => {
+    open(
+      { team: team('h', 'Chen Lab', { visible: false }), members: [], requests: [], lookalikes: [{ id: 'a', title: 'Сhen Lab' }] },
+      { ...session, staff: true },
+    );
+    expect(await screen.findByRole('checkbox', { name: /Visible/ })).toBeDisabled();
+    expect(screen.getByRole('link', { name: 'Сhen Lab' })).toHaveAttribute('href', '/teams/a');
+    expect(screen.getByRole('button', { name: 'Delete the team' })).toBeInTheDocument();
   });
 });
 
