@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -227,6 +228,9 @@ func TestInstallsZygote(t *testing.T) {
 }
 
 func TestLookPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the link runs on Linux")
+	}
 	if p, err := lookPath("/bin/sh"); err != nil || p != "/bin/sh" {
 		t.Errorf("%q %v", p, err)
 	}

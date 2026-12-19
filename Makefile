@@ -25,7 +25,7 @@ WEB_DIST := internal/fleetd/webui/dist
 BUILDS   := internal/fleetd/builds/staged
 
 .PHONY: all build tools zygote dev-update web stage-web stage-zygote fleetd fleetd-files \
-	test race e2e rpm deb zygote-packages stage-packages mac-pkg clean
+	test race e2e rpm deb zygote-packages stage-packages mac-pkg windows clean
 
 all: build
 
@@ -148,6 +148,21 @@ mac-pkg:
 	@test -n "$(HTCONDOR)" || { echo "set HTCONDOR to an HTCondor release directory for arm64 macOS"; exit 1; }
 	@mkdir -p $(dir $(MAC_PKG))
 	$(HOSTGO) COMMIT=$(COMMIT) macmini/package/build "$(HTCONDOR)" "$(VERSION)" $(MAC_PKG)
+
+# The Windows side: htc-wsl.exe and the htc-fleet WSL distribution's root file
+# system. windows/msi/build.ps1, on Windows, makes the MSI from them.
+WINDOWS_DIR := bin/windows
+
+windows:
+	@mkdir -p $(WINDOWS_DIR)/distro
+	GOOS=windows GOARCH=amd64 $(GOBUILD) -o $(WINDOWS_DIR)/htc-wsl.exe ./windows/cmd/htc-wsl
+	GOOS=linux GOARCH=amd64 $(GOBUILD) -o $(WINDOWS_DIR)/distro/htc-zygote ./cmd/htc-zygote
+	GOOS=linux GOARCH=amd64 $(GOBUILD) -o $(WINDOWS_DIR)/distro/htc-wsl-link ./windows/cmd/htc-wsl-link
+	$(HOSTGO) $(GO) run ./windows/cmd/htc-wsl wsl-conf > $(WINDOWS_DIR)/distro/wsl.conf
+	cp windows/distro/10-wsl.conf windows/distro/20auto-upgrades LICENSE $(WINDOWS_DIR)/distro/
+	docker build --platform linux/amd64 -f windows/distro/Dockerfile \
+		--output type=tar,dest=$(WINDOWS_DIR)/htc-fleet-wsl.tar $(WINDOWS_DIR)/distro
+	gzip -9nf $(WINDOWS_DIR)/htc-fleet-wsl.tar
 
 clean:
 	rm -rf bin dist $(PKG_STAGE) $(WEB_DIST)

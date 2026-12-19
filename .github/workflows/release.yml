@@ -379,6 +379,72 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  windows-stage:
+    name: Build htc-wsl and the WSL distribution
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/anonymous-docker-hub.sh
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+          cache: false
+      - run: make windows VERSION="$VERSION"
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-stage
+          path: |
+            bin/windows/htc-wsl.exe
+            bin/windows/htc-fleet-wsl.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  # The MSI is not signed yet. Signing goes in the step that says so, with the
+  # certificate in an environment that a person approves, as for the Mac.
+  windows-msi:
+    name: Build the Windows MSI
+    needs: [build, windows-stage]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-stage
+          path: bin/windows
+      - name: Build
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          windows/msi/build.ps1 -Version $env:VERSION -Out windows-msi
+      - name: Sign (not yet)
+        shell: pwsh
+        run: Write-Host "The MSI is not signed."
+      - name: Digest
+        shell: pwsh
+        run: |
+          Get-ChildItem windows-msi -Filter *.msi | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant(), $_.Name |
+              Set-Content -NoNewline -Encoding ascii ($_.FullName + '.sha256')
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-msi
+          path: windows-msi
+          if-no-files-found: error
+          retention-days: 30
+
   # It runs make-pkg and the package's scripts from the release's commit, and
   # takes only the two programs from mac-stage, checked against the digests
   # that review showed. The environment holds the Developer ID identities and
@@ -652,9 +718,9 @@ jobs:
 
   publish:
     name: Attach to the GitHub Release
-    needs: [package, container, mac-stage, mac-sign]
-    # The Mac package is attached when it was made; without it the rest is
-    # attached, and the job then fails to say so.
+    needs: [package, container, mac-stage, mac-sign, windows-msi]
+    # The Mac package and the Windows MSI are attached when they were made;
+    # without them the rest is attached, and the job then fails to say so.
     if: >-
       ${{ !cancelled() && github.event_name == 'release' && needs.package.result == 'success' && needs.container.result == 'success' }}
     runs-on: ubuntu-latest
@@ -671,6 +737,11 @@ jobs:
         with:
           name: mac-pkg
           path: mac
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.windows-msi.result == 'success'
+        with:
+          name: windows-msi
+          path: windows
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
@@ -682,6 +753,10 @@ jobs:
             (cd mac && sha256sum -c ./*.sha256)
             files+=(mac/*)
           fi
+          if [ -d windows ]; then
+            (cd windows && sha256sum -c ./*.sha256)
+            files+=(windows/*)
+          fi
           gh release upload "$TAG" --clobber -R "$GITHUB_REPOSITORY" "${files[@]}"
       - name: Report a missing Mac package
         if: >-
@@ -692,4 +767,11 @@ jobs:
           SIGN: ${{ needs.mac-sign.result }}
         run: |
           echo "::error::the Mac package is not attached: building its programs ended in $STAGE, signing it in $SIGN"
+          exit 1
+      - name: Report a missing Windows MSI
+        if: ${{ !cancelled() && needs.windows-msi.result != 'success' }}
+        env:
+          RESULT: ${{ needs.windows-msi.result }}
+        run: |
+          echo "::error::the Windows MSI is not attached: building it ended in $RESULT"
           exit 1

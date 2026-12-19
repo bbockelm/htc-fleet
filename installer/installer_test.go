@@ -2,6 +2,7 @@ package installer
 
 import (
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -82,5 +83,39 @@ func TestRenderRefuses(t *testing.T) {
 	p.ReleaseKeys[0] = p.ReleaseKeys[0][:30] + "\n" + p.ReleaseKeys[0][30:]
 	if out, err := Render(p); err == nil && strings.Contains(string(out), p.ReleaseKeys[0]) {
 		t.Error("a line break came through in a key")
+	}
+}
+
+func TestRenderWindows(t *testing.T) {
+	p := good(t)
+	w := WindowsParams{ServiceURL: p.ServiceURL, ReleaseKeys: p.ReleaseKeys,
+		MSI: Build{URL: "https://fleet.example.org/download/htc-fleet-wsl-1.2.3-x64.msi", SHA256: strings.Repeat("c", 64)}}
+	out, err := RenderWindows(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regexp.MustCompile(`@[A-Z_0-9]+@`).Match(out) {
+		t.Error("something was not filled in")
+	}
+	if !strings.Contains(string(out), "$keys = '"+p.ReleaseKeys[0]+","+p.ReleaseKeys[1]+"'") {
+		t.Error("the keys")
+	}
+	w.MSI.URL = "http://127.0.0.1:8000/htc-fleet-wsl.msi"
+	if _, err := RenderWindows(w); err != nil {
+		t.Errorf("a loopback MSI: %v", err)
+	}
+	for _, bad := range []func(*WindowsParams){
+		func(w *WindowsParams) { w.ServiceURL = "https://fleet.example.org/'; Remove-Item C:\\" },
+		func(w *WindowsParams) { w.ServiceURL = "http://fleet.example.org" },
+		func(w *WindowsParams) { w.MSI.URL = "http://fleet.example.org/x.msi" },
+		func(w *WindowsParams) { w.MSI.URL = "http://127.0.0.1:8000/x'.msi" },
+		func(w *WindowsParams) { w.MSI.SHA256 = "x" },
+		func(w *WindowsParams) { w.ReleaseKeys = nil },
+	} {
+		c := w
+		bad(&c)
+		if _, err := RenderWindows(c); err == nil {
+			t.Errorf("accepted %+v", c)
+		}
 	}
 }
