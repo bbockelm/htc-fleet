@@ -1,7 +1,7 @@
 // Command render-installer writes install.ps1 for one fleet, as htc-fleetd
 // would serve it, for the Windows workflow:
 //
-//	render-installer -service URL -keys FILE -msi URL -sha256 SUM > install.ps1
+//	render-installer -service URL -keys FILE -msi URL -sha256 SUM [-loopback-msi] > install.ps1
 package main
 
 import (
@@ -18,13 +18,14 @@ func main() {
 	keys := flag.String("keys", "", "a file with a release key on each line")
 	msi := flag.String("msi", "", "where the MSI is")
 	sum := flag.String("sha256", "", "the MSI's SHA-256")
+	loopback := flag.Bool("loopback-msi", false, "allow an http://127.0.0.1 MSI address, for CI")
 	flag.Parse()
 	data, err := os.ReadFile(*keys)
 	if err != nil {
 		fail(err)
 	}
 	out, err := installer.RenderWindows(installer.WindowsParams{ServiceURL: *service, ReleaseKeys: strings.Fields(string(data)),
-		MSI: installer.Build{URL: *msi, SHA256: *sum}})
+		MSI: installer.Build{URL: *msi, SHA256: *sum}, LoopbackMSI: *loopback})
 	if err != nil {
 		fail(err)
 	}

@@ -100,15 +100,21 @@ func TestRenderWindows(t *testing.T) {
 	if !strings.Contains(string(out), "$keys = '"+p.ReleaseKeys[0]+","+p.ReleaseKeys[1]+"'") {
 		t.Error("the keys")
 	}
-	w.MSI.URL = "http://127.0.0.1:8000/htc-fleet-wsl.msi"
-	if _, err := RenderWindows(w); err != nil {
+	loopback := w
+	loopback.MSI.URL = "http://127.0.0.1:8000/htc-fleet-wsl.msi"
+	if _, err := RenderWindows(loopback); err == nil {
+		t.Error("a loopback MSI without LoopbackMSI")
+	}
+	loopback.LoopbackMSI = true
+	if _, err := RenderWindows(loopback); err != nil {
 		t.Errorf("a loopback MSI: %v", err)
 	}
 	for _, bad := range []func(*WindowsParams){
 		func(w *WindowsParams) { w.ServiceURL = "https://fleet.example.org/'; Remove-Item C:\\" },
 		func(w *WindowsParams) { w.ServiceURL = "http://fleet.example.org" },
 		func(w *WindowsParams) { w.MSI.URL = "http://fleet.example.org/x.msi" },
-		func(w *WindowsParams) { w.MSI.URL = "http://127.0.0.1:8000/x'.msi" },
+		func(w *WindowsParams) { w.MSI.URL = "http://127.0.0.1:8000/x'.msi"; w.LoopbackMSI = true },
+		func(w *WindowsParams) { w.MSI.URL = "http://fleet.example.org/x.msi"; w.LoopbackMSI = true },
 		func(w *WindowsParams) { w.MSI.SHA256 = "x" },
 		func(w *WindowsParams) { w.ReleaseKeys = nil },
 	} {

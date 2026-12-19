@@ -19,10 +19,13 @@ type WindowsParams struct {
 	ServiceURL  string   // https://fleet.example.org, no trailing slash
 	ReleaseKeys []string // as release.FormatPublicKey writes them
 	MSI         Build    // htc-fleet-wsl-VERSION-x64.msi
+
+	// LoopbackMSI lets MSI.URL be http on 127.0.0.1, where the Windows
+	// workflow serves it. htc-fleetd never sets it.
+	LoopbackMSI bool
 }
 
-// loopbackRE is an http address on the machine itself, which tests serve
-// the MSI from.
+// loopbackRE is an http address on the machine itself.
 var loopbackRE = regexp.MustCompile(`^http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9._~/%+=,-]*$`)
 
 // RenderWindows returns install.ps1. What p may contain means nothing inside
@@ -45,7 +48,7 @@ func RenderWindows(p WindowsParams) ([]byte, error) {
 		}
 		keys = append(keys, release.FormatPublicKey(pub))
 	}
-	if !loopbackRE.MatchString(p.MSI.URL) {
+	if !p.LoopbackMSI || !loopbackRE.MatchString(p.MSI.URL) {
 		if err := checkURL(p.MSI.URL); err != nil {
 			return nil, fmt.Errorf("MSI: %w", err)
 		}

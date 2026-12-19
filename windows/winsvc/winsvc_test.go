@@ -170,7 +170,7 @@ func TestOnlyOneServesThePipe(t *testing.T) {
 
 func TestClientsRefuseAnotherServer(t *testing.T) {
 	// A pipe made by this test belongs to its account, not to the system.
-	name := fmt.Sprintf(`\\.\pipe\htc-wsl-test-%d-squat`, os.Getpid())
+	name := fmt.Sprintf(`\\.\pipe\htc-wsl-test-%d-taken`, os.Getpid())
 	h, err := makePipe(name, true, nil)
 	if err != nil {
 		t.Fatal(err)

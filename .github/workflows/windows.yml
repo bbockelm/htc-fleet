@@ -105,7 +105,7 @@ jobs:
           $msi = 'bin/windows/htc-fleet-wsl-0.0.1-x64.msi'
           $sum = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
           go run ./windows/tools/render-installer -service https://fleet.invalid -keys keys/ci.pub `
-            -msi http://127.0.0.1:8765/htc-fleet-wsl-0.0.1-x64.msi -sha256 $sum |
+            -msi http://127.0.0.1:8765/htc-fleet-wsl-0.0.1-x64.msi -sha256 $sum -loopback-msi |
             Set-Content -Encoding utf8 bin/windows/install.ps1
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path bin/windows/install.ps1), [ref]$null, [ref]$errors) | Out-Null
