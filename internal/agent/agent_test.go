@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -635,6 +636,39 @@ func TestPause(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.until("version 1 again", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+	})
+}
+
+// Resuming while a network is being removed waits for the removal: what is
+// started then is made with the network as it is made again.
+func TestResumeWhileANetworkIsRemoved(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		hang := make(chan struct{})
+		release := sync.OnceFunc(func() { close(hang) })
+		defer release()
+		w.docker.mu.Lock()
+		w.docker.netRemoveHangs = hang
+		w.docker.mu.Unlock()
+		if err := w.agent.setPaused(true, "uid:1000"); err != nil {
+			t.Fatal(err)
+		}
+		w.until("the removal of the network", 2*time.Minute, func() bool { return w.docker.netRemoving != 0 })
+		if err := w.agent.setPaused(false, "uid:1000"); err != nil {
+			t.Fatal(err)
+		}
+		w.until("ep waiting for the network", time.Minute, func() bool {
+			c := w.component("ep")
+			return c.State == "waiting" && strings.Contains(c.Error, "network jobs")
+		})
+		w.docker.mu.Lock()
+		if c := w.docker.running("ep"); c != nil {
+			t.Errorf("ep runs while its network is being removed: %s", strings.Join(w.docker.log, ", "))
+		}
+		w.docker.netRemoveHangs = nil
+		w.docker.mu.Unlock()
+		release()
+		w.until("version 1 again", 5*time.Minute, func() bool { return w.runs("ep", "1") && w.docker.networks["jobs"].ID != "" })
 	})
 }
 

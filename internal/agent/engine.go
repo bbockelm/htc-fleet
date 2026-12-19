@@ -1383,7 +1383,8 @@ func (e *engine) waitsFor(p *part, v *view) string {
 	}
 	for _, n := range e.goal.plan.needs[p.c.Name] {
 		net := v.net(n)
-		if net == nil || net.Labels[labelNetwork] != e.goal.plan.networks[n] {
+		// A network being removed is as good as gone.
+		if net == nil || net.Labels[labelNetwork] != e.goal.plan.networks[n] || e.busy["network "+n] != nil {
 			if t := e.troubles["network "+n]; t != nil {
 				return t.err
 			}
