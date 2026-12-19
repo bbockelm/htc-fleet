@@ -13,6 +13,8 @@ SHARED = "/run/htc-ep"        # written by guard and watch, read-only here
 LOCAL = "/run/htc-ep-local"   # written when this container starts
 EXECUTE = "/var/lib/htc-ep/execute"
 LOGS = "/var/log/condor"
+CACHE_SOCKET = SHARED + "/cache/pelican.sock"   # where clients reach the Pelican cache, if there is one
+FEDERATION = os.environ.get("HTC_EP_FEDERATION", "osg-htc.org")   # whose objects it keeps
 
 # The Docker network for each setting of HTC_EP_JOB_NETWORK: its name, its driver and its bridge
 NETWORKS = {
@@ -137,6 +139,28 @@ def blocked_networks():
         return None
     found = re.search(r'^BlockedNets = "([0-9./,]+)"$', report, re.M)
     return nets(found.group(1)) if found else None
+
+
+def cache_room(size, reserved, free, used):
+    """The MB that the Pelican cache may use: its size, or half of what is free above what
+    is reserved if that is less. What it has already counts as free, and it may keep it."""
+    return max(0, min(size, max(used, (free + used - reserved) // 2)))
+
+
+def cache_unfilled():
+    """The MB that the cache may still take, which jobs are not offered."""
+    found = config()
+    try:
+        size = int(found.get("HTC_EP_PELICAN_CACHE_SIZE", "0"))
+        reserved = sum(int(part) for part in found["RESERVED_DISK"].split("+"))   # see 90-release.conf
+    except (KeyError, ValueError):
+        return 0
+    if size <= 0:
+        return 0
+    status = re.search(r"^UsedMb = (\d+)$", read(os.path.dirname(CACHE_SOCKET) + "/status") or "", re.M)
+    used = int(status.group(1)) if status else 0
+    stat = os.statvfs("/")   # where Docker keeps its volumes as well
+    return max(0, cache_room(size, reserved, stat.f_bavail * stat.f_frsize // 2**20, used) - used)
 
 
 def vpn_waiting():

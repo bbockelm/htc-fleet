@@ -1,0 +1,448 @@
+#!/usr/bin/python3 -I
+"""Keep public objects of the OSDF that jobs download on this machine, in a Pelican cache.
+
+Jobs' clients connect to the door, a Unix socket, and the door to Pelican's own socket,
+which only this container has. The door answers for one public object at a time. This
+program starts Pelican again whenever it ends, and deletes what the cache holds when the
+disk it was given is used up. It does not end itself: without a cache the machine works
+as well, and jobs download from elsewhere.
+"""
+
+import http.server
+import json
+import os
+import posixpath
+import re
+import shutil
+import signal
+import socket
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
+
+CONF = "/etc/htc-ep/cache"
+DATA = "/var/lib/htc-ep-pelican"           # the volume, and the only place Pelican writes to
+SOCKET = os.path.join(DATA, "run", "pelican.sock")
+STATUS = os.path.join(os.path.dirname(cs.CACHE_SOCKET), "status")
+
+CHECK = 5          # seconds between looks at the free space
+MEASURE = 30       # seconds between looks at what the cache uses
+SILENT = 180       # seconds without an answer after which Pelican is started again
+PAUSE = (10, 300)  # seconds before Pelican is started again: at first, and at most
+LEAST = 1024       # MB; a smaller cache is not worth its downloads
+MARGIN = 2048      # MB above RESERVED_DISK below which the cache lets go of everything
+PER_MINUTE = 60    # lines of Pelican's that go to the log
+
+CONNECTIONS = 64
+IDLE = 60          # seconds that a client or Pelican may take over the next bytes
+BLOCK = 1 << 20
+
+
+def say(text):
+    print(f"cache: {text}", flush=True)
+
+
+# The door
+
+
+class Refused(Exception):
+    def __init__(self, status, why):
+        super().__init__(why)
+        self.status = status
+
+
+class Room:
+    """How much may be on its way into the cache at once."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.size = self.taken = 0   # bytes
+
+    def take(self, length):
+        with self.lock:
+            if length > self.size // 4:
+                raise Refused(507, "larger than a quarter of the cache")
+            if self.taken + length > self.size // 2:
+                raise Refused(503, "too much is being downloaded already")
+            self.taken += length
+
+    def give_back(self, length):
+        with self.lock:
+            self.taken -= length
+
+
+# The headers that a client may send, and what they may say. Pelican learns of no other.
+HEADERS = {
+    "Range": re.compile(r"bytes=\d{1,18}-\d{0,18}"),
+    "X-Pelican-Timeout": re.compile(r"[0-9.]{1,12}(ms|s|m)([0-9.]{1,12}s)?"),
+    "X-Transfer-Status": re.compile(r"true"),
+    "TE": re.compile(r"trailers"),
+    "If-None-Match": re.compile(r'(W/)?"[\x21\x23-\x7e]{1,200}"'),
+    "Cache-Control": re.compile(r"only-if-cached"),
+}
+
+
+def object_path(target):
+    """The object that a request is for, as Pelican gets it."""
+    url = urllib.parse.urlsplit(target)
+    if "authz" in urllib.parse.parse_qs(url.query, keep_blank_values=True):
+        raise Refused(403, "only public objects are kept here")
+    path = urllib.parse.unquote(url.path, errors="strict")
+    if not path.startswith("/") or any(ord(c) < 32 or ord(c) == 127 for c in path):
+        raise Refused(400, "not the path of an object")
+    path = "/" + posixpath.normpath(path).lstrip("/")
+    if re.match(r"/(pelican/)?api(/|$)", path, re.I):
+        raise Refused(403, "this is not for jobs")
+    return urllib.parse.quote(path)
+
+
+def send(method, path, headers):
+    """Send a request to Pelican; the socket, on which its answer comes."""
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.settimeout(IDLE)
+        s.connect(SOCKET)
+        lines = [f"{method} {path} HTTP/1.1", "Host: localhost", "Connection: close"]
+        s.sendall("\r\n".join([*lines, *(f"{k}: {v}" for k, v in headers.items()), "", ""]).encode("ascii"))
+        return s
+    except BaseException:
+        s.close()
+        raise
+
+
+def ask(path, headers, method="HEAD"):
+    """The status and the length in Pelican's answer, which has no body."""
+    with send(method, path, headers) as s, s.makefile("rb") as f:
+        status = re.match(rb"HTTP/1\.1 (\d{3}) ", f.readline(1000))
+        if not status:
+            raise OSError("no answer from Pelican")
+        length = None
+        for line in iter(lambda: f.readline(70000), b""):
+            found = re.fullmatch(rb"(?i)content-length:\s*(\d{1,18})\s*", line)
+            length = int(found.group(1)) if found else length
+            if line in (b"\r\n", b"\n"):
+                break
+        return int(status.group(1)), length
+
+
+class Door(http.server.BaseHTTPRequestHandler):
+    """One request of a client. A connection carries no more than one."""
+    protocol_version = "HTTP/1.1"
+    timeout = IDLE
+
+    def log_message(self, *_):  # pylint: disable=arguments-differ
+        pass
+
+    def refuse(self, status, why):
+        self.send_response(status)
+        body = json.dumps({"error": why}).encode()
+        for name, value in (("Content-Type", "application/json"), ("Content-Length", len(body)), ("Connection", "close")):
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def serve(self):
+        self.close_connection = True
+        taken = 0
+        try:
+            if "Authorization" in self.headers:
+                raise Refused(403, "only public objects are kept here")
+            if self.headers.get("Content-Length", "0") != "0" or "Transfer-Encoding" in self.headers:
+                raise Refused(400, "a request has no body")
+            path = object_path(self.path)
+            headers = {name: self.headers[name] for name, pattern in HEADERS.items()
+                       if pattern.fullmatch(self.headers.get(name, ""))}
+            if self.command == "PROPFIND":
+                if self.headers.get("Depth", "") != "0":
+                    raise Refused(403, "directories are not listed here")
+                headers["Depth"] = "0"
+            if self.command == "GET" and "Cache-Control" not in headers:
+                taken = self.admit(path, headers)
+            with send(self.command, path, headers) as s:
+                self.relay(s)
+        except Refused as why:
+            self.refuse(why.status, str(why))
+        except UnicodeError:
+            self.refuse(400, "not the path of an object")
+        except OSError:
+            if not self.wfile_used:
+                self.refuse(503, "the cache is not running")
+        finally:
+            self.server.room.give_back(taken)
+
+    do_GET = do_HEAD = do_PROPFIND = serve
+    wfile_used = False
+
+    def admit(self, path, headers):
+        """Whether the object may be downloaded, if the cache does not have it: its length,
+        once there is room for it. 0 if the cache has it."""
+        if ask(path, {"Cache-Control": "only-if-cached"})[0] == 200:
+            return 0
+        if "Range" in headers:
+            raise Refused(503, "a part of what is not here")
+        status, length = ask(path, {k: v for k, v in headers.items() if k == "X-Pelican-Timeout"})
+        if status != 200:
+            raise Refused(status if status >= 400 else 502, "the federation did not offer the object")
+        if length is None:
+            raise Refused(502, "the object's size is not known")
+        self.server.room.take(length)
+        return length
+
+    def relay(self, s):
+        """Hand on the answer as it is, with its trailer."""
+        buffer = memoryview(bytearray(BLOCK))
+        while True:
+            count = s.recv_into(buffer)
+            if not count:
+                return
+            self.wfile_used = True
+            self.connection.sendall(buffer[:count])
+
+
+class Doorway(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+    request_queue_size = CONNECTIONS
+
+    def __init__(self, path):
+        self.room = Room()
+        self.places = threading.BoundedSemaphore(CONNECTIONS)
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        super().__init__(path, Door)
+        os.chmod(path, 0o666)
+
+    def process_request(self, request, client_address):
+        if not self.places.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.places.release()
+
+    def handle_error(self, request, client_address):
+        pass   # the client went away
+
+
+# Pelican and its disk
+
+
+def settings(text):
+    """The size of the cache and what is reserved for the owner, in MB, or None."""
+    found = dict(re.findall(r"^([A-Z_]+)=(.*)$", text or "", re.M))
+    try:
+        return int(found["SIZE"]), int(found["RESERVED_DISK"])
+    except (KeyError, ValueError):
+        return None
+
+
+def used_mb(folder):
+    """What the files in a folder take up on the disk."""
+    total = 0
+    for parent, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(parent, name)).st_blocks * 512
+            except OSError:
+                pass   # evicted meanwhile
+    return total // 2**20
+
+
+def free_mb(folder):
+    stat = os.statvfs(folder)
+    return stat.f_bavail * stat.f_frsize // 2**20
+
+
+def empty(folder):
+    for entry in os.scandir(folder):
+        if entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path, ignore_errors=True)
+        else:
+            os.unlink(entry.path)
+
+
+def configuration(size_mb):
+    """Pelican's own configuration. JSON is YAML as well."""
+    def at(*names):
+        return os.path.join(DATA, *names)
+    return json.dumps({
+        "Federation": {"DiscoveryUrl": "https://" + cs.FEDERATION},
+        "Logging": {"Level": "warning"},
+        "RuntimeDir": at("run"),
+        "LocalCache": {"RunLocation": at("run", "cache"), "DataLocation": at("objects"), "Socket": SOCKET,
+                       "Size": f"{size_mb}MB"},
+        # Use the federation's caches as any client does, not its origins.
+        "Cache": {"EnableSiteLocalMode": True},
+        # It wants a web server, which nothing uses.
+        "Server": {"WebHost": "127.0.0.1", "WebPort": 8444, "Hostname": "localhost",
+                   "ExternalWebUrl": "https://localhost:8444", "EnableUI": False, "DbLocation": at("etc", "server.sqlite")},
+        "Monitoring": {"DataLocation": at("run", "monitoring"), "EnablePrometheus": False},
+        "Shoveler": {"Enable": False},
+    }, indent=1)
+
+
+class Cache:
+    sleep = staticmethod(time.sleep)
+
+    def __init__(self, size, reserved):
+        self.size, self.reserved = size, reserved
+        self.child = self.door = None
+        self.answered = 0.0
+
+    def start(self, room):
+        for name in ("home", "etc", "run", "objects"):
+            os.makedirs(os.path.join(DATA, name), mode=0o700, exist_ok=True)
+        path = os.path.join(DATA, "etc", "pelican.yaml")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(configuration(room))
+        env = dict(os.environ, HOME=os.path.join(DATA, "home"), XDG_RUNTIME_DIR=os.path.join(DATA, "run"), GOMEMLIMIT="1GiB")
+        self.child = subprocess.Popen(  # pylint: disable=consider-using-with
+            ["pelican-server", "serve", "--module", "localcache", "--config", path],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        threading.Thread(target=forward, args=(self.child.stdout,), daemon=True).start()
+        self.door.room.size = room * 2**20
+        self.answered = time.monotonic()
+
+    def stop(self):
+        if self.child and self.child.poll() is None:
+            self.child.terminate()
+            try:
+                self.child.wait(10)
+            except subprocess.TimeoutExpired:
+                self.child.kill()
+                self.child.wait()
+        self.child = None
+
+    def watch(self, room):
+        """Wait until Pelican ends or must; say why, and whether to delete what it holds."""
+        ready, due, used = False, 0.0, 0
+        while True:
+            try:
+                self.child.wait(CHECK)
+                return f"Pelican ended with code {self.child.returncode}", False, ready
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.monotonic()
+            if now >= due:
+                due, used = now + MEASURE, used_mb(DATA)
+                if used > room + room // 20:
+                    return f"the cache uses {used} MB, more than its {room} MB; deleting what it holds", True, ready
+            free = free_mb(DATA)
+            if free < self.reserved + MARGIN:
+                return f"only {free} MB of disk are free; deleting what the cache holds", True, ready
+            try:
+                ask("/", {}, "OPTIONS")   # which it refuses, and that is an answer
+                self.answered = now
+                if not ready:
+                    say(f"ready, with {room} MB")
+                ready = True
+            except OSError:
+                if now - self.answered > SILENT:
+                    return "Pelican does not answer", False, ready
+            report(room, used, ready)
+
+    def run(self):
+        os.makedirs(os.path.dirname(SOCKET), mode=0o700, exist_ok=True)
+        if not self.door:
+            self.door = Doorway(cs.CACHE_SOCKET)
+            threading.Thread(target=self.door.serve_forever, daemon=True).start()
+        pause, said = PAUSE[0], None
+        while True:
+            used, free = used_mb(DATA), free_mb(DATA)
+            if used and (used > self.size or free < self.reserved + MARGIN):
+                empty(DATA)
+                used, free = used_mb(DATA), free_mb(DATA)
+            room = cs.cache_room(self.size, self.reserved, free, used)
+            why = None
+            if cs.blocked_networks() is None:
+                why = "the firewall is not in place"
+            elif room < LEAST or free < self.reserved + MARGIN:
+                why = f"there is room for {room} MB, with {free} MB free and {self.reserved} MB reserved"
+            if why:
+                report(0, used, False)
+                if why != said:
+                    say("not started: " + why)
+                said = why
+                self.sleep(CHECK)
+                continue
+            said = None
+            self.start(room)
+            why, delete, was_ready = self.watch(room)
+            self.stop()
+            if was_ready:
+                pause = PAUSE[0]
+            if delete:
+                empty(DATA)
+            report(0, used_mb(DATA), False)
+            say(f"{why}; starting again in {pause} s")
+            self.sleep(pause)
+            pause = min(pause * 2, PAUSE[1])
+
+
+def forward(stream):
+    """Copy Pelican's messages to the log, without what "logs" leaves out, and not too many."""
+    clean, minute, count = cs.program("logs").clean, 0, 0
+    with stream:
+        for raw in stream:
+            now = int(time.monotonic() // 60)
+            minute, count = now, count + 1 if now == minute else 1
+            line = clean("pelican", raw.decode("utf-8", "replace").rstrip("\n"))
+            if line and count <= PER_MINUTE:
+                print("pelican: " + line, flush=True)
+
+
+def report(size, used, ready):
+    with open(STATUS + ".new", "w", encoding="utf-8") as f:
+        f.write(f"Time = {cs.uptime()}\nSizeMb = {size}\nUsedMb = {used}\nReady = {ready}\n")
+    os.replace(STATUS + ".new", STATUS)
+
+
+def clear():
+    """What an earlier cache left."""
+    for path in (cs.CACHE_SOCKET, STATUS):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+    empty(DATA)
+
+
+def main():
+    found = settings(cs.read(CONF))
+    if not found or found[0] <= 0:
+        clear()
+        for number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(number, lambda *_: sys.exit(0))
+        say("off" if found else "off: this machine is not configured")
+        while True:
+            signal.pause()
+    cache = Cache(*found)
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: sys.exit(0))
+    try:
+        while True:
+            try:
+                cache.run()
+            except OSError as e:   # such as a full disk
+                cache.stop()
+                say(f"{e}; starting again in {PAUSE[1]} s")
+                time.sleep(PAUSE[1])
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        cache.stop()
+
+
+if __name__ == "__main__":
+    main()

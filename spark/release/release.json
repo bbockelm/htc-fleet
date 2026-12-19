@@ -114,6 +114,46 @@
       "stop_timeout_seconds": 5
     },
     {
+      "name": "cache",
+      "image": "@IMAGE@",
+      "command": [
+        "/usr/local/lib/htc-ep/cache"
+      ],
+      "after": [
+        "guard"
+      ],
+      "network": "htc-ep",
+      "mounts": [
+        {
+          "type": "volume",
+          "source": "htc-ep-pelican",
+          "target": "/var/lib/htc-ep-pelican"
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-ep",
+          "target": "/run/htc-ep",
+          "read_only": true,
+          "create": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-ep/cache",
+          "target": "/run/htc-ep/cache",
+          "create": true
+        }
+      ],
+      "pids_limit": 1024,
+      "config_dir": "/etc/htc-ep",
+      "files": [
+        {
+          "path": "cache",
+          "template": "@cache.conf"
+        }
+      ],
+      "stop_timeout_seconds": 15
+    },
+    {
       "name": "ep",
       "image": "@IMAGE@",
       "command": [
