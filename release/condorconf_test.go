@@ -79,6 +79,9 @@ func TestCheckSubexpression(t *testing.T) {
 		`a || b && !c`,
 		`member(TARGET.Owner, {"a", "b"})`,
 		`TARGET.x =?= 'y)'`,
+		`MY.istrue && TARGET.is_x && TARGET.Errors > 1.5`,
+		`TARGET.Owner == "a.true" || TARGET.Owner == 'b. is'`,
+		`TARGET.x is true && TARGET.y isnt error`,
 	} {
 		if err := CheckSubexpression(value); err != nil {
 			t.Errorf("%s: %v", value, err)
@@ -114,6 +117,15 @@ func TestCheckSubexpression(t *testing.T) {
 		`TARGET.Owner == "a\b"`,
 		`TARGET.Owner == "http://x"`,
 		`TARGET.Owner == "/*"`,
+		`MY.is`,
+		`MY.isnt`,
+		`MY.True`,
+		`MY.error`,
+		`TARGET.false`,
+		`TARGET.UNDEFINED == 1`,
+		`TARGET . isnt`,
+		`a.b.Is`,
+		`"x" == "y" || MY.true`,
 	} {
 		if err := CheckSubexpression(value); err == nil {
 			t.Errorf("%s: accepted", value)

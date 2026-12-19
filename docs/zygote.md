@@ -421,6 +421,8 @@ ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS = AllowedJobs
 - The value of a name of `ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS` is one ClassAd
   expression, read as new and as old ClassAds, that stays one in
   parentheses. It holds no `$` or `\`, and no `//` or `/*`, even in a string.
+  Outside strings, no `true`, `false`, `undefined`, `error`, `is` or `isnt`,
+  in any case, follows a `.`.
   `AllowedJobs = True) || (True` is refused, and
   `AllowedJobs = TARGET.Owner == "a)"` is not.
 - The value of a name of `ZYGOTE_ALLOWED_CONDOR_SETTINGS` holds no `"` or `\`.
@@ -429,12 +431,9 @@ ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS = AllowedJobs
   must belong to root and be writable by root alone, and have no access
   control entry that lets another user write to it or delete from it.
 
-HTCondor on a Mac reads `pool.d/pool.conf` as root. `start-condor` does not
-start it, and `reload-condor` does not make it read `pool.d` again, while a
-file there holds anything but blank lines, comments, `COLLECTOR_HOST` and
-`AllowedJobs`. A value of `COLLECTOR_HOST` may hold no `"` or `\`. A value of
-`AllowedJobs` may hold no `$`, `\`, `//` or `/*`, and no unfinished string or
-parentheses outside strings that do not balance.
+HTCondor on a Mac reads `pool.d/pool.conf` as root. The policy check refuses
+a release whose `pool.d` file holds anything but the settings above before
+htc-zygote writes it; `start-condor` and `reload-condor` check `pool.d` again.
 
 The package `htc-mac-VERSION.pkg` installs htc-zygote, its LaunchDaemon, the
 release keys, `htc-mac` and HTCondor, and writes `10-mac.conf`. Its

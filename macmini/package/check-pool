@@ -11,24 +11,27 @@ dir=$1
 # COLLECTOR_HOST may hold no " or \. START has ($(AllowedJobs)) in it, and
 # the old ClassAds of HTCondor's configuration read it, so each value of
 # AllowedJobs must be one expression there: no $, \, // or /* anywhere, no
-# unfinished string, and parentheses outside strings that balance and never
-# close more than they opened.
+# unfinished string, parentheses outside strings that balance and never close
+# more than they opened, and outside strings no word that HTCondor's ClassAd
+# lexer reserves (true, false, undefined, error, is, isnt) after a dot.
 values() {
     LC_ALL=C awk '
     { v = $0; sub(/^[^=]*=/, "", v) }
     tolower($0) ~ /^[[:blank:]]*collector_host[[:blank:]]*=/ && v ~ /["\\]/ { bad = 1 }
     tolower($0) ~ /^[[:blank:]]*allowedjobs[[:blank:]]*=/ {
         if (v ~ /[$\\]/ || index(v, "//") || index(v, "/*")) { bad = 1; next }
-        depth = 0; q = ""; empty = 1
+        depth = 0; q = ""; empty = 1; o = ""
         for (i = 1; i <= length(v); i++) {
             c = substr(v, i, 1)
-            if (q != "") { if (c == q) q = ""; continue }
+            if (q != "") { if (c == q) q = ""; o = o " "; continue }
             if (c !~ /[[:blank:]]/) empty = 0
-            if (c == "\"" || c == "\047") q = c
-            else if (c == "(") depth++
+            if (c == "\"" || c == "\047") { q = c; o = o " "; continue }
+            o = o c
+            if (c == "(") depth++
             else if (c == ")" && --depth < 0) { bad = 1; break }
         }
         if (q != "" || depth != 0 || empty) bad = 1
+        if (tolower(o) ~ /\.[[:blank:]]*(true|false|undefined|error|is|isnt)([^a-z0-9_]|$)/) bad = 1
     }
     END { exit bad }' "$1"
 }
