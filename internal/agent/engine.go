@@ -147,7 +147,7 @@ type engine struct {
 	// collector reads the logs of the components, unless the owner forbids it.
 	collector *collector
 	// iso keeps the isolation of the releases that have it.
-	iso     *isolator
+	iso     *isoGuard
 	program *Program
 	// loadProfile loads an AppArmor profile and returns its name.
 	loadProfile func(ctx context.Context, component, text string) (string, error)
@@ -223,7 +223,7 @@ func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, file
 		troubles: map[string]*trouble{}, since: map[string]api.ComponentStatus{},
 		tokens: openTokens(cfg.stateDir), makePlan: makePlan,
 	}
-	e.iso = newIsolator(files, log, e.wake)
+	e.iso = newIsoGuard(files, log, e.wake)
 	return e
 }
 

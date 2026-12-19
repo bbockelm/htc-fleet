@@ -23,6 +23,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/internal/isolation"
 	"github.com/bbockelm/htc-fleet/internal/panics"
@@ -68,8 +69,13 @@ type Options struct {
 	// Program allows updates of the running program; nil forbids them.
 	Program *Program
 
-	// isolation replaces what the isolator uses of the host, for tests.
-	isolation func(*isolator)
+	// IsolationCommand is the program, its name and its arguments, that
+	// keeps the isolation, as htc-zygote isolate; nil: a goroutine of this
+	// process keeps it.
+	IsolationCommand []string
+
+	// isolationLaunch replaces how the isolation is started, for tests.
+	isolationLaunch isolatechild.Launch
 	// hasGPU replaces the look for the host's GPUs, for tests.
 	hasGPU func() bool
 	// boot replaces bootID, for tests.
@@ -194,8 +200,12 @@ func (a *Agent) build(opts Options) error {
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.stateDir, "apparmor"))
 	a.engine.publish = a.publish
 	a.measure(quiet)
-	if opts.isolation != nil {
-		opts.isolation(a.engine.iso)
+	a.engine.iso.uptime = opts.Clock
+	switch {
+	case opts.isolationLaunch != nil:
+		a.engine.iso.sup.Launch = opts.isolationLaunch
+	case len(opts.IsolationCommand) > 0:
+		a.engine.iso.sup.Launch = isolatechild.Command(opts.IsolationCommand[0], opts.IsolationCommand[1:]...)
 	}
 	if opts.hasGPU != nil {
 		a.engine.hasGPU = opts.hasGPU
@@ -241,7 +251,12 @@ func lock(dir string) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a small number
 		return nil, errors.Join(ErrRunning, f.Close())
 	}
-	return func() { _ = f.Close() }, nil
+	return func() {
+		// Closing it would not do while a process that is just being started
+		// still has it open.
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) //nolint:gosec // a small number
+		_ = f.Close()
+	}, nil
 }
 
 // Run works until ctx ends and then stops all components. If leave is closed, or

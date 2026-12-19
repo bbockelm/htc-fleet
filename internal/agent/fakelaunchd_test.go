@@ -353,8 +353,15 @@ type macWorld struct {
 // inMacWorld runs a test in a world whose host is a Mac.
 func inMacWorld(t *testing.T, f func(*testing.T, *macWorld)) {
 	t.Helper()
+	t.Parallel()
+	inMacWorldAlone(t, f)
+}
+
+// inMacWorldAlone is to inMacWorld as inWorldAlone to inWorld.
+func inMacWorldAlone(t *testing.T, f func(*testing.T, *macWorld)) {
+	t.Helper()
 	root := trustedDir(t)
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorldAlone(t, func(t *testing.T, w *world) {
 		m := &macWorld{world: w, root: root}
 		w.mac = newFakeLaunchd(w.docker)
 		w.cfg.platform = "darwin/arm64"
