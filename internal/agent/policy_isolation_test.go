@@ -132,12 +132,16 @@ func TestIsolationLostWhileRunning(t *testing.T) {
 func TestIsolationSupersedesOnceTheOldReleaseIsGone(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)
+		// A job keeps the old ep running while the new rules are loaded.
+		w.job()
 		g := w.want(isolatedSample("2"))
+		w.until("the first load", 10*time.Minute, func() bool { return len(w.host.loads) != 0 })
+		if l := w.host.loads[0]; len(l.rules.Supersede) != 0 || !slices.ContainsFunc(l.running, func(s string) bool { return strings.Contains(s, "ep-1@") }) {
+			t.Errorf("the first load: supersedes %v, while %v ran", l.rules.Supersede, l.running)
+		}
+		w.finishJobs()
 		w.until("version 2", 10*time.Minute, func() bool { return w.runs("ep", "2") && w.settled(g) })
 		w.until("the old tables deleted", time.Minute, func() bool { return len(w.host.rules.Supersede) != 0 })
-		if len(w.host.loads[0].rules.Supersede) != 0 {
-			t.Errorf("the first load superseded while %v ran", w.host.loads[0].running)
-		}
 		for _, l := range w.host.loads {
 			if len(l.rules.Supersede) != 0 && slices.ContainsFunc(l.running, func(s string) bool { return strings.Contains(s, "ep-1@") }) {
 				t.Errorf("superseded while %v ran", l.running)
