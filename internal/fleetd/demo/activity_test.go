@@ -2,6 +2,8 @@ package demo
 
 import (
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,7 +38,7 @@ func TestPretendActivity(t *testing.T) {
 		if err := db.Seen(t.Context(), h, "192.0.2.1"); err != nil {
 			t.Fatal(err)
 		}
-		if err := pretendActive(t.Context(), db, t.TempDir(), now, 0); err != nil {
+		if err := pretendActive(t.Context(), db, t.TempDir(), "", now, 0); err != nil {
 			t.Fatal(err)
 		}
 		now = now.Add(25 * time.Minute)
@@ -100,13 +102,13 @@ func TestPretendActivityFirst(t *testing.T) {
 		}
 		return out
 	}
-	if err := pretendActive(t.Context(), db, t.TempDir(), now, fullHistory); err != nil {
+	if err := pretendActive(t.Context(), db, t.TempDir(), "", now, fullHistory); err != nil {
 		t.Fatal(err)
 	}
 	if got := firsts(); len(got) != fullHistory {
 		t.Errorf("%d machines made up at the start", len(got))
 	}
-	if err := pretendActive(t.Context(), db, t.TempDir(), now, 0); err != nil {
+	if err := pretendActive(t.Context(), db, t.TempDir(), "", now, 0); err != nil {
 		t.Fatal(err)
 	}
 	got := firsts()
@@ -162,5 +164,19 @@ func TestPretendMarks(t *testing.T) {
 	}
 	if drains == 0 {
 		t.Error("no updates in 90 days")
+	}
+}
+
+func TestFavour(t *testing.T) {
+	var hosts []*store.Host
+	for i, o := range []string{"a", "b", "a", "b", "b", "b"} {
+		hosts = append(hosts, &store.Host{ID: o + strconv.Itoa(i), Owner: o})
+	}
+	var got []string
+	for _, h := range favour(hosts, func(h *store.Host) bool { return h.Owner == "b" }, 2) {
+		got = append(got, h.ID)
+	}
+	if want := "b1 b3 a0 a2 b4 b5"; strings.Join(got, " ") != want {
+		t.Errorf("%v, want %s", got, want)
 	}
 }

@@ -111,30 +111,32 @@ func minTime(a, b time.Time) time.Time {
 // touch, from where each left off, or else from activityHistory ago for the
 // first fullHistory of them and recentHistory ago for the rest, until now.
 // Those first ones get the records of their updates as well, kept in dir
-// while they are sent. With most, it stops after the first most machines.
-func pretendActive(ctx context.Context, db *store.Store, dir string, now time.Time, most int) error {
+// while they are sent, and a few of them are favoured's. With most, it stops
+// after the first most machines.
+func pretendActive(ctx context.Context, db *store.Store, dir, favoured string, now time.Time, most int) error {
 	hosts, err := db.Hosts(ctx)
 	if err != nil {
 		return err
 	}
+	hosts = favour(hosts, func(h *store.Host) bool { return h.Owner == favoured && inTouch(h, now) }, favouredFirst)
 	last, err := db.ActivityNow(ctx, now.Add(-activityHistory))
 	if err != nil {
 		return err
 	}
 	lim := store.ActivityLimits{Keep: 90 * 24 * time.Hour, PerHost: 10 << 20}
-	inTouch := 0
+	touching := 0
 	for _, h := range hosts {
-		if h.State != store.StateActive || h.Status == nil || now.Sub(h.SeenAt) > 30*time.Minute {
+		if !inTouch(h, now) {
 			continue
 		}
-		if most > 0 && inTouch == most {
+		if most > 0 && touching == most {
 			break
 		}
-		history, full := recentHistory, inTouch < fullHistory
+		history, full := recentHistory, touching < fullHistory
 		if full {
 			history = activityHistory
 		}
-		inTouch++
+		touching++
 		from := maxTime(now.Add(-history), h.CreatedAt)
 		if iv, ok := last[h.ID]; ok {
 			from = iv.End
@@ -205,4 +207,26 @@ func pretendMarks(ctx context.Context, db *store.Store, dir string, h *store.Hos
 	}
 	_, err = db.TakeTrail(ctx, h.ID, b.StreamID, b.First, b.Lines, store.TrailLimits{PerHost: 10 << 20, Total: 1 << 30}, func(s string, _ int) string { return s })
 	return err
+}
+
+// favouredFirst is how many of the machines with days of activity are the
+// favoured person's.
+const favouredFirst = 5
+
+// favour puts the first n hosts that ok takes first.
+func favour(hosts []*store.Host, ok func(*store.Host) bool, n int) []*store.Host {
+	var first, rest []*store.Host
+	for _, h := range hosts {
+		if len(first) < n && ok(h) {
+			first = append(first, h)
+		} else {
+			rest = append(rest, h)
+		}
+	}
+	return append(first, rest...)
+}
+
+// inTouch says whether a pretend machine is active and in touch.
+func inTouch(h *store.Host, now time.Time) bool {
+	return h.State == store.StateActive && h.Status != nil && now.Sub(h.SeenAt) <= 30*time.Minute
 }

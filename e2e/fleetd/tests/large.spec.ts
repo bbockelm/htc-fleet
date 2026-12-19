@@ -154,6 +154,7 @@ test('a machine whose owner turned the logs off says so', async ({ page, demo })
 async function both(page: Page, name: string) {
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
+    await page.waitForLoadState('networkidle');
     const { violations } = await new AxeBuilder({ page }).analyze();
     expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' ')}`), `${name} ${colorScheme}`).toEqual([]);
     if (shots) await page.screenshot({ path: path.join(shots, `${name}-${colorScheme}.png`), fullPage: true });
@@ -162,28 +163,37 @@ async function both(page: Page, name: string) {
 }
 
 test('an owner sees what the machines did, on their list and on a machine', async ({ page, demo }) => {
-  await signIn(page, demo, 'olive');
+  await signIn(page, demo, 'olive', '/?sort=-work');
   const summary = page.getByRole('region', { name: 'What your machines did' });
   await expect(summary.getByText('Running jobs')).toBeVisible();
   const table = page.getByRole('table', { name: 'Machines' });
-  const reported = table.locator('tbody tr').filter({ has: page.getByRole('img') });
-  await expect(reported.first()).toBeVisible();
+  await expect(table.locator('tbody tr').first().getByRole('img')).toBeVisible();
   await both(page, 'contribution-mine');
 
-  await reported.first().getByRole('link').first().click();
+  // The machines that did the most have days of activity; one of them was
+  // updated.
+  const links = await table.locator('tbody tr a').evaluateAll((as) => as.slice(0, 5).map((a) => a.getAttribute('href') ?? ''));
   const lane = page.getByRole('slider', { name: /^Status of / });
-  await expect(lane).toBeVisible();
+  let updated = '';
+  for (const href of links) {
+    await page.goto(demo.url + href);
+    await expect(lane).toBeVisible();
+    if ((await page.getByRole('table', { name: 'What happened' }).getByText('Software updated').count()) > 0) {
+      updated = href;
+      break;
+    }
+  }
+  expect(updated, 'a machine with an update').not.toBe('');
   await lane.focus();
   const last = await lane.getAttribute('aria-valuetext');
   await page.keyboard.press('Home');
   await expect(lane).not.toHaveAttribute('aria-valuetext', last!);
+  await expect(page.getByText('What this machine has done')).toBeVisible();
+  await both(page, 'contribution-machine-7d');
   const periods = page.getByRole('group', { name: 'Period' }).first();
   await periods.getByRole('button', { name: '24 h' }).click();
   await expect(page).toHaveURL(/period=24h/);
   await both(page, 'contribution-machine-24h');
-  await periods.getByRole('button', { name: '7 day' }).click();
-  await expect(page.getByText('What this machine has done')).toBeVisible();
-  await both(page, 'contribution-machine');
 
   await page.goto(demo.url + '/leaderboard');
   await expect(page.getByRole('table').getByText(/^You/).first()).toBeVisible();
@@ -212,6 +222,13 @@ test('staff chart the hours of the machines they select', async ({ page, demo })
   await expect(page.getByRole('slider', { name: /^Status of / })).toBeVisible();
   await both(page, 'contribution-machine-staff');
   await page.goBack();
+
+  // The machines that did the most are those with days of activity.
+  await page.getByRole('button', { name: 'Select none' }).click();
+  for (let i = 0; i < 20; i++) await table.getByRole('checkbox').nth(i).check();
+  await expect(chosen).toHaveText('20 of 2,000 machines selected');
+  await expect(page.getByRole('slider', { name: /^How the 20 selected machines/ })).toBeVisible();
+  await both(page, 'contribution-fleet-20');
 
   await page.getByRole('button', { name: 'Select none' }).click();
   await expect(page.getByText('No machines selected. Choose some in the table below.')).toBeVisible();
