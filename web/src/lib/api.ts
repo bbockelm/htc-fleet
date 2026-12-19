@@ -144,6 +144,9 @@ export interface Setting {
   min?: number;
   max?: number;
   pattern?: string;
+  // kind says what the value means beyond its type: a duration in seconds,
+  // a size in MB, a list of networks, a central manager or a broker.
+  kind?: 'duration' | 'megabytes' | 'networks' | 'pool' | 'broker';
   inherited: string | null;
   from: 'profile' | 'release' | '';
   own: string | null;
@@ -154,6 +157,13 @@ export interface Setting {
   owner_may_set: boolean;
   problem?: string;
   unused?: string;
+}
+
+// TestResult is what a test of a setting's value found, from the service.
+export interface TestResult {
+  ok: boolean;
+  text: string;
+  steps: { ok: boolean; text: string }[];
 }
 
 export interface RenderedComponent {
@@ -540,6 +550,7 @@ export const api = {
   machine: (m: string) => call<Machine>('GET', `/machines/${id(m)}`),
   setLabel: (m: string, label: string) => call('POST', `/machines/${id(m)}/label`, { label }),
   setValues: (m: string, changes: Record<string, string | null>) => call('POST', `/machines/${id(m)}/values`, { changes }),
+  testSetting: (m: string, name: string, value: string) => call<TestResult>('POST', `/machines/${id(m)}/test`, { name, value }),
   revoke: (m: string) => call('POST', `/machines/${id(m)}/revoke`),
   suspend: (m: string, suspended: boolean) => call('POST', `/machines/${id(m)}/suspended`, { suspended }),
   previewProfile: (m: string, profile: string) => call<ProfileChange>('GET', `/machines/${id(m)}/profile?profile=${id(profile)}`),
