@@ -423,6 +423,39 @@ new requests a minute and have 50 open; all together may have 2000 open.
 Beyond a limit the oldest is removed: of the machine that is over its own, and of
 the machine that has the most when all together are over theirs.
 
+## Teams and institutions
+
+A team is a group of people whose machines count together on the leaderboard.
+Anybody signed in can create one and becomes its lead. A new team is seen only
+by its members and staff until staff make it visible; a person may have at
+most 5 teams of their own that are not visible yet. Anybody signed in sees a
+visible team: its name, its institution, how many machines count toward it,
+and their totals. Who is in a team only its members and staff see.
+
+Others ask to join a team; a lead or staff lets them in or turns them down.
+Leads also remove members and make other members leads. A member may leave.
+
+Each machine counts toward at most one team, chosen on its page by its owner
+among the teams they are in, or by staff, among the same teams. The owner may
+change it once every 7 days; staff at any time. When the owner leaves a team,
+or is removed, their machines stop counting toward it. Hours stay with the team
+that a machine counted toward at the time.
+
+Staff create institutions and name their admins: people, who must have signed
+in once, and groups. A member of an admin group counts from a sign-in with
+that group. A team's lead asks for the team to join an institution; one of its
+admins or staff decides. A team is in at most one institution, and counts
+toward it while it is in it. Admins and staff remove a team; a lead takes it
+out.
+
+The audit log records each change: `fleet.team.created`, `fleet.team.shown`,
+`fleet.team.hidden`, `fleet.team.asked`, `fleet.team.withdrawn`,
+`fleet.team.joined`, `fleet.team.declined`, `fleet.team.left`,
+`fleet.team.removed`, `fleet.team.lead`, `fleet.machine.team` (with
+`Previous`), `fleet.institution.created`, `fleet.institution.admins`,
+`fleet.institution.asked`, `fleet.institution.joined`,
+`fleet.institution.declined` and `fleet.institution.left`.
+
 ## Lists of known machines
 
 Staff can let machines join without a person beside each, if they know the

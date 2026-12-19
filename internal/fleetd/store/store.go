@@ -357,6 +357,9 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return err
 	}
+	if _, err := db.ExecContext(ctx, teamSchema); err != nil {
+		return err
+	}
 	if err := addPersonClient(ctx, db); err != nil {
 		return err
 	}
@@ -570,7 +573,10 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			// so somebody with a session signed in within keep.Session.
 			{`DELETE FROM people WHERE last_at < ? AND principal NOT IN (SELECT owner FROM hosts)
 				AND principal NOT IN (SELECT principal FROM enroll_grants)
-				AND principal NOT IN (SELECT by FROM enroll_grants)`, now.Add(-max(keep.People, keep.Session))},
+				AND principal NOT IN (SELECT by FROM enroll_grants)
+				AND principal NOT IN (SELECT principal FROM team_members)
+				AND principal NOT IN (SELECT principal FROM team_requests)
+				AND principal NOT IN (SELECT value FROM institution_admins WHERE kind = 'person')`, now.Add(-max(keep.People, keep.Session))},
 			// What the journal does not have yet stays.
 			{`DELETE FROM audit WHERE routine = 1 AND at < ? AND id <= (SELECT COALESCE(MAX(entry), 0) FROM journaled)`, now.Add(-keep.RoutineAudit)},
 		} {
