@@ -2,6 +2,7 @@ package pkgrepo
 
 import (
 	"bytes"
+	"crypto"
 	"encoding/base64"
 	"encoding/binary"
 	"os"
@@ -49,8 +50,8 @@ func TestCheckRPM(t *testing.T) {
 	}
 }
 
-// A signature that a key made while it was valid holds after the key
-// expires, as rpm has it; one by a revoked key does not.
+// A signature that a key made before it expired holds after the key
+// expires, as rpm has it; one made after, or by a revoked key, does not.
 func TestCheckRPMExpiredKey(t *testing.T) {
 	signed := testdata(t, "signed.rpm")
 	_, _, raw, err := rpmHeader(bytes.NewReader(signed[rpmLeadSize:]))
@@ -62,29 +63,63 @@ func TestCheckRPMExpiredKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An RPM with a signature made at a time by a key.
+	rpmAt := func(priv *packet.PrivateKey, at time.Time) []byte {
+		t.Helper()
+		sig := &packet.Signature{Version: 4, SigType: packet.SigTypeBinary, PubKeyAlgo: priv.PubKeyAlgo, Hash: crypto.SHA256,
+			CreationTime: at, IssuerKeyId: &priv.KeyId}
+		h, err := sig.PrepareSign(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Write(header)
+		var out bytes.Buffer
+		if err := sig.Sign(h, priv, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := sig.Serialize(&out); err != nil {
+			t.Fatal(err)
+		}
+		return withSignatures(signed[:rpmLeadSize], []rpmEntry{{rpmSigRSA, rpmTypeBin, 0, uint32(out.Len())}}, out.Bytes(), main) //nolint:gosec // a few
+	}
 	then := time.Now().Add(-48 * time.Hour)
-	cfg := &packet.Config{Time: func() time.Time { return then }, KeyLifetimeSecs: 3600, Algorithm: packet.PubKeyAlgoEdDSA}
-	key, err := openpgp.NewEntity("expiring", "", "", cfg)
+	before, after := then.Add(time.Minute), then.Add(2*time.Hour)
+	expiring := &packet.Config{Time: func() time.Time { return then }, KeyLifetimeSecs: 3600, Algorithm: packet.PubKeyAlgoEdDSA}
+
+	// The primary key expires.
+	key, err := openpgp.NewEntity("expiring", "", "", expiring)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sig bytes.Buffer
-	if err := openpgp.DetachSign(&sig, key, bytes.NewReader(header), cfg); err != nil {
+	keys := openpgp.EntityList{key}
+	check := func(what string, rpm []byte, want RPMSignature) {
+		t.Helper()
+		if got, err := CheckRPM(bytes.NewReader(rpm), keys, time.Now()); got != want || err != nil {
+			t.Errorf("%s: %v, %v; want %v", what, got, err, want)
+		}
+	}
+	check("made before the key expired", rpmAt(key.PrivateKey, before), KeySignature)
+	check("made after the key expired", rpmAt(key.PrivateKey, after), OtherSignature)
+	check("made before the key was", rpmAt(key.PrivateKey, then.Add(-time.Hour)), OtherSignature)
+
+	// The signing subkey expires, and the primary key does not.
+	key, err = openpgp.NewEntity("lasting", "", "", &packet.Config{Time: expiring.Time, Algorithm: packet.PubKeyAlgoEdDSA})
+	if err != nil {
 		t.Fatal(err)
 	}
-	rpm := withSignatures(signed[:rpmLeadSize], []rpmEntry{{rpmSigRSA, rpmTypeBin, 0, uint32(sig.Len())}}, sig.Bytes(), main) //nolint:gosec // a few
-	if _, err := openpgp.CheckDetachedSignature(openpgp.EntityList{key}, bytes.NewReader(header), bytes.NewReader(sig.Bytes()), nil); err == nil {
-		t.Fatal("the key has not expired")
-	}
-	if got, err := CheckRPM(bytes.NewReader(rpm), openpgp.EntityList{key}, time.Now()); got != KeySignature || err != nil {
-		t.Errorf("expired: %v, %v", got, err)
-	}
-	if err := key.RevokeKey(packet.KeyCompromised, "", cfg); err != nil {
+	if err := key.AddSigningSubkey(expiring); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := CheckRPM(bytes.NewReader(rpm), openpgp.EntityList{key}, time.Now()); got != OtherSignature || err != nil {
-		t.Errorf("revoked: %v, %v", got, err)
+	keys = openpgp.EntityList{key}
+	sub := key.Subkeys[len(key.Subkeys)-1].PrivateKey
+	check("made before the subkey expired", rpmAt(sub, before), KeySignature)
+	check("made after the subkey expired", rpmAt(sub, after), OtherSignature)
+	check("by the primary key, after", rpmAt(key.PrivateKey, after), KeySignature)
+
+	if err := key.RevokeKey(packet.KeyCompromised, "", expiring); err != nil {
+		t.Fatal(err)
 	}
+	check("by a revoked key", rpmAt(sub, before), OtherSignature)
 }
 
 // The signature covers the header: a package whose header changed after the

@@ -108,9 +108,9 @@ const (
 )
 
 // CheckRPM checks the signatures of the header of the RPM that r reads with
-// keys. A signature made while its key was valid holds after the key, or the
-// signature, expires; one by a revoked key does not. An RPM that cannot be
-// read is an error.
+// keys. A signature made before its key expired holds after the key, or the
+// signature, expires; one made after does not, nor one by a revoked key. An
+// RPM that cannot be read is an error.
 func CheckRPM(r io.Reader, keys openpgp.EntityList, now time.Time) (RPMSignature, error) {
 	lead := make([]byte, rpmLeadSize)
 	if _, err := io.ReadFull(r, lead); err != nil {
@@ -138,13 +138,36 @@ func CheckRPM(r io.Reader, keys openpgp.EntityList, now time.Time) (RPMSignature
 		return NoSignature, nil
 	}
 	cfg := &packet.Config{Time: func() time.Time { return now }}
-	for _, sig := range sigs {
-		_, err := openpgp.CheckDetachedSignature(keys, bytes.NewReader(header), bytes.NewReader(sig), cfg)
-		// The signature is checked before the keys' times, which rpm does
-		// not hold against it.
-		if err == nil || errors.Is(err, pgperrors.ErrKeyExpired) || errors.Is(err, pgperrors.ErrSignatureExpired) {
+	for _, raw := range sigs {
+		sig, signer, err := openpgp.VerifyDetachedSignature(keys, bytes.NewReader(header), bytes.NewReader(raw), cfg)
+		if err == nil {
+			return KeySignature, nil
+		}
+		// These are told after the signature is checked, and after
+		// revocation.
+		if (errors.Is(err, pgperrors.ErrKeyExpired) || errors.Is(err, pgperrors.ErrSignatureExpired)) && madeWhileValid(signer, sig) {
 			return KeySignature, nil
 		}
 	}
 	return OtherSignature, nil
+}
+
+// madeWhileValid reports whether the key of signer that made sig, and its
+// primary key, had not expired when sig was made, by their latest
+// self-signatures.
+func madeWhileValid(signer *openpgp.Entity, sig *packet.Signature) bool {
+	if signer == nil || sig == nil || sig.IssuerKeyId == nil {
+		return false
+	}
+	at := sig.CreationTime
+	self, _ := signer.PrimarySelfSignature()
+	if self == nil || signer.PrimaryKey.KeyExpired(self, at) {
+		return false
+	}
+	for _, k := range (openpgp.EntityList{signer}).KeysByIdUsage(*sig.IssuerKeyId, packet.KeyFlagSign) {
+		if k.PublicKey == signer.PrimaryKey || k.SelfSignature != nil && !k.PublicKey.KeyExpired(k.SelfSignature, at) {
+			return true
+		}
+	}
+	return false
 }
