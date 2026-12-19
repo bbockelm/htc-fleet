@@ -13,7 +13,7 @@
 5. The signing job signs the RPMs, then the Spark releases and the update,
    which lists every package of `htc-zygote` with its SHA-256 as signed.
 6. The workflow checks the signatures against `keys/ci.pub` and
-   `keys/htc-fleet-packages.asc`, builds `htc-fleetd` around the signed files,
+   `keys/htc-fleet-packages*.asc`, builds `htc-fleetd` around the signed files,
    installs `htc-zygote` from the image's repository with dnf and apt, and
    attaches the results to the release.
 
@@ -36,16 +36,22 @@ The `release-signing` environment holds the key `keys/ci.pub` belongs to, as
 `keys/htc-fleet-packages.asc`, as `PACKAGE_SIGNING_KEY` (an armored export of
 the secret subkey) and `PACKAGE_SIGNING_PASSPHRASE`. Its primary key is held
 outside GitHub. The environment has a required reviewer and admits only `v*`
-tags. The job that signs checks out no code and runs only `rpmsign`, with
-`gpg` in a temporary `GNUPGHOME`, and `htc-release`.
+tags. The job that signs checks out no code. It installs `rpm` if the runner
+lacks it, and runs `rpmsign`, with `gpg` in a temporary `GNUPGHOME`, and
+`htc-release`. The job names the signing subkey's fingerprint, and checks the
+secret and the signatures against it.
 
 The rehearsal signs the RPMs with a key made on the spot, and builds
-`htc-fleetd` with it in place of `keys/htc-fleet-packages.asc`.
+`htc-fleetd` with it in place of `keys/htc-fleet-packages*.asc`.
 
-To renew the signing subkey, add a new one to the primary key, replace
-`keys/htc-fleet-packages.asc` with the public key that has it, and put the
-subkey in `PACKAGE_SIGNING_KEY`. The `htc-zygote` package carries the public
-key, so machines get the new one with an upgrade.
+`htc-fleetd` carries every `keys/htc-fleet-packages*.asc` and serves them all
+in one file, `/repo/htc-fleet-packages.asc`, which the dnf repository file
+names. To change the key, make a new primary key with a signing subkey, add
+its public key as `keys/htc-fleet-packages-N.asc` beside the others, and put
+the subkey in `PACKAGE_SIGNING_KEY` and its fingerprint in the `sign` job of
+`.github/workflows/release.yml`. dnf on a machine imports the new key from that
+file the first time an RPM is signed with it. dnf on Rocky 9 does not import a
+new subkey of a primary key that the machine has already imported.
 
 ## Building by hand
 

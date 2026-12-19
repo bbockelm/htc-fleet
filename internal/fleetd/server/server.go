@@ -32,6 +32,7 @@ import (
 	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/webui"
+	"github.com/bbockelm/htc-fleet/keys"
 	"golang.org/x/time/rate"
 )
 
@@ -50,11 +51,11 @@ type Options struct {
 	// advertise replaces the sending of ads to the collectors in tests.
 	advertise sendAds
 	// tools replace the programs that write the repository's indexes,
-	// releasePackageKey the key that signs RPMs of releases, and
+	// releasePackageKeys the keys that sign RPMs of releases, and
 	// repoKeyBits the size of a new repository key, in tests.
-	tools             *repoTools
-	releasePackageKey []byte
-	repoKeyBits       int
+	tools              *repoTools
+	releasePackageKeys []keys.PackageKey
+	repoKeyBits        int
 }
 
 // These are fixed.
@@ -107,10 +108,10 @@ type Server struct {
 	enroll     enrollmentLimits
 	sendAds    sendAds // if not nil, replaces the advertiser's sending
 
-	pkgRepo           *repository // nil if there is none
-	tools             *repoTools
-	releasePackageKey []byte
-	repoKeyBits       int
+	pkgRepo            *repository // nil if there is none
+	tools              *repoTools
+	releasePackageKeys []keys.PackageKey
+	repoKeyBits        int
 
 	snap atomic.Pointer[fleetrepo.Snapshot]
 	told sync.Map // the generation last saved for each host
@@ -191,7 +192,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		enroll:  enroll,
 		sendAds: opts.advertise,
 
-		tools: opts.tools, releasePackageKey: opts.releasePackageKey, repoKeyBits: opts.repoKeyBits,
+		tools: opts.tools, releasePackageKeys: opts.releasePackageKeys, repoKeyBits: opts.repoKeyBits,
 		prompt:   make(chan struct{}, 1),
 		stopping: make(chan struct{}),
 

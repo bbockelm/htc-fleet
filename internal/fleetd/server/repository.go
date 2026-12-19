@@ -46,12 +46,14 @@ type repoTools struct {
 
 // repository is the apt and dnf repository that the service serves.
 type repository struct {
-	index      *pkgrepo.Index
-	root       *os.Root // the index's directory
-	key        []byte   // the repository key, public
-	releaseKey []byte   // the key that signs RPMs of releases
-	repoFile   []byte
-	sources    []byte
+	index *pkgrepo.Index
+	root  *os.Root // the index's directory
+	key   []byte   // the repository key, public
+	// releaseKeys are the keys that sign RPMs of releases, one after the
+	// other, if dnf checks the RPMs.
+	releaseKeys []byte
+	repoFile    []byte
+	sources     []byte
 }
 
 // serviceHost is the host of the service's address.
@@ -88,14 +90,23 @@ func (s *Server) openRepository(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	releaseKey := keys.Packages
-	if s.releasePackageKey != nil {
-		releaseKey = s.releasePackageKey
+	releaseKeys := keys.PackageKeys()
+	if s.releasePackageKeys != nil {
+		releaseKeys = s.releasePackageKeys
 	}
-	ring, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(releaseKey))
-	if err != nil {
-		s.log.Error("the release's package key cannot be read; dnf will not check the RPMs", "err", err)
-		ring, releaseKey = nil, nil
+	var ring openpgp.EntityList
+	var armored []byte
+	for _, k := range releaseKeys {
+		list, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(k.Armored))
+		if err != nil {
+			s.log.Error("a key that signs RPMs of releases cannot be read", "key", k.Name, "err", err)
+			continue
+		}
+		ring = append(ring, list...)
+		armored = append(armored, k.Armored...)
+		if !bytes.HasSuffix(armored, []byte("\n")) {
+			armored = append(armored, '\n')
+		}
 	}
 	r := &pkgrepo.Repo{Dir: filepath.Join(s.cfg.DataDir, repoDir), Key: key, ReleaseKey: ring, CreateRepo: createRepo, FTPArchive: ftpArchive}
 	sources := make([]pkgrepo.Source, 0, len(pkgs))
@@ -118,7 +129,7 @@ func (s *Server) openRepository(ctx context.Context) error {
 	repo := &repository{index: x, root: root, key: key.Public(), sources: pkgrepo.AptSources(s.cfg.PublicURL, host, key.Public()),
 		repoFile: pkgrepo.DNFRepo(s.cfg.PublicURL, host, x.GPGCheck)}
 	if x.GPGCheck {
-		repo.releaseKey = releaseKey
+		repo.releaseKeys = armored
 	}
 	s.pkgRepo = repo
 	s.log.Info("machines are offered a repository of htc-zygote", "dir", r.Dir, "packages", x.Packages, "apt", x.Deb, "dnf", x.RPM,
@@ -259,7 +270,7 @@ func (s *Server) repoFile(w http.ResponseWriter, r *http.Request, _ *request) {
 	case pkgrepo.KeyFile:
 		body, kind = repo.key, "application/pgp-keys"
 	case pkgrepo.ReleaseKeyFile:
-		body, kind = repo.releaseKey, "application/pgp-keys"
+		body, kind = repo.releaseKeys, "application/pgp-keys"
 	}
 	if body == nil {
 		http.Error(w, "There is no such file.", http.StatusNotFound)

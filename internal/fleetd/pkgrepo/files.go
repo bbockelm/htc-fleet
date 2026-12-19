@@ -12,7 +12,7 @@ const (
 	// RepoFile is the dnf repository file, and SourcesFile the apt one.
 	RepoFile    = "htc-fleet.repo"
 	SourcesFile = "htc-fleet.sources"
-	// KeyFile is the repository key, and ReleaseKeyFile the key that signs
+	// KeyFile is the repository key, and ReleaseKeyFile every key that signs
 	// the RPMs of releases.
 	KeyFile        = "htc-fleet-repository.asc"
 	ReleaseKeyFile = "htc-fleet-packages.asc"
@@ -22,7 +22,7 @@ const (
 
 // DNFRepo is the file for /etc/yum.repos.d of a service at a URL, without a
 // trailing slash. dnf checks the signature of the metadata with the
-// repository key, and with gpgcheck that of each RPM with the release key.
+// repository key, and with gpgcheck that of each RPM with the release keys.
 func DNFRepo(service, host string, gpgcheck bool) []byte {
 	base := service + Path
 	keys := base + KeyFile

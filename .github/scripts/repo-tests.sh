@@ -58,7 +58,6 @@ grep -qx repo_gpgcheck=1 /etc/yum.repos.d/htc-fleet.repo
 grep -qx gpgcheck=$gpgcheck /etc/yum.repos.d/htc-fleet.repo
 dnf install -y -q htc-zygote-$version > /dev/null
 rpm -q htc-zygote | grep -qx 'htc-zygote-$version.$rpmarch'
-test -s /usr/share/htc-zygote/htc-fleet-packages.asc
 # With gpgcheck, dnf checked the package's signature with the release key
 # that the service serves; without, the package has none.
 rpm -q --qf '%{SIGPGP:pgpsig}%{RSAHEADER:pgpsig}\\n' htc-zygote | tee /tmp/sig
@@ -99,7 +98,6 @@ cat /etc/apt/sources.list.d/htc-fleet.sources
 apt-get update -qq
 apt-get install -y -qq htc-zygote=$version > /dev/null
 test \"\$(dpkg-query -W -f '\${Version}' htc-zygote)\" = $version
-test -s /usr/share/htc-zygote/htc-fleet-packages.asc
 
 # Only one copy at a time from here on.
 mkdir /tmp/aside /tmp/copies

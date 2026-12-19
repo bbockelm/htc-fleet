@@ -36,7 +36,7 @@ sudo dnf install htc-zygote-1.2.3-1
 ```
 
 apt and dnf check the repository's signature with the service's repository
-key, and dnf checks the RPM's with the key that signs releases' RPMs. Upgrades
+key, and dnf checks the RPM's with the keys that sign releases' RPMs. Upgrades
 come with the system's own updates. A service without a repository offers
 the packages to download, with their SHA-256 sums; to upgrade, install the
 newer package.
@@ -45,8 +45,7 @@ The package installs the program and the units, and starts nothing.
 `htc-zygote install` keeps the service and the release keys that the service
 trusts, then enables and starts `htc-zygote.service`. `enroll` shows the
 address and the code. On an upgrade the running agent is reloaded, and
-containers keep running. The package has the key that signs releases' RPMs in
-`/usr/share/htc-zygote/htc-fleet-packages.asc`.
+containers keep running.
 
 On a machine that has the installer's kind of installation, `install` from the
 package removes the installer's program, command, guard and units, as `remove`

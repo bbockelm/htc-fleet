@@ -327,6 +327,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != release ]; then
             pub=signed/rehearsal.pub
             # What htc-fleetd carries, to tell whether the RPMs are signed.
+            rm keys/htc-fleet-packages*.asc
             cp signed/rehearsal-packages.asc keys/htc-fleet-packages.asc
           fi
           bin/tools/htc-release verify-update -pub "$pub" signed/update.json > "$RUNNER_TEMP/update.json"
@@ -337,7 +338,7 @@ jobs:
           diff -u <(jq -r '.packages | to_entries[] | "\(.value)  \(.key)"' "$RUNNER_TEMP/update.json" | sort -k2) \
             <(cd signed/packages && sha256sum -- * | sort -k2)
           db=$(mktemp -d)
-          rpmkeys --dbpath "$db" --import keys/htc-fleet-packages.asc
+          rpmkeys --dbpath "$db" --import keys/htc-fleet-packages*.asc
           rpmkeys --dbpath "$db" --checksig signed/packages/*.rpm | tee "$RUNNER_TEMP/checksig"
           rpms=(signed/packages/*.rpm)
           [ "$(grep -c ': digests signatures OK$' "$RUNNER_TEMP/checksig")" = "${#rpms[@]}" ]

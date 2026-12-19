@@ -17,6 +17,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/pkgrepo"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/keys"
 )
 
 // fakeTools write, in place of createrepo_c and apt-ftparchive, the names of
@@ -77,8 +78,8 @@ func get200(t *testing.T, f *fleet, path string) string {
 
 func TestRepository(t *testing.T) {
 	f, _, logs := packageFleet(t, withRepository)
-	keys := repoKeyring(t, f)
-	if uid := keys[0].PrimaryIdentity().Name; uid != "htc-fleet repository ("+strings.TrimPrefix(f.url, "http://")+")" {
+	ring := repoKeyring(t, f)
+	if uid := ring[0].PrimaryIdentity().Name; uid != "htc-fleet repository ("+strings.TrimPrefix(f.url, "http://")+")" {
 		t.Errorf("user ID %q", uid)
 	}
 
@@ -106,18 +107,18 @@ func TestRepository(t *testing.T) {
 		t.Errorf("repomd.xml: %q", repomd)
 	}
 	sig := get200(t, f, "/repo/rpm/repodata/repomd.xml.asc")
-	if _, err := openpgp.CheckArmoredDetachedSignature(keys, strings.NewReader(repomd), strings.NewReader(sig), nil); err != nil {
+	if _, err := openpgp.CheckArmoredDetachedSignature(ring, strings.NewReader(repomd), strings.NewReader(sig), nil); err != nil {
 		t.Errorf("repomd.xml.asc: %v", err)
 	}
 	release := get200(t, f, "/repo/deb/Release")
-	if _, err := openpgp.CheckArmoredDetachedSignature(keys, strings.NewReader(release), strings.NewReader(get200(t, f, "/repo/deb/Release.gpg")), nil); err != nil {
+	if _, err := openpgp.CheckArmoredDetachedSignature(ring, strings.NewReader(release), strings.NewReader(get200(t, f, "/repo/deb/Release.gpg")), nil); err != nil {
 		t.Errorf("Release.gpg: %v", err)
 	}
 	b, _ := clearsign.Decode([]byte(get200(t, f, "/repo/deb/InRelease")))
 	if b == nil {
 		t.Fatal("InRelease")
 	}
-	if _, err := b.VerifySignature(keys, nil); err != nil || string(b.Plaintext) != release {
+	if _, err := b.VerifySignature(ring, nil); err != nil || string(b.Plaintext) != release {
 		t.Errorf("InRelease: %v %q", err, b.Plaintext)
 	}
 	for _, name := range packageNames {
@@ -257,7 +258,7 @@ func TestRepositoryKeyInDatabase(t *testing.T) {
 	}
 }
 
-// RPMs that the release key signed are checked by dnf.
+// RPMs that a release key signed are checked by dnf, with every release key.
 func TestRepositoryGPGCheck(t *testing.T) {
 	signed, err := os.ReadFile("../pkgrepo/testdata/signed.rpm")
 	if err != nil {
@@ -268,7 +269,7 @@ func TestRepositoryGPGCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, _, _ := packageFleet(t, withRepository, func(f *fleet) {
-		f.opts.releasePackageKey = releaseKey
+		f.opts.releasePackageKeys = append(keys.PackageKeys(), keys.PackageKey{Name: "htc-fleet-packages-2.asc", Armored: releaseKey})
 		dir := filepath.Join(f.cfg.ZygoteDir, "packages")
 		for _, name := range []string{"htc-zygote-1.2.3-1.x86_64.rpm", "htc-zygote-1.2.3-1.aarch64.rpm"} {
 			if err := os.WriteFile(filepath.Join(dir, name), signed, 0o600); err != nil { //nolint:gosec // the test names it
@@ -280,9 +281,12 @@ func TestRepositoryGPGCheck(t *testing.T) {
 	if !strings.Contains(repo, "\ngpgcheck=1\ngpgkey="+f.url+"/repo/htc-fleet-repository.asc "+f.url+"/repo/htc-fleet-packages.asc\n") {
 		t.Errorf("repo file:\n%s", repo)
 	}
-	if got := get200(t, f, "/repo/"+pkgrepo.ReleaseKeyFile); got != string(releaseKey) {
-		t.Errorf("the release key: %q", got)
+	// One file holds every key, so that a machine finds a new one at the
+	// address that it has.
+	if got := get200(t, f, "/repo/"+pkgrepo.ReleaseKeyFile); got != string(keys.PackageKeys()[0].Armored)+string(releaseKey) {
+		t.Errorf("the release keys: %q", got)
 	}
+
 }
 
 // Without the programs that write the indexes, the packages are offered for

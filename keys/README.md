@@ -9,9 +9,10 @@ is held outside GitHub.
 | `ci.pub` | `62e5da90d38c5be431db4f814e0b0e6d186351e8bbe3e6e133d4229605a4a83b` |
 | `offline.pub` | `fa73344aea60a09cd39c907cd3a62f3a06de5216782866b86ec5f59b44a6e417` |
 
-`htc-fleet-packages.asc` is the OpenPGP key that signs the `htc-zygote` RPMs.
-Its signing subkey is in the `release-signing` environment; the primary key is
-held outside GitHub.
+`htc-fleet-packages.asc`, and after it `htc-fleet-packages-2.asc` and so on, are
+the OpenPGP keys that sign the `htc-zygote` RPMs; the newest signs. Its signing
+subkey is in the `release-signing` environment; the primary key is held outside
+GitHub.
 
 | | Fingerprint |
 |---|---|

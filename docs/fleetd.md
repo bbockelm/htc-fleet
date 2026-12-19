@@ -736,9 +736,8 @@ The container holds the packages of its release in
 single-file build hold none; to offer them, put them in
 `FLEETD_ZYGOTE_DIR/packages`.
 
-A release's RPMs are signed with the key in
-[`keys/htc-fleet-packages.asc`](../keys/htc-fleet-packages.asc); its debs are
-not.
+A release's RPMs are signed with the newest of the keys in
+`keys/htc-fleet-packages*.asc`, which the service carries; its debs are not.
 
 ### The repository
 
@@ -755,7 +754,7 @@ it instead.
 | `/repo/htc-fleet.repo` | The dnf repository file, for `/etc/yum.repos.d` |
 | `/repo/htc-fleet.sources` | The apt repository file, for `/etc/apt/sources.list.d`, with the repository key in `Signed-By` |
 | `/repo/htc-fleet-repository.asc` | The repository key |
-| `/repo/htc-fleet-packages.asc` | The key that signs the RPMs, while the RPMs are signed with it |
+| `/repo/htc-fleet-packages.asc` | Every key that signs the RPMs, one after the other, while the RPMs are signed with one of them |
 | `/repo/rpm/` | The dnf repository: the RPMs, and `repodata/` from `createrepo_c` with `repomd.xml.asc` |
 | `/repo/deb/` | A flat apt repository: the debs, and `Packages`, `Release`, `Release.gpg` and `InRelease` from `apt-ftparchive` |
 
@@ -763,9 +762,9 @@ The repository key is an RSA 4096 OpenPGP key that the service makes at its
 first start, named `htc-fleet repository (HOST)`. It is kept like the key of
 OAuth codes: in the database, encrypted, or without a database key in
 `repository.key` in `SPOOL`. It signs `repomd.xml` and `Release`. The dnf
-repository file has `repo_gpgcheck=1`; it has `gpgcheck=1` and both keys if
+repository file has `repo_gpgcheck=1`; it has `gpgcheck=1` and both files of keys if
 every RPM of the version that the service offers carries a valid signature of
-the release's key, and `gpgcheck=0` otherwise.
+one of the release keys, and `gpgcheck=0` otherwise.
 
 The indexes are written in a new directory, `repo/index-*`, and
 `repo/current` names the one in use. The container has `createrepo_c` and
