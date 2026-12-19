@@ -3,6 +3,7 @@ package agent
 import (
 	"cmp"
 	"context"
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/bbockelm/htc-fleet/internal/panics"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -98,6 +100,9 @@ type record struct {
 	// NoGPUs: the component asks for the GPUs, and was made without them, as
 	// the host had none.
 	NoGPUs bool `json:"no_gpus,omitempty"`
+	// Stopped: htc-zygote stop-jobs stopped it, so its exit is not its
+	// failure.
+	Stopped bool `json:"stopped,omitempty"`
 
 	seen    time.Time // running since, as far as this program saw
 	counted bool      // its exit is
@@ -142,6 +147,17 @@ type engine struct {
 	hasGPU  func() bool
 	gpus    bool
 	publish func(report)
+	// panics spaces out the reports of panics in the engine's other
+	// goroutines.
+	panics panics.Limiter
+	// held keeps the components that run jobs stopped, since the agent kept
+	// ending without a clean exit; holdWhy says so. began is when this run
+	// began.
+	held    *held
+	holdWhy string
+	began   time.Time
+	// makePlan is makePlan, or what tests have in its place.
+	makePlan func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform string) (*plan, error)
 
 	wakeup  chan struct{}
 	results chan func()
@@ -193,7 +209,7 @@ func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, file
 		plans: map[*api.Desired]planned{}, busy: map[string]*work{}, records: map[string]*record{},
 		leaving:  map[string]time.Time{},
 		troubles: map[string]*trouble{}, since: map[string]api.ComponentStatus{},
-		tokens: openTokens(cfg.stateDir),
+		tokens: openTokens(cfg.stateDir), makePlan: makePlan,
 	}
 	e.iso = newIsolator(files, log, e.wake)
 	return e
@@ -226,6 +242,7 @@ func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
 		<-isolating // nothing of the isolation changes once this returns
 	}()
 	defer close(e.ended)
+	e.began = time.Now()
 	e.countStart()
 	go e.watch(work)
 	go func() {
@@ -280,19 +297,23 @@ func (e *engine) countStart() {
 	}
 }
 
+// watch follows Docker's events. A panic is a lost connection.
 func (e *engine) watch(ctx context.Context) {
 	for {
-		err := e.docker.Watch(ctx, labelComponent, func(ev docker.Event) {
-			switch ev.Action {
-			case "", "start", "die", "destroy":
-				e.wake()
-			default:
-				e.do(ctx, func() { e.noticed(ev) })
-			}
+		err := panics.Catch("following Docker's events", func() error {
+			return e.docker.Watch(ctx, labelComponent, func(ev docker.Event) {
+				switch ev.Action {
+				case "", "start", "die", "destroy":
+					e.wake()
+				default:
+					e.do(ctx, func() { e.noticed(ev) })
+				}
+			})
 		})
 		if ctx.Err() != nil {
 			return
 		}
+		e.panics.Log(e.log, err)
 		e.log.Warn("lost the connection to Docker", "error", err)
 		e.wake()
 		if !sleep(ctx, 5*time.Second) {
@@ -324,7 +345,13 @@ func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
 	if known, ok := e.plans[d]; ok {
 		return known.plan, known.err
 	}
-	p, err := makePlan(d, e.cfg.keys, e.cfg.Allow, s.MaxEpoch, e.cfg.hostPlatform())
+	var p *plan
+	// A release that this program cannot read is refused, even if it panics.
+	err := panics.Catch("reading a release", func() (err error) {
+		p, err = e.makePlan(d, e.cfg.keys, e.cfg.Allow, s.MaxEpoch, e.cfg.hostPlatform())
+		return err
+	})
+	e.panics.Log(e.log, err)
 	for old := range e.plans {
 		if old != s.Desired && old != s.Good {
 			delete(e.plans, old)
@@ -426,7 +453,7 @@ func (e *engine) setGoal(g goal) {
 }
 
 // start runs f on the side. Until it is done and its outcome dealt with, about
-// counts as busy.
+// counts as busy. If f panics, that is its error.
 func (e *engine) start(ctx context.Context, about, what string, limit time.Duration, f func(context.Context) error, done func(error)) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	w := &work{what: what, cancel: cancel}
@@ -435,7 +462,8 @@ func (e *engine) start(ctx context.Context, about, what string, limit time.Durat
 	}
 	e.busy[about] = w
 	go func() {
-		err := f(ctx)
+		err := panics.Catch("working on "+about, func() error { return f(ctx) })
+		e.panics.Log(e.log, err)
 		cancelled := errors.Is(ctx.Err(), context.Canceled)
 		cancel()
 		select {
@@ -487,6 +515,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		r.status.Refused = msg
 	}
 	e.isolate(&d, look)
+	e.holdWhy = e.release(look)
 	if e.goal.plan != nil {
 		e.ensure(ctx, look)
 		e.judge(ctx, &d, &s, look)
@@ -637,6 +666,7 @@ func (e *engine) record(b *box) *record {
 		if rec.Container != b.ID {
 			rec = &record{Container: b.ID}
 		}
+		rec.counted = rec.Stopped // stop-jobs did it
 		e.records[b.ID] = rec
 	}
 	return rec
@@ -735,7 +765,7 @@ func (e *engine) keep(b *box) bool {
 	p := e.goal.plan.parts[b.name]
 	// A component that was told to drain takes no more work, so it is replaced
 	// even if it is wanted again.
-	return p != nil && p.hash == b.spec && e.record(b).Drain == nil && !e.lacksGPUs(b)
+	return p != nil && p.hash == b.spec && e.record(b).Drain == nil && !e.lacksGPUs(b) && !e.holds(&b.meta)
 }
 
 // lacksGPUs reports whether a container was made without the GPUs it asks
@@ -885,7 +915,7 @@ func (e *engine) drain(ctx context.Context, b *box, v *view) {
 	rec := e.record(b)
 	drains := len(b.meta.Drain) > 0 || len(b.meta.Idle) > 0
 	left := e.drainLeft(b)
-	if !drains || left <= 0 && (rec.Drain != nil || e.goal.grace == 0) {
+	if !drains || e.holds(&b.meta) || left <= 0 && (rec.Drain != nil || e.goal.grace == 0) {
 		e.stop(ctx, b)
 		return
 	}
@@ -1227,6 +1257,10 @@ func (e *engine) ensureComponent(ctx context.Context, p *part, v *view) {
 	b := v.box(name)
 	if b != nil && !e.keep(b) {
 		return // on its way out, and reported so
+	}
+	if e.holds(&p.meta) {
+		v.set(name, "waiting", e.holdWhy)
+		return
 	}
 	if w := e.busy[name]; w != nil {
 		state := "starting"

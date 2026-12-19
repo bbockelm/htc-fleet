@@ -166,3 +166,26 @@ func TestCheckSelf(t *testing.T) {
 		}
 	}
 }
+
+// stop-jobs does nothing after a clean exit, or while an update is on trial,
+// which the guard looks after; it touches neither Docker nor the state then.
+func TestStopJobsLeavesCleanEnds(t *testing.T) {
+	self := filepath.Join(t.TempDir(), "htc-zygote")
+	env := func(vars map[string]string) func(string) string {
+		return func(name string) string { return vars[name] }
+	}
+	clean := env(map[string]string{"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"})
+	if err := stopJobs(t.Context(), self, clean); err != nil {
+		t.Error(err)
+	}
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(self), "update"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(self), "update", "trial"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	crashed := env(map[string]string{"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "2"})
+	if err := stopJobs(t.Context(), self, crashed); err != nil {
+		t.Error(err)
+	}
+}

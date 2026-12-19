@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"reflect"
 	"time"
+
+	"github.com/bbockelm/htc-fleet/internal/panics"
 )
 
 // ErrUnsupported is why nothing can be isolated on this system: it is not
@@ -61,7 +63,8 @@ type Keeper struct {
 	Every time.Duration
 	// Report is called after each pass that leaves the kernel with the
 	// rules; Fail after each that does not. Until a later Report, no zone
-	// should be used.
+	// should be used. A pass that panics, in Inputs, Compile, the Kernel or
+	// Report, fails with a *panics.Error, as does a subscription.
 	Report func(Status)
 	Fail   func(error)
 
@@ -99,7 +102,7 @@ func (k *Keeper) Run(ctx context.Context) error {
 	for {
 		var err error
 		if k.Watch != nil && sub == nil {
-			if sub, err = k.Watch(ctx); err != nil {
+			if sub, err = k.subscribe(ctx); err != nil {
 				sub = nil
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -150,21 +153,43 @@ func (k *Keeper) Run(ctx context.Context) error {
 	}
 }
 
-// pass makes the rules, and loads them if they are not the last ones loaded
-// or not what the kernel has. It returns the rules the kernel has.
-func (k *Keeper) pass(ctx context.Context, last *Rules) (*Rules, error) {
-	spec, err := k.Inputs(ctx)
-	if err == nil {
-		var rules *Rules
-		rules, err = Compile(spec)
-		if err == nil {
-			return k.apply(rules, last)
-		}
-	}
-	k.fail(err)
-	return nil, err
+// subscribe is Watch, with a panic as its failure.
+func (k *Keeper) subscribe(ctx context.Context) (sub Changes, err error) {
+	err = panics.Catch("following changes", func() error {
+		sub, err = k.Watch(ctx)
+		return err
+	})
+	return sub, err
 }
 
+// pass makes the rules, and loads them if they are not the last ones loaded
+// or not what the kernel has. It returns the rules the kernel has. A panic
+// fails the pass.
+func (k *Keeper) pass(ctx context.Context, last *Rules) (*Rules, error) {
+	var kept *Rules
+	err := panics.Catch("a pass of the isolation", func() error {
+		spec, err := k.Inputs(ctx)
+		if err != nil {
+			return err
+		}
+		rules, err := Compile(spec)
+		if err != nil {
+			return err
+		}
+		kept, err = k.apply(rules, last)
+		return err
+	})
+	if err != nil {
+		if panics.As(err) != nil {
+			err = fmt.Errorf("isolation: %w", err)
+		}
+		k.fail(err)
+		return nil, err
+	}
+	return kept, nil
+}
+
+// apply loads the rules if need be. A failure is the caller's to report.
 func (k *Keeper) apply(rules, last *Rules) (*Rules, error) {
 	// Rules that changed are loaded; others are loaded if the kernel's table
 	// is not them, as after something else changed it, or at the first pass
@@ -185,9 +210,7 @@ func (k *Keeper) apply(rules, last *Rules) (*Rules, error) {
 		}
 	}
 	if err != nil {
-		err = fmt.Errorf("isolation: %w", err)
-		k.fail(err)
-		return nil, err
+		return nil, fmt.Errorf("isolation: %w", err)
 	}
 	if k.Report != nil {
 		k.Report(Status{Rules: rules, Loaded: loaded})

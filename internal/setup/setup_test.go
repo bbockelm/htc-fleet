@@ -170,3 +170,16 @@ func TestInstallWithoutAPackage(t *testing.T) {
 		t.Errorf("systemctl %v", f.calls)
 	}
 }
+
+// After an end without a clean exit, systemd has the program stop what runs
+// jobs; an older program, without the command, does not fail the unit.
+func TestUnitStopsJobsAfterACrash(t *testing.T) {
+	for binary, unit := range map[string]string{
+		localBinary:    localFiles(false)[filepath.Join(localUnits, serviceUnit)],
+		PackagedBinary: units(PackagedBinary, "", "")[serviceUnit],
+	} {
+		if !strings.Contains(unit, "\nExecStopPost=-"+binary+" stop-jobs\n") {
+			t.Errorf("%s:\n%s", binary, unit)
+		}
+	}
+}

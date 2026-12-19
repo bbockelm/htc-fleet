@@ -33,6 +33,10 @@ type fakeHost struct {
 	names    map[string][]netip.Addr  // what lookups give
 	looked   map[string]int           // lookups made, by name
 	slow     map[string]time.Duration // how long a lookup of a name takes
+	// panics makes loads and deletions panic; panicLookups is how many
+	// lookups are to.
+	panics       bool
+	panicLookups int
 }
 
 // fakeLoad is one load, and the components that ran during it, as
@@ -66,6 +70,10 @@ func (h *fakeHost) use(i *isolator) {
 		time.Sleep(slow) // on the clock of the fake world
 		h.docker.mu.Lock()
 		defer h.docker.mu.Unlock()
+		if h.panicLookups > 0 {
+			h.panicLookups--
+			panic("the fake resolver panics")
+		}
 		h.looked[name]++
 		return slices.Clone(h.names[name])
 	}
@@ -74,6 +82,9 @@ func (h *fakeHost) use(i *isolator) {
 func (h *fakeHost) Load(r *isolation.Rules) error {
 	h.docker.mu.Lock()
 	defer h.docker.mu.Unlock()
+	if h.panics {
+		panic("the fake kernel panics")
+	}
 	if h.noLoadErr != nil {
 		return h.noLoadErr
 	}
@@ -112,6 +123,9 @@ func (h *fakeHost) Remove(supersede []string) error {
 	}
 	h.docker.mu.Lock()
 	defer h.docker.mu.Unlock()
+	if h.panics {
+		panic("the fake kernel panics")
+	}
 	if len(supersede) != 0 {
 		h.docker.problems = append(h.docker.problems, "removed other tables too: "+strings.Join(supersede, ", "))
 	}

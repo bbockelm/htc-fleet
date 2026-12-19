@@ -178,25 +178,15 @@ func (w *Watcher) news() {
 	}
 }
 
-// read passes on what a socket says until ctx ends or it fails.
+// read passes on what a socket says until ctx ends or it fails. A panic in
+// it is a failure: the Watcher stops.
 func (w *Watcher) read(ctx context.Context, c *netlink.Conn, relevant func([]netlink.Message) bool) {
 	defer w.done.Done()
-	for {
-		msgs, err := c.Receive()
-		switch {
-		case ctx.Err() != nil:
-			return
-		case errors.Is(err, unix.ENOBUFS):
-			w.news() // lost: anything may have changed
-		case err != nil:
-			w.mu.Lock()
-			w.err = err
-			w.mu.Unlock()
-			w.stop() // and Changes is closed
-			return
-		case relevant(msgs):
-			w.news()
-		}
+	if err := receive(ctx, c.Receive, relevant, w.news); err != nil {
+		w.mu.Lock()
+		w.err = err
+		w.mu.Unlock()
+		w.stop() // and Changes is closed
 	}
 }
 

@@ -105,11 +105,15 @@ func (st *store) get() State {
 
 // update changes the state. The change holds in memory even if it cannot be
 // written, so that a full disk does not keep the owner from pausing. What a
-// pointer in State leads to is never changed, only replaced.
+// pointer in State leads to is never changed, only replaced. f works on a
+// copy, so that if it panics nothing changes.
 func (st *store) update(f func(*State)) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	f(&st.s)
+	s := st.s
+	s.JobLabels, s.Pulled, s.Profiles = slices.Clone(s.JobLabels), slices.Clone(s.Pulled), slices.Clone(s.Profiles)
+	f(&s)
+	st.s = s
 	return writeJSON(st.path, &st.s)
 }
 

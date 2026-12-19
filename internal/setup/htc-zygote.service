@@ -20,6 +20,10 @@ TimeoutStartFailureMode=kill
 # A reload starts the program on disk and leaves containers running.
 # A stop or restart stops them.
 ExecReload=/bin/kill -HUP $MAINPID
+# After an end without a clean exit, as a crash, what runs jobs stops; not
+# after a clean one, as for an update. An older version, put back by the
+# guard, lacks the command: "-" lets that pass.
+ExecStopPost=-@BINARY@ stop-jobs
 KillMode=mixed
 TimeoutStopSec=75
 Restart=always

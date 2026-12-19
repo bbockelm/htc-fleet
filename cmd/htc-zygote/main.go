@@ -48,6 +48,7 @@ Used by the installer, packages, systemd and launchd:
   package-files DIR                          Write the files a package needs
   enrolled                                   Exit with status 0 if this machine is enrolled
   run                                        Be the agent
+  stop-jobs                                  Stop what runs jobs, after the agent failed
   version
 `
 
@@ -94,6 +95,13 @@ func run(args []string) error {
 			return errors.New("want a directory")
 		}
 		return setup.PackageFiles(fs.Arg(0))
+	case "stop-jobs":
+		// Without the settings, or anything else that may be what failed.
+		if os.Geteuid() != 0 {
+			return errors.New("run this as root: sudo htc-zygote stop-jobs")
+		}
+		self, _ := os.Executable()
+		return stopJobs(ctx, self, os.Getenv)
 	}
 	command, ok := map[string]func(context.Context, *agent.Config, flags, []string) error{
 		"run": runAgent, "status": status, "enrolled": enrolled, "pause": pause, "resume": resume, "enroll": enroll,
@@ -216,7 +224,10 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: a.Control(stop), ReadHeaderTimeout: 10 * time.Second}
+	// net/http recovers a handler that panics; the stack goes to the agent's
+	// log.
+	server := &http.Server{Handler: a.Control(stop), ReadHeaderTimeout: 10 * time.Second,
+		ErrorLog: slog.NewLogLogger(a.Log().Handler(), slog.LevelError)}
 	go func() { _ = server.Serve(listener) }()
 	defer func() { _ = server.Close() }()
 
@@ -232,6 +243,7 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	}
 	a.Log().Info("htc-zygote started", "version", version.Version, "service", cfg.Service)
 	a.Run(ctx, leave)
+	a.Ended() // whatever comes next, this was no crash
 	if a.Replaced() {
 		slog.Info("a new version is in place; containers keep running")
 		return nil // systemd starts it
@@ -245,6 +257,22 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	default:
 		return nil
 	}
+}
+
+// stopJobs is what systemd runs after the agent stops. If it did not exit
+// cleanly, the components that run jobs stop. An update on trial is left to
+// the guard, which puts the previous version back if it fails.
+func stopJobs(ctx context.Context, self string, getenv func(string) string) error {
+	why, stop := agent.WhyStopJobs(getenv("SERVICE_RESULT"), getenv("EXIT_CODE"), getenv("EXIT_STATUS"))
+	if !stop {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(self), "update", "trial")); err == nil && getenv("SERVICE_RESULT") != "" {
+		fmt.Fprintln(os.Stderr, "htc-zygote: an update is on trial; the guard decides what happens next")
+		return nil
+	}
+	fmt.Fprintln(os.Stderr, "htc-zygote: stopping the components that run jobs:", why)
+	return agent.StopJobs(ctx, agent.DefaultPaths(), why)
 }
 
 // started tells systemd that the agent is at work.

@@ -55,6 +55,9 @@ const (
 	auditComponentAltered  = "zygote.component.altered"
 	auditComponentRemoved  = "zygote.component.removed"
 	auditJobsRemoved       = "zygote.jobs.removed"
+	auditJobsStopped       = "zygote.jobs.stopped"
+	auditJobsHeld          = "zygote.jobs.held"
+	auditJobsResumed       = "zygote.jobs.resumed"
 	auditTokenObtained     = "zygote.token.obtained" //nolint:gosec // the name of an event
 	auditUnreachable       = "zygote.service.unreachable"
 	auditReachable         = "zygote.service.reachable"
