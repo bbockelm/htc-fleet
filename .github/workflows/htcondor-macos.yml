@@ -1,0 +1,103 @@
+name: HTCondor for macOS
+
+# Builds the HTCondor that macmini/htcondor.env names for arm64 macOS, or takes
+# it from the cache. Release calls it. On main it fills the cache, which the
+# workflows of tags and pull requests can read, and twice a week keeps it from
+# expiring. See docs/releasing.md.
+
+on:
+  workflow_call:
+    outputs:
+      sha256:
+        description: The SHA-256 of htcondor-macos-arm64.tar.gz in the artifact htcondor-macos
+        value: ${{ jobs.build.outputs.sha256 }}
+  push:
+    branches: [main]
+    paths: &paths
+      - macmini/htcondor.env
+      - macmini/package/**
+      - .github/scripts/unpack-htcondor-macos.sh
+      - .github/workflows/htcondor-macos.yml
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: '17 9 * * 1,4'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: htcondor-macos-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build HTCondor
+    # The oldest macOS that the package installs on.
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs:
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: target
+        name: Read the compiler's version and the oldest macOS to build for
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcode=$(xcodebuild -version | shasum -a 256 | cut -c 1-16)
+          macos=$(macmini/package/check-htcondor --min)
+          { echo "xcode=$xcode"; echo "macos=$macos"; } >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: htcondor-macos-arm64.tar.gz
+          key: htcondor-macos-arm64-${{ steps.target.outputs.macos }}-${{ steps.target.outputs.xcode }}-${{ hashFiles('macmini/htcondor.env', 'macmini/package/build-htcondor', 'macmini/package/check-htcondor') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          macmini/package/build-htcondor "$RUNNER_TEMP/condor"
+          tar -czf htcondor-macos-arm64.tar.gz -C "$RUNNER_TEMP/condor" .
+      - id: digest
+        run: echo "sha256=$(shasum -a 256 htcondor-macos-arm64.tar.gz | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: htcondor-macos
+          path: htcondor-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  # A release does this in mac-stage.
+  package:
+    name: Build the unsigned package
+    if: contains(fromJSON('["push", "pull_request"]'), github.event_name)
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: htcondor-macos
+          path: ${{ runner.temp }}
+      - name: Unpack HTCondor
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: .github/scripts/unpack-htcondor-macos.sh "$RUNNER_TEMP/htcondor-macos-arm64.tar.gz" "$RUNNER_TEMP/condor"
+      - run: make mac-pkg HTCONDOR="$RUNNER_TEMP/condor" MAC_PKG=dist/htc-mac.pkg
+      - name: Run HTCondor from the package
+        run: |
+          set -euo pipefail
+          pkgutil --expand-full dist/htc-mac.pkg "$RUNNER_TEMP/expanded"
+          condor=$RUNNER_TEMP/expanded/Payload/opt/htc-mac/condor
+          macmini/package/check-htcondor "$condor"
+          env -i "$condor/bin/condor_version"

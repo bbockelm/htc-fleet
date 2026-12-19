@@ -1,0 +1,62 @@
+#!/bin/bash
+# Checks that the programs of an HTCondor release directory run on any arm64
+# Mac that the package installs on: that they load only what macOS has and
+# what is in DIR, wherever DIR is.
+#
+#   package/check-htcondor DIR
+#   package/check-htcondor --min    prints the oldest macOS for the package
+set -euo pipefail
+[ $# = 1 ] || { sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2; }
+min=$(sed -n 's/.*--min-os-version \([0-9.]*\).*/\1/p' "$(dirname "$0")/make-pkg")
+[ -n "$min" ] || { echo "make-pkg names no --min-os-version"; exit 1; }
+[ "$1" != --min ] || { echo "$min"; exit; }
+dir=$(cd "$1" && pwd)
+bad=
+complain() { echo "${f#"$dir/"}: $*"; bad=1; }
+newer() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" != "$2" ]; }
+
+programs=0
+while IFS= read -r -d '' f; do
+    if [ -L "$f" ]; then
+        case $(readlink "$f") in /*) complain "links to $(readlink "$f")" ;; esac
+        [ -e "$f" ] || complain "links to what is not there"
+        continue
+    fi
+    if [ "$(head -c 2 "$f" | LC_ALL=C tr -d '\0')" = '#!' ]; then
+        case $(head -n 1 "$f") in
+            '#!/bin/'* | '#!/usr/bin/'* | '#! /bin/'* | '#! /usr/bin/'*) ;;
+            *) complain "starts with $(head -n 1 "$f")" ;;
+        esac
+        continue
+    fi
+    case $(file -b "$f") in *Mach-O*) ;; *) continue ;; esac
+    programs=$((programs + 1))
+    [ "$(lipo -archs "$f")" = arm64 ] || complain "is for $(lipo -archs "$f")"
+    codesign --verify "$f" 2> /dev/null || complain "its signature does not match"
+
+    commands=$(otool -l "$f")
+    built=$(awk '$1 == "minos" { print $2 }' <<< "$commands")
+    if [ -z "$built" ] || newer "$built" "$min"; then complain "needs macOS ${built:-(unknown)}"; fi
+    while IFS= read -r path; do
+        case $path in
+            '' | @loader_path | @loader_path/* | @executable_path | @executable_path/*) ;;
+            *) complain "has the rpath $path" ;;
+        esac
+    done <<< "$(awk '$1 == "cmd" { rpath = $2 == "LC_RPATH" } rpath && $1 == "path" { print $2 }' <<< "$commands")"
+
+    # A library names itself first; nothing loads it by that name here.
+    self=$(otool -D "$f" | sed 1d)
+    case $self in /*) complain "calls itself $self" ;; esac
+    while IFS= read -r library; do
+        case $library in
+            '' | "$self" | /usr/lib/* | /System/Library/*) ;;
+            @loader_path/*) [ -e "$(dirname "$f")/${library#*/}" ] || complain "loads $library, which is not there" ;;
+            # Every program is in bin, sbin or libexec.
+            @executable_path/*) [ -e "$dir/bin/${library#*/}" ] || complain "loads $library, which is not there" ;;
+            *) complain "loads $library" ;;
+        esac
+    done <<< "$(otool -L "$f" | sed -n 's/^[[:space:]]\(.*\) (compatibility version .*/\1/p')"
+done < <(find "$dir/bin" "$dir/sbin" "$dir/lib" "$dir/libexec" \( -type f -o -type l \) -print0)
+[ "$programs" -gt 0 ] || { echo "$dir holds no programs"; exit 1; }
+[ -z "$bad" ] || exit 1
+echo "$programs programs and libraries for macOS $min or later load only what it and the directory have"

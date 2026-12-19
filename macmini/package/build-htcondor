@@ -1,0 +1,79 @@
+#!/bin/bash
+# Builds the HTCondor release that macmini/htcondor.env names for arm64 macOS,
+# from its source as it is, into DIR, which must not exist.
+#
+#   package/build-htcondor DIR
+#
+# It needs Apple's compiler, cmake and ninja. DIR is what package/stage takes.
+# JOBS, if set, is how many compilers run at a time.
+set -euo pipefail
+[ $# = 1 ] || { sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck disable=SC1091 # plain assignments
+. "$here/../htcondor.env"
+min=$("$here/check-htcondor" --min)
+[ "$(uname -sm)" = "Darwin arm64" ] || { echo "this needs an arm64 Mac"; exit 1; }
+mkdir "$1"
+out=$(cd "$1" && pwd)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/htcondor.XXXXXX")
+trap 'rm -rf "${tmp:?}"' EXIT
+
+git init -q "$tmp/src"
+git -C "$tmp/src" fetch -q --depth 1 https://github.com/htcondor/htcondor "refs/tags/$HTCONDOR_VERSION"
+commit=$(git -C "$tmp/src" rev-parse 'FETCH_HEAD^{commit}')
+if [ "$commit" != "$HTCONDOR_COMMIT" ]; then
+    echo "$HTCONDOR_VERSION is $commit, not $HTCONDOR_COMMIT"; exit 1
+fi
+git -C "$tmp/src" -c advice.detachedHead=false checkout -q "$commit"
+
+# HTCondor's build takes these from a directory as well as from the web.
+mkdir "$tmp/externals"
+external() { # NAME SHA256
+    curl -fsSL --retry 3 --proto '=https' -o "$tmp/externals/$1.tar.gz" \
+        "https://htcss-downloads.chtc.wisc.edu/externals/$1.tar.gz"
+    echo "$2  $tmp/externals/$1.tar.gz" | shasum -a 256 -c - > /dev/null || { echo "$1: wrong SHA-256"; exit 1; }
+}
+external "$PCRE2" "$PCRE2_SHA256"
+external "$LIBRESSL_HEADERS" "$LIBRESSL_HEADERS_SHA256"
+external "$LIBRESSL" "$LIBRESSL_SHA256"
+
+options=(
+    -DCMAKE_INSTALL_PREFIX="$out"
+    -DEXTERNALS_SOURCE_URL="$tmp/externals"
+    -DCMAKE_OSX_ARCHITECTURES=arm64
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="$min"
+    -DCONDOR_PLATFORM="arm64_macOS${min%%.*}"
+    -DCONDOR_GIT_SHA="$commit"
+    # Only what macOS itself has, not what is installed on this Mac.
+    "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/opt/local;/usr/local"
+    # A function newer than the deployment target stops the build.
+    -DCMAKE_C_FLAGS=-Werror=unguarded-availability
+    -DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=ON
+    # What an execution point with IDTOKENS does not use.
+    -DBUILD_TESTING=OFF
+    -DWANT_PYTHON3_BINDINGS=OFF
+    -DWITH_PYTHON_BINDINGS_V2=OFF
+    -DWITH_PYTHON_BINDINGS_V3=OFF
+    -DWITH_KRB5=OFF
+    -DWITH_SCITOKENS=OFF
+    -DWITH_PLACEMENT=OFF
+)
+# Nobody's own settings for the compiler take part.
+clean() {
+    env -i PATH="$PATH" HOME="$HOME" TMPDIR="$tmp" ${DEVELOPER_DIR:+DEVELOPER_DIR="$DEVELOPER_DIR"} "$@"
+}
+clean cmake -G Ninja -S "$tmp/src" -B "$tmp/build" "${options[@]}"
+clean cmake --build "$tmp/build" --parallel "${JOBS:-$(sysctl -n hw.ncpu)}"
+clean cmake --install "$tmp/build" --strip
+# What is there for developers, some of it tied to the build directory, and a
+# tool that needs the Python bindings.
+rm -r "$out"/bin/{classad_functional_tester,classad_version,condor_watch_q,pcre2-config} \
+    "$out"/lib/{cmake,pkgconfig,*.a,libpcre2-*}
+
+"$here/check-htcondor" "$out"
+version=$(env -i "$out/bin/condor_version")
+echo "$version"
+case $version in
+    "\$CondorVersion: ${HTCONDOR_VERSION#v} "*" GitSHA: $commit "*) ;;
+    *) echo "this is not $HTCONDOR_VERSION"; exit 1 ;;
+esac

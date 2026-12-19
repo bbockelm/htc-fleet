@@ -3,7 +3,7 @@
 #
 #   package/stage HTCONDOR VERSION DIR [BINARIES]
 #
-# HTCONDOR is a release directory built for arm64 macOS. BINARIES holds
+# HTCONDOR is a release directory as build-htcondor makes it. BINARIES holds
 # htc-mac and htc-zygote as package/binaries makes them; without it they are
 # built, with COMMIT, if set, in htc-zygote's version. DIR/make-pkg then makes
 # the package from DIR alone.
