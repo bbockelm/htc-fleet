@@ -31,6 +31,9 @@ export function Card({ title, children, id }: { title?: string; children: React.
 // render what it holds. hint says, in the heading, what is inside.
 export function Section({ title, hint, open: initial = true, children }: { title: string; hint?: string; open?: boolean; children: React.ReactNode }) {
   const [open, setOpen] = useState(initial);
+  // What is inside is made on the first opening, and kept after: closing a
+  // section keeps what was typed in it.
+  const [opened, setOpened] = useState(initial);
   const id = useId();
   return (
     <section aria-label={title} className="rounded-lg border border-line bg-card">
@@ -39,7 +42,10 @@ export function Section({ title, hint, open: initial = true, children }: { title
           type="button"
           aria-expanded={open}
           aria-controls={id}
-          onClick={() => setOpen(!open)}
+          onClick={() => {
+            setOpen(!open);
+            setOpened(true);
+          }}
           className="flex min-h-12 w-full flex-wrap items-center gap-x-2 rounded-lg px-4 py-3 text-left sm:px-5"
         >
           <span aria-hidden="true" className={`inline-block w-4 text-center text-base text-muted transition-transform ${open ? 'rotate-90' : ''}`}>
@@ -50,7 +56,7 @@ export function Section({ title, hint, open: initial = true, children }: { title
         </button>
       </h2>
       <div id={id} hidden={!open} className="px-4 pb-4 sm:px-5 sm:pb-5">
-        {open && children}
+        {opened && children}
       </div>
     </section>
   );

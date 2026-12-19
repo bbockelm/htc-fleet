@@ -62,8 +62,10 @@ export function SettingsForm({
     const v = s.name in draft ? draft[s.name] : null;
     return v !== null && v !== undefined && s.type !== undefined && valueProblem(s, v) !== '';
   });
-  const mine = settings.filter((s) => s.editable);
-  const others = settings.filter((s) => !s.editable);
+  // An owner may remove a value of their own that they may no longer set.
+  const changeable = (s: Setting) => s.editable || (!!s.removable && s.own !== null);
+  const mine = settings.filter(changeable);
+  const others = settings.filter((s) => !changeable(s));
   const row = (s: Setting) => (
     <Row
       key={`${s.name}.${round}`}
@@ -138,6 +140,9 @@ function Row({
   onTyped: (why: string) => void;
   onTest?: (name: string, value: string) => Promise<TestResult>;
 }) {
+  // Taking the value back gives the field a new start, without what was
+  // typed in it.
+  const [fresh, setFresh] = useState(0);
   const inDraft = s.name in draft;
   const own = inDraft ? draft[s.name] : s.own;
   const value = own ?? s.inherited;
@@ -195,11 +200,11 @@ function Row({
       </select>
     );
   } else if (s.kind === 'duration') {
-    input = <DurationField {...field} />;
+    input = <DurationField key={fresh} {...field} />;
   } else if (s.kind === 'megabytes') {
-    input = <SizeField {...field} />;
+    input = <SizeField key={fresh} {...field} />;
   } else if (s.kind === 'networks') {
-    input = <NetworkList {...field} check={(list) => patternProblem(s, list.join(','))} />;
+    input = <NetworkList key={fresh} {...field} check={(list) => patternProblem(s, list.join(','))} />;
   } else if (s.type === 'expr') {
     input = (
       <textarea
@@ -258,9 +263,18 @@ function Row({
       <p id={`${fid}-about`} className="mt-1 text-sm break-words text-muted">
         {about}
       </p>
-      {s.editable && own !== null && (
-        <button type="button" disabled={pending} onClick={() => put(s, null)} className="link mt-1 min-h-8 text-sm">
-          {s.inherited === null || !declared ? `Remove the value of ${s.name}` : `Use ${before}`}
+      {(s.editable || s.removable) && own !== null && (
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() => {
+            put(s, null);
+            onTyped('');
+            setFresh((n) => n + 1);
+          }}
+          className="link mt-1 min-h-8 text-sm"
+        >
+          {s.inherited === null || !declared || !s.editable ? `Remove the value of ${s.name}` : `Use ${before}`}
         </button>
       )}
     </div>

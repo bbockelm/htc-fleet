@@ -20,19 +20,33 @@ export function formatDuration(seconds: number): string {
   return sign + [h && `${h}h`, m && `${m}m`, s && `${s}s`].filter(Boolean).join('');
 }
 
-const durationUnits: Record<string, number> = { h: 3600, m: 60, s: 1 };
+// Units of a duration in seconds. Units smaller than a second are read so
+// that a whole number of seconds written in them, such as 1500ms or 2000ms,
+// is taken, and anything else is refused clearly.
+const durationUnits: Record<string, number> = { h: 3600, m: 60, s: 1, ms: 1e-3, us: 1e-6, 'µs': 1e-6, 'μs': 1e-6, ns: 1e-9 };
+const durationPart = '(\\d+(?:\\.\\d*)?|\\.\\d+)(ns|us|µs|μs|ms|h|m|s)';
+const durationPattern = new RegExp(`^(?:${durationPart})+$`);
+const durationParts = new RegExp(durationPart, 'g');
+const example = 'such as 90s, 15m or 2h30m';
 
 // parseDuration reads a duration as Go writes one, such as 90s, 15m or
-// 2h30m, or a number of seconds. It gives whole seconds.
+// 2h30m, or a number of seconds. It gives whole seconds, and takes no sign.
 export function parseDuration(text: string): Parsed {
   const t = text.replace(/\s+/g, '');
-  if (t === '') return { error: 'Give a duration, such as 90s, 15m or 2h30m.' };
-  if (isWhole(t)) return { value: String(Number(t)) };
-  const parts = /^-?((\d+(\.\d*)?|\.\d+)[hms])+$/.test(t) ? [...t.matchAll(/(\d+(?:\.\d*)?|\.\d+)([hms])/g)] : [];
-  if (parts.length === 0) return { error: `${text.trim()} is not a duration. Write it as 90s, 15m or 2h30m.` };
-  const total = parts.reduce((n, p) => n + Number(p[1]) * durationUnits[p[2]], 0) * (t.startsWith('-') ? -1 : 1);
+  const shown = text.trim();
+  if (t === '') return { error: `Give a duration, ${example}.` };
+  if (/^[+-]/.test(t)) return { error: `Write the duration without a sign, ${example}.` };
+  let total: number;
+  if (/^\d+$/.test(t)) {
+    total = Number(t);
+  } else if (durationPattern.test(t)) {
+    total = [...t.matchAll(durationParts)].reduce((n, p) => n + Number(p[1]) * durationUnits[p[2]], 0);
+  } else {
+    return { error: `${shown} is not a duration. Write it ${example}.` };
+  }
+  if (!(total <= Number.MAX_SAFE_INTEGER)) return { error: `${shown} is too long.` };
   const whole = Math.round(total);
-  if (Math.abs(total - whole) > 1e-9) return { error: `${text.trim()} is not a whole number of seconds.` };
+  if (Math.abs(total - whole) > 1e-9 * Math.max(1, total)) return { error: `${shown} is not a whole number of seconds.` };
   return { value: String(whole) };
 }
 
@@ -63,6 +77,7 @@ export function parseSize(text: string, unit: SizeUnit = 'MB'): Parsed {
   const per = m && (m[2] === '' ? sizeUnits[unit] : sizeWords[m[2].toUpperCase()]);
   if (!m || !per) return { error: t === '' ? 'Give an amount.' : `${t} is not an amount, such as 512 MB or 4 GB.` };
   const mb = Number(m[1]) * per;
+  if (!(mb <= Number.MAX_SAFE_INTEGER)) return { error: `${t} is too large.` };
   if (Math.abs(mb - Math.round(mb)) > 1e-9) return { error: `${t} is not a whole number of MB.` };
   return { value: String(Math.round(mb)) };
 }
@@ -82,15 +97,24 @@ function ipv6(a: string): boolean {
   }
 }
 
-// networkProblem says why an item is not a network, or ''.
-export function networkProblem(item: string): string {
+// networkProblem says why an item is not a network, or ''. With v4only, it
+// must be an IPv4 network.
+export function networkProblem(item: string, v4only = false): string {
   const [addr, bits, more] = item.split('/');
   const v4 = ipv4(addr);
   const v6 = !v4 && ipv6(addr);
   const max = v4 ? 32 : 128;
   const ok = (v4 || v6) && more === undefined && (bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= max));
-  return ok ? '' : `${item} is not an IPv4 or IPv6 network, such as 10.1.0.0/16, 192.168.1.5 or 2001:db8::/32.`;
+  if (ok && v6 && v4only) return 'This setting takes IPv4 networks only.';
+  if (ok) return '';
+  return v4only
+    ? `${item} is not an IPv4 network, such as 10.1.0.0/16 or 192.168.1.5.`
+    : `${item} is not an IPv4 or IPv6 network, such as 10.1.0.0/16, 192.168.1.5 or 2001:db8::/32.`;
 }
+
+// ipv4Only reports whether a list of networks takes IPv4 networks only:
+// whether its pattern refuses an IPv6 one.
+export const ipv4Only = (s: Pick<Setting, 'pattern'>) => !!s.pattern && fits(s.pattern, '10.1.0.0/16') && !fits(s.pattern, '2001:db8::/32');
 
 export const splitList = (v: string | null) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -145,7 +169,9 @@ export function show(s: Pick<Setting, 'type' | 'kind'>, v: string): string {
 export function problem(s: Setting, value: string): string {
   if (s.type === 'int') return numberProblem(s, value);
   if (s.type === 'string' && s.kind === 'networks') {
-    const bad = splitList(value).map(networkProblem).find(Boolean);
+    const bad = splitList(value)
+      .map((n) => networkProblem(n, ipv4Only(s)))
+      .find(Boolean);
     return bad || patternProblem(s, splitList(value).join(','));
   }
   if (s.type === 'string') return patternProblem(s, value);

@@ -135,12 +135,28 @@ describe('SettingsForm', () => {
     expect(amount).toHaveAccessibleDescription(/^At least 1 GB\./);
     type('RESERVED_MEMORY', '32');
     expect(screen.getByRole('status')).toHaveTextContent('RESERVED_MEMORY');
+    type('RESERVED_MEMORY', '2048');
+    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
     fireEvent.change(unit, { target: { value: 'MB' } });
-    expect(amount).toHaveValue(32);
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled(); // 32 MB is below 1 GB
     type('RESERVED_MEMORY', '2048');
     save();
     expect(saved()).toEqual({ RESERVED_MEMORY: '2048' });
+  });
+
+  it('shows the same size in the unit chosen', () => {
+    render(<SettingsForm {...props} settings={[{ ...base, name: 'RESERVED_MEMORY', kind: 'megabytes', inherited: '1536', min: undefined, max: undefined }]} />);
+    const amount = screen.getByLabelText('RESERVED_MEMORY');
+    const unit = screen.getByLabelText('RESERVED_MEMORY unit');
+    expect(amount).toHaveValue(1536);
+    expect(unit).toHaveValue('MB');
+    fireEvent.change(unit, { target: { value: 'GB' } });
+    expect(amount).toHaveValue(1.5);
+    expect(screen.queryByRole('status')).toBeNull(); // nothing changed
+    type('RESERVED_MEMORY', '3');
+    fireEvent.change(unit, { target: { value: 'MB' } });
+    expect(amount).toHaveValue(3072);
+    save();
+    expect(saved()).toEqual({ RESERVED_MEMORY: '3072' });
   });
 
   it('holds networks one at a time', () => {
@@ -151,11 +167,12 @@ describe('SettingsForm', () => {
     const field = screen.getByLabelText('NETS');
     type('NETS', '10.300.0.0/16');
     fireEvent.keyDown(field, { key: 'Enter' });
-    expect(field).toHaveAccessibleDescription(/10.300.0.0\/16 is not an IPv4 or IPv6 network/);
+    expect(field).toHaveAccessibleDescription(/10.300.0.0\/16 is not an IPv4 network, such as 10.1.0.0\/16 or 192.168.1.5./);
+    expect(screen.getByText('IPv4 networks only.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     type('NETS', '2001:db8::/32');
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
-    expect(field).toHaveAccessibleDescription(/2001:db8::\/32 does not fit. It must match/);
+    expect(field).toHaveAccessibleDescription(/This setting takes IPv4 networks only./);
     type('NETS', '10.1.2.0/24');
     fireEvent.keyDown(field, { key: 'Enter' });
     expect(field).toHaveAccessibleDescription(/is in the list already/);
@@ -166,6 +183,18 @@ describe('SettingsForm', () => {
     expect(within(screen.getByRole('list', { name: 'NETS: networks' })).getAllByRole('listitem')).toHaveLength(2);
     save();
     expect(saved()).toEqual({ NETS: '192.168.1.5,172.16.0.0/12' });
+  });
+
+  it('offers IPv6 when the release takes it', () => {
+    render(<SettingsForm {...props} settings={[{ ...base, name: 'NETS', type: 'string', kind: 'networks', inherited: '' }]} />);
+    expect(screen.queryByText('IPv4 networks only.')).toBeNull();
+    type('NETS', 'lab');
+    fireEvent.keyDown(screen.getByLabelText('NETS'), { key: 'Enter' });
+    expect(screen.getByLabelText('NETS')).toHaveAccessibleDescription(/lab is not an IPv4 or IPv6 network, such as .* or 2001:db8::\/32./);
+    type('NETS', '2001:db8::/32');
+    fireEvent.keyDown(screen.getByLabelText('NETS'), { key: 'Enter' });
+    save();
+    expect(saved()).toEqual({ NETS: '2001:db8::/32' });
   });
 
   it('adds a network that was typed but not added when the field is left', () => {
@@ -205,6 +234,39 @@ describe('SettingsForm', () => {
   it('offers no test to who may not change the value', () => {
     render(<SettingsForm {...props} settings={[{ ...base, name: 'CONDOR_HOST', type: 'string', kind: 'pool', inherited: 'cm.example.org', editable: false }]} />);
     expect(screen.queryByRole('button', { name: 'Test' })).toBeNull();
+  });
+
+  it('forgets what was typed when going back to the value before', () => {
+    const settings: Setting[] = [
+      { ...base, name: 'StartIdleTime', kind: 'duration', inherited: '900', own: '600', min: undefined, max: undefined },
+      { ...base, name: 'RESERVED_MEMORY', kind: 'megabytes', inherited: '1024', own: '2048', min: undefined, max: undefined },
+      { ...base, name: 'NETS', type: 'string', kind: 'networks', inherited: '', own: '10.0.0.0/8' },
+    ];
+    render(<SettingsForm {...props} settings={settings} />);
+    type('StartIdleTime', 'soon');
+    type('RESERVED_MEMORY', 'lots');
+    type('NETS', 'lab');
+    fireEvent.keyDown(screen.getByLabelText('NETS'), { key: 'Enter' });
+    for (const name of ['StartIdleTime', 'RESERVED_MEMORY', 'NETS']) expect(screen.getByLabelText(name), name).toBeInvalid();
+    expect(screen.getByText('Fix StartIdleTime, RESERVED_MEMORY, NETS first.')).toBeInTheDocument();
+    for (const b of screen.getAllByRole('button', { name: 'Use the release default' })) fireEvent.click(b);
+    for (const name of ['StartIdleTime', 'RESERVED_MEMORY', 'NETS']) expect(screen.getByLabelText(name), name).toBeValid();
+    expect(screen.getByLabelText('StartIdleTime')).toHaveValue('15m');
+    expect(screen.getByLabelText('RESERVED_MEMORY')).toHaveValue(1);
+    expect(screen.getByLabelText('NETS')).toHaveValue('');
+    expect(screen.queryByText(/first\.$/)).toBeNull();
+    save();
+    expect(saved()).toEqual({ StartIdleTime: null, RESERVED_MEMORY: null, NETS: null });
+  });
+
+  it('lets an owner remove a value they may no longer set', () => {
+    const s: Setting = { ...base, editable: false, removable: true, own: '4', set_by: 'Olive', unused: 'The profile no longer lets the owner set this.' };
+    render(<SettingsForm {...props} settings={[s, { ...base, name: 'staffs', editable: false, removable: false, own: '3' }]} />);
+    expect(screen.getByLabelText('workers').tagName).toBe('OUTPUT');
+    expect(screen.queryByRole('button', { name: /Remove the value of staffs|Use the release default/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove the value of workers' }));
+    save();
+    expect(saved()).toEqual({ workers: null });
   });
 
   it('discards what was typed', () => {

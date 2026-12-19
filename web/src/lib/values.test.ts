@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Setting } from './api';
-import { fits, formatDuration, formatMegabytes, networkProblem, parseDuration, parseSize, patternProblem, problem, rangeText, show } from './values';
+import { fits, formatDuration, formatMegabytes, ipv4Only, networkProblem, parseDuration, parseSize, patternProblem, problem, rangeText, show } from './values';
 
 const base: Setting = { name: 'x', type: 'int', inherited: null, from: '', own: null, editable: true, owner_may_set: true };
 
@@ -26,6 +26,17 @@ describe('durations', () => {
     expect(parseDuration('15 minutes').error).toMatch(/not a duration/);
     expect(parseDuration('1d').error).toMatch(/not a duration/);
     expect(parseDuration('').error).toMatch(/Give a duration/);
+    expect(parseDuration('2000ms')).toEqual({ value: '2' });
+  });
+  it('are refused clearly when they cannot be stored', () => {
+    expect(parseDuration('500ms').error).toBe('500ms is not a whole number of seconds.');
+    expect(parseDuration('1500ms').error).toBe('1500ms is not a whole number of seconds.');
+    expect(parseDuration('+5m').error).toBe('Write the duration without a sign, such as 90s, 15m or 2h30m.');
+    expect(parseDuration('-5m').error).toBe('Write the duration without a sign, such as 90s, 15m or 2h30m.');
+    expect(parseDuration('99999999999999999999999').error).toBe('99999999999999999999999 is too long.');
+    expect(parseDuration('9999999999999999h').error).toBe('9999999999999999h is too long.');
+    expect(parseDuration(`${'9'.repeat(400)}s`).error).toMatch(/is too long\.$/);
+    for (const t of ['99999999999999999999999', '9999999999999999h', `${'9'.repeat(400)}s`]) expect(parseDuration(t).error ?? '', t).not.toMatch(/e\+/i);
   });
   it('that the page cannot read are shown as they are', () => {
     expect(show({ type: 'int', kind: 'duration' }, '900')).toBe('15m');
@@ -47,6 +58,7 @@ describe('sizes', () => {
     expect(parseSize('0.3', 'MB').error).toMatch(/whole number of MB/);
     expect(parseSize('lots').error).toMatch(/not an amount/);
     expect(parseSize('-1', 'GB').error).toMatch(/not an amount/);
+    expect(parseSize('99999999999999999999', 'GB').error).toBe('99999999999999999999 is too large.');
   });
   it('say their range in sizes', () => {
     expect(rangeText({ ...base, kind: 'megabytes', min: 1024 })).toBe('At least 1 GB.');
@@ -68,10 +80,20 @@ describe('networks', () => {
     const s: Setting = { ...base, type: 'string', kind: 'networks', pattern: '([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?' };
     expect(problem(s, '10.1.0.0/16,192.168.1.5')).toBe('');
     expect(problem(s, '')).toBe('');
-    expect(problem(s, '2001:db8::/32')).toMatch(/does not fit. It must match \(\[0-9/);
-    expect(problem(s, '10.300.0.0/16')).toMatch(/is not an IPv4 or IPv6 network/);
+    expect(problem(s, '2001:db8::/32')).toBe('This setting takes IPv4 networks only.');
+    expect(problem({ ...s, pattern: '[0-9.,/:a-f]{0,20}' }, '10.1.0.0/16,10.2.0.0/16,10.3.0.0/16')).toMatch(/does not fit. It must match \[0-9/);
+    expect(problem(s, '10.300.0.0/16')).toMatch(/is not an IPv4 network,/);
     expect(show(s, '10.1.0.0/16,192.168.1.5')).toBe('10.1.0.0/16, 192.168.1.5');
     expect(show(s, '')).toBe('none');
+  });
+  it('take IPv4 only when the release refuses IPv6', () => {
+    const s: Setting = { ...base, type: 'string', kind: 'networks', pattern: '[0-9.,/]*' };
+    expect(ipv4Only(s)).toBe(true);
+    expect(ipv4Only({ pattern: undefined })).toBe(false);
+    expect(ipv4Only({ pattern: '[0-9A-Fa-f.:,/]*' })).toBe(false);
+    expect(problem(s, '2001:db8::/32')).toBe('This setting takes IPv4 networks only.');
+    expect(problem(s, 'lab')).toBe('lab is not an IPv4 network, such as 10.1.0.0/16 or 192.168.1.5.');
+    expect(networkProblem('lab', true)).not.toMatch(/IPv6|2001/);
   });
 });
 

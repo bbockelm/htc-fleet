@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { ApiError, type Setting, type TestResult } from '@/lib/api';
-import { bestUnit, networkProblem, parseDuration, parseSize, showDuration, sizeUnits, splitList, type Parsed, type SizeUnit } from '@/lib/values';
+import { bestUnit, ipv4Only, networkProblem, parseDuration, parseSize, showDuration, sizeUnits, splitList, type Parsed, type SizeUnit } from '@/lib/values';
 import { ErrorText } from './ui';
 
 // What every field of a setting gets: the stored value, and where to put a
@@ -95,7 +95,13 @@ export function SizeField(p: FieldProps) {
         onChange={(e) => {
           const next = e.target.value as SizeUnit;
           setUnit(next);
-          typedField(p, parseSize(typed.text, next), typed.text, typed);
+          // The same amount in the other unit; what cannot be read yet is
+          // read again in the unit chosen.
+          if (parseSize(typed.text, unit).value === p.value && /^\d+$/.test(p.value)) {
+            typed.setText(String(Number((Number(p.value) / sizeUnits[next]).toFixed(6))));
+          } else {
+            typedField(p, parseSize(typed.text, next), typed.text, typed);
+          }
         }}
       >
         {Object.keys(sizeUnits).map((u) => (
@@ -110,6 +116,7 @@ export function SizeField(p: FieldProps) {
 // commas.
 export function NetworkList(p: FieldProps & { check: (list: string[]) => string }) {
   const list = splitList(p.value);
+  const v4only = ipv4Only(p.s);
   const [text, setText] = useState('');
   const [problem, setProblem] = useState('');
   const say = (why: string) => {
@@ -121,7 +128,7 @@ export function NetworkList(p: FieldProps & { check: (list: string[]) => string 
     if (items.length === 0) return say('');
     const next = [...list];
     for (const item of items) {
-      const why = networkProblem(item) || (next.includes(item) ? `${item} is in the list already.` : '');
+      const why = networkProblem(item, v4only) || (next.includes(item) ? `${item} is in the list already.` : '');
       if (why) return say(why);
       next.push(item);
     }
@@ -183,6 +190,7 @@ export function NetworkList(p: FieldProps & { check: (list: string[]) => string 
         <button type="button" className="btn" disabled={p.disabled || text.trim() === ''} onClick={add}>
           Add
         </button>
+        {v4only && <span className="self-center text-sm text-muted">IPv4 networks only.</span>}
       </div>
     </div>
   );

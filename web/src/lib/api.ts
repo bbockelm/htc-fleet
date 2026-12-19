@@ -154,6 +154,9 @@ export interface Setting {
   set_by_person?: Person;
   set_at?: string | null;
   editable: boolean;
+  // removable says that the machine's own value may be removed, as an owner
+  // may always remove a value they set.
+  removable?: boolean;
   owner_may_set: boolean;
   problem?: string;
   unused?: string;

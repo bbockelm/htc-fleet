@@ -212,7 +212,7 @@ test('settings take durations, sizes and networks, and staff test the central ma
   await host.fill('127.0.0.1');
   await page.getByRole('button', { name: 'Test', exact: true }).click();
   await expect(page.getByText('127.0.0.1 cannot be reached from the fleet service.')).toBeVisible();
-  await expect(page.getByText('127.0.0.1 is a private or local address, which is not tested.')).toBeVisible();
+  await expect(page.getByText('127.0.0.1 has no public address that the fleet service tests.')).toBeVisible();
   await page.getByRole('button', { name: 'Discard changes' }).click();
   await expect(host).toHaveValue('cm.example.org');
 
@@ -225,10 +225,13 @@ test('settings take durations, sizes and networks, and staff test the central ma
   await expect(memory).toHaveValue('2');
   await expect(page.getByLabel('RESERVED_MEMORY unit')).toHaveValue('GB');
   await memory.fill('4');
+  await page.getByLabel('RESERVED_MEMORY unit').selectOption('MB');
+  await expect(memory).toHaveValue('4096');
   const nets = page.getByLabel('HTC_EP_ALLOWED_NETWORKS', { exact: true });
   await nets.fill('10.300.0.0/16');
   await nets.press('Enter');
-  await expect(nets).toHaveAccessibleDescription(/is not an IPv4 or IPv6 network/);
+  await expect(nets).toHaveAccessibleDescription(/10.300.0.0\/16 is not an IPv4 network, such as/);
+  await expect(page.getByText('IPv4 networks only.')).toBeVisible();
   await nets.fill('10.1.0.0/16');
   await nets.press('Enter');
   await expect(page.getByRole('list', { name: 'HTC_EP_ALLOWED_NETWORKS: networks' }).getByRole('listitem')).toHaveText(['10.1.0.0/16×']);
