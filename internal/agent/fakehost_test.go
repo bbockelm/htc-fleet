@@ -37,6 +37,8 @@ type fakeHost struct {
 	// lookups are to.
 	panics       bool
 	panicLookups int
+	// news, if set before the agent starts, is what the isolator follows.
+	news isolation.Changes
 }
 
 // fakeLoad is one load, and the components that ran during it, as
@@ -54,6 +56,9 @@ func newFakeHost(d *fakeDocker) *fakeHost {
 // use makes the isolator use h.
 func (h *fakeHost) use(i *isolator) {
 	i.kernel, i.follow = h, nil
+	if h.news != nil {
+		i.follow = func(context.Context) (isolation.Changes, error) { return h.news, nil }
+	}
 	began := time.Now()
 	i.uptime = func() time.Duration { return time.Since(began) }
 	i.network = func() (isolation.Network, error) {
