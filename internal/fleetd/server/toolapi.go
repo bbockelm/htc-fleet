@@ -129,6 +129,11 @@ func (s *Server) apiMachineLogDownload(w http.ResponseWriter, r *http.Request, q
 		return
 	}
 	query.Shown = shownTo(q)
+	done, err := s.logReader(r.Context())
+	if err != nil {
+		return
+	}
+	defer done()
 	attach(w, "text/plain; charset=utf-8", q.host.ID+"-"+query.Source+"-"+time.Now().UTC().Format("20060102-150405")+".log")
 	if err := s.logs.Write(w, q.host.ID, query, func() error { return s.moreTime(w) }); err != nil {
 		s.cutOff(r, err)
