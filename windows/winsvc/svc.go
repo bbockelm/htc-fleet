@@ -110,9 +110,11 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Go(func() { s.Run(ctx) })
+	// Without its pipe the service cannot be told anything, so it stops.
+	pipeFailed := make(chan error, 1)
 	wg.Go(func() {
 		if err := ServePipe(ctx, s, logger.Printf); err != nil {
-			logger.Printf("the pipe: %v", err)
+			pipeFailed <- err
 		}
 	})
 	if stop, err := watchHost(s.Poke); err != nil {
@@ -123,8 +125,21 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptPreShutdown |
 		svc.AcceptSessionChange | svc.AcceptPowerEvent}
+	var code uint32
 loop:
-	for r := range requests {
+	for {
+		var r svc.ChangeRequest
+		var ok bool
+		select {
+		case r, ok = <-requests:
+			if !ok {
+				break loop
+			}
+		case err := <-pipeFailed:
+			logger.Printf("the pipe: %v", err)
+			code = 4
+			break loop
+		}
 		switch r.Cmd {
 		case svc.Interrogate:
 			status <- r.CurrentStatus
@@ -146,5 +161,5 @@ loop:
 	logger.Printf("htc-wsl stopping")
 	cancel()
 	wg.Wait()
-	return false, 0
+	return code != 0, code
 }

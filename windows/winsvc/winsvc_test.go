@@ -3,6 +3,7 @@
 package winsvc
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -133,5 +134,89 @@ func TestDPAPI(t *testing.T) {
 	plain, err := unprotect(sealed)
 	if err != nil || string(plain) != "secret" {
 		t.Fatalf("%q %v", plain, err)
+	}
+}
+
+func TestPasswordACL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "account")
+	if err := writeACL(path, []byte("sealed"), sddlAccountFile); err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// FA is 0x1f01ff and FR 0x120089.
+	want := regexp.MustCompile(`^D:P\(A;;(FA|0x1f01ff);;;SY\)\(A;;(FR|0x120089);;;BA\)$`)
+	if got := sd.String(); !want.MatchString(got) {
+		t.Errorf("ACL = %s", got)
+	}
+}
+
+func TestOnlyOneServesThePipe(t *testing.T) {
+	name := fmt.Sprintf(`\\.\pipe\htc-wsl-test-%d`, os.Getpid())
+	h, err := makePipe(name, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	if h2, err := makePipe(name, true, nil); err == nil {
+		_ = windows.CloseHandle(h2)
+		t.Fatal("a second first instance was made")
+	} else if !strings.Contains(err.Error(), "already serves") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestClientsRefuseAnotherServer(t *testing.T) {
+	// A pipe made by this test belongs to its account, not to the system.
+	name := fmt.Sprintf(`\\.\pipe\htc-wsl-test-%d-squat`, os.Getpid())
+	h, err := makePipe(name, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	go func() { _ = windows.ConnectNamedPipe(h, nil) }()
+	c, err := dialPipe(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = windows.CloseHandle(c) }()
+	err = checkServer(c)
+	if err == nil || !strings.Contains(err.Error(), "not to the system account") {
+		t.Errorf("checkServer = %v", err)
+	}
+}
+
+func TestProcessIdentity(t *testing.T) {
+	user, image, err := processIdentity(uint32(os.Getpid())) //nolint:gosec // a process ID
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.IsWellKnown(windows.WinLocalSystemSid) {
+		t.Error("the tests run as the system account")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !samePath(image, exe) {
+		t.Errorf("image = %q, want %q", image, exe)
+	}
+}
+
+func TestProgramOf(t *testing.T) {
+	for command, want := range map[string]string{
+		`"C:\Program Files\htc-fleet\htc-wsl.exe" service`: `C:\Program Files\htc-fleet\htc-wsl.exe`,
+		`C:\Program Files\htc-fleet\htc-wsl.exe service`:   `C:\Program Files\htc-fleet\htc-wsl.exe`,
+		`C:\htc\htc-wsl.EXE`:                               `C:\htc\htc-wsl.EXE`,
+		`"C:\htc\htc-wsl.exe"`:                             `C:\htc\htc-wsl.exe`,
+	} {
+		if got := programOf(command); got != want {
+			t.Errorf("programOf(%q) = %q, want %q", command, got, want)
+		}
+	}
+	if !samePath(`C:\Program Files\X.exe`, `c:\program files\x.exe`) || samePath(`C:\a.exe`, `C:\b.exe`) {
+		t.Error("samePath")
 	}
 }

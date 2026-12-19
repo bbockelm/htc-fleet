@@ -25,7 +25,7 @@ Status: built, not yet run on Windows. [Facts and guesses](#facts-and-guesses) s
 | LocalSystem | the service, the settings, `htc-fleet`'s password, the reporting key |
 | `htc-fleet` | the distribution's registration and its virtual machine |
 
-`htc-fleet` is a local account made by the installer. It belongs to `Users` only, is hidden from the sign-in screen, and may not sign in locally, over Remote Desktop or over the network; it may log on as a batch job. Its password is random, made by the installer, never shown, and kept encrypted with DPAPI in a file that only SYSTEM can read. The service starts `wsl.exe` as `htc-fleet` with `LogonUser` and `CreateProcessAsUser`.
+`htc-fleet` is a local account made by the installer. It belongs to `Users` only, is hidden from the sign-in screen, and may not sign in locally, over Remote Desktop or over the network; it may log on as a batch job. Its password is random, made by the installer, never shown, and kept encrypted with DPAPI's machine key (`CRYPTPROTECT_LOCAL_MACHINE`) in a file that only SYSTEM and Administrators can read. The service starts `wsl.exe` as `htc-fleet` with `LogonUser` and `CreateProcessAsUser`.
 
 `htc-fleet` cannot read `C:\ProgramData\htc-fleet`, except the distribution's directory `wsl`, and cannot reach the service's pipe. On Windows it reaches what a member of `Users` reaches.
 
@@ -171,7 +171,7 @@ WSL runs in NAT mode. The distribution's only route leads to the Windows host, w
    `HostNets` holds the destination of every route that is not a default route: the networks Windows is directly on, and those that a VPN adds. `DefaultRouteOK` is `True` when Windows' best default route leaves through a hardware interface, and `False` for a VPN that takes all traffic, or when it cannot tell.
 3. `firewall` adds `HostAddresses` and `HostNets` to the networks it refuses. It keeps the gateway in its list of gateways only while the file is less than 15 seconds old, `DefaultRouteOK` is `True` and `NetworkingMode` is `nat`; otherwise nothing leaves through it, and only the exceptions are reachable. `guard` checks every 5 seconds.
 
-The exceptions: the pool's port 9618 from `ep`, the name servers on port 53, `HTC_EP_ALLOWED_NETWORKS`, and, in the VPN releases, the broker of `CCB_OUTBOUND_NEXT_HOP` on its port from `ep` (on Linux too).
+The exceptions: the pool's port 9618 from `ep`, the name servers on port 53, `HTC_EP_ALLOWED_NETWORKS`, and, in the VPN releases, the broker on its port from `ep`, as on Linux.
 
 A network that Windows joins is reachable from the distribution until the service hears of the change and `guard` loads new rules.
 
@@ -240,6 +240,8 @@ Uninstalling, but not upgrading, runs `htc-wsl remove` after the service stops: 
 
 Administrators may run all of them; other signed-in users `status`, and `pause` and `resume` while `ZYGOTE_WSL_USERS_MAY_PAUSE` is `True`. There is no tray icon.
 
+The service makes `\\.\pipe\htc-wsl` as its first instance, owned by SYSTEM, and stops if another process has made it. The commands and the session helpers send nothing until they have checked the pipe's owner is SYSTEM and, where Windows lets them look at the server's process, that it runs as SYSTEM from the service's `htc-wsl.exe`. Only SYSTEM, or a process with the privilege to restore files, can give an object to another account ([privilege constants](https://learn.microsoft.com/en-us/windows/win32/secauthz/privilege-constants)).
+
 ## Logs
 
 `htc-wsl` logs to `C:\ProgramData\htc-fleet\log\htc-wsl.log`, which starts again at 8 MB, the previous one kept as `htc-wsl.log.old`. Through the link its lines also go to `/run/htc-wsl/log`; the last 200 written while the link was down follow once it runs again. The distribution's own lines from the link go into `htc-wsl.log`.
@@ -287,7 +289,7 @@ To find out on a Windows 11 PC, in this order:
 8. Which processes hold the virtual machine's processor time on Windows 11 (the list above is a guess).
 9. Whether the helper starts in a signed-in session from session 0 on `winsta0\default`.
 10. Whether `htc-zygote install` works under WSL's systemd, from the link.
-11. A hostile job, as `macmini/probe`, that tries interop, DrvFs, the LAN and the host from root in the distribution.
+11. A test job, as `macmini/probe`, that tries interop, DrvFs, the LAN and the host from root in the distribution.
 
 ## Tests
 

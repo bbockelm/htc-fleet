@@ -59,6 +59,8 @@ func (p Paths) Places() wsl.Places {
 const (
 	sddlAdmins = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 	sddlSystem = "D:P(A;OICI;FA;;;SY)"
+	// htc-fleet's password file: the system, and administrators may read it.
+	sddlAccountFile = "D:P(A;;FA;;;SY)(A;;FR;;;BA)"
 )
 
 // mkdirACL makes a directory with an access control list, or sets the list
@@ -84,7 +86,26 @@ func mkdirACL(path, sddl string) error {
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }
 
-// passwordFile keeps htc-fleet's password, encrypted for this machine.
+// writeACL writes a file and gives it an access control list. Until then
+// it has its directory's.
+func writeACL(path string, data []byte, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+}
+
+// passwordFile keeps htc-fleet's password, encrypted with this machine's
+// DPAPI key.
 func (p Paths) passwordFile() string { return filepath.Join(p.State, "account") }
 
 func protect(data []byte) ([]byte, error) {
@@ -138,7 +159,7 @@ func EnsureAccount(p Paths) (*windows.SID, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(p.passwordFile(), sealed, 0o600); err != nil {
+	if err := writeACL(p.passwordFile(), sealed, sddlAccountFile); err != nil {
 		return nil, err
 	}
 	sid, _, _, err := windows.LookupSID("", wsl.Distribution)
