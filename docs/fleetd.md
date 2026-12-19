@@ -767,7 +767,9 @@ every RPM of the version that the service offers carries a valid signature of
 one of the release keys, and `gpgcheck=0` otherwise.
 
 The indexes are written in a new directory, `repo/index-*`, and
-`repo/current` names the one in use. The container has `createrepo_c` and
+`repo/current` names the one in use. While the service runs it holds a lock
+on `repo/.lock`; another service that finds it locked has no repository, says
+so in its log, and offers the downloads. The container has `createrepo_c` and
 `apt-ftparchive`. Without either, the log says so once and there is no
 repository of that format; the page offers the downloads.
 

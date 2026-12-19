@@ -30,11 +30,13 @@ import (
 //	index-XXXX/rpm/    links to the RPMs, and repodata/ with repomd.xml.asc
 //	index-XXXX/deb/    links to the debs, Packages, Release, Release.gpg, InRelease
 //	current            a link to the index in use, replaced at once
+//	.lock              locked by the process that uses the repository
 const (
-	packagesDir = "packages"
-	currentLink = "current"
-	indexPrefix = "index-"
-	tmpPrefix   = ".tmp-"
+	packagesDir  = "packages"
+	currentLink  = "current"
+	lockFileName = ".lock"
+	indexPrefix  = "index-"
+	tmpPrefix    = ".tmp-"
 	// RPMDir and DebDir are the repositories in an index.
 	RPMDir = "rpm"
 	DebDir = "deb"
@@ -70,6 +72,28 @@ func (r *Repo) log() *slog.Logger {
 		return slog.New(slog.DiscardHandler)
 	}
 	return r.Log
+}
+
+// ErrLocked is that another process uses the repository.
+var ErrLocked = errors.New("another process uses the repository")
+
+// Lock takes the repository for this process until unlock is called, or the
+// process ends. Build switches the index and removes the others, which
+// another process may be serving: only the process that holds the lock may
+// build, and serve what it built. It fails at once with ErrLocked if another
+// process holds it.
+func (r *Repo) Lock() (unlock func() error, err error) {
+	if err := os.MkdirAll(r.Dir, 0o755); err != nil { //nolint:gosec // public files, in a private directory
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(r.Dir, lockFileName), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the repository's own
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f.Close, nil
 }
 
 // Tools returns the programs that write the indexes, and names those that

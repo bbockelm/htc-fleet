@@ -237,6 +237,36 @@ func TestBuildKeepsAPackageWrittenMeanwhile(t *testing.T) {
 	}
 }
 
+// One process at a time uses a repository.
+func TestLock(t *testing.T) {
+	r := fakeRepo(t)
+	unlock, err := r.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &Repo{Dir: r.Dir}
+	if _, err := other.Lock(); !errors.Is(err, ErrLocked) {
+		t.Errorf("locked twice: %v", err)
+	}
+	if err := unlock(); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err = other.Lock()
+	if err != nil {
+		t.Fatalf("after unlock: %v", err)
+	}
+	if err := unlock(); err != nil {
+		t.Fatal(err)
+	}
+	// The lock file is not taken for a leftover.
+	if _, err := r.Build(t.Context(), []Source{source(deb1, []byte("deb 1"))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(r.Dir, lockFileName)); err != nil {
+		t.Errorf("the lock file: %v", err)
+	}
+}
+
 func TestBuildRemovesLeftovers(t *testing.T) {
 	r := fakeRepo(t)
 	for _, d := range []string{packagesDir, indexPrefix + "cut-short", tmpPrefix + "x"} {

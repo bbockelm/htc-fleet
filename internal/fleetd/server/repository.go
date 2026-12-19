@@ -55,6 +55,7 @@ type repository struct {
 	releaseKeys []byte
 	repoFile    []byte
 	sources     []byte
+	unlock      func() error // releases the repository's directory
 }
 
 // serviceHost is the host of the service's address.
@@ -113,6 +114,11 @@ func (s *Server) openRepository(ctx context.Context) error {
 	if s.tools != nil {
 		r.Check = s.tools.check
 	}
+	unlock, err := r.Lock()
+	if err != nil {
+		s.log.Error("there is no repository of htc-zygote; machines are offered the downloads", "dir", r.Dir, "err", err)
+		return nil
+	}
 	sources := make([]pkgrepo.Source, 0, len(pkgs))
 	for _, p := range pkgs {
 		sources = append(sources, pkgrepo.Source{Name: p.Name, SHA256: p.SHA256, Open: func() (io.ReadCloser, error) { return p.Open() }})
@@ -122,16 +128,18 @@ func (s *Server) openRepository(ctx context.Context) error {
 		s.log.Error("the repository of htc-zygote", "dir", r.Dir, "err", err)
 	}
 	if x == nil {
+		_ = unlock() // a file that is only read
 		return nil
 	}
 	root, err := os.OpenRoot(x.Dir)
 	if err != nil {
 		s.log.Error("the repository of htc-zygote", "dir", x.Dir, "err", err)
+		_ = unlock() // a file that is only read
 		return nil
 	}
 	host := s.serviceHost()
 	repo := &repository{index: x, root: root, key: key.Public(), sources: pkgrepo.AptSources(s.cfg.PublicURL, host, key.Public()),
-		repoFile: pkgrepo.DNFRepo(s.cfg.PublicURL, host, x.GPGCheck)}
+		repoFile: pkgrepo.DNFRepo(s.cfg.PublicURL, host, x.GPGCheck), unlock: unlock}
 	if x.GPGCheck {
 		repo.releaseKeys = armored
 	}
@@ -146,7 +154,7 @@ func (s *Server) closeRepository() error {
 	if s.pkgRepo == nil {
 		return nil
 	}
-	return s.pkgRepo.root.Close()
+	return errors.Join(s.pkgRepo.root.Close(), s.pkgRepo.unlock())
 }
 
 // repositoryKey reads the repository's key, or makes it.

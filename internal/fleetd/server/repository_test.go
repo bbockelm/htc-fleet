@@ -290,6 +290,39 @@ func TestRepositoryGPGCheck(t *testing.T) {
 
 }
 
+// While another process uses the repository, there is none, and that index
+// is left alone.
+func TestRepositoryInUse(t *testing.T) {
+	var held *pkgrepo.Repo
+	var index string
+	f, _, logs := packageFleet(t, withRepository, func(f *fleet) {
+		held = &pkgrepo.Repo{Dir: filepath.Join(f.cfg.DataDir, repoDir)}
+		if err := os.MkdirAll(filepath.Join(held.Dir, "index-other", "rpm"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		index = filepath.Join(held.Dir, "index-other")
+		unlock, err := held.Lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = unlock() })
+	})
+	if resp, body := fetch(t, f, "GET", "/repo/htc-fleet.repo", ""); resp.StatusCode != 404 || !strings.Contains(body, "no repository") {
+		t.Errorf("the repo file: %d %q", resp.StatusCode, body)
+	}
+	if !strings.Contains(logs.String(), "another process uses the repository") {
+		t.Errorf("log:\n%s", logs)
+	}
+	if _, err := os.Stat(index); err != nil {
+		t.Errorf("the other's index: %v", err)
+	}
+	var s webSessionInfo
+	f.owner().get("/session", &s)
+	if s.Repository != nil || len(s.Packages) != 4 {
+		t.Errorf("session: %+v", s)
+	}
+}
+
 // Without the programs that write the indexes, the packages are offered for
 // download, and there is no repository.
 func TestNoRepositoryWithoutTools(t *testing.T) {
