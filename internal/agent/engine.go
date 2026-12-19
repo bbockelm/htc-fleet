@@ -884,7 +884,8 @@ func (e *engine) watchDeadline(b *box, v *view) {
 func (e *engine) drain(ctx context.Context, b *box, v *view) {
 	rec := e.record(b)
 	drains := len(b.meta.Drain) > 0 || len(b.meta.Idle) > 0
-	if left := e.drainLeft(b); !drains || left <= 0 && (rec.Drain != nil || e.goal.grace == 0) {
+	left := e.drainLeft(b)
+	if !drains || left <= 0 && (rec.Drain != nil || e.goal.grace == 0) {
 		e.stop(ctx, b)
 		return
 	}
@@ -895,6 +896,7 @@ func (e *engine) drain(ctx context.Context, b *box, v *view) {
 			e.log.Error("could not save the drain time", "component", b.name, "error", err)
 		}
 		e.log.Info("draining", "component", b.name)
+		e.trail.draining(b, e.why(), left)
 	}
 	if len(b.meta.Drain) > 0 && !rec.Drained {
 		e.start(ctx, b.name, "drain", execLimit, func(ctx context.Context) error {
@@ -911,7 +913,7 @@ func (e *engine) drain(ctx context.Context, b *box, v *view) {
 		e.stop(ctx, b)
 		return
 	}
-	left := e.drainLeft(b)
+	left = e.drainLeft(b)
 	about := "idle " + b.name
 	if t := e.troubles[about]; t != nil && time.Now().Before(t.next) {
 		v.again(min(time.Until(t.next), left))
@@ -936,7 +938,7 @@ func (e *engine) stop(ctx context.Context, b *box) {
 	}
 	e.log.Info("stopping", "component", b.name)
 	e.leave(b)
-	why := cmp.Or(e.goal.why, "to be replaced, or no longer needed")
+	why := e.why()
 	e.start(ctx, b.name, "stop", timeout+time.Minute, func(ctx context.Context) error {
 		if err := e.docker.Stop(ctx, b.ID, timeout); err != nil && !docker.IsNotFound(err) {
 			e.log.Warn("could not stop a container; removing it", "component", b.name, "error", err)
@@ -944,6 +946,9 @@ func (e *engine) stop(ctx context.Context, b *box) {
 		return e.discard(ctx, b, why)
 	}, func(err error) { e.failed("removing "+b.name, err) })
 }
+
+// why says why the goal stops containers.
+func (e *engine) why() string { return cmp.Or(e.goal.why, "to be replaced, or no longer needed") }
 
 // discard removes a container and the files it was given.
 func (e *engine) discard(ctx context.Context, b *box, why string) error {

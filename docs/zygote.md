@@ -216,6 +216,7 @@ Always: this cannot be turned off. The events are:
 | `release.accepted`, `.refused`, `.switched`, `.proven`, `.rolled_back` | |
 | `update.installed`, `.proven`, `.refused`, `.rolled_back` | Updates of `htc-zygote` |
 | `component.started`, `.stopped`, `.failed` | With the container |
+| `component.draining` | A component began to drain before it stops, with why and the seconds it may take (`LimitSeconds`) |
 | `component.altered`, `component.removed` | Somebody else did something to a container, such as running a command in it |
 | `jobs.removed` | Containers that jobs left behind |
 | `token.obtained` | The pool token's ID |
