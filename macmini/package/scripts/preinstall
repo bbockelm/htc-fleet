@@ -4,4 +4,8 @@
 for name in condor guard; do
     launchctl bootout "system/edu.wisc.chtc.htc-mac.$name" 2> /dev/null
 done
+
+# The program's directories that are already there must be root's alone.
+. "$(dirname "$0")/root-only"
+root_only "$zygote" existing || { unsafe; exit 1; }
 exit 0
