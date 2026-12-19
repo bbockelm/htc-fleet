@@ -290,3 +290,19 @@ func TestHostFrom(t *testing.T) {
 		t.Error("no gateway is OK")
 	}
 }
+
+func TestParseSMBIOS(t *testing.T) {
+	// A BIOS structure (type 0) with one string, then system information.
+	bios := append([]byte{0, 5, 0, 0, 1}, "Vendor\x00\x00"...)
+	system := append([]byte{1, 8, 1, 0, 1, 2, 0, 3}, "Dell Inc.\x00OptiPlex 7090\x00ABC123\x00\x00"...)
+	end := []byte{127, 4, 2, 0, 0, 0}
+	table := append(append(bios, system...), end...)
+	raw := append([]byte{0, 3, 4, 0, byte(len(table)), 0, 0, 0}, table...)
+	m, model, serial, err := ParseSMBIOS(raw)
+	if err != nil || m != "Dell Inc." || model != "OptiPlex 7090" || serial != "ABC123" {
+		t.Errorf("%q %q %q %v", m, model, serial, err)
+	}
+	if _, _, _, err := ParseSMBIOS(raw[:12]); err == nil {
+		t.Error("parsed a cut table")
+	}
+}

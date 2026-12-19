@@ -1,0 +1,157 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/windows/wsl"
+)
+
+// What the people who use htc-wsl send the service, over its pipe.
+const (
+	KindInput   = "input"   // a session's helper: IdleMs
+	KindControl = "control" // htc-wsl's commands: Command
+)
+
+// Client is who is on the other end of the pipe.
+type Client struct {
+	Session uint32
+	User    string
+	Admin   bool // a member of the administrators, elevated
+}
+
+// Controls are the commands that people may give, and whether only
+// administrators may.
+var Controls = []string{"status", "pause", "resume", "enroll", "key", "logs"}
+
+// Allowed says whether a client may give a command.
+func Allowed(command string, c Client, s *wsl.Settings) bool {
+	switch command {
+	case "status":
+		return true
+	case "pause", "resume":
+		return c.Admin || s != nil && s.UsersMayPause
+	case "enroll", "key", "logs":
+		return c.Admin
+	}
+	return false
+}
+
+// Serve answers one client of the pipe until it hangs up.
+func (s *Service) Serve(ctx context.Context, rw io.ReadWriter, c Client) error {
+	var mu sync.Mutex
+	send := func(r *wsl.Report) error {
+		mu.Lock()
+		defer mu.Unlock()
+		return r.Encode(rw)
+	}
+	dec := wsl.NewDecoder(rw)
+	for {
+		r, err := dec.Decode()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch r.Kind {
+		case KindInput:
+			v, _ := r.Get("IdleMs")
+			ms, err := strconv.ParseUint(v, 10, 32)
+			if err != nil {
+				return fmt.Errorf("an input report with IdleMs = %q", v)
+			}
+			s.P.Input(c.Session, time.Duration(ms)*time.Millisecond)
+		case KindControl:
+			name, _ := r.Get("Command")
+			line := func(l string) { _ = send(wsl.NewReport(wsl.KindResult).Set("Line", l)) }
+			code := s.control(ctx, name, c, line)
+			if err := send(wsl.NewReport(wsl.KindResult).Set("Exit", strconv.Itoa(code))); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("a report of kind %q", r.Kind)
+		}
+	}
+}
+
+// control carries out one command.
+func (s *Service) control(ctx context.Context, name string, c Client, line func(string)) int {
+	s.mu.Lock()
+	settings := s.settings
+	s.mu.Unlock()
+	if !Allowed(name, c, settings) {
+		if name == "pause" || name == "resume" {
+			line("only administrators may " + name + " lending on this PC")
+		} else {
+			line(fmt.Sprintf("%q: only administrators may do that, or there is no such command", name))
+		}
+		return 2
+	}
+	switch name {
+	case "logs":
+		lines, err := s.P.Logs()
+		for _, l := range lines {
+			line(l)
+		}
+		if err != nil {
+			line(err.Error())
+			return 1
+		}
+		return 0
+	case "status":
+		for _, l := range s.status() {
+			line(l)
+		}
+	}
+	if name != "status" {
+		s.logf("%s asked to %s", who(c), name)
+	}
+	code, err := s.command(ctx, name, line)
+	if err != nil {
+		line(err.Error())
+		return 1
+	}
+	return code
+}
+
+func who(c Client) string {
+	if c.User == "" {
+		return fmt.Sprintf("session %d", c.Session)
+	}
+	return c.User
+}
+
+// status is the service's own part of "htc-wsl status".
+func (s *Service) status() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	if s.conn == nil {
+		out = append(out, "Distribution: not running")
+		if s.lastErr != "" {
+			out = append(out, "Problem: "+s.lastErr)
+		}
+	} else {
+		out = append(out, "Distribution: running")
+		if s.state.known {
+			out = append(out, fmt.Sprintf("Jobs running: %d", s.state.jobs))
+		}
+	}
+	switch {
+	case !s.known:
+	case s.reason == "":
+		out = append(out, "Owner: away")
+	default:
+		out = append(out, "Owner: here ("+s.reason+")")
+	}
+	if s.vmStale || s.state.known && !s.state.wslConfCurrent {
+		out = append(out, "Restart: waiting for jobs to finish, for new settings")
+	}
+	return out
+}

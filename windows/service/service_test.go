@@ -1,0 +1,554 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/windows/link"
+	"github.com/bbockelm/htc-fleet/windows/wsl"
+)
+
+// fake is Windows for the service, with the real link behind io.Pipes.
+type fake struct {
+	t      *testing.T
+	places wsl.Places
+	lp     link.Paths
+
+	mu        sync.Mutex
+	vmStale   bool
+	linkErr   error
+	links     int
+	restarts  []bool
+	awake     bool
+	inputs    map[uint32]time.Duration
+	current   *fakeConn
+	ran       [][]string
+	settingsN int
+	block     chan struct{} // commands wait on it, or on the link ending
+}
+
+type fakeConn struct {
+	io.Reader
+	in   *io.PipeWriter
+	done chan error
+}
+
+func (c *fakeConn) Write(p []byte) (int, error) { return c.in.Write(p) }
+func (c *fakeConn) Close() error                { return c.in.Close() }
+func (c *fakeConn) Wait() error                 { return <-c.done }
+
+func newFake(t *testing.T, conf string) *fake {
+	dir := t.TempDir()
+	f := &fake{t: t, inputs: map[uint32]time.Duration{}}
+	f.places = wsl.Places{Conf: filepath.Join(dir, "win", "htc-fleet.conf"), Dir: filepath.Join(dir, "win", "config.d")}
+	f.lp = link.Paths{
+		Run:       filepath.Join(dir, "run"),
+		WSLConf:   filepath.Join(dir, "etc", "wsl.conf"),
+		ZygoteDir: filepath.Join(dir, "etc", "htc-zygote", "config.d"),
+		Jobs:      filepath.Join(dir, "jobs"),
+		Uptime:    filepath.Join(dir, "uptime"),
+	}
+	for _, d := range []string{f.places.Dir, filepath.Dir(f.lp.WSLConf), f.lp.Jobs} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, f.places.Conf, conf)
+	write(t, f.lp.Uptime, "100.0 50.0\n")
+	write(t, f.lp.WSLConf, wsl.WSLConf())
+	return f
+}
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fake) Settings() (*wsl.Settings, error) {
+	f.mu.Lock()
+	f.settingsN++
+	f.mu.Unlock()
+	return wsl.Load(f.places)
+}
+
+func (f *fake) Prepare(context.Context, *wsl.Settings) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.vmStale, nil
+}
+
+// Link starts the real link, as wsl.exe would. The link remembers the
+// wsl.conf the distribution started with, once per boot.
+func (f *fake) Link(ctx context.Context) (Conn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.linkErr != nil {
+		return nil, f.linkErr
+	}
+	f.links++
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	l := link.New(f.lp, outW)
+	l.Run = func(ctx context.Context, args []string, line func(string)) (int, error) {
+		f.mu.Lock()
+		f.ran = append(f.ran, args)
+		block := f.block
+		f.mu.Unlock()
+		if block != nil && args[0] == "htc-zygote" {
+			select {
+			case <-block:
+			case <-ctx.Done():
+				return -1, ctx.Err()
+			}
+		}
+		line("ran " + strings.Join(args, " "))
+		return 0, nil
+	}
+	if err := l.RememberBoot(); err != nil {
+		return nil, err
+	}
+	c := &fakeConn{Reader: outR, in: inW, done: make(chan error, 1)}
+	go func() {
+		err := l.Serve(ctx, inR, 10*time.Millisecond)
+		_ = outW.Close()
+		_ = inR.Close()
+		c.done <- err
+	}()
+	go func() {
+		<-ctx.Done()
+		_ = inW.Close()
+	}()
+	f.current = c
+	return c, nil
+}
+
+// Restart ends the link and starts a new boot, as wsl --terminate would.
+func (f *fake) Restart(_ context.Context, vm bool) error {
+	f.mu.Lock()
+	f.restarts = append(f.restarts, vm)
+	if vm {
+		f.vmStale = false
+	}
+	c := f.current
+	f.mu.Unlock()
+	if err := os.RemoveAll(f.lp.Run); err != nil {
+		return err
+	}
+	return c.Close()
+}
+
+func (f *fake) Places() wsl.Places { return f.places }
+
+func (f *fake) Owner(*wsl.Settings) wsl.Owner {
+	return wsl.Owner{IdleSeconds: 600, Load: 0.25, Sessions: 1}
+}
+
+func (f *fake) Input(session uint32, idle time.Duration) {
+	f.mu.Lock()
+	f.inputs[session] = idle
+	f.mu.Unlock()
+}
+
+func (f *fake) Host() (wsl.Host, error) {
+	return wsl.HostFrom([]wsl.Route{{Prefix: netip.MustParsePrefix("0.0.0.0/0"), NextHop: netip.MustParseAddr("10.0.0.1"),
+		Hardware: true, Up: true}}, []netip.Addr{netip.MustParseAddr("10.0.0.5")}, "nat"), nil
+}
+
+func (f *fake) Machine() wsl.Machine { return wsl.Machine{Hostname: "PC-1", Serial: "S123"} }
+
+func (f *fake) KeepAwake(on bool) {
+	f.mu.Lock()
+	f.awake = on
+	f.mu.Unlock()
+}
+
+func (f *fake) Logs() ([]string, error) { return []string{"a log line"}, nil }
+
+func (f *fake) get(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
+}
+
+// eventually waits for cond, failing after a while.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func fileHas(path, text string) func() bool {
+	return func() bool {
+		data, err := os.ReadFile(path) //nolint:gosec // a test's file
+		return err == nil && strings.Contains(string(data), text)
+	}
+}
+
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func start(t *testing.T, f *fake) (*Service, *logBuffer) {
+	t.Helper()
+	logs := &logBuffer{}
+	s := New(f, log.New(logs, "", 0))
+	s.Timing = Timing{Report: 10 * time.Millisecond, Reload: 20 * time.Millisecond, Backoff: time.Millisecond,
+		MaxBackoff: 5 * time.Millisecond, Steady: time.Hour, DistressAt: time.Hour, DistressGap: time.Hour}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		s.Run(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return s, logs
+}
+
+const baseConf = "FLEETD_URL = https://fleet.example.org\nFLEET_POOL = pool.example.org\n"
+
+// The link gets the machine, htc-zygote's files, the owner and the host.
+func TestServiceReports(t *testing.T) {
+	f := newFake(t, baseConf)
+	_, logs := start(t, f)
+	eventually(t, "the machine", fileHas(filepath.Join(f.lp.Run, "machine"), "Serial = S123"))
+	eventually(t, "the owner", fileHas(filepath.Join(f.lp.Run, "owner"), "OwnerIdleSeconds = 600"))
+	eventually(t, "the host", fileHas(filepath.Join(f.lp.Run, "host"), "HostAddresses = 10.0.0.5"))
+	eventually(t, "htc-zygote's settings",
+		fileHas(filepath.Join(f.lp.ZygoteDir, "20-windows-00-htc-fleet.conf"), "FLEET_POOL = pool.example.org"))
+	eventually(t, "the owner logged", func() bool { return strings.Contains(logs.String(), "the owner is away") })
+
+	// A new file in config.d reaches htc-zygote.
+	write(t, filepath.Join(f.places.Dir, "50-site.conf"), "FLEET_EXTRA = 1\n")
+	eventually(t, "the new file", fileHas(filepath.Join(f.lp.ZygoteDir, "20-windows-10-50-site.conf"), "FLEET_EXTRA = 1"))
+	eventually(t, "htc-zygote reloaded", func() bool {
+		found := false
+		f.get(func() {
+			for _, r := range f.ran {
+				if strings.Join(r, " ") == "systemctl reload-or-restart htc-zygote.service" {
+					found = true
+				}
+			}
+		})
+		return found
+	})
+
+	// Its log reaches the distribution.
+	eventually(t, "the log in the distribution", fileHas(filepath.Join(f.lp.Run, "log"), "the owner is away"))
+	f.get(func() {
+		if f.links != 1 {
+			t.Errorf("the link started %d times", f.links)
+		}
+	})
+}
+
+// The distribution starts again for a new wsl.conf only once no job runs,
+// and the virtual machine for new .wslconfig settings.
+func TestServiceRestart(t *testing.T) {
+	f := newFake(t, baseConf)
+	write(t, f.lp.WSLConf, "# an older wsl.conf\n")
+	job := filepath.Join(f.lp.Jobs, "docker-1.scope")
+	if err := os.Mkdir(job, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, logs := start(t, f)
+	eventually(t, "the new wsl.conf written", fileHas(f.lp.WSLConf, "[interop]"))
+	// Windows stays awake once a state with the job came: that state did
+	// not restart the distribution.
+	eventually(t, "Windows kept awake", func() bool {
+		awake := false
+		f.get(func() { awake = f.awake })
+		return awake
+	})
+	f.get(func() {
+		if len(f.restarts) != 0 {
+			t.Fatalf("restarted while a job ran: %v", f.restarts)
+		}
+	})
+	if err := os.Remove(job); err != nil {
+		t.Fatal(err)
+	}
+	links := func(n int) func() bool {
+		return func() bool {
+			got := 0
+			f.get(func() { got = f.links })
+			return got >= n
+		}
+	}
+	eventually(t, "the second link", links(2))
+	f.get(func() {
+		f.vmStale = true
+		if len(f.restarts) != 1 || f.restarts[0] || f.awake {
+			t.Errorf("restarts = %v, awake = %v", f.restarts, f.awake)
+		}
+	})
+	eventually(t, "the third link", links(3))
+	f.get(func() {
+		if len(f.restarts) != 2 || !f.restarts[1] {
+			t.Errorf("restarts = %v, want [false true]", f.restarts)
+		}
+	})
+	if !strings.Contains(logs.String(), "restarting WSL's virtual machine") ||
+		!strings.Contains(logs.String(), "restarting the distribution") {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
+// client talks to the service as htc-wsl does over the pipe.
+type client struct {
+	t   *testing.T
+	c   net.Conn
+	dec *wsl.Decoder
+}
+
+func newClient(t *testing.T, s *Service, who Client) *client {
+	a, b := net.Pipe()
+	go func() { _ = s.Serve(context.Background(), b, who); _ = b.Close() }()
+	t.Cleanup(func() { _ = a.Close() })
+	return &client{t: t, c: a, dec: wsl.NewDecoder(a)}
+}
+
+func (c *client) do(command string) (lines []string, code string) {
+	c.t.Helper()
+	if err := wsl.NewReport(KindControl).Set("Command", command).Encode(c.c); err != nil {
+		c.t.Fatal(err)
+	}
+	for {
+		r, err := c.dec.Decode()
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		if l, ok := r.Get("Line"); ok {
+			lines = append(lines, l)
+		}
+		if e, ok := r.Get("Exit"); ok {
+			return lines, e
+		}
+	}
+}
+
+func TestServiceControl(t *testing.T) {
+	f := newFake(t, baseConf+"ZYGOTE_WSL_USERS_MAY_PAUSE = False\n")
+	s, logs := start(t, f)
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	eventually(t, "the settings", func() bool { return s.status() != nil && s.settingsLoaded() })
+
+	user := newClient(t, s, Client{Session: 2, User: `PC\ann`})
+	lines, code := user.do("status")
+	if code != "0" || !strings.Contains(strings.Join(lines, "\n"), "Distribution: running") ||
+		lines[len(lines)-1] != "ran htc-zygote status" {
+		t.Errorf("status: %s %q", code, lines)
+	}
+	if _, code := user.do("pause"); code != "2" {
+		t.Errorf("a user paused: %s", code)
+	}
+	if _, code := user.do("enroll"); code != "2" {
+		t.Errorf("a user enrolled: %s", code)
+	}
+	if _, code := user.do("rm"); code != "2" {
+		t.Errorf("rm: %s", code)
+	}
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	if lines, code := admin.do("pause"); code != "0" || lines[0] != "ran htc-zygote pause" {
+		t.Errorf("pause: %s %q", code, lines)
+	}
+	if lines, code := admin.do("logs"); code != "0" || lines[0] != "a log line" {
+		t.Errorf("logs: %s %q", code, lines)
+	}
+	if !strings.Contains(logs.String(), `PC\it asked to pause`) {
+		t.Errorf("log:\n%s", logs)
+	}
+
+	// A session's helper.
+	if err := wsl.NewReport(KindInput).Set("IdleMs", "1500").Encode(user.c); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the input", func() bool {
+		d := time.Duration(0)
+		f.get(func() { d = f.inputs[2] })
+		return d == 1500*time.Millisecond
+	})
+}
+
+func (s *Service) settingsLoaded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings != nil
+}
+
+func TestAllowed(t *testing.T) {
+	may := &wsl.Settings{UsersMayPause: true}
+	user, admin := Client{}, Client{Admin: true}
+	for _, c := range []struct {
+		cmd  string
+		c    Client
+		s    *wsl.Settings
+		want bool
+	}{
+		{"status", user, nil, true},
+		{"pause", user, may, true},
+		{"resume", user, may, true},
+		{"pause", user, &wsl.Settings{}, false},
+		{"pause", user, nil, false},
+		{"pause", admin, nil, true},
+		{"enroll", user, may, false},
+		{"key", user, may, false},
+		{"logs", user, may, false},
+		{"enroll", admin, nil, true},
+		{"shell", admin, may, false},
+	} {
+		if got := Allowed(c.cmd, c.c, c.s); got != c.want {
+			t.Errorf("Allowed(%s, admin=%v) = %v", c.cmd, c.c.Admin, got)
+		}
+	}
+}
+
+// A command in flight when the link ends is answered.
+func TestServiceCommandWhenDown(t *testing.T) {
+	f := newFake(t, baseConf)
+	s := New(f, log.New(io.Discard, "", 0))
+	if _, err := s.command(context.Background(), "status", func(string) {}); err == nil ||
+		!strings.Contains(err.Error(), "not running") {
+		t.Fatalf("a command with no link: %v", err)
+	}
+	s, _ = start(t, f)
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	unblock := make(chan struct{})
+	f.get(func() { f.block = unblock })
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.command(context.Background(), "enroll", func(string) {})
+		done <- err
+	}()
+	eventually(t, "the command running", func() bool {
+		n := 0
+		f.get(func() { n = len(f.ran) })
+		return n > 0
+	})
+	f.get(func() { _ = f.current.Close() })
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the command was not answered")
+	}
+	close(unblock)
+}
+
+// When the link does not start, fleetd hears of it, once per gap.
+func TestServiceDistress(t *testing.T) {
+	f := newFake(t, baseConf)
+	f.linkErr = errors.New("WSL is not installed")
+	logs := &logBuffer{}
+	s := New(f, log.New(logs, "", 0))
+	s.Timing = Timing{Report: 10 * time.Millisecond, Reload: time.Hour, Backoff: time.Millisecond,
+		MaxBackoff: 2 * time.Millisecond, Steady: time.Hour, DistressAt: 20 * time.Millisecond, DistressGap: time.Hour}
+	var mu sync.Mutex
+	var problems []string
+	s.Distress = func(_ context.Context, _ *wsl.Settings, problem string) error {
+		mu.Lock()
+		problems = append(problems, problem)
+		mu.Unlock()
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx); close(done) }()
+	eventually(t, "a distress report", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(problems) > 0
+	})
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if len(problems) != 1 || !strings.Contains(problems[0], "WSL is not installed") {
+		t.Errorf("problems = %q", problems)
+	}
+	if lines := s.status(); !strings.Contains(strings.Join(lines, "\n"), "Problem: starting the link: WSL is not installed") {
+		t.Errorf("status = %q", lines)
+	}
+}
+
+func TestDistressReport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reporting.key")
+	key, err := ReportingKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := DistressReport(key, wsl.Machine{Hostname: "PC-1", Serial: "S1"}, "it broke", time.Unix(1e9, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := VerifyDistress(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := r.Get("Problem"); p != "it broke" {
+		t.Errorf("Problem = %q", p)
+	}
+	tampered := bytes.Replace(body, []byte("it broke"), []byte("it works"), 1)
+	if _, err := VerifyDistress(tampered); err == nil {
+		t.Error("a changed report verified")
+	}
+
+	// Sent to fleetd.
+	var got []byte
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != DistressPath {
+			http.NotFound(w, r)
+			return
+		}
+		got, _ = io.ReadAll(r.Body)
+	}))
+	defer srv.Close()
+	d := &Distresser{Key: key, Machine: func() wsl.Machine { return wsl.Machine{Hostname: "PC-1"} }, Client: srv.Client()}
+	if err := d.Send(context.Background(), &wsl.Settings{URL: srv.URL + "/"}, "down"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyDistress(got); err != nil {
+		t.Fatal(err)
+	}
+
+	// The key is kept.
+	again, err := ReportingKey(path)
+	if err != nil || !again.PublicKey().Equal(key.PublicKey()) {
+		t.Fatalf("the key changed: %v", err)
+	}
+}

@@ -1,0 +1,477 @@
+// Package service is the part of the htc-wsl service that does not call
+// Windows: it keeps the link to the distribution running, sends it the
+// owner's and the host's reports, restarts the distribution when its
+// settings changed and no job runs, and answers the people who use htc-wsl.
+// Package winsvc gives it Windows.
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/windows/wsl"
+)
+
+// Conn is a running link: its standard input and output.
+type Conn interface {
+	io.Reader
+	io.WriteCloser
+	// Wait waits for the link to end, after Close or when it fails.
+	Wait() error
+}
+
+// Platform is what the service needs from Windows.
+type Platform interface {
+	// Settings reads the settings.
+	Settings() (*wsl.Settings, error)
+	// Prepare readies the distribution to start under these settings:
+	// htc-fleet, .wslconfig and the registration. It says whether the
+	// virtual machine must restart to take up its settings.
+	Prepare(ctx context.Context, s *wsl.Settings) (vmStale bool, err error)
+	// Link starts the link. It ends when ctx ends.
+	Link(ctx context.Context) (Conn, error)
+	// Restart stops the distribution, or the whole virtual machine when
+	// vm is true, so that it starts again with its new settings.
+	Restart(ctx context.Context, vm bool) error
+	// Places are where the settings are.
+	Places() wsl.Places
+	// Owner is who uses the PC now.
+	Owner(s *wsl.Settings) wsl.Owner
+	// Input is a session's helper telling how long its user has been idle.
+	Input(session uint32, idle time.Duration)
+	// Host is Windows' networks.
+	Host() (wsl.Host, error)
+	// Machine is what Windows knows of the PC.
+	Machine() wsl.Machine
+	// KeepAwake keeps Windows from sleeping while on is true.
+	KeepAwake(on bool)
+	// Logs is the end of the service's log.
+	Logs() ([]string, error)
+}
+
+// Timing of the service. Tests shorten it.
+type Timing struct {
+	Report      time.Duration // how often the owner's and the host's reports go out
+	Reload      time.Duration // how often the settings are read again
+	Backoff     time.Duration // the first wait before starting a failed link again
+	MaxBackoff  time.Duration
+	Steady      time.Duration // a link that ran this long resets the wait
+	DistressAt  time.Duration // how long the link must be down before fleetd hears of it
+	DistressGap time.Duration // the least time between two reports to fleetd
+}
+
+// DefaultTiming is the service's.
+var DefaultTiming = Timing{
+	Report: 5 * time.Second, Reload: 30 * time.Second,
+	Backoff: 5 * time.Second, MaxBackoff: 5 * time.Minute, Steady: 2 * time.Minute,
+	DistressAt: 15 * time.Minute, DistressGap: 6 * time.Hour,
+}
+
+// Service is the htc-wsl service.
+type Service struct {
+	P      Platform
+	Log    *log.Logger
+	Timing Timing
+	// Distress, if set, tells fleetd when the link stays down.
+	Distress func(ctx context.Context, s *wsl.Settings, problem string) error
+
+	poke chan struct{}
+
+	mu        sync.Mutex
+	settings  *wsl.Settings
+	conn      *linkConn
+	state     linkState
+	vmStale   bool
+	lastErr   string
+	downSince time.Time
+	reason    string // why the owner counts as here, as last logged
+	known     bool   // whether reason is known yet
+	nextID    int
+	waiters   map[string]*waiter
+	distress  time.Time
+}
+
+// waiter is a command that waits for the link's results.
+type waiter struct {
+	lines chan string
+	exit  chan int
+}
+
+// linkState is what the link last said.
+type linkState struct {
+	known          bool
+	jobs           int
+	wslConfCurrent bool
+}
+
+// linkConn is a running link, which several goroutines write to.
+type linkConn struct {
+	mu   sync.Mutex
+	conn Conn
+}
+
+func (c *linkConn) send(r *wsl.Report) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return r.Encode(c.conn)
+}
+
+// New makes the service.
+func New(p Platform, logger *log.Logger) *Service {
+	return &Service{P: p, Log: logger, Timing: DefaultTiming, poke: make(chan struct{}, 1),
+		waiters: map[string]*waiter{}}
+}
+
+// Poke has the service send the owner's and the host's reports now, for
+// when a session, the power or a network changed.
+func (s *Service) Poke() {
+	select {
+	case s.poke <- struct{}{}:
+	default:
+	}
+}
+
+// logf logs a line, and passes it on to the distribution's log.
+func (s *Service) logf(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	s.Log.Print(line)
+	s.mu.Lock()
+	c := s.conn
+	s.mu.Unlock()
+	if c != nil {
+		_ = c.send(wsl.NewReport(wsl.KindLog).Set("Line", line))
+	}
+}
+
+// Run keeps the link running until ctx ends.
+func (s *Service) Run(ctx context.Context) {
+	wait := s.Timing.Backoff
+	for ctx.Err() == nil {
+		started := time.Now()
+		err := s.runLink(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			err = errors.New("the link ended")
+		}
+		s.mu.Lock()
+		s.lastErr = err.Error()
+		if s.downSince.IsZero() {
+			s.downSince = time.Now()
+		}
+		s.mu.Unlock()
+		s.Log.Printf("link: %v", err)
+		s.P.KeepAwake(false)
+		if time.Since(started) >= s.Timing.Steady {
+			wait = s.Timing.Backoff
+		}
+		s.maybeDistress(ctx, err)
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		wait = min(wait*2, s.Timing.MaxBackoff)
+	}
+}
+
+// maybeDistress tells fleetd that the link stays down, at most once per
+// DistressGap.
+func (s *Service) maybeDistress(ctx context.Context, err error) {
+	s.mu.Lock()
+	down, last, settings := s.downSince, s.distress, s.settings
+	s.mu.Unlock()
+	if s.Distress == nil || settings == nil || time.Since(down) < s.Timing.DistressAt ||
+		!last.IsZero() && time.Since(last) < s.Timing.DistressGap {
+		return
+	}
+	s.mu.Lock()
+	s.distress = time.Now()
+	s.mu.Unlock()
+	problem := fmt.Sprintf("the distribution has not run since %s: %v", down.UTC().Format(time.RFC3339), err)
+	if derr := s.Distress(ctx, settings, problem); derr != nil {
+		s.Log.Printf("could not tell fleetd: %v", derr)
+	} else {
+		s.Log.Printf("told fleetd: %s", problem)
+	}
+}
+
+// load reads the settings and readies the distribution for them.
+func (s *Service) load(ctx context.Context) (*wsl.Settings, *wsl.Report, error) {
+	settings, err := s.P.Settings()
+	if err != nil {
+		return nil, nil, fmt.Errorf("settings: %w", err)
+	}
+	vmStale, err := s.P.Prepare(ctx, settings)
+	if err != nil {
+		return nil, nil, err
+	}
+	zygote, err := wsl.ZygoteFiles(s.P.Places(), settings.Files)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.mu.Lock()
+	s.settings = settings
+	s.vmStale = s.vmStale || vmStale
+	s.mu.Unlock()
+	return settings, wsl.FilesReport(wsl.WSLConf(), zygote), nil
+}
+
+// runLink runs the link once, until it ends.
+func (s *Service) runLink(ctx context.Context) error {
+	settings, files, err := s.load(ctx)
+	if err != nil {
+		return err
+	}
+	lctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	conn, err := s.P.Link(lctx)
+	if err != nil {
+		return fmt.Errorf("starting the link: %w", err)
+	}
+	c := &linkConn{conn: conn}
+	s.mu.Lock()
+	s.conn, s.state = c, linkState{}
+	s.mu.Unlock()
+	defer s.down(c)
+
+	states := make(chan linkState, 1)
+	readErr := make(chan error, 1)
+	go func() { readErr <- s.read(conn, states) }()
+
+	sendAll := func(rs ...*wsl.Report) error {
+		for _, r := range rs {
+			if err := c.send(r); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := sendAll(s.P.Machine().Report(), files); err != nil {
+		return s.end(conn, cancel, readErr, err)
+	}
+	lastFiles := files.Text()
+	report := time.NewTicker(s.Timing.Report)
+	defer report.Stop()
+	reload := time.NewTicker(s.Timing.Reload)
+	defer reload.Stop()
+	for {
+		if err := sendAll(s.reports(settings)...); err != nil {
+			return s.end(conn, cancel, readErr, err)
+		}
+		select {
+		case <-ctx.Done():
+			return s.end(conn, cancel, readErr, nil)
+		case err := <-readErr:
+			readErr <- err
+			return s.end(conn, cancel, readErr, nil)
+		case <-report.C:
+		case <-s.poke:
+		case st := <-states:
+			s.onState(lctx, settings, st)
+		case <-reload.C:
+			ns, nf, err := s.load(ctx)
+			if err != nil {
+				s.logf("keeping the settings in use: %v", err)
+				continue
+			}
+			settings = ns
+			if nf.Text() != lastFiles {
+				lastFiles = nf.Text()
+				if err := c.send(nf); err != nil {
+					return s.end(conn, cancel, readErr, err)
+				}
+			}
+		}
+	}
+}
+
+// reports are the owner's and the host's reports.
+func (s *Service) reports(settings *wsl.Settings) []*wsl.Report {
+	owner := s.P.Owner(settings)
+	s.mu.Lock()
+	changed := !s.known || owner.Reason != s.reason
+	s.reason, s.known = owner.Reason, true
+	s.mu.Unlock()
+	if changed {
+		if owner.Reason == "" {
+			s.logf("the owner is away; jobs may run")
+		} else {
+			s.logf("the owner is here: %s", owner.Reason)
+		}
+	}
+	out := []*wsl.Report{owner.Report()}
+	host, err := s.P.Host()
+	if err != nil {
+		// Without a host report the guard blocks Windows' gateway; the
+		// link ages the last one out.
+		s.logf("Windows' networks: %v", err)
+		return out
+	}
+	return append(out, host.Report())
+}
+
+// onState acts on the link's state: Windows stays awake while jobs run, and
+// the distribution starts again, once none runs, when its settings changed.
+func (s *Service) onState(ctx context.Context, settings *wsl.Settings, st linkState) {
+	s.mu.Lock()
+	s.state = st
+	vmStale := s.vmStale
+	s.mu.Unlock()
+	s.P.KeepAwake(settings.KeepAwake && st.jobs > 0)
+	if st.jobs > 0 || (!vmStale && st.wslConfCurrent) {
+		return
+	}
+	what := "the distribution"
+	if vmStale {
+		what = "WSL's virtual machine"
+	}
+	s.logf("restarting %s for its new settings", what)
+	if err := s.P.Restart(ctx, vmStale); err != nil {
+		s.logf("restarting %s: %v", what, err)
+		return
+	}
+	s.mu.Lock()
+	s.vmStale = s.vmStale && !vmStale
+	s.mu.Unlock()
+}
+
+// end closes the link and waits for it.
+func (s *Service) end(conn Conn, cancel context.CancelFunc, readErr chan error, err error) error {
+	_ = conn.Close()
+	cancel()
+	werr := conn.Wait()
+	rerr := <-readErr
+	return errors.Join(err, werr, ignoreEOF(rerr))
+}
+
+func ignoreEOF(err error) error {
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+// down forgets the link, and answers whoever waits on a command.
+func (s *Service) down(c *linkConn) {
+	s.mu.Lock()
+	if s.conn == c {
+		s.conn = nil
+	}
+	waiters := s.waiters
+	s.waiters = map[string]*waiter{}
+	s.mu.Unlock()
+	for _, w := range waiters {
+		w.exit <- -1
+	}
+}
+
+// read reads the link's reports until it ends.
+func (s *Service) read(conn Conn, states chan linkState) error {
+	dec := wsl.NewDecoder(conn)
+	for {
+		r, err := dec.Decode()
+		if err != nil {
+			return err
+		}
+		switch r.Kind {
+		case wsl.KindState:
+			st := linkState{known: true}
+			v, _ := r.Get("JobsRunning")
+			if st.jobs, err = strconv.Atoi(v); err != nil {
+				return fmt.Errorf("the link's state: JobsRunning = %q", v)
+			}
+			v, ok := r.Get("WslConfCurrent")
+			st.wslConfCurrent = !ok || v == "true"
+			select {
+			case <-states:
+			default:
+			}
+			states <- st
+		case wsl.KindLog:
+			line, _ := r.Get("Line")
+			s.Log.Printf("distribution: %s", line)
+		case wsl.KindResult:
+			id, _ := r.Get("Id")
+			s.mu.Lock()
+			w := s.waiters[id]
+			exit, done := r.Get("Exit")
+			if done {
+				delete(s.waiters, id)
+			}
+			s.mu.Unlock()
+			if w == nil {
+				continue
+			}
+			if l, ok := r.Get("Line"); ok {
+				select {
+				case w.lines <- l:
+				default: // a client that does not read loses lines, not the link
+				}
+			}
+			if done {
+				code, err := strconv.Atoi(exit)
+				if err != nil {
+					code = -1
+				}
+				w.exit <- code
+			}
+		default:
+			return fmt.Errorf("the link sent a report of kind %q", r.Kind)
+		}
+	}
+}
+
+// command has the link run a command, and passes on each line it prints.
+func (s *Service) command(ctx context.Context, name string, line func(string)) (int, error) {
+	w := &waiter{lines: make(chan string, 256), exit: make(chan int, 1)}
+	s.mu.Lock()
+	c := s.conn
+	if c == nil {
+		s.mu.Unlock()
+		return 0, errors.New("the distribution is not running")
+	}
+	s.nextID++
+	id := strconv.Itoa(s.nextID)
+	s.waiters[id] = w
+	s.mu.Unlock()
+	forget := func() {
+		s.mu.Lock()
+		delete(s.waiters, id)
+		s.mu.Unlock()
+	}
+	if err := c.send(wsl.NewReport(wsl.KindCommand).Set("Id", id).Set("Command", name)); err != nil {
+		forget()
+		return 0, err
+	}
+	for {
+		select {
+		case l := <-w.lines:
+			line(l)
+		case code := <-w.exit:
+			for {
+				select {
+				case l := <-w.lines:
+					line(l)
+				default:
+					if code < 0 {
+						return code, errors.New("the distribution stopped")
+					}
+					return code, nil
+				}
+			}
+		case <-ctx.Done():
+			forget()
+			return 0, ctx.Err()
+		}
+	}
+}
