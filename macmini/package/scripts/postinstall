@@ -93,6 +93,12 @@ chown root:wheel "$conf.new"
 chmod 644 "$conf.new"
 mv -f "$conf.new" "$conf"
 
+# htc-zygote starts the guard and HTCondor, as its release says.
+for name in guard condor; do
+    file=/Library/LaunchDaemons/edu.wisc.chtc.htc-mac.$name.plist
+    [ ! -e "$file" ] || unlink "$file"
+done
+
 # Neither this script nor launchd, at the next boot, runs the program from a
 # path that others can change.
 . "$(dirname "$0")/root-only"
@@ -103,11 +109,6 @@ if ! root_only "$zygote"; then
     exit 1
 fi
 
-# htc-zygote starts the guard and HTCondor, as its release says.
-for name in guard condor; do
-    file=/Library/LaunchDaemons/edu.wisc.chtc.htc-mac.$name.plist
-    [ ! -e "$file" ] || unlink "$file"
-done
 if [ -e /private/etc/htc-zygote/htc-zygote.conf ] || [ -e /private/var/db/htc-zygote/settings.json ]; then
     "$zygote" install
 else
