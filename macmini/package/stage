@@ -3,7 +3,7 @@
 #
 #   package/stage HTCONDOR VERSION DIR [BINARIES]
 #
-# HTCONDOR is a release directory built for arm64 macOS. BINARIES holds
+# HTCONDOR is a release directory as build-htcondor makes it. BINARIES holds
 # htc-mac and htc-zygote as package/binaries makes them; without it they are
 # built, with COMMIT, if set, in htc-zygote's version. DIR/make-pkg then makes
 # the package from DIR alone.
@@ -11,6 +11,7 @@ set -euo pipefail
 [ $# = 3 ] || [ $# = 4 ] || { sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+umask 022 # what is installed is for everybody to read
 condor=$(cd "$1" && pwd) version=$2
 mkdir "$3"
 out=$(cd "$3" && pwd)
@@ -37,9 +38,9 @@ cat "$repo/keys/ci.pub" "$repo/keys/offline.pub" > "$zygote/release-keys"
 
 ln -s htc-mac "$opt/bin/job-wrapper"
 ln -s htc-mac "$opt/bin/prepare-job"
-cp "$here/../condor/"*.conf "$opt/etc/condor/"
-cp "$here/condor_config" "$opt/etc/"
-cp "$here/start-condor" "$here/reload-condor" "$here/check-pool" "$here/remove" "$opt/libexec/"
+install -m 644 "$here/../condor/"*.conf "$opt/etc/condor/"
+install -m 644 "$here/condor_config" "$here/htc-mac.conf" "$opt/etc/"
+install -m 755 "$here/start-condor" "$here/reload-condor" "$here/check-pool" "$here/remove" "$opt/libexec/"
 for d in bin sbin lib libexec; do cp -R "$condor/$d" "$opt/condor/"; done
 
 cp -R "$here/scripts" "$out/scripts"

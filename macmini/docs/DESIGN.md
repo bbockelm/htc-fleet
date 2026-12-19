@@ -21,24 +21,36 @@ Only programs built for macOS on arm64 can run. Linux, Apptainer and CUDA jobs c
 
 ## What a lab decides
 
-Three settings in `/opt/htc-mac/etc/htc-mac.json`. A new installation runs no jobs until somebody is on the list.
+Three settings. A new installation runs no jobs until somebody is on the list.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `allowed_users` | `[]` | Whose jobs may run, as `name@domain`. `["*"]` is everybody. |
-| `while_logged_in` | `false` | With `false`, jobs run only while nobody is logged in. With `true`, they also run while somebody is logged in and has not used the Mac for 15 minutes. |
-| `proxy` | `0` | The local port of the proxy that leads to the network. With `0`, jobs have no network. |
+| `HTC_MAC_ALLOWED_USERS` | none | Whose jobs may run, as `name@domain`, separated by commas or spaces. `*` alone is everybody. |
+| `HTC_MAC_WHILE_LOGGED_IN` | `False` | With `False`, jobs run only while nobody is logged in. With `True`, they also run while somebody is logged in and has not used the Mac for 15 minutes. |
+| `HTC_MAC_PROXY_PORT` | `0` | The local port of the proxy that leads to the network. With `0`, jobs have no network. |
 
-A Jamf policy can set them with a script:
+The settings are HTCondor configuration. `htc-mac` reads `/opt/htc-mac/etc/htc-mac.conf`, which belongs to the package and describes every setting, and then each `*.conf` of `/opt/htc-mac/etc/config.d` in name order. A setting in a later file wins. The package makes `config.d/50-site.conf` if it is not there, and an upgrade does not change it.
+
+A Jamf policy can set them in a file of its own:
 
 ```
-cd /opt/htc-mac/etc
-plutil -replace allowed_users -json '["alice@example.edu", "bob@example.edu"]' htc-mac.json
+cat > /opt/htc-mac/etc/config.d/60-users.conf <<EOF
+HTC_MAC_ALLOWED_USERS = alice@example.edu, bob@example.edu
+EOF
 launchctl kickstart -k system/edu.wisc.chtc.htc-fleet.guard
 /opt/htc-mac/libexec/reload-condor
 ```
 
-Restarting the guard ends a running job, and htc-zygote reports it as an exit of the guard. A new version of the package keeps the file. A misspelled setting or a malformed user stops the guard and HTCondor from starting.
+Restarting the guard ends a running job, and htc-zygote reports it as an exit of the guard.
+
+With any of these the guard does not start, and HTCondor takes no jobs. The message names the file, and the line and setting if there is one:
+
+- a wrong value, or a name that is not a setting and that no value refers to
+- `include`, `$ENV()`, `LOCAL_CONFIG_DIR` and `LOCAL_CONFIG_FILE`
+- a file in `config.d` whose name does not end in `.conf`, such as `50-site.conf.bak`, unless HTCondor skips the name too, as it does `50-site.conf~`
+- a file or directory of settings that users other than root can change, or that is a symbolic link
+
+Settings in the environment are not read.
 
 ## How a job is isolated
 
@@ -50,7 +62,7 @@ The profile, `sandbox/job.sb`, denies everything it does not name:
 - **Processes:** the job sees and signals only its own. It cannot register anything with launchd.
 - **Services:** no Mach service can be reached except the Metal compiler. The camera, microphone, screen, clipboard, keychain and Apple events all sit behind such services.
 - **Devices:** two IOKit clients, both for the GPU.
-- **Network:** none unless `proxy` is set, not even to the Mac itself. Unix sockets work inside the job's directory. One local port can be opened for the job's own server.
+- **Network:** none unless `HTC_MAC_PROXY_PORT` is set, not even to the Mac itself. Unix sockets work inside the job's directory. One local port can be opened for the job's own server.
 
 The wrapper is signed with the hardened runtime, so a job's `DYLD_` variables have no effect on it. The guard checks this when it starts and before each job, by running the wrapper with `DYLD_` variables. Where they reach it, as when System Integrity Protection is off, the guard does not start or refuses the job, and the Mac takes no jobs.
 
@@ -98,7 +110,7 @@ The `PREPARE_JOB` hook asks the guard to clean up before each job. If that fails
 
 ## Giving the Mac back
 
-The owner counts as back on any of these: a key or the mouse, input to a terminal, or a screen sharing connection. With `while_logged_in` off, so does any login: on the screen, put aside by fast user switching, or over SSH with a terminal. If one cannot be read, the owner counts as back.
+The owner counts as back on any of these: a key or the mouse, input to a terminal, or a screen sharing connection. With `HTC_MAC_WHILE_LOGGED_IN` off, so does any login: on the screen, put aside by fast user switching, or over SSH with a terminal. If one cannot be read, the owner counts as back.
 
 1. The guard notices within half a second and tells the startd through a startd cron job.
 2. `PREEMPT` becomes true. The job gets `SIGTERM`, and HTCondor saves its files if it asked for `ON_EXIT_OR_EVICT`.
@@ -137,7 +149,7 @@ queue
 
 `request_memory` includes the model. The job brings its own programs; llama.cpp's macOS build works as published. `getpwuid` and POSIX shared memory do not work in a job; `HOME`, `TMPDIR` and `USER` are set.
 
-The job's user must also be in `allowed_users`. `User` in the job is set by the access point, so the list is as strong as the access point's authentication.
+The job's user must also be in `HTC_MAC_ALLOWED_USERS`. `User` in the job is set by the access point, so the list is as strong as the access point's authentication.
 
 An expression in `/private/var/htc-mac/pool.d/pool.conf` can narrow it further, for example to a project:
 
@@ -147,7 +159,7 @@ AllowedJobs = (TARGET.AcctGroup ?: "") == "llm-course"
 
 ## The network
 
-The default is no network. With `proxy` set, the sandbox opens that local port and nothing else. A proxy listens there, run by us under another account, and it decides which destinations are allowed. The sandbox can filter by local port but not by remote address, so the proxy is the only place for a list of destinations.
+The default is no network. With `HTC_MAC_PROXY_PORT` set, the sandbox opens that local port and nothing else. A proxy listens there, run by us under another account, and it decides which destinations are allowed. The sandbox can filter by local port but not by remote address, so the proxy is the only place for a list of destinations.
 
 The optional virtual network takes the same shape: the proxy sends the job's connections through the tunnel. The job gets no interface and no address of its own. Programs that ignore proxy settings have no network.
 

@@ -45,15 +45,20 @@ trap finish EXIT
 trap 'failed=1; exit' INT TERM
 
 # The machine's side
-mkdir -p "$work"/{bin,etc,run,execute,log,spool,lock,job,tokens}
+mkdir -p "$work"/{bin,etc/config.d,run,execute,log,spool,lock,job,tokens}
 (cd "$here/.." && go build -buildvcs=false -o "$work/bin/htc-mac" ./cmd/htc-mac) || { failed=1; exit; }
 codesign -f -s - -o runtime "$work/bin/htc-mac" 2>/dev/null
 ln -s htc-mac "$work/bin/job-wrapper"
 ln -s htc-mac "$work/bin/prepare-job"
-cat > "$work/etc/htc-mac.json" <<EOF
-{"allowed_users": [], "execute": "$work/execute", "gpu": true, "memory_mb": 3000,
- "guard_socket": "$work/run/guard", "owner_file": "$work/run/owner",
- "idle_seconds": 5, "leave_seconds": 8, "simulate_idle": "$work/run/idle"}
+cat > "$work/etc/htc-mac.conf" <<EOF
+EXECUTE = $work/execute
+MEMORY = 3000
+HTC_MAC_GUARD_SOCKET = $work/run/guard
+HTC_MAC_OWNER_FILE = $work/run/owner
+HTC_MAC_IDLE_SECONDS = 5
+HTC_MAC_LEAVE_SECONDS = 8
+HTC_MAC_FREE_DISK_MB = 0
+HTC_MAC_SIMULATE_IDLE = $work/run/idle
 EOF
 echo 1000 > "$work/run/idle"
 "$work/bin/htc-mac" guard > "$work/log/guard" 2>&1 &
@@ -120,7 +125,7 @@ before=$(gpu_mb)
 echo "A job with a model"
 condor_submit answer.sub > /dev/null; check "is submitted" $?
 sleep 12; is 1; check "waits, because its user is not on the list" $?
-plutil -replace allowed_users -json "[\"$(id -un)@demo\"]" "$work/etc/htc-mac.json"
+echo "HTC_MAC_ALLOWED_USERS = $(id -un)@demo" > "$work/etc/config.d/50-site.conf"
 kill -HUP "$master"
 wait_for 90 some 5; check "answers prompts" $?
 echo "        job memory $(report JobMemoryMb) MB, GPU memory in use $before -> $(gpu_mb) MB"

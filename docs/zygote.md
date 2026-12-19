@@ -530,6 +530,7 @@ package's `10-mac.conf`.
 | `/private/var/run/htc-zygote/` | Control socket, and the components' output in `logs/` |
 | `/opt/htc-zygote/htc-zygote` | Program |
 | `/opt/htc-zygote/release-keys` | The package's release keys |
+| `/opt/htc-mac/etc/config.d/` | Settings of `htc-mac`, such as whose jobs may run: [macmini/docs/DESIGN.md](../macmini/docs/DESIGN.md#what-a-lab-decides) |
 | `/usr/local/bin/htc-zygote` | Link to the program |
 | `/Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist` | LaunchDaemon |
 | `/private/var/log/htc-zygote.log` | The agent's log, which `htc-zygote logs` shows |
