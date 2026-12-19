@@ -2,6 +2,8 @@ package server
 
 import (
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
@@ -11,7 +13,9 @@ import (
 // A release with a report command goes only to machines whose htc-zygote
 // knows it. Another keeps what it runs, and is offered the update of
 // htc-zygote, after which it is sent the release.
-func TestReportGoesToHostsThatKnowIt(t *testing.T) {
+func TestReportGoesToHostsThatKnowIt(t *testing.T) { synctest.Test(t, testReportGoesToHostsThatKnowIt) }
+
+func testReportGoesToHostsThatKnowIt(t *testing.T) {
 	f := newFleet(t, withUpdate)
 	stan := f.staff()
 	old, knows := f.joined(stan, "old"), f.joined(stan, "knows")
@@ -32,8 +36,12 @@ func TestReportGoesToHostsThatKnowIt(t *testing.T) {
 		t.Error("a machine that knows reports was not sent the release")
 	}
 	g := &group{f: f, hosts: []*testhost.Host{old}}
-	if len(g.offered()) != 1 {
-		t.Error("the old machine is not offered the update")
+	// Updates are offered in turn, over a day.
+	for i := 0; len(g.offered()) == 0; i++ {
+		if i == 25 {
+			t.Fatal("the old machine is not offered the update")
+		}
+		g.pass(time.Hour)
 	}
 	d := f.desired(old)
 	if d.Release.Digest() != before.Release.Digest() {
