@@ -165,3 +165,39 @@ func TestLaunchDaemonHasOnePlaceholder(t *testing.T) {
 		t.Errorf("the LaunchDaemon has placeholders other than @BINARY@:\n%s", launchDaemon)
 	}
 }
+
+// remove keeps the package's settings, and nothing else of /etc/htc-zygote.
+func TestRemoveAllBut(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "htc-zygote")
+	keep := filepath.Join(dir, "config.d", "10-mac.conf")
+	for _, f := range []string{"htc-zygote.conf", "config.json", "keys/a.pub", "config.d/00-install.conf", "config.d/10-mac.conf",
+		"config.d/50-site.conf", "config.d/sub/x"} {
+		path := filepath.Join(dir, f)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // a test's
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeAllBut(dir, keep); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	err := filepath.WalkDir(dir, func(path string, _ os.DirEntry, err error) error {
+		left = append(left, strings.TrimPrefix(path, dir))
+		return err
+	})
+	if err != nil || !slices.Equal(left, []string{"", "/config.d", "/config.d/10-mac.conf"}) {
+		t.Errorf("left %q %v", left, err)
+	}
+	if err := os.Remove(keep); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeAllBut(dir, keep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("without the file to keep, %s is left: %v", dir, err)
+	}
+}

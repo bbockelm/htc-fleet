@@ -436,7 +436,8 @@ sudo htc-zygote install -service URL -release-keys /opt/htc-zygote/release-keys
 running agent start the program on disk again. A new version of the package
 does the same once `install` has run. `self_update` is always `package`.
 `sudo launchctl kickstart -k system/edu.wisc.chtc.htc-zygote` restarts the
-agent and its components; `remove` stops both for good.
+agent and its components; `remove` stops both for good, and keeps the
+package's `10-mac.conf`.
 
 | On a Mac | |
 |---|---|

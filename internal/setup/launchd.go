@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+
+	"github.com/bbockelm/htc-fleet/internal/agent"
 )
 
 //go:embed htc-zygote.plist
@@ -26,6 +28,9 @@ const (
 	DaemonLog = "/private/var/log/htc-zygote.log"
 	// MacReleaseKeys is where the package puts the keys of the releases.
 	MacReleaseKeys = "/opt/htc-zygote/release-keys"
+	// macPackageConf is the package's settings, which its postinstall
+	// writes and remove keeps.
+	macPackageConf = agent.ConfigDir + "/10-mac.conf"
 )
 
 // daemonFile is the LaunchDaemon, which runs localBinary.

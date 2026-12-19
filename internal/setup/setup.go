@@ -368,10 +368,11 @@ func Stop(ctx context.Context) error {
 // a package stays.
 func RemoveFiles(ctx context.Context, cfg *agent.Config) error {
 	var errs []error
+	packaged := Packaged(ctx)
 	switch {
-	case onMac && Packaged(ctx):
+	case onMac && packaged:
 		errs = append(errs, os.RemoveAll(localReceipt)) // the rest is the package's
-	case !Packaged(ctx) || machine.local():
+	case !packaged || machine.local():
 		errs = append(errs, machine.removeLocal())
 		if !onMac && exists("/run/systemd/system") {
 			errs = append(errs, systemctl(ctx, "daemon-reload"))
@@ -380,8 +381,38 @@ func RemoveFiles(ctx context.Context, cfg *agent.Config) error {
 	if onMac {
 		errs = append(errs, os.RemoveAll(DaemonLog))
 	}
-	for _, d := range []string{cfg.StateDir(), cfg.RunDir(), filepath.Dir(agent.DefaultConfigPath)} {
+	for _, d := range []string{cfg.StateDir(), cfg.RunDir()} {
 		errs = append(errs, os.RemoveAll(d))
+	}
+	etc := filepath.Dir(agent.DefaultConfigPath)
+	if onMac && packaged {
+		errs = append(errs, removeAllBut(etc, macPackageConf))
+	} else {
+		errs = append(errs, os.RemoveAll(etc))
+	}
+	return errors.Join(errs...)
+}
+
+// removeAllBut deletes dir and what it holds, apart from keep, a file below
+// it, and the directories that lead to keep. Without keep, it deletes all.
+func removeAllBut(dir, keep string) error {
+	if info, err := os.Lstat(keep); err != nil || !info.Mode().IsRegular() || !strings.HasPrefix(keep, dir+"/") {
+		return os.RemoveAll(dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		switch {
+		case path == keep:
+		case e.IsDir() && strings.HasPrefix(keep, path+"/"):
+			errs = append(errs, removeAllBut(path, keep))
+		default:
+			errs = append(errs, os.RemoveAll(path))
+		}
 	}
 	return errors.Join(errs...)
 }
