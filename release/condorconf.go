@@ -1,10 +1,14 @@
 package release
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/PelicanPlatform/classad/ast"
+	"github.com/PelicanPlatform/classad/parser"
 )
 
 var (
@@ -23,13 +27,19 @@ var statementWords = []string{"include", "use", "if", "elif", "else", "endif", "
 // configuration, such as include or if, in any case.
 func StatementWord(name string) bool { return slices.Contains(statementWords, strings.ToLower(name)) }
 
-// SettingNames returns the names that text sets, once each in the order of
-// their first lines. text must be HTCondor configuration with nothing but
-// blank lines, comments and lines of the form NAME = value: no include,
-// use, if, @= or other statement, no line that goes on to the next, and no
-// control character but tab.
-func SettingNames(text string) ([]string, error) {
-	var names []string
+// Setting is a line NAME = value of HTCondor's configuration.
+type Setting struct {
+	Line  int
+	Name  string
+	Value string // without the blanks around it
+}
+
+// Settings returns the settings of text, in order. text must be HTCondor
+// configuration with nothing but blank lines, comments and lines of the form
+// NAME = value: no include, use, if, @= or other statement, no line that
+// goes on to the next, and no control character but tab.
+func Settings(text string) ([]Setting, error) {
+	var settings []Setting
 	for i, line := range strings.Split(text, "\n") {
 		n := i + 1
 		if strings.ContainsFunc(line, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
@@ -42,16 +52,48 @@ func SettingNames(text string) ([]string, error) {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		m := settingRE.FindStringSubmatch(trimmed)
+		m := settingRE.FindStringSubmatchIndex(trimmed)
 		if m == nil {
 			return nil, fmt.Errorf("line %d is not of the form NAME = value", n)
 		}
-		if StatementWord(m[1]) {
-			return nil, fmt.Errorf("line %d sets %s", n, m[1])
+		name := trimmed[m[2]:m[3]]
+		if StatementWord(name) {
+			return nil, fmt.Errorf("line %d sets %s", n, name)
 		}
-		if !slices.ContainsFunc(names, func(s string) bool { return strings.EqualFold(s, m[1]) }) {
-			names = append(names, m[1])
+		settings = append(settings, Setting{Line: n, Name: name, Value: strings.Trim(trimmed[m[1]:], " \t")})
+	}
+	return settings, nil
+}
+
+// exprEnd follows a value in CheckSubexpression.
+const exprEnd = "htcZygoteEnd"
+
+// CheckSubexpression reports whether value is one ClassAd expression that
+// stays one where HTCondor's configuration puts it in parentheses within
+// another, as in START = ... && ($(AllowedJobs)) && ...: no macro or other
+// $, no comment, and nothing that closes the parentheses around it.
+func CheckSubexpression(value string) error {
+	switch {
+	case strings.TrimSpace(value) == "":
+		return errors.New("an expression may not be empty")
+	case strings.Contains(value, "$"):
+		return fmt.Errorf("%q: an expression here may not hold $", value)
+	}
+	if err := checkMacros(value); err != nil {
+		return err
+	}
+	if _, err := parser.ParseExpr(value); err != nil {
+		return fmt.Errorf("%q is not a ClassAd expression: %w", value, err)
+	}
+	// In parentheses, it must be what comes before the && and nothing else.
+	expr, err := parser.ParseExpr("(" + value + ") && " + exprEnd)
+	and, ok := expr.(*ast.BinaryOp)
+	if err == nil && ok && and.Op == "&&" {
+		_, paren := and.Left.(*ast.ParenExpr)
+		end, ref := and.Right.(*ast.AttributeReference)
+		if paren && ref && end.Name == exprEnd && end.Scope == ast.NoScope {
+			return nil
 		}
 	}
-	return names, nil
+	return fmt.Errorf("%q is not one expression in parentheses", value)
 }

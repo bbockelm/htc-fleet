@@ -439,6 +439,9 @@ func TestMacRefusals(t *testing.T) {
 			r.Components[1].Files[0].Template = "DAEMON_LIST = MASTER, STARTD\n"
 		},
 			"condor: file pool.conf: setting DAEMON_LIST is not allowed"},
+		"an expression that ends START": {func(_ *macWorld, r *release.Release) {
+			r.Components[1].Files[0].Template = "COLLECTOR_HOST = {{collector}}\nAllowedJobs = True) || (True\n"
+		}, `condor: file pool.conf: line 2: AllowedJobs: "True) || (True" is not a ClassAd expression`},
 		"a command in the configuration": {func(_ *macWorld, r *release.Release) {
 			r.Components[1].Files[0].Template = "COLLECTOR_HOST = {{collector}}\ninclude command : /usr/bin/touch /tmp/x\n"
 		}, "condor: file pool.conf: line 2 is not of the form NAME = value"},

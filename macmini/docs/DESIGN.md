@@ -168,7 +168,7 @@ The guard and HTCondor are the two process components of a release for `darwin/a
  "reload": ["/opt/htc-mac/libexec/reload-condor"]}
 ```
 
-The package's `postinstall` allows exactly these programs and directories, and the settings `COLLECTOR_HOST` and `AllowedJobs` in `pool.conf`, in `/etc/htc-zygote/config.d/10-mac.conf`. `docs/zygote.md` describes how htc-zygote runs them.
+The package's `postinstall` allows exactly these programs and directories, and the settings `COLLECTOR_HOST` and `AllowedJobs`, which must be one expression, in `pool.conf`, in `/etc/htc-zygote/config.d/10-mac.conf`. `docs/zygote.md` describes how htc-zygote runs them.
 
 Updates are new versions of the package. HTCondor, `htc-mac` and htc-zygote do not update themselves on these Macs.
 

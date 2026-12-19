@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/bbockelm/htc-fleet/release"
 )
@@ -33,9 +32,11 @@ func (p *Policy) validateProcesses() error {
 			return fmt.Errorf("allow.users has %q, which is not an account's name", name)
 		}
 	}
-	for _, name := range p.CondorSettings {
-		if !release.SettingNameRE.MatchString(name) || release.StatementWord(name) {
-			return fmt.Errorf("allow.condor_settings has %q, which is not the name of a setting", name)
+	for list, names := range map[string][]string{"condor_settings": p.CondorSettings, "condor_expressions": p.CondorExpressions} {
+		for _, name := range names {
+			if !release.SettingNameRE.MatchString(name) || release.StatementWord(name) {
+				return fmt.Errorf("allow.%s has %q, which is not the name of a setting", list, name)
+			}
 		}
 	}
 	for _, name := range p.Environment {
@@ -74,20 +75,34 @@ func (p *Policy) checkProcess(c *release.Component) (errs []error) {
 		}
 	}
 	for _, f := range c.Files {
-		names, err := release.SettingNames(f.Template)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("file %s: %w", f.Path, err))
-			continue
-		}
-		for _, name := range names {
-			if !slices.ContainsFunc(p.CondorSettings, func(a string) bool { return strings.EqualFold(a, name) }) {
-				errs = append(errs, fmt.Errorf("file %s: setting %s is not allowed", f.Path, name))
-			}
-		}
+		errs = append(errs, p.checkSettings(f)...)
 	}
 	for _, dir := range c.HostDirs() {
 		if !slices.ContainsFunc(p.ConfigDirs, func(a string) bool { return release.SamePath(a, dir) }) {
 			errs = append(errs, fmt.Errorf("owning %s is not allowed", dir))
+		}
+	}
+	return errs
+}
+
+// checkSettings reports what of a process's file of HTCondor configuration
+// the policy does not allow.
+func (p *Policy) checkSettings(f release.File) (errs []error) {
+	settings, err := release.Settings(f.Template)
+	if err != nil {
+		return []error{fmt.Errorf("file %s: %w", f.Path, err)}
+	}
+	var refused []string
+	for _, s := range settings {
+		switch {
+		case containsFold(p.CondorExpressions, s.Name):
+			if err := release.CheckSubexpression(s.Value); err != nil {
+				errs = append(errs, fmt.Errorf("file %s: line %d: %s: %w", f.Path, s.Line, s.Name, err))
+			}
+		case containsFold(p.CondorSettings, s.Name):
+		case !containsFold(refused, s.Name):
+			refused = append(refused, s.Name)
+			errs = append(errs, fmt.Errorf("file %s: setting %s is not allowed", f.Path, s.Name))
 		}
 	}
 	return errs

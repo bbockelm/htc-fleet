@@ -10,11 +10,12 @@ import (
 
 func TestPolicyOnProcesses(t *testing.T) {
 	p := Policy{
-		Programs:       []string{"/opt/x/bin/x", "/opt/x/libexec/reload"},
-		ConfigDirs:     []string{"/private/var/x/pool.d", "/private/var/x/tokens.d"},
-		Environment:    []string{"HTC_MAC_DEBUG"},
-		Users:          []string{"_htcondor"},
-		CondorSettings: []string{"COLLECTOR_HOST", "AllowedJobs"},
+		Programs:          []string{"/opt/x/bin/x", "/opt/x/libexec/reload"},
+		ConfigDirs:        []string{"/private/var/x/pool.d", "/private/var/x/tokens.d"},
+		Environment:       []string{"HTC_MAC_DEBUG"},
+		Users:             []string{"_htcondor"},
+		CondorSettings:    []string{"COLLECTOR_HOST"},
+		CondorExpressions: []string{"AllowedJobs"},
 	}
 	if err := p.Validate(); err != nil {
 		t.Fatal(err)
@@ -31,6 +32,15 @@ func TestPolicyOnProcesses(t *testing.T) {
 			c.Files = []release.File{conf("COLLECTOR_HOST = cm\nDAEMON_LIST = MASTER\n")}
 		},
 			"file pool.conf: setting DAEMON_LIST is not allowed"},
+		"an expression": {func(c *release.Component) {
+			c.Files = []release.File{conf("allowedJobs = TARGET.Owner == \"a) || (b\" || TARGET.x =?= 1\n")}
+		}, ""},
+		"an expression that ends START": {func(c *release.Component) { c.Files = []release.File{conf("AllowedJobs = True) || (True\n")} },
+			"file pool.conf: line 1: AllowedJobs: \"True) || (True\" is not a ClassAd expression"},
+		"an expression with a macro": {func(c *release.Component) { c.Files = []release.File{conf("# x\nAllowedJobs = $(START)\n")} },
+			"file pool.conf: line 2: AllowedJobs: \"$(START)\": an expression here may not hold $"},
+		"an empty expression": {func(c *release.Component) { c.Files = []release.File{conf("AllowedJobs =\n")} },
+			"AllowedJobs: an expression may not be empty"},
 		"a command": {func(c *release.Component) { c.Files = []release.File{conf("include command : /usr/bin/touch /x\n")} },
 			"file pool.conf: line 1 is not of the form NAME = value"},
 		"a local name": {func(c *release.Component) { c.Files = []release.File{conf("MASTER.COLLECTOR_HOST = cm\n")} },
@@ -87,15 +97,16 @@ func TestPolicyOnProcesses(t *testing.T) {
 		{Programs: []string{"/var/a/b"}, ConfigDirs: []string{"/private/var/a"}}, {Programs: []string{"/a/B/c"}, ConfigDirs: []string{"/a/b"}},
 		{ConfigDirs: []string{"/a/\u00fc"}}, {Users: []string{"a b"}}, {Users: []string{"Admin"}},
 		{CondorSettings: []string{"include"}}, {CondorSettings: []string{"STARTD.START"}}, {CondorSettings: []string{"A B"}},
+		{CondorExpressions: []string{"if"}}, {CondorExpressions: []string{"STARTD.START"}},
 		{Environment: []string{"PATH"}}, {Environment: []string{"Dyld_Insert_Libraries"}}} {
 		if bad.Validate() == nil {
 			t.Errorf("%+v: accepted", bad)
 		}
 	}
-	if got := (&Policy{}).Lacks(&p); strings.Join(got, "|") != "programs /opt/x/bin/x, /opt/x/libexec/reload|config_dirs /private/var/x/pool.d, /private/var/x/tokens.d|environment HTC_MAC_DEBUG|users _htcondor|condor_settings COLLECTOR_HOST, AllowedJobs" {
+	if got := (&Policy{}).Lacks(&p); strings.Join(got, "|") != "programs /opt/x/bin/x, /opt/x/libexec/reload|config_dirs /private/var/x/pool.d, /private/var/x/tokens.d|environment HTC_MAC_DEBUG|users _htcondor|condor_settings COLLECTOR_HOST|condor_expressions AllowedJobs" {
 		t.Errorf("lacks %q", got)
 	}
-	if def, err := Default(); err != nil || len(def.Programs)+len(def.ConfigDirs)+len(def.Environment)+len(def.Users)+len(def.CondorSettings) > 0 {
+	if def, err := Default(); err != nil || len(def.Programs)+len(def.ConfigDirs)+len(def.Environment)+len(def.Users)+len(def.CondorSettings)+len(def.CondorExpressions) > 0 {
 		t.Errorf("the default allows processes: %+v %v", def, err)
 	}
 }

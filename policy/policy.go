@@ -58,6 +58,10 @@ type Policy struct {
 	// process's files may set, in any case. A process's files hold nothing
 	// but such settings, comments and blank lines.
 	CondorSettings []string `json:"condor_settings,omitempty"`
+	// CondorExpressions are more such names, whose values HTCondor's
+	// configuration puts in parentheses within an expression. Each value
+	// must be one ClassAd expression that stays one there, with no $.
+	CondorExpressions []string `json:"condor_expressions,omitempty"`
 }
 
 // Bind is a host path that containers may see, with everything below it.

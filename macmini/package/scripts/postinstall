@@ -86,7 +86,8 @@ ZYGOTE_ALLOWED_PROGRAMS = /opt/htc-mac/bin/htc-mac, /opt/htc-mac/libexec/start-c
 ZYGOTE_ALLOWED_CONFIG_DIRS = $var/pool.d, $var/tokens.d
 ZYGOTE_ALLOWED_ENVIRONMENT =
 ZYGOTE_ALLOWED_USERS =
-ZYGOTE_ALLOWED_CONDOR_SETTINGS = COLLECTOR_HOST, AllowedJobs
+ZYGOTE_ALLOWED_CONDOR_SETTINGS = COLLECTOR_HOST
+ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS = AllowedJobs
 EOF
 chown root:wheel "$conf.new"
 chmod 644 "$conf.new"

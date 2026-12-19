@@ -6,12 +6,14 @@ import (
 	"testing"
 )
 
-func TestSettingNames(t *testing.T) {
+func TestSettings(t *testing.T) {
 	ok := "# the pool\n\nCOLLECTOR_HOST = cm.example.edu\n  AllowedJobs=(TARGET.AcctGroup ?: \"\") == \"x\"\n" +
 		"\tcollector_host = $(COLLECTOR_HOST), cm2 # two\nEMPTY =\nX = $ENV(HOME) $CHOICE(1, a, b)"
-	names, err := SettingNames(ok)
-	if err != nil || !slices.Equal(names, []string{"COLLECTOR_HOST", "AllowedJobs", "EMPTY", "X"}) {
-		t.Errorf("got %q %v", names, err)
+	got, err := Settings(ok)
+	want := []Setting{{3, "COLLECTOR_HOST", "cm.example.edu"}, {4, "AllowedJobs", `(TARGET.AcctGroup ?: "") == "x"`},
+		{5, "collector_host", "$(COLLECTOR_HOST), cm2 # two"}, {6, "EMPTY", ""}, {7, "X", "$ENV(HOME) $CHOICE(1, a, b)"}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %+v %v", got, err)
 	}
 	for text, reason := range map[string]string{
 		"include command : /usr/bin/touch /tmp/x\n": "line 1 is not of the form",
@@ -54,13 +56,59 @@ func TestSettingNames(t *testing.T) {
 		"X = 1\nendif\n":                                   "line 2 is not of the form",
 		"COLLECTOR_HOST = a\nRunBenchmarks : /bin/sh -c x": "line 2 is not of the form",
 	} {
-		if names, err := SettingNames(text); err == nil || !strings.Contains(err.Error(), reason) {
-			t.Errorf("%q: %q %v; want %q", text, names, err, reason)
+		if got, err := Settings(text); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Errorf("%q: %+v %v; want %q", text, got, err, reason)
 		}
 	}
 	for _, name := range []string{"include", "Use", "IF", "elif", "else", "endif", "error", "warning"} {
 		if !StatementWord(name) {
 			t.Errorf("%s is not a statement word", name)
+		}
+	}
+}
+
+func TestCheckSubexpression(t *testing.T) {
+	for _, value := range []string{
+		`(TARGET.AcctGroup ?: "") == "llm-course"`,
+		`TARGET.Owner == "a) || (True"`,
+		`TARGET.Owner == "(" || TARGET.Owner == ")"`,
+		`regexp("^(alice|bob)", TARGET.Owner)`,
+		`True`,
+		`a || b && !c`,
+		`member(TARGET.Owner, {"a", "b"})`,
+		`TARGET.x =?= 'y)'`,
+		`TARGET.Owner == "say \"hi)\""`,
+	} {
+		if err := CheckSubexpression(value); err != nil {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	for _, value := range []string{
+		`True) || (True`,
+		`True)) || ((True`,
+		`True) || true || (True`,
+		`(True`,
+		`True)`,
+		`"True`,
+		`TARGET.Owner == "a`,
+		`"a\"`,
+		`$(START)`,
+		`True && $(X)`,
+		`TARGET.Owner == "$(X)"`,
+		`$ENV(HOME)`,
+		`regexp("^(alice|bob)$", TARGET.Owner)`,
+		`True // x`,
+		`True /* x`,
+		`True /* x */`,
+		``,
+		`  `,
+		`True; False`,
+		`True False`,
+		`1 ? 2 : 3) || (True`,
+		`[a = 1]) || ([b = 2]`,
+	} {
+		if err := CheckSubexpression(value); err == nil {
+			t.Errorf("%s: accepted", value)
 		}
 	}
 }
