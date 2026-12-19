@@ -61,11 +61,23 @@ func (s *sender) sendActivity(ctx context.Context) (bool, error) {
 			s.most = n / 2
 			return false, errAgain
 		}
-		s.most = 0
-		return false, errors.Join(err, s.giveUp(lines, "the service refused them"))
+		// It is never taken, and those after it need not wait. The next is
+		// tried alone too, since refused ones often come in a row.
+		s.most = 1
+		s.activityFailed(err) // once, until a batch goes through
+		if err := s.giveUp(lines, "the service refused them"); err != nil {
+			return false, err
+		}
+		return false, errAgain
 	}
 	if err != nil {
 		return false, err
+	}
+	if s.most > 0 {
+		// The batches grow back as they are taken.
+		if s.most *= 2; s.most >= api.MaxActivityRecords {
+			s.most = 0
+		}
 	}
 	progress, err := s.activity.acknowledge(lines, next)
 	if err != nil {

@@ -788,6 +788,39 @@ func TestContributionSpoilt(t *testing.T) {
 	})
 }
 
+// Records that the service refuses, one after another, are dropped without
+// waiting, and those behind them go on.
+func TestContributionRefusedInARow(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		joined := time.Now()
+		g := w.want(reporting())
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.setOffline(true)
+		w.reportOut("CpusBusy = 2\n")
+		time.Sleep(time.Hour)
+		at := time.Now().Add(-time.Hour)
+		for range 20 {
+			text := fmt.Sprintf(`{"interval":{"start":%q,"end":%q,"state":"asleep"}}`, at.Format(time.RFC3339), at.Add(time.Minute).Format(time.RFC3339))
+			if err := w.agent.sampler.spool.add(activitySource, storedLine{Time: time.Now(), Text: text}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(time.Hour)
+		w.setOffline(false)
+		w.until("all is sent", 20*time.Minute, func() bool {
+			_, n := w.agent.sampler.spool.waiting()
+			return n <= 2
+		})
+		time.Sleep(10 * time.Minute) // for the work that goes on, and the audit trail
+		w.fleet.Forgive()            // it was not asked to like them
+		if h := w.activityKept(joined).sums().States[StateWorking]; h < 110*time.Minute {
+			t.Errorf("%v of work", h)
+		}
+		w.recorded("activity.lost activity the service refused them")
+	})
+}
+
 // A panic while activity is sent is tried again.
 func TestContributionPanics(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
