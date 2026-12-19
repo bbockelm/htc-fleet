@@ -249,7 +249,12 @@ func lock(dir string) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a small number
 		return nil, errors.Join(ErrRunning, f.Close())
 	}
-	return func() { _ = f.Close() }, nil
+	return func() {
+		// Closing it would not do while a process that is just being started
+		// still has it open.
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) //nolint:gosec // a small number
+		_ = f.Close()
+	}, nil
 }
 
 // Run works until ctx ends and then stops all components. If leave is closed, or

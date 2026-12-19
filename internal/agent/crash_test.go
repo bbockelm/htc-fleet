@@ -630,7 +630,7 @@ func TestStartingOnAMac(t *testing.T) {
 // Settings that cannot be used stop everything, so ends for that reason leave
 // nothing to stop, and what runs jobs does not wait once they are right.
 func TestRefusedSettingsAreNoCrash(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorldAlone(t, func(t *testing.T, w *world) {
 		running(w)
 		w.end()
 		d := &session{fakeDocker: w.docker, dead: make(chan struct{})}

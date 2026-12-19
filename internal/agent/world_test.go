@@ -108,8 +108,17 @@ func (w *world) setOffline(yes bool) {
 }
 
 // inWorld runs a test in a world whose service knows the host already. The
-// agent is not started.
+// agent is not started. Worlds share nothing, so the test runs beside others:
+// one that changes what they share, as a variable of the package or the
+// environment, uses inWorldAlone.
 func inWorld(t *testing.T, f func(*testing.T, *world)) {
+	t.Helper()
+	t.Parallel()
+	inWorldAlone(t, f)
+}
+
+// inWorldAlone is inWorld for a test that no other may run beside.
+func inWorldAlone(t *testing.T, f func(*testing.T, *world)) {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
