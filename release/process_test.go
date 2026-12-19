@@ -42,6 +42,8 @@ func TestProcesses(t *testing.T) {
 	for name, change := range map[string]func(*Release){
 		"no platform":      func(r *Release) { r.Platform = "" },
 		"strange platform": func(r *Release) { r.Platform = "darwin" },
+		"strange host":     func(r *Release) { r.Host = "vmware" },
+		"a Mac in WSL":     func(r *Release) { r.Host = HostWSL },
 		"unknown kind":     func(r *Release) { r.Components[0].Kind = "vm" },
 		"container on a Mac": func(r *Release) {
 			c := sample().Components[0]

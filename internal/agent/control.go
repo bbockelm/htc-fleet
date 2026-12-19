@@ -127,7 +127,7 @@ func (a *Agent) enroll(ctx context.Context, show func(EnrollEvent)) {
 		return
 	}
 	defer a.enrolled.Unlock()
-	err := a.fleet.enroll(ctx, describeMachine(), show)
+	err := a.fleet.enroll(ctx, a.cfg.describeWindows(describeMachine()), show)
 	waits, id := a.fleet.waitsForStaff()
 	switch {
 	case ctx.Err() != nil:

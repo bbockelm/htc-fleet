@@ -56,6 +56,7 @@ type collector struct {
 	gates     map[string]*gate     // by source
 	present   map[string]bool      // components that have a container
 	trouble   string
+	windows   bool // the log of the Windows service comes here too
 }
 
 type ownLine struct {
@@ -115,11 +116,15 @@ func newCollector(cfg *Config, d dockerAPI, hidden *secrets, t *trail, log *slog
 	c := &collector{
 		docker: d, secrets: hidden, trail: t, log: log, wake: wake, own: make(chan ownLine, 1000),
 		followers: map[string]*follower{}, gates: map[string]*gate{}, losses: tally{list: map[string]*loss{}},
+		windows: cfg.wslDir != "",
 	}
 	var err error
 	c.spool, err = openSpool(cfg, func(source string, lines int64) { c.losses.add(source, "no room was left to keep them", lines) })
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.wg.Go(c.keepOwn)
+	if c.windows && err == nil {
+		c.wg.Go(func() { c.readWindows(cfg.wslDir, cfg.runDir) })
+	}
 	return c, err
 }
 
@@ -170,7 +175,9 @@ func (c *collector) keepOwn() {
 					c.admit(source)
 				}
 			}
-			keep := func(name string) bool { return name == agentSource || c.present[name] }
+			keep := func(name string) bool {
+				return name == agentSource || name == windowsSource && c.windows || c.present[name]
+			}
 			if err := c.spool.forget(keep); err != nil {
 				c.log.Error("could not delete old logs", "error", err)
 			}

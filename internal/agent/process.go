@@ -35,9 +35,13 @@ func (c *Config) hostPlatform() string {
 }
 
 // checkPlatform refuses a release that is not for this machine.
-func checkPlatform(r *release.Release, platform string) error {
-	goos, goarch, _ := strings.Cut(platform, "/")
-	if r.RunsOn(goos, goarch) {
+func checkPlatform(r *release.Release, platform, kind string) error {
+	switch goos, goarch, _ := strings.Cut(platform, "/"); {
+	case r.Host == release.HostWSL && kind != release.HostWSL:
+		return fmt.Errorf("release %s %s is for Windows PCs, and this machine is none", r.Name, r.Version)
+	case r.Host == "" && kind == release.HostWSL:
+		return fmt.Errorf("release %s %s is not for Windows PCs, and this machine is one", r.Name, r.Version)
+	case r.RunsOn(goos, goarch):
 		return nil
 	}
 	want := r.Platform

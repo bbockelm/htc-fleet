@@ -143,7 +143,7 @@ func KeyThumbprint(pub *mldsa.PublicKey) string {
 }
 
 // Machine is a host's description of itself. The service shows it to people as
-// that. Platform chooses what the host is offered, and Serial can keep a host
+// that. Platform and Host choose what the host is offered, and Serial can keep a host
 // out but never let one in; nothing else depends on it.
 type Machine struct {
 	Hostname string `json:"hostname"`
@@ -156,6 +156,15 @@ type Machine struct {
 	MemoryMB int    `json:"memory_mb"`
 	GPU      string `json:"gpu,omitempty"`
 	Zygote   string `json:"zygote_version"`
+
+	// Host is release.HostWSL in the distribution that htc-wsl has on a
+	// Windows PC, whose maker, serial number and name the machine then reports
+	// as its own, and empty elsewhere.
+	Host         string `json:"host,omitempty"`
+	WindowsBuild string `json:"windows_build,omitempty"` // such as "26100.2033"
+	// ReportingKey signs what the Windows side sends to DistressPath, as
+	// release.FormatPublicKey writes it.
+	ReportingKey string `json:"reporting_key,omitempty"`
 }
 
 // TokenResponse is a short-lived access token.

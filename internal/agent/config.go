@@ -64,6 +64,7 @@ type Config struct {
 	keys []*mldsa.PublicKey // ReleaseKeys
 	// Tests set these to directories of their own.
 	stateDir, runDir, containerPrefix string
+	wslDir                            string // where htc-wsl-link writes; empty on any other machine
 	warnings                          []string
 	file                              string            // ConfigFile, if it was read
 	jsonFile                          string            // the JSON settings file, if one was read

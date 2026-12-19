@@ -335,7 +335,7 @@ func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
 	if known, ok := e.plans[d]; ok {
 		return known.plan, known.err
 	}
-	p, err := makePlan(d, e.cfg.keys, e.cfg.Allow, s.MaxEpoch, e.cfg.hostPlatform())
+	p, err := makePlan(d, e.cfg.keys, e.cfg.Allow, s.MaxEpoch, e.cfg.hostPlatform(), e.cfg.hostKind())
 	for old := range e.plans {
 		if old != s.Desired && old != s.Good {
 			delete(e.plans, old)

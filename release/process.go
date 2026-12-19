@@ -124,7 +124,13 @@ func (r *Release) validatePlatform() (errs []error) {
 	if r.Platform != "" && !platformRE.MatchString(r.Platform) {
 		bad("platform %q", r.Platform)
 	}
+	if r.Host != "" && r.Host != HostWSL {
+		bad("host %q", r.Host)
+	}
 	darwin := strings.HasPrefix(r.Platform, "darwin/")
+	if darwin && r.Host != "" {
+		bad("a release for host %q runs on Linux, not %s", r.Host, r.Platform)
+	}
 	if darwin && len(r.Networks) > 0 {
 		bad("networks need Docker, which %s does not have", r.Platform)
 	}
