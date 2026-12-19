@@ -166,7 +166,7 @@ class Settings(unittest.TestCase):
     DUMP = ("# Configuration from machine: spark\n\n# Parameters with names that match:\n"
             "HTC_EP_JOB_NETWORK = nat\nHTC_EP_IMAGE = ghcr.io/x/htc-ep@sha256:1\n"
             'DEFAULT_CONTAINER_IMAGE = "docker://ghcr.io/x/htc-ep@sha256:2"\n'
-            "HTC_EP_ALLOWED_NETWORKS = \nKillFreeMemory = 6144\nSTART = True && Foo\n")
+            "HTC_EP_ALLOWED_NETWORKS = \nHTC_EP_KILL_FREE_MEMORY = 6144\nKillFreeMemory = 6144\nSTART = True && Foo\n")
 
     def test_read_from_htcondor(self):
         done = subprocess.CompletedProcess([], 0, stdout=self.DUMP)

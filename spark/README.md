@@ -81,6 +81,19 @@ lists them.
 | `HTC_EP_BLOCKED_NETWORKS` | | More networks that jobs may not reach |
 | `DEFAULT_CONTAINER_IMAGE` | `"docker://` the release's own image `"` | The image for jobs that name none |
 
+`chtc-wsl` and `chtc-wsl-vpn`, for [Windows PCs](../windows/docs/DESIGN.md), have other
+defaults. There the memory is the virtual machine's, and each memory setting is at most
+a share of it, whatever it is set to:
+
+| | Default | At most |
+|---|---|---|
+| `RESERVED_MEMORY` | 4096 | 1/8, or 1536 if that is more |
+| `StartFreeMemory` | 8192 | 1/4 |
+| `EvictFreeMemory` | 1024 | 1/16 |
+| `HurryFreeMemory` | 768 | 1/24 |
+| `KillFreeMemory` | 512 | 1/32 |
+| `RESERVED_DISK` | 8192 | |
+
 htc-zygote writes the release's defaults, the profile's values and the machine's
 own values to `condor.d/30-defaults.conf`, `40-profile.conf` and
 `50-machine.conf` (and `41-` and `51-`, below); `condor_config_val -v` in the `ep` container shows which one
@@ -160,6 +173,7 @@ docker buildx build --platform linux/arm64,linux/amd64 --push -t ghcr.io/OWNER/h
     --build-arg CCB_SHA256_ARM64=$CCB_SHA256_ARM64 --build-arg CCB_SHA256_AMD64=$CCB_SHA256_AMD64 .
 tools/release       --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark
 tools/release --vpn --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark-vpn
+tools/release --wsl --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-wsl    # and --wsl --vpn
 htc-release check out/chtc-spark
 ```
 

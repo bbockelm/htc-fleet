@@ -90,6 +90,37 @@ class Release(unittest.TestCase):
                                             "read_only": True}], part)
             network = next(f for f in parts["guard"]["files"] if f["path"] == "network")["template"]
             self.assertEqual(network, "@guard.vpn.network" if "--vpn" in flags else "@guard.network")
+            self.assertEqual(release["host"], "wsl")
+            paths = [f["path"] for f in parts["ep"]["files"]]
+            self.assertEqual(paths[-3:], ["condor.d/51-machine.conf", "condor.d/80-wsl.conf", "condor.d/90-release.conf"])
+        self.assertNotIn("host", self.write("s")[1])
+
+    def test_the_wsl_releases_memory(self):
+        """The settings as HTCondor works them out, in machines of several sizes."""
+        out, release = self.write("m", "--wsl")
+        _, spark = self.write("n")
+        names = ["RESERVED_MEMORY", "StartFreeMemory", "EvictFreeMemory", "HurryFreeMemory", "KillFreeMemory"]
+        for name in names + ["RESERVED_DISK"]:
+            ours, theirs = release["variables"][name], spark["variables"][name]
+            self.assertLess(int(ours["default"]), int(theirs["default"]), name)
+            self.assertGreaterEqual(int(ours["default"]), ours["min"], name)
+        with open(os.path.join(out, "ep.wsl.conf"), encoding="utf-8") as f:
+            lines = dict(line.rstrip("\n").split(" = ", 1) for line in f if line[0] != "#")
+        self.assertEqual(sorted(lines), sorted(names))
+        for memory, values, want in ((4096, {}, [1536, 1024, 256, 170, 128]), (8192, {}, [1536, 2048, 512, 341, 256]),
+                                     (16384, {}, [2048, 4096, 1024, 682, 512]), (65536, {}, [4096, 8192, 1024, 768, 512]),
+                                     (65536, {n: 10**6 for n in names}, [8192, 16384, 4096, 2730, 2048]),
+                                     (8192, {"RESERVED_MEMORY": 1024, "EvictFreeMemory": 512}, [1024, 2048, 512, 341, 256])):
+            got = []
+            for name in names:
+                value = values.get(name, release["variables"][name]["default"])
+                text = lines[name].replace(f"$({name})", str(value)).replace("$(DETECTED_MEMORY)", str(memory))
+                self.assertRegex(text, r"^[0-9a-z(){}, /]+$")
+                text = text.replace("{", "[").replace("}", "]").replace("/", "//")
+                got.append(eval(text, {"__builtins__": {}}, {"min": min, "max": max}))  # pylint: disable=eval-used
+            self.assertEqual(got, want, memory)
+            self.assertEqual(got[2:], sorted(got[2:], reverse=True))
+            self.assertLess(got[2], got[0])
 
     def test_a_drain_ends_before_the_ep_is_stopped(self):
         _, release = self.write("r")

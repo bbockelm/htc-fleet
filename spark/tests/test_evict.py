@@ -38,7 +38,7 @@ class Kill(unittest.TestCase):
     def test_the_limits_are_read_without_htcondor(self):
         """evict looks every second, so it reads what ep kept and runs nothing."""
         with tempfile.TemporaryDirectory() as d, mock.patch.object(evict.cs, "LIMITS", d + "/limits"):
-            with mock.patch.object(evict.cs.subprocess, "run", return_value=mock.Mock(stdout="KILLFREEMEMORY = 900\n")):
+            with mock.patch.object(evict.cs.subprocess, "run", return_value=mock.Mock(stdout="HTC_EP_KILL_FREE_MEMORY = 900\n")):
                 evict.cs.save_limits()
             with mock.patch.object(evict.cs.subprocess, "run", side_effect=AssertionError("ran a program")):
                 self.assertEqual(evict.floor_mb(), 900)

@@ -90,7 +90,7 @@ def settings():
     out = {}
     for name, knob in (("JOB_NETWORK", "HTC_EP_JOB_NETWORK"), ("IMAGE", "HTC_EP_IMAGE"),
                        ("DEFAULT_IMAGE", "DEFAULT_CONTAINER_IMAGE"), ("ALLOW_NETS", "HTC_EP_ALLOWED_NETWORKS"),
-                       ("KILL_FREE_MB", "KILLFREEMEMORY")):
+                       ("KILL_FREE_MB", "HTC_EP_KILL_FREE_MEMORY")):
         if knob in found:
             out[name] = found[knob]
     if "DEFAULT_IMAGE" in out:

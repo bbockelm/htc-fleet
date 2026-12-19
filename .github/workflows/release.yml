@@ -145,6 +145,8 @@ jobs:
           mkdir releases
           spark/tools/release --image "$IMAGE" --version "$VERSION" --epoch "$EPOCH" releases/chtc-spark
           spark/tools/release --image "$IMAGE" --version "$VERSION" --epoch "$EPOCH" --vpn releases/chtc-spark-vpn
+          spark/tools/release --image "$IMAGE" --version "$VERSION" --epoch "$EPOCH" --wsl releases/chtc-wsl
+          spark/tools/release --image "$IMAGE" --version "$VERSION" --epoch "$EPOCH" --wsl --vpn releases/chtc-wsl-vpn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-releases
@@ -276,7 +278,7 @@ jobs:
         run: |
           set -euo pipefail
           install -m 755 in/htc-release/htc-release htc-release
-          for name in chtc-spark chtc-spark-vpn; do
+          for name in chtc-spark chtc-spark-vpn chtc-wsl chtc-wsl-vpn; do
             printf '%s\n' "$KEY" | ./htc-release sign -key - "in/unsigned-releases/$name" > "signed/$name.json"
           done
           printf '%s\n' "$KEY" | ./htc-release sign-update -key - -version "$VERSION" -epoch "$EPOCH" \
@@ -326,7 +328,7 @@ jobs:
           install -m 755 in/htc-release/htc-release htc-release
           ./htc-release keygen key
           cp key.pub signed/rehearsal.pub
-          for name in chtc-spark chtc-spark-vpn; do
+          for name in chtc-spark chtc-spark-vpn chtc-wsl chtc-wsl-vpn; do
             ./htc-release sign -key key "in/unsigned-releases/$name" > "signed/$name.json"
           done
           ./htc-release sign-update -key key -version "$VERSION" -epoch "$EPOCH" -packages signed/packages in/zygote > signed/update.json
@@ -648,7 +650,7 @@ jobs:
             cp signed/rehearsal-packages.asc keys/htc-fleet-packages.asc
           fi
           bin/tools/htc-release verify-update -pub "$pub" signed/update.json > "$RUNNER_TEMP/update.json"
-          for name in chtc-spark chtc-spark-vpn; do
+          for name in chtc-spark chtc-spark-vpn chtc-wsl chtc-wsl-vpn; do
             bin/tools/htc-release verify -pub "$pub" "signed/$name.json" > /dev/null
           done
           # The update lists the packages as they are, signed.

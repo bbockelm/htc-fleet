@@ -14,7 +14,7 @@ old=$(mktemp -d)
 last=
 while IFS= read -r tag; do
 	[ "$tag" != "$VERSION" ] || continue
-	if gh release download "$tag" -R "$GITHUB_REPOSITORY" -D "$old" -p 'chtc-spark*.json' 2>/dev/null; then
+	if gh release download "$tag" -R "$GITHUB_REPOSITORY" -D "$old" -p 'chtc-*.json' 2>/dev/null; then
 		last=$tag
 		break
 	fi
