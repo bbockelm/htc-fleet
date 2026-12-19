@@ -357,7 +357,7 @@ func TestCommands(t *testing.T) {
 func TestCancelCommand(t *testing.T) {
 	w := newWorld(t)
 	started := make(chan struct{})
-	w.l.Run = func(ctx context.Context, args []string, line func(string)) (int, error) {
+	w.l.Run = func(ctx context.Context, _ []string, _ func(string)) (int, error) {
 		close(started)
 		<-ctx.Done()
 		return -1, ctx.Err()
