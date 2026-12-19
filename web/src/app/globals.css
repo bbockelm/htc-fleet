@@ -42,6 +42,14 @@
   --color-busy-bg: var(--busy-bg);
   --color-bad: var(--bad);
   --color-bad-bg: var(--bad-bg);
+  --color-st-working: var(--st-working);
+  --color-st-ready: var(--st-ready);
+  --color-st-owner: var(--st-owner);
+  --color-st-paused: var(--st-paused);
+  --color-st-updating: var(--st-updating);
+  --color-st-problem: var(--st-problem);
+  --color-st-off-a: var(--st-off-a);
+  --color-st-off-b: var(--st-off-b);
 }
 
 :root {
@@ -60,6 +68,16 @@
   --busy-bg: #fef3c7;
   --bad: #991b1b;
   --bad-bg: #fee2e2;
+
+  /* The states of a machine, in charts. The marks use them too. */
+  --st-working: #008a17;
+  --st-ready: #84b9f3;
+  --st-owner: #f2a600;
+  --st-paused: #6b7280;
+  --st-updating: #6a4ce2;
+  --st-problem: #ec4647;
+  --st-off-a: #e5e7eb;
+  --st-off-b: #b0b5bd;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -78,6 +96,9 @@
     --busy-bg: #3d2c08;
     --bad: #fca5a5;
     --bad-bg: #451a1a;
+    --st-paused: #8a8f98;
+    --st-off-a: #2b2e33;
+    --st-off-b: #4b5058;
   }
 }
 
@@ -152,6 +173,44 @@
   }
   .field[aria-invalid='true'] {
     border-color: var(--bad);
+  }
+
+  /* Charts keep their colours where a person has chosen others. */
+  .chart,
+  .swatch {
+    forced-color-adjust: none;
+  }
+  .swatch {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 0.875rem;
+    height: 0.875rem;
+    border-radius: 2px;
+  }
+  .swatch-off {
+    background: repeating-linear-gradient(45deg, var(--st-off-b) 0 2px, var(--st-off-a) 2px 5px);
+  }
+  .segmented {
+    display: inline-flex;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 0.25rem;
+  }
+  .segmented button {
+    min-height: 2.25rem;
+    background: var(--card);
+    padding: 0.25rem 0.75rem;
+    font-size: 0.875rem;
+  }
+  .segmented button + button {
+    border-left: 1px solid var(--line);
+  }
+  .segmented button[aria-pressed='true'] {
+    background: var(--color-ink-800);
+    color: #fff;
+  }
+  .segmented button:focus-visible {
+    outline-offset: -2px;
   }
 
   /* The page a visitor sees before signing in. */
