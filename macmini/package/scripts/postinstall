@@ -92,13 +92,33 @@ chown root:wheel "$conf.new"
 chmod 644 "$conf.new"
 mv -f "$conf.new" "$conf"
 
+# launchd runs htc-zygote as root, from a path that only root may change: the
+# program and each directory above it belong to root, are writable by root
+# alone, have no access control list, and are not links.
+root_only() {
+    local p=$1 owner mode
+    while :; do
+        [ ! -L "$p" ] || return 1
+        read -r owner mode < <(stat -f '%u %Lp' "$p") || return 1
+        [ "$owner" = 0 ] && (( (8#$mode & 8#022) == 0 )) || return 1
+        [ "$(ls -led "$p" | wc -l)" -eq 1 ] || return 1
+        [ "$p" != / ] || return 0
+        p=$(dirname "$p")
+    done
+}
+zygote=/opt/htc-zygote/htc-zygote
+if ! root_only "$zygote"; then
+    echo "$zygote, or a directory above it, can be changed by users other than root" >&2
+    exit 1
+fi
+
 # htc-zygote starts the guard and HTCondor, as its release says.
 for name in guard condor; do
     file=/Library/LaunchDaemons/edu.wisc.chtc.htc-mac.$name.plist
     [ ! -e "$file" ] || unlink "$file"
 done
 if [ -e /private/etc/htc-zygote/htc-zygote.conf ] || [ -e /private/var/db/htc-zygote/settings.json ]; then
-    /usr/local/lib/htc-zygote/htc-zygote install
+    "$zygote" install
 else
-    echo "To set it up: sudo htc-zygote install -service URL -release-keys /usr/local/share/htc-zygote/release-keys"
+    echo "To set it up: sudo htc-zygote install -service URL -release-keys /opt/htc-zygote/release-keys"
 fi

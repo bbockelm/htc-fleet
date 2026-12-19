@@ -16,7 +16,7 @@ mkdir "$3"
 out=$(cd "$3" && pwd)
 root=$out/root
 opt=$root/opt/htc-mac
-zygote=$root/usr/local/lib/htc-zygote
+zygote=$root/opt/htc-zygote
 if [ $# = 4 ]; then
     binaries=$(cd "$4" && pwd)
 else
@@ -24,17 +24,16 @@ else
     "$here/binaries" "$version" "$binaries"
 fi
 
-mkdir -p "$opt"/{bin,etc/condor,libexec,condor} "$zygote" "$root/usr/local/bin" "$root/usr/local/share/htc-zygote" \
-    "$root/Library/LaunchDaemons"
+mkdir -p "$opt"/{bin,etc/condor,libexec,condor} "$zygote" "$root/usr/local/bin" "$root/Library/LaunchDaemons"
 install -m 755 "$binaries/htc-mac" "$opt/bin/htc-mac"
 install -m 755 "$binaries/htc-zygote" "$zygote/htc-zygote"
 [ $# = 4 ] || rm -r "$binaries"
 # What "htc-zygote package-files" writes on a Mac.
-sed 's|@BINARY@|/usr/local/lib/htc-zygote/htc-zygote|g' "$repo/internal/setup/htc-zygote.plist" \
+sed 's|@BINARY@|/opt/htc-zygote/htc-zygote|g' "$repo/internal/setup/htc-zygote.plist" \
     > "$root/Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist"
 chmod 644 "$root/Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist"
-ln -s /usr/local/lib/htc-zygote/htc-zygote "$root/usr/local/bin/htc-zygote"
-cat "$repo/keys/ci.pub" "$repo/keys/offline.pub" > "$root/usr/local/share/htc-zygote/release-keys"
+ln -s /opt/htc-zygote/htc-zygote "$root/usr/local/bin/htc-zygote"
+cat "$repo/keys/ci.pub" "$repo/keys/offline.pub" > "$zygote/release-keys"
 
 ln -s htc-mac "$opt/bin/job-wrapper"
 ln -s htc-mac "$opt/bin/prepare-job"

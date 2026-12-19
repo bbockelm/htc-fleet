@@ -429,7 +429,7 @@ The package `htc-mac-VERSION.pkg` installs htc-zygote, its LaunchDaemon, the
 release keys, `htc-mac` and HTCondor, and writes `10-mac.conf`. Then:
 
 ```
-sudo htc-zygote install -service URL -release-keys /usr/local/share/htc-zygote/release-keys
+sudo htc-zygote install -service URL -release-keys /opt/htc-zygote/release-keys
 ```
 
 `install` bootstraps the LaunchDaemon `edu.wisc.chtc.htc-zygote`, or makes a
@@ -443,7 +443,8 @@ agent and its components; `remove` stops both for good.
 | `/etc/htc-zygote/htc-zygote.conf`, `config.d/` | Settings, as on Linux; `config.d/10-mac.conf` is the package's |
 | `/private/var/db/htc-zygote/` | As `/var/lib/htc-zygote/`, and the components' launchd jobs in `launchd/` |
 | `/private/var/run/htc-zygote/` | Control socket, and the components' output in `logs/` |
-| `/usr/local/lib/htc-zygote/htc-zygote` | Program |
+| `/opt/htc-zygote/htc-zygote` | Program |
+| `/opt/htc-zygote/release-keys` | The package's release keys |
 | `/usr/local/bin/htc-zygote` | Link to the program |
 | `/Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist` | LaunchDaemon |
 | `/private/var/log/htc-zygote.log` | The agent's log, which `htc-zygote logs` shows |

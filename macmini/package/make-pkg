@@ -42,7 +42,7 @@ find "$root/opt/htc-mac/condor" -type f -print0 | while IFS= read -r -d '' f; do
         *Mach-O*) sign ${app:+--options runtime --timestamp} --sign "${app:--}" "$f" ;;
     esac
 done
-for f in "$root/opt/htc-mac/bin/htc-mac" "$root/usr/local/lib/htc-zygote/htc-zygote"; do
+for f in "$root/opt/htc-mac/bin/htc-mac" "$root/opt/htc-zygote/htc-zygote"; do
     sign --options runtime ${app:+--timestamp} --sign "${app:--}" "$f"
 done
 

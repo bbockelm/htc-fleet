@@ -12,11 +12,11 @@ import (
 )
 
 func TestHasPkgID(t *testing.T) {
-	owned := "volume: /\npath: /usr/local/lib/htc-zygote/htc-zygote\n\npkgid: edu.wisc.chtc.htc-mac\npkg-version: 1.2.3\n"
+	owned := "volume: /\npath: /opt/htc-zygote/htc-zygote\n\npkgid: edu.wisc.chtc.htc-mac\npkg-version: 1.2.3\n"
 	if !hasPkgID(owned) {
 		t.Error("an owned file counts as not owned")
 	}
-	if hasPkgID("volume: /\npath: /usr/local/lib/htc-zygote/htc-zygote\n") {
+	if hasPkgID("volume: /\npath: /opt/htc-zygote/htc-zygote\n") {
 		t.Error("a file of no package counts as owned")
 	}
 }
@@ -46,6 +46,9 @@ func TestPackageFiles(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != daemonPlist {
 		t.Fatalf("got %v", got)
+	}
+	if localBinary != "/opt/htc-zygote/htc-zygote" || MacReleaseKeys != "/opt/htc-zygote/release-keys" {
+		t.Errorf("the program is at %s, the keys at %s", localBinary, MacReleaseKeys)
 	}
 	plist := filepath.Join(root, daemonPlist)
 	data, err := os.ReadFile(plist) //nolint:gosec // written by this test

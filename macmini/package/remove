@@ -2,7 +2,7 @@
 # Removes everything that the package installed. Run as root.
 set -u
 [ "$(id -u)" = 0 ] || { echo "run this with sudo"; exit 1; }
-zygote=/usr/local/lib/htc-zygote/htc-zygote
+zygote=/opt/htc-zygote/htc-zygote
 [ -x "$zygote" ] && "$zygote" remove -yes
 # What is left if that failed, and the LaunchDaemons of earlier versions.
 launchctl bootout system/edu.wisc.chtc.htc-zygote 2> /dev/null
@@ -23,7 +23,7 @@ done
 rm -rf /Library/LaunchDaemons/edu.wisc.chtc.htc-mac.guard.plist \
     /Library/LaunchDaemons/edu.wisc.chtc.htc-mac.condor.plist \
     /Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist \
-    /usr/local/lib/htc-zygote /usr/local/bin/htc-zygote /usr/local/share/htc-zygote \
+    /opt/htc-zygote /usr/local/bin/htc-zygote /usr/local/lib/htc-zygote /usr/local/share/htc-zygote \
     /etc/htc-zygote /private/var/db/htc-zygote /private/var/run/htc-zygote /private/var/log/htc-zygote.log \
     /private/var/htc-mac /opt/htc-mac
 pkgutil --forget edu.wisc.chtc.htc-mac

@@ -30,9 +30,8 @@ const (
 	serviceUnit = "htc-zygote.service"
 	sliceUnit   = "htc.slice"
 
-	// localDir belongs to the installer script's kind of installation. The
-	// agent may write there, to update itself.
-	localDir     = "/usr/local/lib/htc-zygote"
+	// localDir, in paths_*.go, belongs to the installer script's kind of
+	// installation. The agent may write there, to update itself.
 	localBinary  = localDir + "/htc-zygote"
 	localGuard   = localDir + "/guard"
 	localReceipt = localDir + "/installed"

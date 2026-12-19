@@ -265,8 +265,8 @@ jobs:
           cp /usr/bin/true "$condor/sbin/condor_master"
           make mac-pkg HTCONDOR="$condor" MAC_PKG=dist/htc-mac.pkg
           pkgutil --payload-files dist/htc-mac.pkg > "$RUNNER_TEMP/payload"
-          for f in usr/local/lib/htc-zygote/htc-zygote usr/local/bin/htc-zygote Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist \
-            usr/local/share/htc-zygote/release-keys opt/htc-mac/bin/htc-mac opt/htc-mac/condor/sbin/condor_master; do
+          for f in opt/htc-zygote/htc-zygote usr/local/bin/htc-zygote Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist \
+            opt/htc-zygote/release-keys opt/htc-mac/bin/htc-mac opt/htc-mac/condor/sbin/condor_master; do
             grep -qx "./$f" "$RUNNER_TEMP/payload" || { echo "::error::the package lacks /$f"; exit 1; }
           done
 

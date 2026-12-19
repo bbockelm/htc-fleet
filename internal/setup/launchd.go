@@ -25,7 +25,7 @@ const (
 	// DaemonLog is where launchd puts what the agent writes.
 	DaemonLog = "/private/var/log/htc-zygote.log"
 	// MacReleaseKeys is where the package puts the keys of the releases.
-	MacReleaseKeys = "/usr/local/share/htc-zygote/release-keys"
+	MacReleaseKeys = "/opt/htc-zygote/release-keys"
 )
 
 // daemonFile is the LaunchDaemon, which runs localBinary.
