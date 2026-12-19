@@ -215,6 +215,8 @@ func runDemo(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	fs.StringVar(&o.PublicURL, "public-url", "", "`URL` at which browsers and hosts reach the service (default http://localhost:PORT)")
 	fs.StringVar(&o.ReadyFile, "ready-file", "", "write the settings to this `file`, as JSON, once the demo is up")
 	fs.StringVar(&o.ZygoteDir, "zygote-dir", "", "`directory` of htc-zygote-linux-ARCH files to offer")
+	fs.Func("release-key", "also trust the release key in this `file`, such as the one that signed the builds' update.json; may be repeated",
+		func(f string) error { o.ReleaseKeys = append(o.ReleaseKeys, f); return nil })
 	fs.IntVar(&o.Machines, "machines", 5, "`number` of pretend machines to start with")
 	level := fs.String("log-level", "warn", "debug, info, warn or error")
 	if err := fs.Parse(args); err != nil {

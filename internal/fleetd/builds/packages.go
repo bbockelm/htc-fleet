@@ -74,7 +74,9 @@ func PackageVersion(describe string) string {
 
 // Packages returns the packages in the directory PackagesDir beside the
 // builds, sorted by format and architecture: those of the version that the
-// update names, if it is signed by a trusted key and names these builds.
+// update names, if it is signed by a trusted key and names these builds. If
+// update.json lists the packages, only those it lists with the same SHA-256
+// are offered.
 // Builds that are compiled in have none. Errors say what is not offered, and
 // why.
 func (s *Set) Packages(trusted []*mldsa.PublicKey) ([]*Package, error) {
@@ -111,6 +113,11 @@ func (s *Set) Packages(trusted []*mldsa.PublicKey) ([]*Package, error) {
 			errs = append(errs, fmt.Errorf("%s is not offered: it is not of version %s, which the builds are (%s)", p.Name, want, u.Version))
 			continue
 		}
+		listed, ok := u.Packages[p.Name]
+		if u.Packages != nil && !ok {
+			errs = append(errs, fmt.Errorf("%s is not offered: %s does not list it", p.Name, UpdateFile))
+			continue
+		}
 		p.path = filepath.Join(dir, p.Name)
 		sum, err := s.sumFile(p.path, false)
 		if err != nil {
@@ -120,6 +127,10 @@ func (s *Set) Packages(trusted []*mldsa.PublicKey) ([]*Package, error) {
 		if sum == "" {
 			continue // removed since
 		}
+		if u.Packages != nil && sum != listed {
+			errs = append(errs, fmt.Errorf("%s is not offered: its SHA-256 is not the one that %s lists", p.Name, UpdateFile))
+			continue
+		}
 		p.SHA256 = sum
 		out = append(out, p)
 	}
@@ -128,6 +139,9 @@ func (s *Set) Packages(trusted []*mldsa.PublicKey) ([]*Package, error) {
 	})
 	return out, errors.Join(errs...)
 }
+
+// Open opens the package's file, which must not be a symbolic link.
+func (p *Package) Open() (*os.File, error) { return openRegular(p.path) }
 
 // ContentType is the media type of the package.
 func (p *Package) ContentType() string {

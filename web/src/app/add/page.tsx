@@ -6,16 +6,26 @@ import { CopyLine } from '@/components/CopyLine';
 import { Card, Page, SignedElsewhere } from '@/components/ui';
 import type { Session, ZygotePackage } from '@/lib/api';
 import { useSession } from '@/lib/hooks';
-import { archNames, packageSteps } from '@/lib/install';
+import { archNames, packageSteps, repositorySteps, type Step } from '@/lib/install';
 
 const arches: Record<string, string> = { amd64: 'Intel or AMD', arm64: 'ARM' };
 
 type Method = 'script' | 'deb' | 'rpm';
 
-const methods: { id: Method; label: string; about: string }[] = [
+const methods: { id: Method; label: string; about: string; fromRepository?: string }[] = [
   { id: 'script', label: 'One-line installer', about: 'Installs htc-zygote in one step. It updates itself when this service has a newer version.' },
-  { id: 'deb', label: 'Debian or Ubuntu (.deb)', about: 'For machines that you look after with apt. To upgrade, install a newer package from this page.' },
-  { id: 'rpm', label: 'RHEL, Fedora or Rocky (.rpm)', about: 'For machines that you look after with dnf. To upgrade, install a newer package from this page.' },
+  {
+    id: 'deb',
+    label: 'Debian or Ubuntu (.deb)',
+    about: 'For machines that you look after with apt. To upgrade, install a newer package from this page.',
+    fromRepository: "For machines that you look after with apt. Upgrades come with the system's own updates.",
+  },
+  {
+    id: 'rpm',
+    label: 'RHEL, Fedora or Rocky (.rpm)',
+    about: 'For machines that you look after with dnf. To upgrade, install a newer package from this page.',
+    fromRepository: "For machines that you look after with dnf. Upgrades come with the system's own updates.",
+  },
 ];
 
 const unavailable = <p>Install the htc-zygote package on the machine and start it with this service&rsquo;s address.</p>;
@@ -64,9 +74,20 @@ function Script({ session }: { session: Session }) {
   );
 }
 
-function Package({ service, keys, packages }: { service: string; keys: string[]; packages: ZygotePackage[] }) {
+function Package({ service, packages, repoFile }: { service: string; packages: ZygotePackage[]; repoFile?: string }) {
   const [arch, setArch] = useState(packages[0].arch);
   const pkg = packages.find((p) => p.arch === arch) ?? packages[0];
+  if (repoFile) {
+    const arches = packages.map((p) => archNames[p.arch] ?? p.arch).join(' or ');
+    return (
+      <div className="space-y-3">
+        <p className="text-sm text-muted">
+          htc-zygote {pkg.version}, for {arches}. Requires systemd and Docker 25 or later.
+        </p>
+        <Steps steps={repositorySteps(service, repoFile, pkg)} />
+      </div>
+    );
+  }
   return (
     <div className="space-y-3">
       {packages.length > 1 && (
@@ -81,15 +102,21 @@ function Package({ service, keys, packages }: { service: string; keys: string[];
       <p className="text-sm text-muted">
         htc-zygote {pkg.version}, for {archNames[pkg.arch] ?? pkg.arch}. Requires systemd and Docker 25 or later.
       </p>
-      <ol className="list-decimal space-y-3 pl-5">
-        {packageSteps(service, keys, pkg).map((s) => (
-          <li key={s.what} className="space-y-1">
-            <p>{s.what}</p>
-            <CopyLine text={s.command} scroll={s.long} />
-          </li>
-        ))}
-      </ol>
+      <Steps steps={packageSteps(service, pkg)} />
     </div>
+  );
+}
+
+function Steps({ steps }: { steps: Step[] }) {
+  return (
+    <ol className="list-decimal space-y-3 pl-5">
+      {steps.map((s) => (
+        <li key={s.what} className="space-y-1">
+          <p>{s.what}</p>
+          <CopyLine text={s.command} />
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -100,11 +127,16 @@ function Install({ session }: { session: Session }) {
   const [picked, setPicked] = useState<Method>('script');
   const method = offered.find((m) => m.id === picked) ?? offered[0];
   if (!method) return unavailable;
+  const repoFile = method.id === 'script' ? undefined : session.repository?.[method.id];
   return (
     <div className="space-y-4">
       {offered.length > 1 && <Choice legend="How to install it" name="method" options={offered} value={method.id} onChange={setPicked} />}
-      <p className="text-sm text-muted">{method.about}</p>
-      {method.id === 'script' ? <Script session={session} /> : <Package key={method.id} service={session.service ?? ''} keys={keys} packages={packages(method.id)} />}
+      <p className="text-sm text-muted">{repoFile ? method.fromRepository : method.about}</p>
+      {method.id === 'script' ? (
+        <Script session={session} />
+      ) : (
+        <Package key={method.id} service={session.service ?? ''} packages={packages(method.id)} repoFile={repoFile} />
+      )}
     </div>
   );
 }

@@ -17,6 +17,9 @@ export interface Session {
   install?: string;
   arches?: string[];
   packages?: ZygotePackage[];
+  // repository has, by format, the address of the file that adds this
+  // service's repository to a machine, when it holds the packages.
+  repository?: Partial<Record<'deb' | 'rpm', string>>;
   awaiting?: number;
 }
 

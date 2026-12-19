@@ -162,7 +162,9 @@ func newFleet(t *testing.T, change ...func(*fleet)) *fleet {
 	if err := os.WriteFile(f.cfg.OIDC.ClientSecretFile, []byte("client-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.opts = Options{Logger: slog.New(slog.NewTextHandler(t.Output(), nil)), PollInterval: time.Hour}
+	// No repository of packages, whatever programs this machine has, and a
+	// key that is quick to make if a test wants one.
+	f.opts = Options{Logger: slog.New(slog.NewTextHandler(t.Output(), nil)), PollInterval: time.Hour, tools: &repoTools{}, repoKeyBits: 2048}
 	for _, c := range change {
 		c(f)
 	}

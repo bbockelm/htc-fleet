@@ -32,6 +32,7 @@ import (
 	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/webui"
+	"github.com/bbockelm/htc-fleet/keys"
 	"golang.org/x/time/rate"
 )
 
@@ -49,6 +50,12 @@ type Options struct {
 	enrollment *enrollmentLimits
 	// advertise replaces the sending of ads to the collectors in tests.
 	advertise sendAds
+	// tools replace the programs that write the repository's indexes,
+	// releasePackageKeys the keys that sign RPMs of releases, and
+	// repoKeyBits the size of a new repository key, in tests.
+	tools              *repoTools
+	releasePackageKeys []keys.PackageKey
+	repoKeyBits        int
 }
 
 // These are fixed.
@@ -100,6 +107,12 @@ type Server struct {
 	poll       time.Duration // between checks of the repository
 	enroll     enrollmentLimits
 	sendAds    sendAds // if not nil, replaces the advertiser's sending
+
+	pkgRepo            atomic.Pointer[repository] // nil if there is none
+	repoWaiting        *repoBuilder               // if another process holds the repository
+	tools              *repoTools
+	releasePackageKeys []keys.PackageKey
+	repoKeyBits        int
 
 	snap atomic.Pointer[fleetrepo.Snapshot]
 	told sync.Map // the generation last saved for each host
@@ -174,11 +187,13 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 			TokenSetting: cfg.Setting("git.token_file")},
 		oidc: &oidcProvider{cfg: cfg.OIDC, secretSetting: cfg.Setting("oidc.client_secret_file"),
 			client: &http.Client{Timeout: 30 * time.Second}},
-		hub:      newHub(),
-		https:    strings.HasPrefix(cfg.PublicURL, "https://"),
-		poll:     cmp.Or(opts.PollInterval, repoPollInterval),
-		enroll:   enroll,
-		sendAds:  opts.advertise,
+		hub:     newHub(),
+		https:   strings.HasPrefix(cfg.PublicURL, "https://"),
+		poll:    cmp.Or(opts.PollInterval, repoPollInterval),
+		enroll:  enroll,
+		sendAds: opts.advertise,
+
+		tools: opts.tools, releasePackageKeys: opts.releasePackageKeys, repoKeyBits: opts.repoKeyBits,
 		prompt:   make(chan struct{}, 1),
 		stopping: make(chan struct{}),
 
@@ -265,6 +280,9 @@ func (s *Server) open(ctx context.Context) error {
 		return err
 	}
 	s.oauth = newAuthServer(s, key)
+	if err := s.openRepository(ctx); err != nil {
+		return err
+	}
 	lim := s.cfg.Logs
 	if s.logs, err = logstore.Open(filepath.Join(s.cfg.DataDir, "logs"), logstore.Limits{PerHost: int64(lim.PerMachineMB) << 20,
 		Total: int64(lim.TotalMB) << 20, Keep: lim.Keep.D()}, nil); err != nil {
@@ -304,7 +322,7 @@ func (s *Server) Close() error {
 	if s.journal != nil {
 		err = s.journal.close()
 	}
-	return errors.Join(err, s.store.Close())
+	return errors.Join(err, s.closeRepository(), s.store.Close())
 }
 
 // shutdownTime is how long requests in progress have to finish.
@@ -341,6 +359,7 @@ func (s *Server) Run(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { s.follow(background) })
 	wg.Go(func() { s.followUpdates(background) })
+	wg.Go(func() { s.waitForRepository(background) })
 	wg.Go(func() { s.prune(background) })
 	wg.Go(func() { s.journal.follow(background) })
 	if readers != nil {
