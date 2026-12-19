@@ -178,9 +178,10 @@ jobs:
           EPOCH: ${{ needs.build.outputs.epoch }}
         run: .github/scripts/review.sh releases zygote zygote-packages >> "$GITHUB_STEP_SUMMARY"
 
-  # It checks out nothing, and runs only rpmsign and htc-release. The
-  # environment holds the keys, and waits for an approval. The RPMs are signed
-  # first, so that the update lists the signed ones.
+  # It checks out nothing. It installs rpm if the runner lacks it, and runs
+  # gpg, rpmsign and htc-release. The environment holds the keys, and waits for
+  # an approval. The RPMs are signed first, so that the update lists the
+  # signed ones.
   sign:
     name: Sign
     if: github.event_name == 'release'
@@ -194,31 +195,46 @@ jobs:
         with:
           path: in
       - name: Install rpm
-        run: sudo apt-get update -q && sudo apt-get install -y -q rpm
+        run: command -v rpmsign > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q rpm; }
       - name: Sign the RPMs
         env:
           PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
           PACKAGE_SIGNING_PASSPHRASE: ${{ secrets.PACKAGE_SIGNING_PASSPHRASE }}
+          # The signing subkey of the newest keys/htc-fleet-packages*.asc.
+          SUBKEY: F0290153591075533D41557A7CBF182F28345523
         run: |
           set -euo pipefail
           export GNUPGHOME=$RUNNER_TEMP/gnupg
           mkdir -m 700 "$GNUPGHOME"
           printf '%s\n' "$PACKAGE_SIGNING_KEY" | gpg --batch --quiet --import
           printf '%s' "$PACKAGE_SIGNING_PASSPHRASE" > "$GNUPGHOME/passphrase"
-          fpr=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+          # The secret holds that subkey, able to sign.
+          gpg --batch --with-colons --list-secret-keys > "$RUNNER_TEMP/secret-keys"
+          awk -F: -v want="$SUBKEY" '
+            $1 == "ssb" { usable = $12 ~ /s/ && $15 != "#"; next }
+            $1 == "fpr" && usable && $10 == want { found = 1 }
+            { usable = 0 }
+            END { exit !found }' "$RUNNER_TEMP/secret-keys" ||
+            { echo "::error::PACKAGE_SIGNING_KEY does not hold the signing subkey $SUBKEY"; exit 1; }
           mkdir -p signed/packages
           cp in/zygote-packages/* signed/packages/
-          # rpmsign says nothing, and exits 0, when gpg fails: the check below
-          # is what tells.
-          rpmsign --define "__gpg $(command -v gpg)" --define "_gpg_name $fpr" \
+          # rpmsign says nothing, and exits 0, when gpg fails: the checks below
+          # are what tell. The ! makes gpg sign with that subkey.
+          rpmsign --define "__gpg $(command -v gpg)" --define "_gpg_name $SUBKEY!" \
             --define "_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback --passphrase-file $GNUPGHOME/passphrase" \
             --addsign signed/packages/*.rpm
-          gpg --armor --export "$fpr" > "$RUNNER_TEMP/packages.asc"
+          gpg --armor --export "$SUBKEY" > "$RUNNER_TEMP/packages.asc"
           db=$(mktemp -d)
           rpmkeys --dbpath "$db" --import "$RUNNER_TEMP/packages.asc"
           rpmkeys --dbpath "$db" --checksig signed/packages/*.rpm | tee "$RUNNER_TEMP/checksig"
           rpms=(signed/packages/*.rpm)
           [ "$(grep -c ': digests signatures OK$' "$RUNNER_TEMP/checksig")" = "${#rpms[@]}" ]
+          # Each signature is the subkey's.
+          keyid=$(printf '%s' "${SUBKEY: -16}" | tr 'A-F' 'a-f')
+          for f in "${rpms[@]}"; do
+            rpm -qp --qf '%{RSAHEADER:pgpsig}\n' "$f" | grep -q ", Key ID $keyid\$" ||
+              { echo "::error::$f is not signed by $SUBKEY"; exit 1; }
+          done
           gpgconf --kill gpg-agent
           rm -rf "$GNUPGHOME"
       - name: Sign
@@ -252,7 +268,7 @@ jobs:
         with:
           path: in
       - name: Install rpm
-        run: sudo apt-get update -q && sudo apt-get install -y -q rpm
+        run: command -v rpmsign > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q rpm; }
       - name: Sign the RPMs
         run: |
           set -euo pipefail
@@ -318,7 +334,7 @@ jobs:
           name: signed
           path: signed
       - name: Install rpm
-        run: sudo apt-get update -q && sudo apt-get install -y -q rpm
+        run: command -v rpmsign > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q rpm; }
       - name: Check the signatures against the public keys in this repository
         run: |
           set -euo pipefail
