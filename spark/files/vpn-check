@@ -70,27 +70,52 @@ class FarEnd:
 class PoolCCB:
     """Whether the daemons have the address that the pool's CCB gave this machine."""
 
-    def __init__(self, path):
-        self.log, self.ccbid = cs.program("logs").Follower(path), None
+    # The shared port is told to reconfigure at once, then after FIRST seconds, then twice as
+    # long each time up to LONGEST, until the daemons have the address or the CCB gives another.
+    FIRST, LONGEST = 30, 600
+
+    def __init__(self, path, clock=time.monotonic):
+        self.log, self.ccbid, self.clock = cs.program("logs").Follower(path), None, clock
+        self.told, self.wait = None, self.FIRST
 
     def update(self):
         for line in self.log.lines():
             found = REGISTRATION.search(line)
             if found:
-                self.ccbid = found.group(1) and found.group(1).decode("utf-8", "replace")
+                ccbid = found.group(1) and found.group(1).decode("utf-8", "replace")
+                if ccbid != self.ccbid:
+                    self.told, self.wait = None, self.FIRST
+                self.ccbid = ccbid
         if not self.ccbid:
             return False
         address = re.search(r'^MyAddress = "<(.*)>"$', cs.read(SHARED_PORT_AD) or "", re.M)
         if address and re.search(re.escape(self.ccbid) + r"(?=[& ]|$)", urllib.parse.unquote(address.group(1))):
+            self.told, self.wait = None, self.FIRST
             return True
-        subprocess.run(["pkill", "-HUP", "-x", "condor_shared_p"], check=False)
+        now = self.clock()
+        if self.told is None or now - self.told >= self.wait:
+            if self.told is not None:
+                self.wait = min(2 * self.wait, self.LONGEST)
+            self.told = now
+            subprocess.run(["pkill", "-HUP", "-x", "condor_shared_p"], check=False)
         return False
+
+
+def check(far_end, pool, outbound):
+    """Whether the broker is registered at the other end, and whether this machine can be
+    reached through the pool's CCB; without USE_OUTBOUND_CCB it cannot."""
+    return far_end.update(), outbound and pool.update()
 
 
 if __name__ == "__main__":
     far_end, pool = FarEnd(cs.LOGS + "/CcbLog"), PoolCCB(cs.LOGS + "/SharedPortLog")
+    outbound, read_at = False, None
     while True:
-        connected, reachable = far_end.update(), pool.update()
+        if read_at is None or time.monotonic() - read_at >= 60:
+            read_at, found = time.monotonic(), cs.settings()
+            if found:
+                outbound = found.get("OUTBOUND_CCB", "").lower() == "true"
+        connected, reachable = check(far_end, pool, outbound)
         if broker_runs() and answers():
             with open(REPORT + ".new", "w") as f:
                 f.write(f"Time = {cs.uptime()}\nConnected = {connected}\nReachable = {reachable}\n")

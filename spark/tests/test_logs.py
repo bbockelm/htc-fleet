@@ -194,6 +194,31 @@ class PoolCCB(unittest.TestCase):
                 self.assertEqual(run.called, told, text)
             pool.log.file.close()
 
+    def test_the_shared_port_is_told_less_often(self):
+        now = [0.0]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(vpn_check, "SHARED_PORT_AD", tmp + "/ad"), \
+                mock.patch.object(vpn_check.subprocess, "run") as run:
+            with open(tmp + "/ad", "w", encoding="utf-8") as f:
+                f.write(self.AD % "")
+            with open(tmp + "/SharedPortLog", "w", encoding="utf-8") as f:
+                f.write("12/19/26 19:45:15 CCBListener: registered with CCB server cm as ccbid 192.0.2.1:9618#1\n")
+            pool = vpn_check.PoolCCB(tmp + "/SharedPortLog", clock=lambda: now[0])
+            told = []
+            for now[0] in range(0, 400, 5):
+                run.reset_mock()
+                self.assertFalse(pool.update())
+                if run.called:
+                    told.append(now[0])
+            self.assertEqual(told, [0, 30, 90, 210])
+            pool.log.file.close()
+
+    def test_nothing_without_outbound_ccb(self):
+        far_end, pool = mock.Mock(), mock.Mock()
+        far_end.update.return_value, pool.update.return_value = True, True
+        self.assertEqual(vpn_check.check(far_end, pool, False), (True, False))
+        pool.update.assert_not_called()
+        self.assertEqual(vpn_check.check(far_end, pool, True), (True, True))
+
 
 class Settings(unittest.TestCase):
     DUMP = ("# Configuration from machine: spark\n\n# Parameters with names that match:\n"
