@@ -387,6 +387,14 @@ CREATE INDEX IF NOT EXISTS activity_daily_at ON activity_daily(day_ms);
 CREATE INDEX IF NOT EXISTS activity_daily_owner ON activity_daily(owner, day_ms);
 -- Holds all that the leaderboard sums.
 CREATE INDEX IF NOT EXISTS activity_daily_sums ON activity_daily(host_id, day_ms, working_ms, ready_ms, cpu_core_s, gpu_s);
+-- How people appear on the leaderboard of people. hidden is set by staff.
+CREATE TABLE IF NOT EXISTS leaderboard_names (
+	principal    TEXT PRIMARY KEY,
+	display_name TEXT NOT NULL,
+	shown        INTEGER NOT NULL DEFAULT 0,
+	hidden       INTEGER NOT NULL DEFAULT 0,
+	updated_at   INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS audit_host ON audit(host_id, id);
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at, id);
 CREATE INDEX IF NOT EXISTS audit_event ON audit(event, id);
@@ -677,10 +685,10 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 }
 
 // forgetPeople deletes the people who have not signed in since before and
-// whom nothing needs, and empties the owner of their machines' days. The
-// audit log keeps the principal. A session's principal is encrypted, but
-// each sign-in sets last_at, so somebody with a session signed in within
-// Lifetimes.Session.
+// whom nothing needs, their names on the leaderboard, and the owner of their
+// machines' days. The audit log keeps the principal. A session's principal is
+// encrypted, but each sign-in sets last_at, so somebody with a session signed
+// in within Lifetimes.Session.
 func forgetPeople(ctx context.Context, t *sql.Tx, before time.Time) error {
 	rows, err := t.QueryContext(ctx, `DELETE FROM people WHERE last_at < ? AND principal NOT IN (SELECT owner FROM hosts)
 		AND principal NOT IN (SELECT principal FROM enroll_grants)
@@ -703,8 +711,10 @@ func forgetPeople(ctx context.Context, t *sql.Tx, before time.Time) error {
 		return err
 	}
 	for _, p := range gone {
-		if _, err := t.ExecContext(ctx, `UPDATE activity_daily SET owner = '' WHERE owner = ?`, p); err != nil {
-			return err
+		for _, q := range []string{`UPDATE activity_daily SET owner = '' WHERE owner = ?`, `DELETE FROM leaderboard_names WHERE principal = ?`} {
+			if _, err := t.ExecContext(ctx, q, p); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

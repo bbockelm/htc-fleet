@@ -109,7 +109,7 @@ type Server struct {
 	https      bool
 	poll       time.Duration // between checks of the repository
 	enroll     enrollmentLimits
-	sendAds    sendAds          // if not nil, replaces the advertiser's sending
+	sendAds    sendAds // if not nil, replaces the advertiser's sending
 
 	pkgRepo            atomic.Pointer[repository] // nil if there is none
 	repoWaiting        *repoBuilder               // if another process holds the repository
