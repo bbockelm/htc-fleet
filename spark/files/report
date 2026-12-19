@@ -2,13 +2,16 @@
 """What this execution point does, for htc-zygote: lines of Name = Value.
 
 CpusBusy and GpusBusy are what running jobs have. BytesIn and BytesOut are what
-HTCondor's file transfer moved into and out of jobs since the startd started.
+HTCondor's file transfer moved into and out of jobs since the container started:
+the startd counts them as jobs end, and the report adds what it counted before
+the startd last started.
 JobsDone and JobsCut count the jobs that ended here since the container started,
 from the startd's history: a job is cut short if the startd preempted it or
 drained it away, or if it ended without an exit code of its own (killed by a
 signal, or its starter went away). JobsBlockedBy and JobsReason say why no job
-may start: what owner-probe says, or that the startd has yet to start or does
-not answer.
+may start: what owner-probe says, of the categories that decide the machine's
+state; that owner-probe has yet to run; or that the startd has yet to start or
+does not answer.
 """
 
 import glob
@@ -20,12 +23,15 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
 
-SLOT_ATTRS = ("State", "Activity", "Cpus", "GPUs", "JobsBlockedBy", "JobsReason")
-DAEMON_ATTRS = ("TotalTransferInputMB", "TotalTransferOutputMB")
+SLOT_ATTRS = ("State", "Activity", "Cpus", "GPUs", "JobsBlockedBy", "JobsBlockedReason")
+DAEMON_ATTRS = ("DaemonStartTime", "TotalTransferInputMB", "TotalTransferOutputMB")
+MOST = 2**53  # more of anything than a report may say; past it a value is unknown
 # STARTD_HISTORY, and where the counts of the history read so far are kept. Both
 # go with the container.
 HISTORY = os.path.join(cs.LOGS, "startd_history")
 COUNTED = os.path.join(cs.LOCAL, "history-counted.json")
+# The bytes the startd counted before it last started, and what it said last
+MOVED = os.path.join(cs.LOCAL, "bytes-moved.json")
 HEAD = 256  # how much of the start of a history file tells it from another
 
 
@@ -47,7 +53,7 @@ def query(address, attrs, daemon=False):
         command.insert(1, "-startd")
     try:
         out = subprocess.run(command, capture_output=True, text=True, timeout=10, check=True).stdout
-        ads = json.loads(out) if out.strip() else []
+        ads = json.loads(out, parse_constant=lambda _: None) if out.strip() else []
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return ads if isinstance(ads, list) else None
@@ -55,28 +61,64 @@ def query(address, attrs, daemon=False):
 
 def whole(value):
     """A count from an ad, or 0."""
-    return int(value) if isinstance(value, (int, float)) and value > 0 else 0
+    return int(value) if isinstance(value, (int, float)) and 0 < value < MOST else 0
 
 
 def megabytes(value):
-    """Bytes from a number of MB in an ad, or 0."""
-    return round(value * 2**20) if isinstance(value, (int, float)) and value > 0 else 0
+    """Bytes from a number of MB in an ad, or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < MOST / 2**20:
+        return None
+    return round(value * 2**20)
 
 
-def measure(slots, daemon):
-    """The report's values from the startd's slot ads and its own ad."""
-    out = {"CpusBusy": 0, "GpusBusy": 0, "BytesIn": 0, "BytesOut": 0, "JobsBlockedBy": "", "JobsReason": ""}
+def measure(slots):
+    """What jobs have, and why none may start, from the startd's slot ads."""
+    out = {"CpusBusy": 0, "GpusBusy": 0}
+    blocked = None
     for ad in slots:
         if ad.get("State") == "Claimed" and ad.get("Activity") in ("Busy", "Retiring"):
-            out["CpusBusy"] += whole(ad.get("Cpus"))
-            out["GpusBusy"] += whole(ad.get("GPUs"))
-        if isinstance(ad.get("JobsBlockedBy"), str) and not out["JobsReason"]:
-            out["JobsBlockedBy"], out["JobsReason"] = ad["JobsBlockedBy"], str(ad.get("JobsReason", ""))
-    for ad in daemon[:1]:
-        out["BytesIn"], out["BytesOut"] = megabytes(ad.get("TotalTransferInputMB")), megabytes(ad.get("TotalTransferOutputMB"))
-    if not out["JobsBlockedBy"] and not out["JobsReason"] and not slots:
+            out["CpusBusy"] = min(out["CpusBusy"] + whole(ad.get("Cpus")), MOST)
+            out["GpusBusy"] = min(out["GpusBusy"] + whole(ad.get("GPUs")), MOST)
+        if blocked is None and isinstance(ad.get("JobsBlockedBy"), str):
+            blocked = ad
+    if not slots:
         out["JobsBlockedBy"], out["JobsReason"] = "fault", "the startd has no slots"
+    elif blocked is None:
+        out["JobsBlockedBy"], out["JobsReason"] = "starting", "the machine has yet to see whether jobs may start"
+    else:
+        categories = [c.strip() for c in blocked["JobsBlockedBy"].split(",") if c.strip()]
+        first = dict.fromkeys(c for c, _ in cs.first_blocked([(c, "") for c in categories]))
+        why = blocked.get("JobsBlockedReason")
+        out["JobsBlockedBy"], out["JobsReason"] = ", ".join(first), why if isinstance(why, str) and first else ""
     return out
+
+
+def moved(daemon):
+    """The bytes moved into and out of jobs since the container started, from
+    the startd's own ad, or None if it did not answer. The startd counts from
+    zero each time it starts."""
+    try:
+        with open(MOVED) as f:
+            was = json.load(f)
+        if [type(was[k]) for k in ("start", "in", "out", "before_in", "before_out")] != [int, int, int, int, int]:
+            raise ValueError("not what this program writes")
+    except (OSError, ValueError, KeyError, TypeError):
+        was = {"start": 0, "in": 0, "out": 0, "before_in": 0, "before_out": 0}
+    ad = daemon[0] if daemon else {}
+    start, now_in, now_out = ad.get("DaemonStartTime"), megabytes(ad.get("TotalTransferInputMB")), megabytes(ad.get("TotalTransferOutputMB"))
+    if now_in is not None and now_out is not None:
+        start = start if isinstance(start, int) and not isinstance(start, bool) else was["start"]
+        if start != was["start"] or now_in < was["in"] or now_out < was["out"]:  # the startd started again
+            was["before_in"], was["before_out"] = was["before_in"] + was["in"], was["before_out"] + was["out"]
+        was.update(start=start, **{"in": now_in, "out": now_out})
+        try:
+            new = f"{MOVED}.{os.getpid()}"
+            with open(new, "w") as f:
+                json.dump(was, f)
+            os.replace(new, MOVED)
+        except OSError:
+            pass
+    return min(was["before_in"] + was["in"], MOST), min(was["before_out"] + was["out"], MOST)
 
 
 def ended(ad):
@@ -152,22 +194,19 @@ def history(path=HISTORY, counted=COUNTED):
 def report():
     """The values of the report, from wherever they are known."""
     out = dict(zip(("JobsDone", "JobsCut"), history()))
-    out.update(now())
-    return out
-
-
-def now():
-    """What the machine does at the moment."""
     if "ReadyDaemons" not in (cs.read(os.path.join(cs.LOCAL, "detected.conf")) or ""):
+        out["BytesIn"], out["BytesOut"] = moved([])
         waiting = cs.vpn_waiting()
         if waiting:
-            return {"JobsBlockedBy": "vpn", "JobsReason": f"waiting for the VPN: {waiting}"}
-        return {"JobsBlockedBy": "selftest", "JobsReason": "the machine has not passed its self-test"}
+            return out | {"JobsBlockedBy": "vpn", "JobsReason": f"waiting for the VPN: {waiting}"}
+        return out | {"JobsBlockedBy": "selftest", "JobsReason": "the machine has not passed its self-test"}
     address = startd()
     slots = query(address, SLOT_ATTRS) if address else None
     if slots is None:
-        return {"JobsBlockedBy": "fault", "JobsReason": "the startd does not answer"}
-    return measure(slots, query(address, DAEMON_ATTRS, daemon=True) or [])
+        out["BytesIn"], out["BytesOut"] = moved([])
+        return out | {"JobsBlockedBy": "fault", "JobsReason": "the startd does not answer"}
+    out["BytesIn"], out["BytesOut"] = moved(query(address, DAEMON_ATTRS, daemon=True) or [])
+    return out | measure(slots)
 
 
 def main():

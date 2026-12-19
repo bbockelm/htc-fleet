@@ -21,6 +21,18 @@ NETWORKS = {
     "vpn": ("chtc-vpn", "htc-ccb-vpn", ""),
 }
 
+# How the categories of JobsBlockedBy rank when htc-zygote decides the
+# machine's state: a problem first, then draining, then the owner (owner, memory,
+# disk and load).
+BLOCKED_RANK = {"fault": 0, "unseen": 0, "vpn": 0, "selftest": 0, "starting": 1, "draining": 1}
+
+
+def first_blocked(reasons):
+    """Of (category, text) pairs, those of the rank that decides the machine's state."""
+    top = min((BLOCKED_RANK.get(c, 2) for c, _ in reasons), default=None)
+    return [(c, t) for c, t in reasons if BLOCKED_RANK.get(c, 2) == top]
+
+
 # An image reference as Docker defines it, with no room for options or quoting
 _PART = r"[a-z0-9]+(?:(?:\.|__?|-+)[a-z0-9]+)*"
 _HOST = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*"

@@ -14,8 +14,8 @@ import htc_ep as cs
 report = load("report")
 READY = "HasSIF = True\nReadyDaemons = , STARTD\n"
 SLOTS = [
-    {"State": "Unclaimed", "Activity": "Idle", "Cpus": 12, "GPUs": 0, "JobsBlockedBy": "", "JobsReason": "idle for 20 min"},
-    {"State": "Claimed", "Activity": "Busy", "Cpus": 4, "GPUs": 1, "JobsBlockedBy": "", "JobsReason": "idle for 20 min"},
+    {"State": "Unclaimed", "Activity": "Idle", "Cpus": 12, "GPUs": 0, "JobsBlockedBy": "", "JobsBlockedReason": ""},
+    {"State": "Claimed", "Activity": "Busy", "Cpus": 4, "GPUs": 1, "JobsBlockedBy": "", "JobsBlockedReason": ""},
     {"State": "Claimed", "Activity": "Retiring", "Cpus": 2, "GPUs": 0},
     {"State": "Claimed", "Activity": "Idle", "Cpus": 8, "GPUs": 0},
 ]
@@ -28,7 +28,8 @@ def run_with(slots, daemon):
             return subprocess.CompletedProcess(command, 0, stdout="/run/address\n")
         if slots is None:
             raise subprocess.CalledProcessError(1, command)
-        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(daemon if "-startd" in command else slots))
+        answer = daemon if "-startd" in command else slots
+        return subprocess.CompletedProcess(command, 0, stdout=answer if isinstance(answer, str) else json.dumps(answer))
     return run
 
 
@@ -37,29 +38,69 @@ def files(detected):
 
 
 class Report(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        moved = mock.patch.object(report, "MOVED", os.path.join(self.dir.name, "bytes-moved.json"))
+        moved.start()
+        self.addCleanup(moved.stop)
+
     def report(self, slots=None, daemon=(), detected=READY, waiting=""):
         with mock.patch.object(cs, "read", side_effect=files(detected)), mock.patch.object(cs, "vpn_waiting", return_value=waiting), \
-                mock.patch.object(subprocess, "run", side_effect=run_with(slots, list(daemon))), \
+                mock.patch.object(subprocess, "run", side_effect=run_with(slots, daemon if isinstance(daemon, str) else list(daemon))), \
                 mock.patch.object(report, "history", return_value=(3, 1)):
             return report.report()
 
     def test_what_jobs_have(self):
         got = self.report(SLOTS, [{"TotalTransferInputMB": 1.5, "TotalTransferOutputMB": 0.25}])
         self.assertEqual(got, {"JobsDone": 3, "JobsCut": 1, "CpusBusy": 6, "GpusBusy": 1, "BytesIn": 1572864, "BytesOut": 262144,
-                               "JobsBlockedBy": "", "JobsReason": "idle for 20 min"})
+                               "JobsBlockedBy": "", "JobsReason": ""})
 
     def test_why_no_job_starts(self):
-        slots = [{"State": "Unclaimed", "Activity": "Idle", "Cpus": 20, "JobsBlockedBy": "owner, memory",
-                  "JobsReason": "the owner was active 3 min ago; only 250 MB of memory are free"}]
+        why = "the owner was active 3 min ago; only 250 MB of memory are free"
+        slots = [{"State": "Unclaimed", "Activity": "Idle", "Cpus": 20, "JobsBlockedBy": "owner, memory", "JobsBlockedReason": why}]
         got = self.report(slots)
-        self.assertEqual((got["JobsBlockedBy"], got["CpusBusy"], got["BytesIn"]), ("owner, memory", 0, 0))
+        self.assertEqual((got["JobsBlockedBy"], got["JobsReason"], got["CpusBusy"], got["BytesIn"]), ("owner, memory", why, 0, 0))
         self.assertEqual(self.report(None)["JobsBlockedBy"], "fault")
         self.assertEqual(self.report([])["JobsBlockedBy"], "fault")
+
+    def test_the_reason_goes_with_the_state(self):
+        # Only the categories that decide the machine's state, so that the reason is theirs
+        slots = [{"State": "Unclaimed", "Activity": "Idle", "Cpus": 20, "JobsBlockedBy": "owner, unseen, draining",
+                  "JobsBlockedReason": "the owner's load is unknown"}]
+        got = self.report(slots)
+        self.assertEqual((got["JobsBlockedBy"], got["JobsReason"]), ("unseen", "the owner's load is unknown"))
+
+    def test_before_owner_probe(self):
+        got = self.report([{"State": "Unclaimed", "Activity": "Idle", "Cpus": 20}])
+        self.assertEqual(got["JobsBlockedBy"], "starting")
+
+    def test_values_that_cannot_be(self):
+        slots = '[{"State": "Claimed", "Activity": "Busy", "Cpus": Infinity, "GPUs": NaN, "JobsBlockedBy": ""}]'
+        got = self.report(slots, '[{"TotalTransferInputMB": Infinity, "TotalTransferOutputMB": 1e300}]')
+        self.assertEqual((got["CpusBusy"], got["GpusBusy"], got["BytesIn"], got["BytesOut"]), (0, 0, 0, 0))
+        got = self.report([{"State": "Claimed", "Activity": "Busy", "Cpus": 2**62, "GPUs": True, "JobsBlockedBy": ""}] * 4)
+        self.assertEqual((got["CpusBusy"], got["GpusBusy"]), (0, 4))
+
+    def test_bytes_when_the_startd_starts_again(self):
+        def moved(daemon, slots=SLOTS):
+            got = self.report(slots, daemon)
+            return got["BytesIn"], got["BytesOut"]
+        mb = 2**20
+        self.assertEqual(moved([{"DaemonStartTime": 100, "TotalTransferInputMB": 2.0, "TotalTransferOutputMB": 1.0}]), (2 * mb, mb))
+        self.assertEqual(moved([{"DaemonStartTime": 100, "TotalTransferInputMB": 3.0, "TotalTransferOutputMB": 1.0}]), (3 * mb, mb))
+        self.assertEqual(moved([{"DaemonStartTime": 100}]), (3 * mb, mb))  # unknown, not zero
+        self.assertEqual(moved([]), (3 * mb, mb))
+        self.assertEqual(moved([], slots=None), (3 * mb, mb))
+        self.assertEqual(moved([{"DaemonStartTime": 200, "TotalTransferInputMB": 0.0, "TotalTransferOutputMB": 0.0}]), (3 * mb, mb))
+        self.assertEqual(moved([{"DaemonStartTime": 200, "TotalTransferInputMB": 5.0, "TotalTransferOutputMB": 0.5}]), (8 * mb, 1.5 * mb))
+        self.assertEqual(moved([{"TotalTransferInputMB": 1.0, "TotalTransferOutputMB": 0.5}]), (9 * mb, 2 * mb))  # less: it started again
+        self.assertEqual(self.report(detected="")["BytesIn"], 9 * mb)
 
     def test_before_the_startd(self):
         self.assertEqual(self.report(detected="")["JobsBlockedBy"], "selftest")
         got = self.report(detected=None, waiting="the VPN's broker or its Docker driver is not running")
-        self.assertEqual(got, {"JobsDone": 3, "JobsCut": 1, "JobsBlockedBy": "vpn",
+        self.assertEqual(got, {"JobsDone": 3, "JobsCut": 1, "BytesIn": 0, "BytesOut": 0, "JobsBlockedBy": "vpn",
                                "JobsReason": "waiting for the VPN: the VPN's broker or its Docker driver is not running"})
 
     def test_printed(self):

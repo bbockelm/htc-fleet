@@ -157,9 +157,13 @@ or output, and leaves out the rest after 300 lines in a minute from one file.
 startd's policy only follows. The reason is in the machine's ad and in the log.
 
 `ep report` prints, for htc-zygote, the cores and GPUs of running jobs, the
-bytes that file transfer moved since the startd started (the startd's
-`TotalTransferInputMB` and `TotalTransferOutputMB`), and `JobsBlockedBy` and
-`JobsReason` from the slots; before the startd runs, `selftest` or `vpn`.
+bytes that file transfer moved since the container started (the startd's
+`TotalTransferInputMB` and `TotalTransferOutputMB`, plus what it counted
+before it last started, kept in `/run/htc-ep-local`), and `JobsBlockedBy` and
+`JobsReason`. These are the categories that decide the machine's state (a
+problem, then draining, then the owner) and owner-probe's `JobsBlockedReason`
+for them; `starting` before owner-probe has run; before the startd runs,
+`selftest` or `vpn`.
 It also counts the jobs that ended since the container started, from the
 startd's history: `JobsCut` if the startd preempted or drained the job or it
 ended without an exit code of its own, `JobsDone` otherwise. It keeps how far

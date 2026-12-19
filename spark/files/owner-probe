@@ -2,7 +2,9 @@
 """Decide whether jobs may run here now. The startd runs this every few seconds and acts
 on JobsMayStart, JobsMustLeave and JobsMustDie. JobsReason says why, in the machine's ad
 and, whenever the answer changes, in the log. JobsBlockedBy says the same as categories:
-owner, unseen, memory, disk, load, fault, vpn and draining.
+owner, unseen, memory, disk, load, fault, vpn and draining. JobsBlockedReason says why
+for the categories that decide the machine's state for htc-zygote: a problem first,
+then draining, then the owner.
 
 A report that is missing or old makes its values unknown, which counts as the owner
 being here.
@@ -120,11 +122,14 @@ def main():
         fault = "this machine is not configured"
     connected = setting["JOB_NETWORK"] != "vpn" or "\nConnected = True\n" in (cs.read(cs.LOCAL + "/vpn") or "")
     may_start, must_leave, must_die, why = decide(seen, disk, fault, draining, os.environ, connected)
-    categories = blocked_by(*reasons(seen, disk, fault, draining, os.environ, connected))
+    leave, wait = reasons(seen, disk, fault, draining, os.environ, connected)
+    categories = blocked_by(leave, wait)
+    first = "; ".join(text for _, text in cs.first_blocked(leave + wait))
     for name, value in seen.items():
         print(f"{name} = {'undefined' if value is None else value}")
     print(f"HostDiskFreeMb = {disk}\nJobsMayStart = {may_start}\nJobsMustLeave = {must_leave}\n"
-          f"JobsMustDie = {must_die}\nJobsReason = \"{why}\"\nJobsBlockedBy = \"{', '.join(categories)}\"\n-")
+          f"JobsMustDie = {must_die}\nJobsReason = \"{why}\"\nJobsBlockedBy = \"{', '.join(categories)}\"\n"
+          f"JobsBlockedReason = \"{first}\"\n-")
 
     state = "jobs may start" if may_start else "jobs must leave" if must_leave else "no job may start"
     last = (cs.read(cs.LOGS + "/PolicyLog") or "").splitlines()[-1:]

@@ -125,6 +125,16 @@ class Decide(unittest.TestCase):
                              ({"OwnerIdleSeconds": 120, "HostMemAvailableMb": 150, "draining": True}, ["memory", "owner", "draining"])):
             self.assertEqual(blocked(**change), want, change)
 
+    def test_what_decides_the_state(self):
+        def first(disk=5000, fault=None, draining=False, **seen):
+            leave, wait = probe.reasons({**AWAY, **seen}, disk, fault, draining, LIMITS)
+            return cs.first_blocked(leave + wait)
+        self.assertEqual(first(), [])
+        self.assertEqual(first(OwnerIdleSeconds=120, HostMemAvailableMb=250), [("owner", "the owner was active 2 min ago"),
+                                                                             ("memory", "only 250 MB of memory are free")])
+        self.assertEqual(first(OwnerIdleSeconds=120, draining=True), [("draining", "no more jobs are wanted")])
+        self.assertEqual(first(OwnerLoad=None, draining=True, fault="no network x"), [("fault", "no network x"), ("unseen", "the owner's load is unknown")])
+
     def test_what_kills_jobs(self):
         self.assertEqual(self.decide(HostMemAvailableMb=99)[:3], (False, True, True))
 
