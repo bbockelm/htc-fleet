@@ -108,14 +108,11 @@ func TestUpdate(t *testing.T) {
 		if w.program.Sum != sum(goodProgram+"v2") {
 			t.Fatal("the new version is not in place")
 		}
+		w.prove = true
 		w.start(0)
-		if !w.agent.OnTrial() {
-			t.Fatal("not on trial")
-		}
-		// start does not wait for the proof as the real program does, which
-		// does no harm here.
-		if err := w.agent.Prove(t.Context()); err != nil {
-			t.Fatal(err)
+		w.prove = false
+		if w.agent.OnTrial() {
+			t.Fatal("still on trial")
 		}
 		w.until("a report", time.Minute, func() bool { st := w.fleet.Status(); return st.SelfUpdate == api.SelfUpdateOn && st.UpdateError == "" })
 		time.Sleep(time.Hour)
