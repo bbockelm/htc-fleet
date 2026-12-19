@@ -36,7 +36,7 @@ RuntimeDirectoryPreserve=yes
 # Control of Docker is control of the machine, so what follows limits mistakes
 # and damage through a bug, not a determined attacker in this process.
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_MAC_ADMIN
+CapabilityBoundingSet=CAP_MAC_ADMIN CAP_NET_ADMIN
 ProtectHome=read-only
 ProtectSystem=full
 @WRITABLE@PrivateTmp=yes
