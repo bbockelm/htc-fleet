@@ -779,8 +779,9 @@ warning for each such machine when a commit is accepted. It gets the release
 once it reports a policy that takes it. A machine that has not reported its
 policy is not held. A release of format 2 is held in the same way from a
 machine that has not reported that it reads format 2, and a release with a
-`report` command from one whose htc-zygote is from before it. Such a machine
-is offered its update of htc-zygote first, and gets the release once the new
+`report` command from one whose htc-zygote does not report the release
+features it knows, as versions up to v0.1.0-rc.13 do not. Such a machine is
+offered its update of htc-zygote first, and gets the release once the new
 htc-zygote has reported.
 
 A machine's page shows, under Local configuration, where each of htc-zygote's

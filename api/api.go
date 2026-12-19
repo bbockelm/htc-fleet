@@ -224,7 +224,8 @@ type Status struct {
 	// host sends none, and reads release.Format alone.
 	ReleaseFormats []int `json:"release_formats,omitempty"`
 	// ReleaseFeatures are those of release.Features that the host knows. A
-	// host from before them sends none, and refuses a release that uses one.
+	// host from before them sends none. Some of those run a release with
+	// report and some refuse it; the service sends one to neither.
 	ReleaseFeatures []string `json:"release_features,omitempty"`
 }
 

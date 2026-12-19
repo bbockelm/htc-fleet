@@ -289,7 +289,9 @@ line, each with the hash of the one before. Older files are compressed.
   updates of htc-zygote nor stopping. The state of the machine takes its reason from
   the report whose category decides it. `status` shows what the reports say.
   It runs once more after `idle` succeeds, before the container stops.
-  Hosts from before `report` refuse a release that has it.
+  Hosts from before `report` refuse a release that has it. The service sends
+  such a release only to a host that reports the release features it knows,
+  which versions up to v0.1.0-rc.13 do not.
 - For a release with [`isolation`](../release/isolation.go), htc-zygote loads
   its rules, the nftables table `inet htc_zygote`, before it makes any of the
   release's networks or starts any of its components. It keeps them as the

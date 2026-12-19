@@ -30,7 +30,7 @@ const (
 	// The service takes a machine that is silent for five minutes as off.
 	progressEvery = 3 * time.Minute
 	// activityRoom is how many bytes wait on disk for the service at most:
-	// months of them.
+	// about two weeks of a machine whose state changes often.
 	activityRoom = 8 << 20
 	// activitySource is the name of the one source in the spool.
 	activitySource = "records"
