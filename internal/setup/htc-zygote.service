@@ -20,6 +20,11 @@ TimeoutStartFailureMode=kill
 # A reload starts the program on disk and leaves containers running.
 # A stop or restart stops them.
 ExecReload=/bin/kill -HUP $MAINPID
+# An end without a clean exit, as a crash, is counted, and what runs jobs
+# stops if the agent keeps failing; a clean one, as for an update, is not. An
+# update on trial is not run, nor counted. An older version, put back by the
+# guard, lacks the command: "-" lets that pass.
+ExecStopPost=-@STOPJOBS@
 KillMode=mixed
 TimeoutStopSec=75
 Restart=always

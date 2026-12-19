@@ -219,6 +219,8 @@ Always: this cannot be turned off. The events are:
 | `component.draining` | A component began to drain before it stops, with why and the seconds it may take (`LimitSeconds`) |
 | `component.altered`, `component.removed` | Somebody else did something to a container, such as running a command in it |
 | `jobs.removed` | Containers that jobs left behind |
+| `jobs.stopped` | `htc-zygote stop-jobs` stopped the components that run jobs, after repeated crashes or when run by hand, with why and the components |
+| `jobs.held`, `jobs.resumed` | After repeated crashes, the components that run jobs stay stopped, and later start again |
 | `token.obtained` | The pool token's ID |
 | `service.unreachable`, `service.reachable` | After 15 minutes of silence |
 | `audit.lost`, `logs.lost` | Something was deleted or dropped before the service had it |
@@ -357,6 +359,8 @@ the owner resumes. The release's epoch counts only once it is good.
 |---|---|
 | Service out of reach | Everything goes on until the release's offline limit |
 | Agent crashes | Containers go on; the agent adopts them |
+| Agent crashes 3 times in 10 minutes, in one boot | The components that run jobs and the jobs' containers stop: on Linux at once, through `htc-zygote stop-jobs`, which systemd runs after each crash; on a Mac at the next start. They start again once the agent has run 5 minutes and the isolation is in place. An update on trial does not count |
+| A part of the agent panics | That part fails as it would on an error and starts again; the panic and its stack go to the service at most every 5 minutes |
 | Component exits | Its jobs are removed; it starts again after 5 seconds, then 10, up to 5 minutes |
 | Image cannot be downloaded | The running release goes on; nothing is drained |
 | Machine removed from the service | Everything stops at once |

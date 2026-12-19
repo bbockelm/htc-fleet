@@ -5,11 +5,13 @@ import (
 	"crypto/mldsa"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -44,12 +46,15 @@ type world struct {
 	offline bool // the service cannot be reached
 	hangs   bool // the service never answers to the audit trail and logs
 	boot    time.Time
+	boots   int      // counts reboots
 	program *Program // nil if it may not update itself
 	// prove makes start prove a new version before it runs it, as the
 	// program does.
 	prove bool
 
 	mu      sync.Mutex
+	panics  map[string]int // requests that panic, by path; "plan" counts plans
+	logged  strings.Builder
 	agent   *Agent
 	session *session
 	gone    chan struct{} // closed when the agent has ended
@@ -61,7 +66,14 @@ func (w *world) RoundTrip(r *http.Request) (*http.Response, error) {
 	w.mu.Lock()
 	offline := w.offline
 	hangs := w.hangs && (r.URL.Path == api.AuditPath || r.URL.Path == api.LogPath)
+	panics := w.panics[r.URL.Path] > 0
+	if panics {
+		w.panics[r.URL.Path]--
+	}
 	w.mu.Unlock()
+	if panics {
+		panic("the network panics at " + r.URL.Path)
+	}
 	if hangs {
 		<-r.Context().Done()
 		return nil, r.Context().Err()
@@ -98,7 +110,7 @@ func inWorld(t *testing.T, f func(*testing.T, *world)) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := &world{t: t, docker: newFakeDocker(), signer: key, boot: time.Now(), fleet: fleettest.New("https://fleet.test")}
+		w := &world{t: t, docker: newFakeDocker(), signer: key, boot: time.Now(), fleet: fleettest.New("https://fleet.test"), panics: map[string]int{}}
 		w.host = newFakeHost(w.docker)
 		w.cfg = &Config{
 			Service: "https://fleet.test", ReleaseKeys: []string{release.FormatPublicKey(key.PublicKey())},
@@ -136,12 +148,29 @@ func (w *world) start(crashAt int) {
 	a, unlock, err := New(w.cfg, Options{
 		Docker: d, Transport: w, Program: w.program, Clock: func() time.Duration { return time.Since(w.boot) },
 		isolation: w.host.use,
+		boot: func() string {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return strconv.Itoa(w.boots)
+		},
+		makePlan: func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform string) (*plan, error) {
+			w.mu.Lock()
+			n := w.panics["plan"]
+			if n > 0 {
+				w.panics["plan"]--
+			}
+			w.mu.Unlock()
+			if n > 0 {
+				panic("cannot make a plan")
+			}
+			return makePlan(d, keys, allow, maxEpoch, platform)
+		},
 		hasGPU: func() bool {
 			w.docker.mu.Lock()
 			defer w.docker.mu.Unlock()
 			return w.docker.gpu
 		},
-		Log: slog.New(slog.NewTextHandler(w.t.Output(), &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		Log: slog.New(slog.NewTextHandler(io.MultiWriter(w.t.Output(), (*worldLog)(w)), &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 			if a.Key == slog.TimeKey {
 				return slog.String("t", time.Since(w.boot).Round(time.Second/10).String())
 			}
@@ -162,10 +191,30 @@ func (w *world) start(crashAt int) {
 	gone := make(chan struct{})
 	go func() {
 		a.Run(ctx, leave)
+		if ctx.Err() != nil { // as systemd stops it, not a crash
+			a.Ended()
+		}
 		unlock()
 		close(gone)
 	}()
 	w.agent, w.session, w.gone, w.stop = a, s, gone, cancel
+}
+
+// worldLog keeps what the agent logs, as well as showing it.
+type worldLog world
+
+func (l *worldLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.logged.Write(p)
+}
+
+// log returns what the agent logged, its own lines and those it does not send
+// alike.
+func (w *world) log() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.logged.String()
 }
 
 // end stops the agent as systemd would.
@@ -203,6 +252,9 @@ func (w *world) reboot() {
 		w.mac.reboot()
 	}
 	w.docker.mu.Unlock()
+	w.mu.Lock()
+	w.boots++
+	w.mu.Unlock()
 	if err := os.RemoveAll(w.cfg.runDir); err != nil {
 		w.t.Fatal(err)
 	}
