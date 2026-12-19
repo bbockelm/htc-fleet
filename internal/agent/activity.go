@@ -1,24 +1,33 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
 const (
 	// reportEvery is how often a component's report command runs.
 	reportEvery = 30 * time.Second
+	// A report that takes longer than reportLimit hangs. Docker cannot stop
+	// a command that it runs in a container, so no other report starts until
+	// it ends, or until reportHang.
 	reportLimit = 20 * time.Second
-	// promptReport limits the last report when components must stop soon.
-	promptReport = 5 * time.Second
+	reportHang  = 24 * time.Hour
 	// reportFresh is how old a report may be and still say what happens now.
 	reportFresh = 2*reportEvery + reportLimit
+	// saveReports is how often a container's record is saved for its
+	// reports at most.
+	saveReports = time.Minute
 )
 
 // The states of a machine. When more than one holds, the first wins: a job
@@ -33,17 +42,20 @@ const (
 )
 
 // What each category of JobsBlockedBy makes of a machine with no job running,
-// and what it means to people. Any other category is a problem.
+// and what it means to people. release.ParseReport makes any other category
+// release.OtherBlock, a problem.
 var blockedBy = map[string]struct{ state, why string }{
-	"owner":    {StateOwner, "the owner is using the machine"},
-	"memory":   {StateOwner, "too little memory is free"},
-	"disk":     {StateOwner, "too little disk space is free"},
-	"load":     {StateOwner, "other programs keep the processors busy"},
-	"draining": {StateUpdating, "no more jobs start before the update"},
-	"fault":    {StateProblem, "something is wrong with the machine"},
-	"unseen":   {StateProblem, "whether the owner is using the machine cannot be seen"},
-	"selftest": {StateProblem, "the machine has not passed its self-test"},
-	"vpn":      {StateProblem, "the VPN is not ready"},
+	"owner":            {StateOwner, "the owner is using the machine"},
+	"memory":           {StateOwner, "too little memory is free"},
+	"disk":             {StateOwner, "too little disk space is free"},
+	"load":             {StateOwner, "other programs keep the processors busy"},
+	"draining":         {StateUpdating, "no more jobs start before the update"},
+	"starting":         {StateUpdating, "the machine is getting ready for jobs"},
+	"fault":            {StateProblem, "something is wrong with the machine"},
+	"unseen":           {StateProblem, "whether the owner is using the machine cannot be seen"},
+	"selftest":         {StateProblem, "the machine has not passed its self-test"},
+	"vpn":              {StateProblem, "the VPN is not ready"},
+	release.OtherBlock: {StateProblem, "jobs may not start"},
 }
 
 // Activity is what the machine does at the moment.
@@ -68,28 +80,62 @@ type ComponentReport struct {
 }
 
 // reports runs the report command of each running container that has one,
-// once every reportEvery.
+// once every reportEvery, and saves what the reports said now and then.
 func (e *engine) reports(ctx context.Context, v *view) {
 	for _, b := range v.boxes {
 		about := "report " + b.name
-		if !b.Running() || len(b.meta.Report) == 0 || e.busy[about] != nil {
+		if !b.Running() || len(b.meta.Report) == 0 {
 			continue
 		}
 		rec := e.record(b)
 		if rec.Leaving {
-			continue // its last report comes as it stops
+			continue
+		}
+		if rec.unsaved && time.Since(rec.savedAt) >= saveReports {
+			e.saveReport(b.name, rec)
+		} else if rec.unsaved {
+			v.again(time.Until(rec.savedAt.Add(saveReports)))
+		}
+		if e.busy[about] != nil {
+			if hung := "the report has not ended after " + reportLimit.String(); time.Since(rec.reportTried) >= reportLimit && rec.reportErr != hung {
+				e.log.Warn("a report hangs; no other starts until it ends", "component", b.name)
+				rec.reportErr = hung
+			}
+			continue
 		}
 		if wait := time.Until(rec.reportTried.Add(reportEvery)); wait > 0 {
 			v.again(wait)
 			continue
 		}
 		rec.reportTried = time.Now()
-		v.again(reportEvery)
+		v.again(min(reportEvery, reportLimit))
 		var got release.Report
-		e.start(ctx, about, "report", reportLimit, func(ctx context.Context) (err error) {
+		e.start(ctx, about, "report", reportHang, func(ctx context.Context) (err error) {
 			got, err = e.report(ctx, b)
 			return err
 		}, func(err error) { e.reported(b, rec, got, err) })
+	}
+}
+
+// saveReport saves the record of a container for what its reports said,
+// unless it is no longer the component's.
+func (e *engine) saveReport(name string, rec *record) {
+	rec.unsaved = false
+	if rec.Leaving || e.files.record(name).Container != rec.Container {
+		return // the files of one that goes are deleted
+	}
+	rec.savedAt = time.Now()
+	if err := e.files.saveRecord(name, rec); err != nil {
+		e.log.Error("could not save a report", "component", name, "error", err)
+	}
+}
+
+// saveReports saves the reports that are not saved yet.
+func (e *engine) saveReports() {
+	for _, rec := range e.records {
+		if rec.unsaved {
+			e.saveReport(rec.name, rec)
+		}
 	}
 }
 
@@ -102,6 +148,9 @@ func (e *engine) report(ctx context.Context, b *box) (release.Report, error) {
 	if code != 0 {
 		return release.Report{}, fmt.Errorf("%s exited with status %d%s", b.meta.Report[0], code, lastLine(out))
 	}
+	if len(out) >= min(release.MaxReport, docker.MaxExecOutput) {
+		return release.Report{}, fmt.Errorf("the report has %d bytes or more, too many to read", len(out))
+	}
 	return release.ParseReport(out)
 }
 
@@ -110,19 +159,26 @@ func (e *engine) report(ctx context.Context, b *box) (release.Report, error) {
 // restarts.
 func (e *engine) reported(b *box, rec *record, got release.Report, err error) {
 	if err != nil {
-		if rec.reportErr != err.Error() {
-			e.log.Warn("the report failed", "component", b.name, "error", err)
+		// What the command printed is in the error, and goes to terminals.
+		why := strings.Map(func(c rune) rune {
+			if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) {
+				return -1
+			}
+			return c
+		}, err.Error())
+		if rec.reportErr != why {
+			e.log.Warn("the report failed", "component", b.name, "error", why)
 		}
-		rec.reportErr = err.Error()
+		rec.reportErr = why
 		return
 	}
-	rec.reportErr = ""
-	changed := rec.Report == nil || !reflect.DeepEqual(*rec.Report, got)
+	rec.reportErr, rec.name = "", b.name
+	if rec.Report == nil || !reflect.DeepEqual(*rec.Report, got) {
+		rec.unsaved = true
+	}
 	rec.Report, rec.ReportAt = &got, time.Now()
-	if changed && !rec.Leaving { // the files of one that goes are deleted
-		if err := e.files.saveRecord(b.name, rec); err != nil {
-			e.log.Error("could not save a report", "component", b.name, "error", err)
-		}
+	if rec.unsaved && time.Since(rec.savedAt) >= saveReports {
+		e.saveReport(b.name, rec)
 	}
 }
 
@@ -197,17 +253,9 @@ func (e *engine) facts(s *State, r *report) (f facts) {
 // classify decides the state of the machine, and why.
 func classify(f facts, reports []release.Report) (state, why string) {
 	var cpus, gpus int64
-	var blocked []string
-	reason := ""
 	for _, r := range reports {
-		cpus += r.CpusBusy
-		gpus += r.GpusBusy
-		for _, c := range r.JobsBlockedBy {
-			blocked = addOnce(blocked, c)
-		}
-		if len(r.JobsBlockedBy) > 0 && reason == "" {
-			reason = r.JobsReason
-		}
+		cpus = addUpTo(cpus, r.CpusBusy)
+		gpus = addUpTo(gpus, r.GpusBusy)
 	}
 	switch {
 	case cpus > 0 || gpus > 0:
@@ -221,21 +269,29 @@ func classify(f facts, reports []release.Report) (state, why string) {
 	case len(reports) == 0:
 		return "", ""
 	}
+	// The reason is that of the report whose category decides the state.
 	state, why = StateReady, "jobs may start; none is running"
 	rank := []string{StateProblem, StateUpdating, StateOwner, StateReady}
-	for _, c := range blocked {
-		b, ok := blockedBy[c]
-		if !ok {
-			b.state, b.why = StateProblem, "jobs may not start: "+c
+	for _, r := range reports {
+		for _, c := range r.JobsBlockedBy {
+			b, ok := blockedBy[c]
+			if !ok {
+				b = blockedBy[release.OtherBlock]
+			}
+			if slices.Index(rank, b.state) < slices.Index(rank, state) {
+				state, why = b.state, cmp.Or(r.JobsReason, b.why)
+			}
 		}
-		if slices.Index(rank, b.state) < slices.Index(rank, state) {
-			state, why = b.state, b.why
-		}
-	}
-	if state != StateReady && reason != "" {
-		why = reason
 	}
 	return state, why
+}
+
+// addUpTo adds two counters of zero or more, and stops at the largest.
+func addUpTo(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }
 
 // busy says what running jobs have.

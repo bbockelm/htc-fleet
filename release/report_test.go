@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseReport(t *testing.T) {
@@ -36,9 +37,33 @@ Strange = what
 		"BytesIn = lots",
 		"BytesOut = 99999999999999999999",
 		strings.Repeat("# long\n", 3000),
+		"CpusBusy = 1\n" + strings.Repeat("#", MaxReport-13), // as much as is kept: it may have been cut
 	} {
 		if _, err := ParseReport(bad); err == nil {
 			t.Errorf("%.30q: accepted", bad)
 		}
+	}
+	if _, err := ParseReport("CpusBusy = 1\n" + strings.Repeat("#", MaxReport-14)); err != nil {
+		t.Errorf("just short of the most: %v", err)
+	}
+}
+
+// What a report says is kept within bounds.
+func TestParseReportBounds(t *testing.T) {
+	long := strings.Repeat("é", MaxReason)
+	got, err := ParseReport("JobsBlockedBy = owner, Gremlins, \x1b[31mfault, dust\n" +
+		"JobsReason = \"the \x1b[2Jowner\u202e is \xffhere\"\nCpusBusy = 9223372036854775807\nBytesIn = 9223372036854775807\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"owner", OtherBlock}; !reflect.DeepEqual(got.JobsBlockedBy, want) {
+		t.Errorf("categories %q", got.JobsBlockedBy)
+	}
+	if got.JobsReason != "the [2Jowner is here" || got.CpusBusy != maxBusy || got.BytesIn != maxCount {
+		t.Errorf("%+v", got)
+	}
+	got, err = ParseReport("JobsReason = " + long)
+	if err != nil || len(got.JobsReason) > MaxReason || !utf8.ValidString(got.JobsReason) || !strings.HasSuffix(got.JobsReason, "é...") {
+		t.Errorf("%d bytes: %q, %v", len(got.JobsReason), got.JobsReason, err)
 	}
 }

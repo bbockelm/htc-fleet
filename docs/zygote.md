@@ -263,16 +263,19 @@ line, each with the hash of the one before. Older files are compressed.
   replaced, even if it is wanted again. `drain_limit_seconds` of 0 does not wait.
 - Containers with the `job_label` are removed whenever the component is not
   running. It needs `docker_socket`.
-- `report` runs in the container every 30 seconds, and once more before the
-  container is stopped. It prints lines of `Name = Value`: `CpusBusy` and
-  `GpusBusy` (what running jobs have), `JobsDone`, `JobsCut`, `BytesIn` and
-  `BytesOut` (whole numbers since the container started), `JobsBlockedBy`
-  (why no job may start: any of `owner`, `memory`, `disk`, `load`, `draining`,
-  `fault`, `unseen`, `selftest` and `vpn`; empty when jobs may start) and
-  `JobsReason` (the same for people). Other names are ignored. Standard output
-  and standard error are read together; a report must fit in 4 KB. It has 20
-  seconds. `status` shows what the reports say. Hosts from before `report`
-  refuse a release that has it.
+- `report` runs in the container every 30 seconds. It prints lines of
+  `Name = Value`: `CpusBusy` and `GpusBusy` (what running jobs have),
+  `JobsDone`, `JobsCut`, `BytesIn` and `BytesOut` (whole numbers since the
+  container started), `JobsBlockedBy` (why no job may start: any of `owner`,
+  `memory`, `disk`, `load`, `draining`, `starting`, `fault`, `unseen`,
+  `selftest` and `vpn`, and `other` stands for any other; empty when jobs may
+  start) and `JobsReason` (the same for people; control characters are removed
+  and it is cut at 300 bytes). Other names are ignored. Standard output and
+  standard error are read together, and a report of 4096 bytes or more is
+  refused. A report that runs for over 20 seconds is shown as hanging, and the
+  next starts only once it ends. The state of the machine takes its reason from
+  the report whose category decides it. `status` shows what the reports say.
+  Hosts from before `report` refuse a release that has it.
 - For a release with [`isolation`](../release/isolation.go), htc-zygote loads
   its rules, the nftables table `inet htc_zygote`, before it makes any of the
   release's networks or starts any of its components. It keeps them as the

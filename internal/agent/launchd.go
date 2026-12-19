@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/docker"
@@ -109,16 +110,29 @@ func (l launchctl) Job(ctx context.Context, label string) (launchdJob, error) {
 	return parsePrint(out), nil
 }
 
+// Run runs a command as Exec does in a container: it keeps the first
+// docker.MaxExecOutput bytes of the output, and when ctx ends it kills the
+// command and what it started, and stops waiting for what keeps the output
+// open.
 func (launchctl) Run(ctx context.Context, _ string, cmd, env []string) (int, string, error) {
 	c := exec.CommandContext(ctx, cmd[0], cmd[1:]...) //nolint:gosec // a program that the policy allows
 	c.Env, c.Dir = env, "/"
-	out, err := c.CombinedOutput()
+	out := &docker.Limited{Left: docker.MaxExecOutput}
+	c.Stdout, c.Stderr = out, out
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
+	c.WaitDelay = runWaitDelay
+	err := c.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-		return exit.ExitCode(), string(out), nil
+		return exit.ExitCode(), out.String(), nil
 	}
-	return 0, string(out), err
+	return 0, out.String(), err
 }
+
+// runWaitDelay is how long Run waits for the output to close once the
+// command ended or was killed.
+var runWaitDelay = 5 * time.Second
 
 // parsePrint reads what launchctl print says about a job: the lines one tab
 // in, such as "pid = 123" or "last exit code = 78: EX_CONFIG". A value that it

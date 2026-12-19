@@ -105,6 +105,9 @@ type record struct {
 
 	reportErr   string    // why the last report failed
 	reportTried time.Time // when the last report began
+	name        string    // the component's, once it reports
+	unsaved     bool      // a report since the record was last saved
+	savedAt     time.Time // when it was last saved for a report
 	seen        time.Time // running since, as far as this program saw
 	counted     bool      // its exit is
 	box         *box      // as last seen, once this program is done making it
@@ -233,6 +236,7 @@ func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
 		<-isolating // nothing of the isolation changes once this returns
 	}()
 	defer close(e.ended)
+	defer e.saveReports()
 	e.countStart()
 	go e.watch(work)
 	go func() {
@@ -437,8 +441,8 @@ func (e *engine) setGoal(g goal) {
 func (e *engine) start(ctx context.Context, about, what string, limit time.Duration, f func(context.Context) error, done func(error)) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	w := &work{what: what, cancel: cancel}
-	if what == "stop" || what == "update" {
-		w.cancel = func() {} // wanted whatever the goal
+	if what == "stop" || what == "update" || what == "report" {
+		w.cancel = func() {} // wanted whatever the goal; Docker would not stop a report
 	}
 	e.busy[about] = w
 	go func() {
@@ -947,30 +951,12 @@ func (e *engine) stop(ctx context.Context, b *box) {
 	e.log.Info("stopping", "component", b.name)
 	e.leave(b)
 	why := cmp.Or(e.goal.why, "to be replaced, or no longer needed")
-	// The last report says what the container did since the one before.
-	rec, last := e.record(b), b.Running() && len(b.meta.Report) > 0
-	limit := reportLimit
-	if e.goal.prompt {
-		limit = promptReport
-	}
-	var got release.Report
-	var reportErr error
-	e.start(ctx, b.name, "stop", limit+timeout+time.Minute, func(ctx context.Context) error {
-		if last {
-			rctx, cancel := context.WithTimeout(ctx, limit)
-			got, reportErr = e.report(rctx, b)
-			cancel()
-		}
+	e.start(ctx, b.name, "stop", timeout+time.Minute, func(ctx context.Context) error {
 		if err := e.docker.Stop(ctx, b.ID, timeout); err != nil && !docker.IsNotFound(err) {
 			e.log.Warn("could not stop a container; removing it", "component", b.name, "error", err)
 		}
 		return e.discard(ctx, b, why)
-	}, func(err error) {
-		if last {
-			e.reported(b, rec, got, reportErr)
-		}
-		e.failed("removing "+b.name, err)
-	})
+	}, func(err error) { e.failed("removing "+b.name, err) })
 }
 
 // discard removes a container and the files it was given.

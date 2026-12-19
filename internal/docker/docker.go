@@ -333,8 +333,11 @@ func (c *Client) Remove(ctx context.Context, id string) error {
 	return err
 }
 
+// MaxExecOutput is how much of a command's output Exec keeps.
+const MaxExecOutput = 4096
+
 // Exec runs a command in a container and returns its exit status and the
-// beginning of its output.
+// beginning of its output: at most MaxExecOutput bytes.
 func (c *Client) Exec(ctx context.Context, id string, cmd []string) (int, string, error) {
 	var created struct{ ID string }
 	err := c.do(ctx, http.MethodPost, "/containers/"+id+"/exec", nil, map[string]any{
@@ -348,7 +351,7 @@ func (c *Client) Exec(ctx context.Context, id string, cmd []string) (int, string
 		return 0, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	out := &limited{left: 4096}
+	out := &Limited{Left: MaxExecOutput}
 	if err := Demultiplex(out, resp.Body); err != nil {
 		return 0, out.String(), err
 	}
@@ -365,18 +368,21 @@ func (c *Client) Exec(ctx context.Context, id string, cmd []string) (int, string
 	return done.ExitCode, out.String(), nil
 }
 
-// limited keeps the first bytes written to it and drops the rest.
-type limited struct {
-	bytes.Buffer
-	left int
+// Limited keeps the first Left bytes written to it and drops the rest. It
+// is no io.ReaderFrom, so that io.Copy goes through Write.
+type Limited struct {
+	buf  bytes.Buffer
+	Left int
 }
 
-func (l *limited) Write(p []byte) (int, error) {
-	n := min(len(p), l.left)
-	l.left -= n
-	l.Buffer.Write(p[:n])
+func (l *Limited) Write(p []byte) (int, error) {
+	n := min(len(p), l.Left)
+	l.Left -= n
+	l.buf.Write(p[:n])
 	return len(p), nil
 }
+
+func (l *Limited) String() string { return l.buf.String() }
 
 // Demultiplex copies a stream in which Docker interleaves stdout and stderr.
 func Demultiplex(w io.Writer, r io.Reader) error {

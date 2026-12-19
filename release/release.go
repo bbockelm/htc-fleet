@@ -169,9 +169,9 @@ type Component struct {
 	Idle               []string `json:"idle,omitempty"`
 	DrainLimitSeconds  int      `json:"drain_limit_seconds,omitempty"`
 	StopTimeoutSeconds int      `json:"stop_timeout_seconds,omitempty"`
-	// Report is run in the container every 30 seconds while it runs, and once
-	// more before it is stopped. It prints what ParseReport reads. Hosts from
-	// before it refuse a release that has it.
+	// Report is run in the container every 30 seconds while it runs. It
+	// prints what ParseReport reads. Hosts from before it refuse a release
+	// that has it.
 	Report []string `json:"report,omitempty"`
 
 	// JobLabel marks containers that this component starts through the Docker

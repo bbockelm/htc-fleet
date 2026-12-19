@@ -46,3 +46,17 @@ func TestReadLines(t *testing.T) {
 		}
 	}
 }
+
+// Demultiplex into a Limited keeps only the beginning: io.Copy must not get
+// around Write.
+func TestLimited(t *testing.T) {
+	var stream bytes.Buffer
+	for range 3 {
+		stream.Write([]byte{1, 0, 0, 0, 0, 0, 0x10, 0})
+		stream.Write(bytes.Repeat([]byte("x"), 0x1000))
+	}
+	out := &Limited{Left: MaxExecOutput}
+	if err := Demultiplex(out, &stream); err != nil || len(out.String()) != MaxExecOutput {
+		t.Errorf("%d bytes, %v", len(out.String()), err)
+	}
+}

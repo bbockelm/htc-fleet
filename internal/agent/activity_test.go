@@ -1,7 +1,9 @@
 package agent
 
 import (
-	"slices"
+	"fmt"
+	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -11,8 +13,8 @@ import (
 )
 
 // reporting is the sample release, with a component that reports.
-func reporting(version string) *release.Release {
-	r := sample(version)
+func reporting() *release.Release {
+	r := sample("1")
 	r.Components[1].Report = []string{"report"}
 	return r
 }
@@ -33,7 +35,7 @@ func (w *world) activity(state string) Activity {
 
 func TestActivity(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
-		g := w.want(reporting("1"))
+		g := w.want(reporting())
 		w.start(0)
 		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
 		a := w.activity(StateReady)
@@ -65,14 +67,16 @@ func TestActivity(t *testing.T) {
 		w.docker.reportOut = ""
 		w.docker.mu.Unlock()
 		w.activity(StateReady)
-		// It reports once more as it stops.
+		// A stop does not wait for a report.
+		w.docker.mu.Lock()
+		before := w.docker.reports
+		w.docker.mu.Unlock()
 		w.end()
 		w.docker.mu.Lock()
-		log := slices.Clone(w.docker.log)
+		after := w.docker.reports
 		w.docker.mu.Unlock()
-		i := slices.IndexFunc(log, func(s string) bool { return strings.HasPrefix(s, "stop ep") })
-		if i < 1 || log[i-1] != "report ep" {
-			t.Errorf("no report just before the stop: %s", strings.Join(log, ", "))
+		if after != before {
+			t.Errorf("%d reports as it stopped", after-before)
 		}
 		w.notRecorded("component.altered")
 	})
@@ -81,7 +85,7 @@ func TestActivity(t *testing.T) {
 // A pause is its own state, also while the components stop.
 func TestActivityPaused(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
-		g := w.want(reporting("1"))
+		g := w.want(reporting())
 		w.start(0)
 		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
 		w.activity(StateReady)
@@ -115,11 +119,119 @@ func TestClassify(t *testing.T) {
 		{"owner says why", facts{}, []release.Report{{JobsBlockedBy: []string{"memory"}, JobsReason: "only 1 GB is free"}}, StateOwner, "only 1 GB is free"},
 		{"worst first", facts{}, []release.Report{{JobsBlockedBy: []string{"owner", "selftest"}}}, StateProblem, "the machine has not passed its self-test"},
 		{"draining", facts{}, []release.Report{{JobsBlockedBy: []string{"draining"}}}, StateUpdating, "no more jobs start before the update"},
-		{"unknown", facts{}, []release.Report{{JobsBlockedBy: []string{"gremlins"}}}, StateProblem, "jobs may not start: gremlins"},
+		{"other", facts{}, []release.Report{{JobsBlockedBy: []string{release.OtherBlock}}}, StateProblem, "jobs may not start"},
+		{"unknown", facts{}, []release.Report{{JobsBlockedBy: []string{"gremlins"}}}, StateProblem, "jobs may not start"},
+		{"starting", facts{}, []release.Report{ready, {JobsBlockedBy: []string{"starting"}}}, StateUpdating, "the machine is getting ready for jobs"},
+		{"the reason of the worst", facts{}, []release.Report{
+			{JobsBlockedBy: []string{"owner"}, JobsReason: "the keyboard was used"},
+			{JobsBlockedBy: []string{"fault"}, JobsReason: "there is no network chtc-jobs"},
+			{JobsBlockedBy: []string{"memory"}, JobsReason: "only 1 GB is free"},
+		}, StateProblem, "there is no network chtc-jobs"},
+		{"the worst without a reason", facts{}, []release.Report{
+			{JobsBlockedBy: []string{"owner"}, JobsReason: "the keyboard was used"}, {JobsBlockedBy: []string{"vpn"}},
+		}, StateProblem, "the VPN is not ready"},
+		{"too many cores", facts{}, []release.Report{{CpusBusy: math.MaxInt64}, {CpusBusy: math.MaxInt64}}, StateWorking,
+			fmt.Sprintf("jobs have %d cores", int64(math.MaxInt64))},
 	} {
 		state, why := classify(c.f, c.reports)
 		if state != c.state || why != c.why {
 			t.Errorf("%s: %s, %q; want %s, %q", c.name, state, why, c.state, c.why)
 		}
+	}
+}
+
+// A report that hangs is not run again until it ends.
+func TestActivityReportHangs(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		g := w.want(reporting())
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.activity(StateReady)
+		hang := make(chan struct{})
+		w.docker.mu.Lock()
+		w.docker.reportHangs = hang
+		before := w.docker.reports
+		w.docker.mu.Unlock()
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		w.docker.mu.Lock()
+		ran := w.docker.reports - before
+		w.docker.reportHangs = nil
+		w.docker.mu.Unlock()
+		if a := w.agent.overview().Activity; ran != 1 || a == nil || len(a.Reports) != 1 || !strings.Contains(a.Reports[0].Error, "has not ended") {
+			t.Errorf("%d reports ran; %+v", ran, a)
+		}
+		close(hang)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if a := w.agent.overview().Activity; a == nil || a.State != StateReady || a.Reports[0].Error != "" {
+			t.Errorf("after it ended: %+v", a)
+		}
+	})
+}
+
+// Reports are saved with the record at most once a minute, and as the agent
+// leaves; never over the record of another container.
+func TestActivitySaved(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		g := w.want(reporting())
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.activity(StateReady)
+		saved := func() *record {
+			var rec record
+			if err := readJSON(filepath.Join(w.cfg.stateDir, "components", "ep", "record"), &rec); err != nil {
+				t.Fatal(err)
+			}
+			return &rec
+		}
+		// Each report differs, as JobsDone counts them.
+		first := saved()
+		if first.Report == nil {
+			t.Fatal("the first report was not saved")
+		}
+		time.Sleep(reportEvery + time.Second)
+		synctest.Wait()
+		if got := saved(); got.Report.JobsDone != first.Report.JobsDone {
+			t.Errorf("saved again after %v", reportEvery)
+		}
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if got := saved(); got.Report.JobsDone == first.Report.JobsDone {
+			t.Error("not saved after a minute")
+		}
+		time.Sleep(reportEvery + time.Second)
+		synctest.Wait()
+		latest := w.agent.overview().Activity.Reports[0].JobsDone
+		w.kill()
+		if got := saved(); got.Report.JobsDone != latest {
+			t.Errorf("as it left: %d, not %d", got.Report.JobsDone, latest)
+		}
+
+		// One that is not the component's record is not saved over.
+		w.start(0)
+		w.activity(StateReady)
+		rec := saved()
+		rec.Container = "another"
+		if err := writeJSON(filepath.Join(w.cfg.stateDir, "components", "ep", "record"), rec); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(3 * time.Minute)
+		synctest.Wait()
+		if got := saved(); got.Container != "another" {
+			t.Errorf("saved over: %+v", got)
+		}
+	})
+}
+
+// Each category that a report may give has a state.
+func TestEveryCategoryHasAState(t *testing.T) {
+	for _, c := range append(release.BlockedBy, release.OtherBlock) {
+		if _, ok := blockedBy[c]; !ok {
+			t.Errorf("%s has no state", c)
+		}
+	}
+	if len(blockedBy) != len(release.BlockedBy)+1 {
+		t.Errorf("%d states for %d categories", len(blockedBy), len(release.BlockedBy)+1)
 	}
 }
