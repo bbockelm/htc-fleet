@@ -643,11 +643,24 @@ func TestKernel(t *testing.T) {
 		tamper(t, w, c, kp, host)
 	})
 
+	// reload changes the configuration and waits for a report of the rules
+	// that it and the network make now, past any report of earlier rules.
+	dir := t.TempDir()
 	reload := func(t *testing.T, what string, f func(*config)) {
 		t.Helper()
 		cfg.set(f)
 		kp.k.Poke()
-		kp.loaded(t, what, anyStatus)
+		kp.loaded(t, what, func(s Status) bool {
+			spec, err := cfg.spec(host, dir)
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			r, err := Compile(spec)
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			return s.Rules != nil && Text(s.Rules) == Text(r)
+		})
 	}
 	t.Run("another host on the LAN", func(t *testing.T) {
 		w.t = t
@@ -774,6 +787,7 @@ func vpnTunnel(t *testing.T, w *world, kp *keeper, reload func(*testing.T, strin
 		for _, role := range []string{"host", "router"} {
 			w.ip(role, "link", "del", "vpn0")
 		}
+		kp.loaded(t, "the tunnel gone", func(s Status) bool { return !slices.Contains(s.Rules.PointToPoint, "vpn0") })
 	}()
 	for _, a := range []string{"128.105.82.217/32", "128.104.9.9/32", "10.88.0.5/32", "10.88.0.6/32", "198.18.82.217/32", "240.0.0.9/32"} {
 		w.ip("router", "addr", "add", a, "dev", "lo")
