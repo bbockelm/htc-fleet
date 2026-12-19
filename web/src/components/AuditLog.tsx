@@ -8,7 +8,7 @@ import { order, type Column, type View } from '@/lib/table';
 import { useView } from '@/lib/useView';
 import { Choice, cleared, Found, Nothing, Pager, SortChoice, Table, TextFilter, TimeFilter, Tools } from './DataTable';
 import { PersonName } from './Person';
-import { Badge, Loaded, Notice } from './ui';
+import { Badge, Loaded, Notice, useShown } from './ui';
 
 const filterKeys = ['q', 'source', 'machine', 'actor', 'event', 'from', 'to', 'failed'];
 
@@ -29,11 +29,13 @@ export function auditQuery(view: View, events: string[] = []): URLSearchParams {
 }
 
 function useAudit(machine: string | undefined, query: URLSearchParams) {
+  const shown = useShown();
   return useQuery({
     queryKey: ['audit', machine ?? '', query.toString()],
     queryFn: () => api.audit(machine, query),
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    enabled: shown,
+    refetchInterval: shown ? 15_000 : false,
   });
 }
 
@@ -82,7 +84,7 @@ const what: Column<AuditEntry> = { key: 'event', head: 'What', sort: bySort, cel
 
 // AuditLog shows what the service recorded and what machines say about
 // themselves: of one machine, or of all.
-export function AuditLog({ machine, prefix = '' }: { machine?: string; prefix?: string }) {
+export function AuditLog({ machine, prefix = '', scroll }: { machine?: string; prefix?: string; scroll?: boolean }) {
   const view = useView(prefix);
   const query = auditQuery(view);
   const log = useAudit(machine, query);
@@ -129,7 +131,7 @@ export function AuditLog({ machine, prefix = '' }: { machine?: string; prefix?: 
             {p.entries.length === 0 ? (
               <Nothing filtered={active.length > 0} />
             ) : (
-              <Table label="Audit log" columns={columns} rows={p.entries} rowKey={(e) => e.id} view={view} fallback="-at" />
+              <Table label="Audit log" columns={columns} rows={p.entries} rowKey={(e) => e.id} view={view} fallback="-at" scroll={scroll} />
             )}
             <Pager page={p.page} pages={Math.ceil(p.total / p.size)} onPage={(n) => view.set({ page: String(n) })} />
           </>

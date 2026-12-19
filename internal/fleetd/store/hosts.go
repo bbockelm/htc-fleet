@@ -203,6 +203,10 @@ func (s *Store) Revoke(ctx context.Context, a Actor, id string) error {
 			millis(s.now()), id); err != nil {
 			return err
 		}
+		// What it did until now stays with its team.
+		if err := s.endMachineTeam(ctx, t, a, millis(s.now()), id); err != nil {
+			return err
+		}
 		detail := ""
 		if state == StateAwaiting {
 			detail = "It had yet to be approved."

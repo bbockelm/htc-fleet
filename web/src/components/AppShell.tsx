@@ -10,6 +10,9 @@ import { ErrorText, Loaded, Notice } from './ui';
 
 const mine: [string, string][] = [
   ['/', 'My machines'],
+  ['/leaderboard', 'Leaderboard'],
+  ['/teams', 'Teams'],
+  ['/institutions', 'Institutions'],
   ['/add', 'Add a machine'],
 ];
 const staff: [string, string][] = [
@@ -67,7 +70,7 @@ function Frame({ session, path, children }: { session: Session; path: string; ch
         href={href}
         prefetch={false}
         onClick={() => setOpen(false)}
-        aria-current={path === href || (href === '/lists' && path.startsWith('/lists/')) ? 'page' : undefined}
+        aria-current={path === href || (href !== '/' && path.startsWith(href + '/')) ? 'page' : undefined}
         className="flex items-center justify-between rounded-sm px-3 py-2 text-ink-100 hover:bg-ink-800 aria-[current=page]:bg-brand-700 aria-[current=page]:text-white"
       >
         {label}

@@ -22,6 +22,9 @@ type Query struct {
 	// Without either they are the last ones of all.
 	Before, After string
 	Limit         int
+	// Shown, if not nil, changes each line's text before it is matched
+	// and given.
+	Shown func(string) string
 }
 
 // Entry is a line, or a note between two lines.
@@ -99,10 +102,11 @@ func parsePosition(s string) (p position, err error) {
 type match struct {
 	from, to int64
 	words    []string
+	shown    func(string) string
 }
 
 func newMatch(q *Query) match {
-	m := match{to: 1<<63 - 1, words: strings.Fields(strings.ToLower(q.Text))}
+	m := match{to: 1<<63 - 1, words: strings.Fields(strings.ToLower(q.Text)), shown: q.Shown}
 	if !q.From.IsZero() {
 		m.from = q.From.UnixMilli()
 	}
@@ -127,8 +131,11 @@ func (m match) entry(line []byte) (Entry, bool) {
 		return e, len(m.words) == 0
 	}
 	e.Seq, e.Text = r.a, r.text
+	if m.shown != nil {
+		e.Text = m.shown(e.Text)
+	}
 	if len(m.words) > 0 {
-		low := strings.ToLower(r.text)
+		low := strings.ToLower(e.Text)
 		for _, w := range m.words {
 			if !strings.Contains(low, w) {
 				return e, false

@@ -1,5 +1,6 @@
 'use client';
 
+import { createContext, useContext, useId, useState } from 'react';
 import { useNow } from '@/lib/hooks';
 import { ago, dateTime } from '@/lib/format';
 import type { Agent, State } from '@/lib/api';
@@ -24,6 +25,52 @@ export function Card({ title, children, id }: { title?: string; children: React.
       {children}
     </section>
   );
+}
+
+// Shown says whether what is inside a Section is in view. What polls stops
+// while its section is closed.
+const Shown = createContext(true);
+export const useShown = () => useContext(Shown);
+
+// Section is a card whose heading opens and closes it. What it holds is made
+// when it is first opened and hidden while it is closed. hint says, in the
+// heading, what is inside.
+export function Section({ title, hint, open: initial = true, children }: { title: string; hint?: string; open?: boolean; children: React.ReactNode }) {
+  const [open, setOpen] = useState(initial);
+  // What is inside is made on the first opening, and kept after: closing a
+  // section keeps what was typed in it.
+  const [opened, setOpened] = useState(initial);
+  const id = useId();
+  return (
+    <section aria-label={title} className="rounded-lg border border-line bg-card">
+      <h2 className="text-lg font-semibold text-strong">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => {
+            setOpen(!open);
+            setOpened(true);
+          }}
+          className="flex min-h-12 w-full flex-wrap items-center gap-x-2 rounded-lg px-4 py-3 text-left sm:px-5"
+        >
+          <span aria-hidden="true" className={`inline-block w-4 text-center text-base text-muted transition-transform ${open ? 'rotate-90' : ''}`}>
+            ▸
+          </span>
+          <span className="break-words">{title}</span>
+          {hint && <span className="ml-auto min-w-0 pl-6 text-sm font-normal break-words text-muted">{hint}</span>}
+        </button>
+      </h2>
+      <div id={id} hidden={!open} className="px-4 pb-4 sm:px-5 sm:pb-5">
+        {opened && <Shown.Provider value={open}>{children}</Shown.Provider>}
+      </div>
+    </section>
+  );
+}
+
+// StaffOnly marks what only staff see or do.
+export function StaffOnly() {
+  return <span className="inline-block rounded-full border border-line px-2 py-0.5 text-xs font-medium whitespace-nowrap text-muted">Staff only</span>;
 }
 
 const tones = {

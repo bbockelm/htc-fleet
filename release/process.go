@@ -107,10 +107,10 @@ func ASCIIPath(p string) bool {
 }
 
 // HostPrograms are the programs of the host that a process runs: Program and
-// the first word of Reload, Drain and Idle.
+// the first word of Reload, Drain, Idle and Report.
 func (c *Component) HostPrograms() []string {
 	programs := []string{c.Program}
-	for _, command := range [][]string{c.Reload, c.Drain, c.Idle} {
+	for _, command := range [][]string{c.Reload, c.Drain, c.Idle, c.Report} {
 		if len(command) > 0 {
 			programs = append(programs, command[0])
 		}
@@ -193,7 +193,7 @@ func (c *Component) validateProcess() (errs []error) {
 	if known := (Component{Name: c.Name, Kind: c.Kind, Program: c.Program, Command: c.Command, User: c.User,
 		After: c.After, Env: c.Env, ConfigDir: c.ConfigDir, Files: c.Files, TokenFile: c.TokenFile,
 		Reload: c.Reload, Drain: c.Drain, Idle: c.Idle, DrainLimitSeconds: c.DrainLimitSeconds,
-		StopTimeoutSeconds: c.StopTimeoutSeconds}); !reflect.DeepEqual(known, *c) {
+		StopTimeoutSeconds: c.StopTimeoutSeconds, Report: c.Report}); !reflect.DeepEqual(known, *c) {
 		bad("a process has a field that is only for containers")
 	}
 	if !cleanAbs(c.Program) {
@@ -202,7 +202,7 @@ func (c *Component) validateProcess() (errs []error) {
 	if c.User != "" && !ValidUser(c.User) {
 		bad("user %q", c.User)
 	}
-	for name, command := range map[string][]string{"reload": c.Reload, "drain": c.Drain, "idle": c.Idle} {
+	for name, command := range map[string][]string{"reload": c.Reload, "drain": c.Drain, "idle": c.Idle, "report": c.Report} {
 		if len(command) > 0 && !cleanAbs(command[0]) {
 			bad("%s: %q is not a clean absolute path", name, command[0])
 		}

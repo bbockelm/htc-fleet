@@ -56,6 +56,8 @@ func (t SetType) String() string {
 		return "ipv6_addr"
 	case IfIPv6:
 		return "ifname . ipv6_addr"
+	case IfIPv4:
+		return "ifname . ipv4_addr"
 	default:
 		return "ipv4_addr"
 	}
@@ -113,6 +115,9 @@ func (r Rule) String() string {
 	if r.DAddr != "" {
 		add("ip daddr @%s", r.DAddr)
 	}
+	if r.IfDAddr != "" {
+		add("oifname . ip daddr @%s", r.IfDAddr)
+	}
 	if r.DAddr6 != "" {
 		add("ip6 daddr @%s", r.DAddr6)
 	}
@@ -122,8 +127,8 @@ func (r Rule) String() string {
 	if r.Port.Proto != "" {
 		add("%s dport %d", r.Port.Proto, r.Port.Number)
 	}
-	if r.Nexthop != "" {
-		add("rt ip nexthop @%s", r.Nexthop)
+	if r.IfNexthop != "" {
+		add("oifname . rt ip nexthop @%s", r.IfNexthop)
 	}
 	if r.IfNexthop6 != "" {
 		add("oifname . rt ip6 nexthop @%s", r.IfNexthop6)

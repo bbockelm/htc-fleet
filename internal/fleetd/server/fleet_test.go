@@ -63,6 +63,11 @@ func TestValuePrecedence(t *testing.T) {
 	olive.set(403, id, map[string]any{"a": "mine"})
 	olive.set(403, id, map[string]any{"b": "5", "c": "true"})
 	olive.set(403, id, map[string]any{"a": nil}) // staff set it
+	for _, v := range olive.machine(id).Settings {
+		if v.Name == "a" && v.Removable {
+			t.Error("the owner may remove a value staff set")
+		}
+	}
 	olive.set(422, id, map[string]any{"b": "10"})
 	olive.set(422, id, map[string]any{"b": "x"})
 	olive.set(422, id, map[string]any{})
@@ -90,14 +95,17 @@ func TestOwnerValueAfterProfileChange(t *testing.T) {
 	if d := f.desired(h); d.Values["b"] != "" || d.Values["a"] != "a2" {
 		t.Errorf("values = %v", d.Values)
 	}
-	var unused string
+	var b webSetting
 	for _, v := range olive.machine(id).Settings {
 		if v.Name == "b" {
-			unused = v.Unused
+			b = v
 		}
 	}
-	if unused == "" {
+	if b.Unused == "" {
 		t.Error("the page does not say that the value has no effect")
+	}
+	if b.Editable || !b.Removable {
+		t.Errorf("the owner may not remove their value: %+v", b)
 	}
 	olive.set(403, id, map[string]any{"b": "5"})
 	olive.set(200, id, map[string]any{"b": nil})

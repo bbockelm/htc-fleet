@@ -419,6 +419,9 @@ func describe(w io.Writer, o *agent.Overview) {
 	default:
 		say("Running %s.", o.Release)
 	}
+	if now := now(o); now != "" {
+		say("%s", now)
+	}
 	if o.DockerProblem != "" {
 		say("%s cannot be used: %s", runner, o.DockerProblem)
 	}
@@ -469,6 +472,62 @@ func describe(w io.Writer, o *agent.Overview) {
 		}
 		_ = t.Flush()
 	}
+	if o.Activity != nil && len(o.Activity.Reports) > 0 {
+		say("")
+		reports(w, o.Activity.Reports)
+	}
+}
+
+// now says what the machine does at the moment, unless the first line has
+// said it.
+func now(o *agent.Overview) string {
+	if a := o.Activity; a != nil && a.State != "" && !o.Status.OwnerPaused {
+		return fmt.Sprintf("Now %s: %s.", stateNames[a.State], a.Why)
+	}
+	return ""
+}
+
+// reports lists what each component's last report says.
+func reports(w io.Writer, list []agent.ComponentReport) {
+	t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(t, "COMPONENT\tJOBS FINISHED\tSTOPPED EARLY\tDATA IN\tDATA OUT")
+	for _, r := range list {
+		switch {
+		case r.Error != "" && r.At.IsZero():
+			_, _ = fmt.Fprintf(t, "%s\tcannot be read: %s\n", r.Component, strings.ReplaceAll(r.Error, "\n", "; "))
+		case r.At.IsZero():
+			_, _ = fmt.Fprintf(t, "%s\tnot read yet\n", r.Component)
+		default:
+			_, _ = fmt.Fprintf(t, "%s\t%d\t%d\t%s\t%s\n", r.Component, r.JobsDone, r.JobsCut, bytesText(r.BytesIn), bytesText(r.BytesOut))
+		}
+	}
+	_ = t.Flush()
+	_, _ = fmt.Fprintln(w, "Since each component last started.")
+}
+
+// stateNames are the names of the machine's states for its owner.
+var stateNames = map[string]string{
+	agent.StateWorking:  "running jobs",
+	agent.StateReady:    "ready for jobs",
+	agent.StateOwner:    "in use by you",
+	agent.StatePaused:   "paused",
+	agent.StateUpdating: "updating",
+	agent.StateProblem:  "not working",
+}
+
+// bytesText says how much data a count of bytes is.
+func bytesText(n int64) string {
+	const unit = 1000
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	v, suffix := float64(n), "kMGTPE"
+	i := -1
+	for v >= unit && i < len(suffix)-1 {
+		v /= unit
+		i++
+	}
+	return fmt.Sprintf("%.1f %cB", v, suffix[i])
 }
 
 // origin says where a setting came from.

@@ -425,6 +425,62 @@ new requests a minute and have 50 open; all together may have 2000 open.
 Beyond a limit the oldest is removed: of the machine that is over its own, and of
 the machine that has the most when all together are over theirs.
 
+## Teams and institutions
+
+A team is a group of people whose machines count together on the leaderboard.
+Anybody signed in can create one and becomes its lead. A new team is seen only
+by its members and staff until staff make it visible; a person may have at
+most 5 teams of their own that are not visible yet. Anybody signed in sees a
+visible team: its name, its institution, how many machines count toward it,
+and their totals. Who is in a team only its members and staff see.
+
+A name has 1 to 80 characters, at least one a letter or a digit, and no
+control characters or characters that show as blank. Names that look alike
+are the same name: case, runs of spaces, kinds of dash, full-width forms, and
+Cyrillic and Greek letters that look like Latin ones do not tell them apart.
+Two visible teams cannot have the same name, nor two teams of one person that
+are not visible yet; staff cannot make a team visible while a visible team has
+its name. Staff rename and delete teams and institutions.
+
+Others ask to join a team; a lead or staff lets them in or turns them down.
+A person may ask 20 times a day, to join teams and for teams to join
+institutions together; asking again with the same note is not another ask. A
+request that nobody decides lapses after 90 days. Who asked may withdraw the
+request even after staff hide the team. Leads also remove members and make
+other members leads. A member may leave. A team that others are in always has
+a lead: its only lead must make someone else a lead before leaving or
+stepping down. A team that is not visible yet and that nobody is in any longer
+is deleted.
+
+Each machine counts toward at most one team, chosen on its page by its owner
+among the teams they are in, or by staff, among the same teams. The owner may
+change it once every 7 days; staff at any time. When the owner leaves a team,
+or is removed, or the team is deleted, or the machine is revoked, it stops
+counting toward the team. Hours stay with the team that a machine counted
+toward at the time. Only visible teams count on the leaderboard, for teams and
+for institutions; a team that staff hide again takes its hours off the board.
+
+Staff create institutions and name their admins: people, who must have signed
+in once, and groups. Admin groups must be groups that CILogon's COmanage
+manages, so that nobody can add themselves to one. A group's name has at most
+196 bytes, and matches only a group of exactly that name. A member of an
+admin group counts from a sign-in with that group. A team's lead asks for the
+team to join an institution, and may withdraw the request; one of its admins
+or staff decides. Admins see which team asks, and not who in it asked. A team
+is in at most one institution, and counts toward it while it is in it. Admins
+and staff remove a team; a lead takes it out.
+
+The audit log records each change: `fleet.team.created`, `fleet.team.shown`,
+`fleet.team.hidden`, `fleet.team.asked`, `fleet.team.withdrawn`,
+`fleet.team.joined`, `fleet.team.declined`, `fleet.team.left`,
+`fleet.team.removed`, `fleet.team.lead`, `fleet.team.renamed`,
+`fleet.team.deleted`, `fleet.machine.team` (with `Previous`, on the machine),
+`fleet.institution.created`, `fleet.institution.admins`,
+`fleet.institution.asked`, `fleet.institution.withdrawn`,
+`fleet.institution.joined`, `fleet.institution.declined`,
+`fleet.institution.left`, `fleet.institution.renamed` and
+`fleet.institution.deleted`.
+
 ## Lists of known machines
 
 Staff can let machines join without a person beside each, if they know the
@@ -527,6 +583,16 @@ machine left out or made up; the pages mark these entries as the machine's.
 Machines send the logs of `htc-zygote` and of the components they run, but not the
 output of jobs. The machine's owner can turn that off on the machine. Staff and
 the owner can read, search, follow and download them on the machine's page.
+
+The owner does not see who ran a job on the machine. Where HTCondor's lines
+name the job's user in a known form, the owner sees `a user` instead, also in
+searches, downloads and the API: the startd's `Remote owner is` and
+`(owner: '...')`; values of names that end in `User` or `Owner`, as
+attributes, `key=value`, `key: value`, JSON and ClassAd comparisons
+(`==`, `!=`, `=?=`, `=!=`, and `is` and `isnt` with a string); the user at the
+end of `AccountingGroup` and `RemoteGroup`; and HTCondor's per-user image tag
+`htcondor.org/<user>/`. Paths, URLs, image names and other text are shown as
+sent. Staff see every line as sent.
 
 They are kept as files in `logs/` in `FLEETD_DATA_DIR`. Lines are cut at 8 KiB, and
 control characters are removed. Where a machine dropped lines, the log says how
@@ -644,6 +710,49 @@ A machine's value comes from the machine itself if it has one, then from its
 profile, then from the release. Staff may set any variable of a machine; its
 owner only those in `SETTABLE_ATTRS_OWNER`.
 
+In a release of format 2, the profile's value of some knobs (or the release's
+default, if the profile sets none) is a limit: an owner may only choose a value
+that gives the fleet the same or less. Staff may choose any value.
+
+| Knob | An owner may choose |
+|---|---|
+| `StartIdleTime`, `RESERVED_MEMORY`, `RESERVED_DISK`, `StartFreeMemory`, `EvictFreeMemory`, `HurryFreeMemory`, `KillFreeMemory` | the limit or higher |
+| `DrainRetirement` | the limit or lower |
+| `HTC_EP_JOB_NETWORK` | the limit or before it in `none`, `vpn`, `nat` |
+| `HTC_EP_ALLOWED_NETWORKS` | networks within the limit's |
+| `HTC_EP_BLOCKED_NETWORKS` | the limit's networks, and any others |
+| `START` | `$(START) && (conditions)`: the limit with more conditions |
+
+A knob in the table that the release declares with another type may only
+have the limit's value. One with no value from the profile or the release
+only staff may set. Other variables in `SETTABLE_ATTRS_OWNER`, such as
+`CONDOR_HOST`, `CCB_OUTBOUND_NEXT_HOP` and `DEFAULT_CONTAINER_IMAGE`, have no
+limit. A value beyond the limit is not saved. When a new profile or commit makes an
+owner's saved value give more than the limit, the owner's value is kept but the
+limit's is in effect; for `HTC_EP_ALLOWED_NETWORKS` the machine gets the
+networks that both allow, and for `HTC_EP_BLOCKED_NETWORKS` those that either
+blocks, unless the release refuses that value; then the limit's is in effect. htc-fleetd logs each such value, and the machine's page shows both.
+
+A machine's page shows each variable under Settings, with its value and where
+it comes from. In a release of format 2 some knobs have fields of their own:
+`StartIdleTime` and `DrainRetirement` take durations such as `90s`, `15m` or
+`2h30m` and are stored as seconds; `RESERVED_MEMORY`, `RESERVED_DISK`,
+`StartFreeMemory`, `EvictFreeMemory`, `HurryFreeMemory` and `KillFreeMemory`
+take MB or GB, where 1 GB is 1024 MB; `HTC_EP_ALLOWED_NETWORKS` and
+`HTC_EP_BLOCKED_NETWORKS` take one network at a time.
+
+`CONDOR_HOST` and `CCB_OUTBOUND_NEXT_HOP` have a Test button for whoever may
+set them on the machine. htc-fleetd, not the machine, resolves the name and
+connects, only to the port of the setting's default (the profile's value, or
+else the release's): for a central manager the default's port or 9618; for a
+broker the default's port or 443, with TLS and a WebSocket request to the
+default's path, or `/ccb/tunnel`. A value with another port is not tested. A
+broker passes if it accepts the WebSocket or refuses it as golang-ccb does
+without a token. Only public addresses are tested: not private, shared,
+loopback, link-local or htc-fleetd's own, and of IPv6 only `2000::/3`. Each
+person may test 6 times a minute, and each test is in the audit log as
+`fleet.machine.tested`.
+
 Profiles and fleet settings in JSON, `profiles/NAME.json` and `fleet.json`, are
 read as well; see [Profiles in JSON](#profiles-in-json). A profile in both
 forms, or both `fleet.conf` and `fleet.json`, refuses the commit.
@@ -671,8 +780,9 @@ once it reports a policy that takes it. A machine that has not reported its
 policy is not held. A release of format 2 is held in the same way from a
 machine that has not reported that it reads format 2.
 
-A machine's page shows where each of its settings comes from, as a file and
-line, and what its policy lets a release do, as the machine reported them. Versions of
+A machine's page shows, under Local configuration, where each of htc-zygote's
+own settings comes from, as a file and line, and what its policy lets a release
+do, as the machine reported them. Versions of
 htc-zygote before this one do not report them. A policy with more than 128
 entries in a list, or entries that are too long, is not kept, and a machine
 leaves out a policy that would make its report too large; the page says so.

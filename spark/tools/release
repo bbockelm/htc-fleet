@@ -95,6 +95,9 @@ def add_vpn(release):
         "mounts": [plugins, sockets], "pids_limit": 1024, "stop_timeout_seconds": 10})
     release["networks"] = [n for n in release["networks"] if n["name"] != "chtc-jobs"] + [
         {"name": "chtc-vpn", "driver": "htc-ccb-vpn", "subnet": "10.77.0.0/24", "gateway": "10.77.0.1", "after": "vpn"}]
+    # The guard lets the execution point reach the broker.
+    parts["guard"]["files"] = [dict(f, template="@guard.vpn.network") if f["template"] == "@guard.network" else f
+                               for f in parts["guard"]["files"]]
     ep = parts["ep"]
     ep["after"].append("vpn")
     ep["mounts"] += [sockets, dict(plugins, read_only=True)]

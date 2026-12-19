@@ -53,6 +53,7 @@ var (
 	MachineResumed    = Event{"fleet.machine.resumed", "resumed the machine", false, Success}
 	MachineProfile    = Event{"fleet.machine.profile", "changed the profile", false, Success}
 	MachineValues     = Event{"fleet.machine.values", "changed values", false, Success}
+	SettingTested     = Event{"fleet.machine.tested", "tested a setting from the service", true, Success}
 
 	ApprovalCreated      = Event{"fleet.approval.created", "approved a list of machines", false, Success}
 	ApprovalWithdrawn    = Event{"fleet.approval.withdrawn", "withdrew a list of machines", false, Success}
@@ -92,16 +93,45 @@ var (
 	JournalCut   = Event{"fleet.audit.journal_cut", "found its audit journal cut short or replaced", false, Failure}
 	TrailBroken  = Event{"fleet.trail.broken", "found the machine's audit trail broken", false, Failure}
 	TrailTrimmed = Event{"fleet.trail.trimmed", "removed the oldest records of the machine's audit trail to stay within the limit", true, Success}
+
+	TeamCreated   = Event{"fleet.team.created", "created a team", false, Success}
+	TeamShown     = Event{"fleet.team.shown", "made a team visible", false, Success}
+	TeamHidden    = Event{"fleet.team.hidden", "hid a team", false, Success}
+	TeamAsked     = Event{"fleet.team.asked", "asked to join a team", false, Success}
+	TeamWithdrawn = Event{"fleet.team.withdrawn", "withdrew a request to join a team", false, Success}
+	TeamJoined    = Event{"fleet.team.joined", "let a person into a team", false, Success}
+	TeamDeclined  = Event{"fleet.team.declined", "turned down a person for a team", false, Success}
+	TeamLeft      = Event{"fleet.team.left", "left a team", false, Success}
+	TeamRemoved   = Event{"fleet.team.removed", "removed a person from a team", false, Success}
+	TeamLead      = Event{"fleet.team.lead", "changed who leads a team", false, Success}
+	TeamRenamed   = Event{"fleet.team.renamed", "renamed a team", false, Success}
+	TeamDeleted   = Event{"fleet.team.deleted", "deleted a team", false, Success}
+
+	MachineTeamChanged = Event{"fleet.machine.team", "changed which team the machine counts toward", false, Success}
+
+	InstitutionCreated   = Event{"fleet.institution.created", "created an institution", false, Success}
+	InstitutionAdmins    = Event{"fleet.institution.admins", "changed the admins of an institution", false, Success}
+	InstitutionAsked     = Event{"fleet.institution.asked", "asked for a team to join an institution", false, Success}
+	InstitutionJoined    = Event{"fleet.institution.joined", "took a team into an institution", false, Success}
+	InstitutionDeclined  = Event{"fleet.institution.declined", "turned down a team for an institution", false, Success}
+	InstitutionLeft      = Event{"fleet.institution.left", "took a team out of an institution", false, Success}
+	InstitutionWithdrawn = Event{"fleet.institution.withdrawn", "withdrew a team's request to join an institution", false, Success}
+	InstitutionRenamed   = Event{"fleet.institution.renamed", "renamed an institution", false, Success}
+	InstitutionDeleted   = Event{"fleet.institution.deleted", "deleted an institution", false, Success}
 )
 
 // Events are all of them, in the order in which people see them.
 var Events = []Event{
 	MachineRequested, MachineAuthorized, MachineRefused, MachineRegistered, MachineApproved, MachineDenied, MachineLapsed, MachineRevoked,
-	MachineRenamed, MachineSuspended, MachineResumed, MachineProfile, MachineValues,
+	MachineRenamed, MachineSuspended, MachineResumed, MachineProfile, MachineValues, SettingTested,
 	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn, EnrollGranted, EnrollGrantChanged, EnrollGrantWithdrawn,
 	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused,
 	ToolApproved, ToolRefused, ToolToken, AccessRefused, AssertionRefused, RefusalsOmitted,
 	TokenMinted, UpdateFound, UpdateOffered, UpdateStopped, UpdateResumed, CommitAccepted, CommitRefused, JournalCut, TrailBroken, TrailTrimmed,
+	TeamCreated, TeamShown, TeamHidden, TeamAsked, TeamWithdrawn, TeamJoined, TeamDeclined, TeamLeft, TeamRemoved, TeamLead, TeamRenamed, TeamDeleted,
+	MachineTeamChanged,
+	InstitutionCreated, InstitutionAdmins, InstitutionAsked, InstitutionJoined, InstitutionDeclined, InstitutionLeft, InstitutionWithdrawn,
+	InstitutionRenamed, InstitutionDeleted,
 }
 
 // Fields are an entry's details, for programs.

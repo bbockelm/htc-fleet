@@ -99,9 +99,18 @@ type record struct {
 	// the host had none.
 	NoGPUs bool `json:"no_gpus,omitempty"`
 
-	seen    time.Time // running since, as far as this program saw
-	counted bool      // its exit is
-	box     *box      // as last seen, once this program is done making it
+	// Report is the last report of the container, from ReportAt.
+	Report   *release.Report `json:"report,omitempty"`
+	ReportAt time.Time       `json:"report_at,omitzero"`
+
+	reportErr   string    // why the last report failed
+	reportTried time.Time // when the last report began
+	name        string    // the component's, once it reports
+	unsaved     bool      // a report since the record was last saved
+	savedAt     time.Time // when it was last saved for a report
+	seen        time.Time // running since, as far as this program saw
+	counted     bool      // its exit is
+	box         *box      // as last seen, once this program is done making it
 }
 
 // trouble counts failures of one component or network.
@@ -183,6 +192,7 @@ type report struct {
 	isolation string
 	limit     time.Duration
 	empty     bool // nothing of ours runs
+	activity  Activity
 }
 
 func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, files *shared, log *slog.Logger, trail *trail) *engine {
@@ -226,6 +236,7 @@ func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
 		<-isolating // nothing of the isolation changes once this returns
 	}()
 	defer close(e.ended)
+	defer e.saveReports()
 	e.countStart()
 	go e.watch(work)
 	go func() {
@@ -425,13 +436,24 @@ func (e *engine) setGoal(g goal) {
 	e.goal = g
 }
 
+// working reports whether anything is busy apart from reports, which may hang
+// for as long as their container runs and change nothing.
+func (e *engine) working() bool {
+	for _, w := range e.busy {
+		if w.what != "report" {
+			return true
+		}
+	}
+	return false
+}
+
 // start runs f on the side. Until it is done and its outcome dealt with, about
 // counts as busy.
 func (e *engine) start(ctx context.Context, about, what string, limit time.Duration, f func(context.Context) error, done func(error)) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	w := &work{what: what, cancel: cancel}
-	if what == "stop" || what == "update" {
-		w.cancel = func() {} // wanted whatever the goal
+	if what == "stop" || what == "update" || what == "report" {
+		w.cancel = func() {} // wanted whatever the goal; Docker would not stop a report
 	}
 	e.busy[about] = w
 	go func() {
@@ -477,6 +499,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	if err != nil {
 		r.docker = err.Error()
 		r.status.Components = e.statuses(&d, look, r.docker)
+		r.activity = e.activity(&s, &r, look)
 		return 5 * time.Second, r
 	}
 	look.boxes, look.nets = boxes, nets
@@ -507,13 +530,15 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 			r.status.ReleaseDigest = e.goal.plan.digest
 		}
 	}
-	r.empty = len(boxes) == 0 && len(look.orphans) == 0 && len(e.busy) == 0
+	r.empty = len(boxes) == 0 && len(look.orphans) == 0 && !e.working()
 	if r.empty {
 		if err := e.files.clear(); err != nil {
 			e.log.Error("could not delete the files of components", "error", err)
 		}
 	}
 	r.status.Components = e.statuses(&d, look, "")
+	e.reports(ctx, look)
+	r.activity = e.activity(&s, &r, look)
 	return look.next, r
 }
 
@@ -884,7 +909,8 @@ func (e *engine) watchDeadline(b *box, v *view) {
 func (e *engine) drain(ctx context.Context, b *box, v *view) {
 	rec := e.record(b)
 	drains := len(b.meta.Drain) > 0 || len(b.meta.Idle) > 0
-	if left := e.drainLeft(b); !drains || left <= 0 && (rec.Drain != nil || e.goal.grace == 0) {
+	left := e.drainLeft(b)
+	if !drains || left <= 0 && (rec.Drain != nil || e.goal.grace == 0) {
 		e.stop(ctx, b)
 		return
 	}
@@ -895,6 +921,7 @@ func (e *engine) drain(ctx context.Context, b *box, v *view) {
 			e.log.Error("could not save the drain time", "component", b.name, "error", err)
 		}
 		e.log.Info("draining", "component", b.name)
+		e.trail.draining(b, e.why(), left)
 	}
 	if len(b.meta.Drain) > 0 && !rec.Drained {
 		e.start(ctx, b.name, "drain", execLimit, func(ctx context.Context) error {
@@ -911,7 +938,7 @@ func (e *engine) drain(ctx context.Context, b *box, v *view) {
 		e.stop(ctx, b)
 		return
 	}
-	left := e.drainLeft(b)
+	left = e.drainLeft(b)
 	about := "idle " + b.name
 	if t := e.troubles[about]; t != nil && time.Now().Before(t.next) {
 		v.again(min(time.Until(t.next), left))
@@ -936,7 +963,7 @@ func (e *engine) stop(ctx context.Context, b *box) {
 	}
 	e.log.Info("stopping", "component", b.name)
 	e.leave(b)
-	why := cmp.Or(e.goal.why, "to be replaced, or no longer needed")
+	why := e.why()
 	e.start(ctx, b.name, "stop", timeout+time.Minute, func(ctx context.Context) error {
 		if err := e.docker.Stop(ctx, b.ID, timeout); err != nil && !docker.IsNotFound(err) {
 			e.log.Warn("could not stop a container; removing it", "component", b.name, "error", err)
@@ -944,6 +971,9 @@ func (e *engine) stop(ctx context.Context, b *box) {
 		return e.discard(ctx, b, why)
 	}, func(err error) { e.failed("removing "+b.name, err) })
 }
+
+// why says why the goal stops containers.
+func (e *engine) why() string { return cmp.Or(e.goal.why, "to be replaced, or no longer needed") }
 
 // discard removes a container and the files it was given.
 func (e *engine) discard(ctx context.Context, b *box, why string) error {
@@ -1453,7 +1483,7 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 		v.again(0)
 	}
 	e.applied(s)
-	if len(e.busy) == 0 && !e.goal.trial {
+	if !e.working() && !e.goal.trial {
 		e.prune(ctx, p, s)
 	}
 }

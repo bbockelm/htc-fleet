@@ -27,38 +27,39 @@ import (
 // The events in the audit trail. The journal puts "app." before them. People
 // search for these names, so they do not change.
 const (
-	auditKeyCreated       = "zygote.key.created"
-	auditEnrolled         = "zygote.host.enrolled"
-	auditAwaiting         = "zygote.host.awaiting"
-	auditNotApproved      = "zygote.host.not_approved"
-	auditRevoked          = "zygote.host.revoked"
-	auditAgentStarted     = "zygote.agent.started"
-	auditAgentStopped     = "zygote.agent.stopped"
-	auditConfigChanged    = "zygote.config.changed"
-	auditConfigRefused    = "zygote.config.refused"
-	auditPaused           = "zygote.owner.paused"
-	auditResumed          = "zygote.owner.resumed"
-	auditInstructions     = "zygote.instructions.received"
-	auditReleaseAccepted  = "zygote.release.accepted"
-	auditReleaseRefused   = "zygote.release.refused"
-	auditReleaseSwitched  = "zygote.release.switched"
-	auditReleaseProven    = "zygote.release.proven"
-	auditReleaseBack      = "zygote.release.rolled_back"
-	auditUpdateInstalled  = "zygote.update.installed"
-	auditUpdateProven     = "zygote.update.proven"
-	auditUpdateRefused    = "zygote.update.refused"
-	auditUpdateBack       = "zygote.update.rolled_back"
-	auditComponentStarted = "zygote.component.started"
-	auditComponentStopped = "zygote.component.stopped"
-	auditComponentFailed  = "zygote.component.failed"
-	auditComponentAltered = "zygote.component.altered"
-	auditComponentRemoved = "zygote.component.removed"
-	auditJobsRemoved      = "zygote.jobs.removed"
-	auditTokenObtained    = "zygote.token.obtained" //nolint:gosec // the name of an event
-	auditUnreachable      = "zygote.service.unreachable"
-	auditReachable        = "zygote.service.reachable"
-	auditAuditLost        = "zygote.audit.lost"
-	auditLogsLost         = "zygote.logs.lost"
+	auditKeyCreated        = "zygote.key.created"
+	auditEnrolled          = "zygote.host.enrolled"
+	auditAwaiting          = "zygote.host.awaiting"
+	auditNotApproved       = "zygote.host.not_approved"
+	auditRevoked           = "zygote.host.revoked"
+	auditAgentStarted      = "zygote.agent.started"
+	auditAgentStopped      = "zygote.agent.stopped"
+	auditConfigChanged     = "zygote.config.changed"
+	auditConfigRefused     = "zygote.config.refused"
+	auditPaused            = "zygote.owner.paused"
+	auditResumed           = "zygote.owner.resumed"
+	auditInstructions      = "zygote.instructions.received"
+	auditReleaseAccepted   = "zygote.release.accepted"
+	auditReleaseRefused    = "zygote.release.refused"
+	auditReleaseSwitched   = "zygote.release.switched"
+	auditReleaseProven     = "zygote.release.proven"
+	auditReleaseBack       = "zygote.release.rolled_back"
+	auditUpdateInstalled   = "zygote.update.installed"
+	auditUpdateProven      = "zygote.update.proven"
+	auditUpdateRefused     = "zygote.update.refused"
+	auditUpdateBack        = "zygote.update.rolled_back"
+	auditComponentStarted  = "zygote.component.started"
+	auditComponentDraining = "zygote.component.draining"
+	auditComponentStopped  = "zygote.component.stopped"
+	auditComponentFailed   = "zygote.component.failed"
+	auditComponentAltered  = "zygote.component.altered"
+	auditComponentRemoved  = "zygote.component.removed"
+	auditJobsRemoved       = "zygote.jobs.removed"
+	auditTokenObtained     = "zygote.token.obtained" //nolint:gosec // the name of an event
+	auditUnreachable       = "zygote.service.unreachable"
+	auditReachable         = "zygote.service.reachable"
+	auditAuditLost         = "zygote.audit.lost"
+	auditLogsLost          = "zygote.logs.lost"
 )
 
 const (
@@ -265,6 +266,13 @@ func (t *trail) component(name string, b *box, reason string) {
 	t.record(name, audit.AppEvent{Subject: b.name, Reason: reason, Details: map[string]any{"Container": b.ID, "Image": b.Image}})
 }
 
+// draining records that a component was told to take no more work, and how
+// long it may take to finish what it has.
+func (t *trail) draining(b *box, reason string, left time.Duration) {
+	t.record(auditComponentDraining, audit.AppEvent{Subject: b.name, Reason: reason, Details: map[string]any{
+		"Container": b.ID, "Image": b.Image, "LimitSeconds": int64(max(left, 0) / time.Second)}})
+}
+
 // service records that the service has been silent for long, and that it is
 // back.
 func (t *trail) service(away time.Duration, err error) {
@@ -321,7 +329,7 @@ func (e *engine) altered(ev docker.Event, b *box) string {
 	command, exec := strings.CutPrefix(ev.Action, "exec_create: ")
 	switch {
 	case exec:
-		ours := [][]string{b.meta.Drain, b.meta.Idle}
+		ours := [][]string{b.meta.Drain, b.meta.Idle, b.meta.Report}
 		if e.goal.plan != nil && e.goal.plan.parts[b.name] != nil {
 			ours = append(ours, e.goal.plan.parts[b.name].c.Reload)
 		}
