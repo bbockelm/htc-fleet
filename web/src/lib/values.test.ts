@@ -74,6 +74,7 @@ describe('sizes', () => {
 
 describe('networks', () => {
   it('are IPv4 or IPv6, with a length or not', () => {
+    expect(networkProblem('10.0.0.0/08')).not.toBe('');
     for (const n of ['10.1.0.0/16', '192.168.1.5', '0.0.0.0/0', '2001:db8::/32', '::1', 'fe80::1/64', '2001:db8:0:0:0:0:0:1']) expect(networkProblem(n), n).toBe('');
     for (const n of ['10.300.0.0/16', '10.1.0/16', '10.1.0.0/33', '10.1.0.0/', '010.1.0.0', '2001:db8::/129', 'gggg::1', '::ffff:10.0.0.1', 'example.org', '10.0.0.1/8/8', '1:2:3'])
       expect(networkProblem(n), n).toMatch(/is not an IPv4 or IPv6 network/);

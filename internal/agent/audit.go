@@ -332,7 +332,7 @@ func (e *engine) altered(ev docker.Event, b *box) string {
 	command, exec := strings.CutPrefix(ev.Action, "exec_create: ")
 	switch {
 	case exec:
-		ours := [][]string{b.meta.Drain, b.meta.Idle}
+		ours := [][]string{b.meta.Drain, b.meta.Idle, b.meta.Report}
 		if e.goal.plan != nil && e.goal.plan.parts[b.name] != nil {
 			ours = append(ours, e.goal.plan.parts[b.name].c.Reload)
 		}

@@ -155,6 +155,8 @@ func build(t *nftables.Table, r *Rules) *built {
 		case IfIPv6:
 			// As nft makes it: no concatenation flag, nor key byte order.
 			set.KeyType, set.KeyByteOrder = ifIPv6, nil
+		case IfIPv4:
+			set.KeyType, set.KeyByteOrder = ifIPv4, nil
 		}
 		sets[s.Name] = set
 		b.sets = append(b.sets, set)
@@ -185,6 +187,9 @@ func build(t *nftables.Table, r *Rules) *built {
 
 // ifIPv6 is the key type ifname . ipv6_addr.
 var ifIPv6 = nftables.MustConcatSetType(nftables.TypeIFName, nftables.TypeIP6Addr)
+
+// ifIPv4 is the key type ifname . ipv4_addr.
+var ifIPv4 = nftables.MustConcatSetType(nftables.TypeIFName, nftables.TypeIPAddr)
 
 // elements are a set's elements as the kernel keeps them. An interval set
 // has a start and an end, one past the last address, for each range, and as
@@ -288,6 +293,12 @@ func exprs(r Rule, sets map[string]*nftables.Set) []expr.Any {
 			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
 			lookup(r.DAddr))
 	}
+	if r.IfDAddr != "" {
+		// The address goes in the register after the 16 bytes of the name.
+		add(&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1}, cmpEq([]byte{unix.NFPROTO_IPV4}), oifname(),
+			&expr.Payload{DestRegister: 2, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
+			lookup(r.IfDAddr))
+	}
 	if r.DAddr6 != "" {
 		add(ipv6(), cmpEq([]byte{unix.NFPROTO_IPV6}), daddr6(1), lookup(r.DAddr6))
 	}
@@ -304,8 +315,8 @@ func exprs(r Rule, sets map[string]*nftables.Set) []expr.Any {
 			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
 			cmpEq(binary.BigEndian.AppendUint16(nil, r.Port.Number)))
 	}
-	if r.Nexthop != "" {
-		add(&expr.Rt{Register: 1, Key: expr.RtNexthop4}, lookup(r.Nexthop))
+	if r.IfNexthop != "" {
+		add(oifname(), &expr.Rt{Register: 2, Key: expr.RtNexthop4}, lookup(r.IfNexthop))
 	}
 	if r.IfNexthop6 != "" {
 		add(oifname(), &expr.Rt{Register: 2, Key: expr.RtNexthop6}, lookup(r.IfNexthop6))

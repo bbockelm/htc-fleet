@@ -266,6 +266,21 @@ line, each with the hash of the one before. Older files are compressed.
   replaced, even if it is wanted again. `drain_limit_seconds` of 0 does not wait.
 - Containers with the `job_label` are removed whenever the component is not
   running. It needs `docker_socket`.
+- `report` runs in the container every 30 seconds. It prints lines of
+  `Name = Value`: `CpusBusy` and `GpusBusy` (what running jobs have),
+  `JobsDone`, `JobsCut`, `BytesIn` and `BytesOut` (whole numbers since the
+  container started), `JobsBlockedBy` (why no job may start: any of `owner`,
+  `memory`, `disk`, `load`, `draining`, `starting`, `fault`, `unseen`,
+  `selftest` and `vpn`, and `other` stands for any other; empty when jobs may
+  start) and `JobsReason` (the same for people; control characters are removed
+  and it is cut at 300 bytes). Other names are ignored. Standard output and
+  standard error are read together; a report that writes 4096 bytes or more
+  fails, and htc-zygote stops reading it. A report that runs for over 20
+  seconds is shown as hanging, and the next starts only once it ends; a
+  process's report is killed then. A report that hangs holds back neither
+  updates of htc-zygote nor stopping. The state of the machine takes its reason from
+  the report whose category decides it. `status` shows what the reports say.
+  Hosts from before `report` refuse a release that has it.
 - For a release with [`isolation`](../release/isolation.go), htc-zygote loads
   its rules, the nftables table `inet htc_zygote`, before it makes any of the
   release's networks or starts any of its components. It keeps them as the
@@ -294,11 +309,30 @@ line, each with the hash of the one before. Older files are compressed.
   as `ADDRESS%INTERFACE`), rewritten every 5 seconds. It is deleted while
   they are not, and when nothing is isolated any more; it stays when
   htc-zygote stops.
-- Over IPv6, a zone's containers leave only through one of the host's IPv6
-  gateways, on the interface that leads to it. Without one, only the zone's
-  exceptions (its hosts, the IPv6 name servers on port 53, its networks)
-  leave over IPv6. A gateway reached through a zone's bridge is not one of
-  the host's gateways, over IPv4 or IPv6.
+- Jobs never reach the machine's networks, including its own VPNs. A zone's
+  exceptions are reached wherever they are: the pool on port 9618 at any
+  address, the name servers on port 53, the zone's networks, and the zone's
+  hosts at public addresses or in `ZYGOTE_ALLOWED_OPEN_NETWORKS`. A VPN is
+  recognised by its point-to-point interface, as tun, WireGuard and PPP
+  interfaces are. A VPN over an Ethernet-like (TAP) interface, such as
+  ZeroTier or OpenVPN's tap, and IPsec by policy are treated as the LAN: the
+  networks the host is directly on through them are refused, and those behind
+  their gateways are reached.
+- A zone's containers leave only through one of the host's gateways. A
+  gateway counts only on the interface that leads to it, over IPv4 and IPv6.
+  Without an IPv6 one,
+  only the zone's exceptions leave over IPv6. Each way a route goes is
+  judged by its interface: a gateway reached through a zone's bridge, a
+  point-to-point interface, or an interface the host does not list (as for a
+  route over a nexthop object) is not one of the host's gateways, over IPv4
+  or IPv6, and neither is the far end of a point-to-point address.
+- The networks the host is directly on are those its routes reach without a
+  gateway through an interface that is not point-to-point. The networks its
+  routes reach through a point-to-point interface, the fixed private, special
+  and reserved ranges, and the far end of a point-to-point address are
+  refused too, and listed in `BlockedNets` and `BlockedNets6`. A network
+  that a multipath route spreads over a tunnel and another way is refused
+  outright.
 - Over IPv6, the networks refused are the fixed ranges, the networks the
   host is directly on and the gateways. The site's other IPv6 networks, and
   a NAT64 prefix of its own, are refused only if the release's `block` lists
@@ -372,8 +406,9 @@ On an Apple-silicon Mac, htc-zygote runs releases whose `platform` is
 A process component runs a `program` that is already installed, given by its
 absolute path, with `command` as its arguments, as `user` (root if empty). It
 has `after`, `env`, `files` in `config_dir`, `token_file`, `reload`, `drain`,
-`idle`, `drain_limit_seconds` and `stop_timeout_seconds` as a container has.
-The first word of `reload`, `drain` and `idle` is an absolute path.
+`idle`, `report`, `drain_limit_seconds` and `stop_timeout_seconds` as a
+container has. The first word of `reload`, `drain`, `idle` and `report` is an
+absolute path.
 
 - Each component is the launchd job `edu.wisc.chtc.htc-fleet.COMPONENT` in the
   system domain. Its plist is in `/private/var/db/htc-zygote/launchd`, not in
@@ -391,7 +426,7 @@ The first word of `reload`, `drain` and `idle` is an absolute path.
   them. Both belong to root. The directory of `token_file` has mode `0700`,
   or `0711` for a component with `user`, whose account owns the token, mode
   `0600`.
-- `reload`, `drain` and `idle` run on the host as root, with `env` and
+- `reload`, `drain`, `idle` and `report` run on the host as root, with `env` and
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
 - Output goes to `/private/var/run/htc-zygote/logs/edu.wisc.chtc.htc-fleet.COMPONENT.log`,
   which is cut short past 10 MB. `htc-zygote logs COMPONENT` shows it, and the
@@ -412,7 +447,7 @@ ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS = AllowedJobs
 ```
 
 - `ZYGOTE_ALLOWED_PROGRAMS` must hold each `program` and the first word of
-  each `reload`, `drain` and `idle`, spelled exactly. None may lie in a
+  each `reload`, `drain`, `idle` and `report`, spelled exactly. None may lie in a
   directory of `ZYGOTE_ALLOWED_CONFIG_DIRS` or of the release, in any case of
   its letters.
 - `ZYGOTE_ALLOWED_CONFIG_DIRS` must hold each `config_dir` and the directory of

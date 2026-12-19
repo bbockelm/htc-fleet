@@ -56,7 +56,7 @@ class Notifications(unittest.TestCase):
 
 class FakeState:
     def __init__(self, name):
-        self.name, self.gateways, self.bare_default = name, [], False
+        self.name, self.gateways, self.tunnels, self.bare_default = name, [], [], False
 
     def __eq__(self, other):
         return isinstance(other, FakeState) and other.name == self.name
@@ -76,10 +76,10 @@ class Passes(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         g = guard.Guard.__new__(guard.Guard)
-        g.lock, g.pool, g.transactions, g.said = threading.Lock(), [], guard.Transactions(), {}
+        g.lock, g.pool, g.broker, g.transactions, g.said = threading.Lock(), [], (0, [], ""), guard.Transactions(), {}
         g.state, g.listing, g.news, g.bare_default = FakeState("a"), "as loaded", "old news", False
         self.guard = g
-        self.fw = mock.patch.multiple(guard.firewall, routes=mock.DEFAULT, State=mock.DEFAULT, listed=mock.DEFAULT,
+        self.fw = mock.patch.multiple(guard.firewall, routes=mock.DEFAULT, links=mock.DEFAULT, peers=mock.DEFAULT, State=mock.DEFAULT, listed=mock.DEFAULT,
                                       load=mock.DEFAULT)
         self.mocks = self.fw.start()
         self.addCleanup(self.fw.stop)
@@ -158,15 +158,16 @@ class Failures(unittest.TestCase):
 
     def test_a_lookup_that_fails_is_survived(self):
         g = guard.Guard.__new__(guard.Guard)
-        g.lock, g.pool, g.said, g.look = threading.Lock(), [], {}, mock.Mock()
+        g.lock, g.pool, g.broker, g.said, g.look = threading.Lock(), [], (0, [], ""), {}, mock.Mock()
         g.poke = mock.Mock()
         with mock.patch.object(guard.firewall, "pool_name", return_value="cm.example.org"), \
                 mock.patch.object(guard.firewall, "lookup", side_effect=[TypeError("unexpected"), ["192.0.2.80"], Stop()]), \
+                mock.patch.object(guard.firewall, "broker_state", return_value=(9618, ["192.0.2.81"], "")), \
                 mock.patch.object(guard, "say") as say, self.assertRaises(Stop):
             g.lookups()
-        self.assertEqual(g.pool, ["192.0.2.80"])
+        self.assertEqual((g.pool, g.broker), (["192.0.2.80"], (9618, ["192.0.2.81"], "")))
         g.poke.assert_called_once_with(b"p")
-        say.assert_called_once_with("the pool could not be looked up: TypeError: unexpected")
+        say.assert_called_once_with("the pool and the broker could not be looked up: TypeError: unexpected")
 
 
 if __name__ == "__main__":

@@ -48,6 +48,9 @@ type world struct {
 	boot    time.Time
 	boots   int      // counts reboots
 	program *Program // nil if it may not update itself
+	// prove makes start prove a new version before it runs it, as the
+	// program does.
+	prove bool
 
 	mu      sync.Mutex
 	panics  map[string]int // requests that panic, by path; "plan" counts plans
@@ -176,6 +179,14 @@ func (w *world) start(crashAt int) {
 	})
 	if err != nil {
 		w.t.Fatal(err)
+	}
+	if w.prove {
+		if !a.OnTrial() {
+			w.t.Fatal("not on trial")
+		}
+		if err := a.Prove(ctx); err != nil {
+			w.t.Fatal(err)
+		}
 	}
 	gone := make(chan struct{})
 	go func() {

@@ -3,11 +3,16 @@
 import { useState } from 'react';
 import { ApiError, type Setting, type TestResult } from '@/lib/api';
 import { count, personText } from '@/lib/format';
-import { patternProblem, problem as valueProblem, rangeText, show } from '@/lib/values';
+import { effectNote, limitNote, limitProblem, within } from '@/lib/limits';
+import { patternProblem, problem as fitProblem, rangeText, show } from '@/lib/values';
 import { DurationField, NetworkList, SizeField, TestButton, type FieldProps } from './SettingInputs';
 import { ErrorText } from './ui';
 
 export type Changes = Record<string, string | null>;
+
+// valueProblem says why a value cannot be saved, or ''. The service checks
+// again.
+const valueProblem = (s: Setting, value: string) => fitProblem(s, value) || limitProblem(s, value);
 
 // limits says what a value may be, without the patterns that it must fit:
 // those are named only when a value does not fit.
@@ -18,6 +23,7 @@ export function limits(s: Setting): string {
 const sources = {
   machine: ['This machine', 'bg-brand-100 text-brand-800 dark:bg-brand-950 dark:text-brand-200'],
   draft: ['Not saved', 'bg-busy-bg text-busy'],
+  limited: ['Limited by the profile', 'bg-busy-bg text-busy'],
   profile: ['Profile', 'bg-sunk text-text'],
   release: ['Release default', 'bg-sunk text-muted'],
   none: ['No value', 'bg-bad-bg text-bad'],
@@ -161,10 +167,14 @@ function Row({
       : [inDraft ? 'Not saved yet.' : '', s.from === 'profile' ? 'From the profile.' : s.from === 'release' ? 'The release default.' : 'No value yet.']
           .filter(Boolean)
           .join(' ');
-  const source = sources[inDraft ? 'draft' : own !== null ? 'machine' : s.from || 'none'];
+  const effect = inDraft ? '' : effectNote(s);
+  const source = sources[inDraft ? 'draft' : effect ? 'limited' : own !== null ? 'machine' : s.from || 'none'];
   const description = s.description && !/[.!?]$/.test(s.description) ? `${s.description}.` : s.description;
-  const about = [description, writable ? limits(s) : '', origin, s.unused].filter(Boolean).join(' ');
-  const described = `${fid}-about${problem ? ` ${fid}-problem` : ''}`;
+  // The limit matters to whoever it binds, and to staff where the owner may
+  // choose.
+  const limit = s.limit && (s.limit.binds ? writable : s.owner_may_set) ? limitNote(s) : '';
+  const about = [description, writable ? limits(s) : '', limit, origin, s.unused].filter(Boolean).join(' ');
+  const described = `${fid}-about${effect ? ` ${fid}-effect` : ''}${problem ? ` ${fid}-problem` : ''}`;
   const field: FieldProps = {
     s,
     id: fid,
@@ -193,7 +203,7 @@ function Row({
           </option>
         )}
         {choices.map((c) => (
-          <option key={c} value={c}>
+          <option key={c} value={c} disabled={!!s.limit?.binds && !within(s.limit, c, s.name)}>
             {show(s, c)}
           </option>
         ))}
@@ -204,7 +214,7 @@ function Row({
   } else if (s.kind === 'megabytes') {
     input = <SizeField key={fresh} {...field} />;
   } else if (s.kind === 'networks') {
-    input = <NetworkList key={fresh} {...field} check={(list) => patternProblem(s, list.join(','))} />;
+    input = <NetworkList key={fresh} {...field} check={(list) => patternProblem(s, list.join(',')) || limitProblem(s, list.join(','))} />;
   } else if (s.type === 'expr') {
     input = (
       <textarea
@@ -254,6 +264,11 @@ function Row({
       {input}
       {writable && onTest && (s.kind === 'pool' || s.kind === 'broker') && (
         <TestButton s={s} value={value ?? ''} disabled={pending || !!problem} onTest={onTest} />
+      )}
+      {effect && (
+        <p id={`${fid}-effect`} className="mt-1 text-sm font-medium break-words text-busy">
+          {effect}
+        </p>
       )}
       {problem && (
         <p id={`${fid}-problem`} className="mt-1 text-sm font-medium break-words text-bad">

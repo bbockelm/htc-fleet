@@ -119,8 +119,8 @@ type Network struct {
 // no-new-privileges is always set.
 //
 // A process has only Name, Kind, Program, Command, User, After, Env, ConfigDir,
-// Files, TokenFile, Reload, Drain, Idle and the two time limits. Its program is
-// already installed on the host: a release never brings one.
+// Files, TokenFile, Reload, Drain, Idle, Report and the two time limits. Its
+// program is already installed on the host: a release never brings one.
 type Component struct {
 	Name    string   `json:"name"`
 	Kind    string   `json:"kind,omitempty"`    // KindContainer if empty
@@ -157,8 +157,8 @@ type Component struct {
 	// directory holds nothing else.
 	TokenFile string `json:"token_file,omitempty"`
 
-	// Reload, Drain and Idle name a program of the host by its absolute path if
-	// the component is a process.
+	// Reload, Drain, Idle and Report name a program of the host by its absolute
+	// path if the component is a process.
 	//
 	// Reload is run in the container after a change that touches only files
 	// marked Reload, or the token. Any other change replaces the container.
@@ -169,6 +169,10 @@ type Component struct {
 	Idle               []string `json:"idle,omitempty"`
 	DrainLimitSeconds  int      `json:"drain_limit_seconds,omitempty"`
 	StopTimeoutSeconds int      `json:"stop_timeout_seconds,omitempty"`
+	// Report is run in the container every 30 seconds while it runs. It
+	// prints what ParseReport reads. Hosts from before it refuse a release
+	// that has it.
+	Report []string `json:"report,omitempty"`
 
 	// JobLabel marks containers that this component starts through the Docker
 	// socket. They outlive it, so the host removes them whenever it is not

@@ -35,6 +35,10 @@ func routeSeeds(t testing.TB) [][]byte {
 		// A prefix longer than the address, and an address of the other family
 		routeMsg(t, afInet, 40, scopeLink, rtnUnicast, []netlink.Attribute{{Type: rtaDst, Data: ipBytes("10.0.0.0")}}),
 		routeMsg(t, afInet6, 0, universe, rtnUnicast, []netlink.Attribute{{Type: rtaGateway, Data: ipBytes("192.0.2.1")}}),
+		// Through a tunnel: alone, and spread over it and another way
+		routeMsg(t, afInet, 8, scopeLink, rtnUnicast, []netlink.Attribute{{Type: rtaDst, Data: ipBytes("10.0.0.0")}, {Type: rtaOif, Data: oif(4)}}),
+		routeMsg(t, afInet, 0, universe, rtnUnicast, []netlink.Attribute{
+			{Type: rtaGateway, Data: ipBytes("10.8.0.1")}, {Type: rtaOif, Data: oif(4)}}),
 		{afInet},
 		{afInet6, 0, 0, 0, 254, 0, 0, 1, 0, 0, 0, 0, 3, 0},
 	}
@@ -59,12 +63,16 @@ func FuzzParseRoute(f *testing.F) {
 		if v4 != (b[0] == afInet) {
 			t.Fatalf("a route of family %d has destination %v", b[0], r.dst)
 		}
-		for _, g := range r.gateways {
-			if !g.addr.IsValid() || g.addr.Is4() != v4 {
-				t.Fatalf("route to %v has gateway %v", r.dst, g.addr)
+		if len(r.hops) == 0 {
+			t.Fatalf("the route to %v goes no way", r.dst)
+		}
+		for _, h := range r.hops {
+			if h.addr.IsValid() && h.addr.Is4() != v4 {
+				t.Fatalf("route to %v has gateway %v", r.dst, h.addr)
 			}
 		}
-		n := networkOf([]route{r}, map[int32]string{0: "lo", 2: "lan0", 3: "eth1"})
+		links := map[int32]link{1: {"lo", iffLoopback}, 2: {"lan0", 0}, 3: {"eth1", 0}, 4: {"tun0", iffPtP}}
+		n := networkOf([]route{r}, links, []farEnd{{4, addr("10.8.0.1")}, {4, addr("fe80::8")}})
 		checkNetwork(t, n)
 	})
 }
@@ -72,27 +80,42 @@ func FuzzParseRoute(f *testing.F) {
 func checkNetwork(t *testing.T, n Network) {
 	t.Helper()
 	for _, g := range n.Gateways {
-		if !g.Addr.Is4() {
-			t.Fatalf("IPv4 gateway %v", g.Addr)
+		if !g.Addr.Is4() || g.Interface != "lan0" && g.Interface != "eth1" && g.Interface != "lo" {
+			t.Fatalf("IPv4 gateway %v on %q", g.Addr, g.Interface)
+		}
+		if slices.Contains(n.Refused, g.Addr) {
+			t.Fatalf("gateway %v is refused too", g.Addr)
 		}
 	}
 	for _, g := range n.Gateways6 {
-		if !g.Addr.Is6() || g.Interface == "" {
+		if !g.Addr.Is6() || g.Interface != "lan0" && g.Interface != "eth1" && g.Interface != "lo" {
 			t.Fatalf("IPv6 gateway %v on %q", g.Addr, g.Interface)
 		}
 	}
-	if !slices.IsSortedFunc(n.OnLink, comparePrefix) {
-		t.Fatalf("OnLink %v is not sorted", n.OnLink)
+	for _, list := range [][]netip.Prefix{n.OnLink, n.Tunnelled, n.Multipath} {
+		if !slices.IsSortedFunc(list, comparePrefix) {
+			t.Fatalf("%v is not sorted", list)
+		}
+		for _, p := range list {
+			if !p.IsValid() {
+				t.Fatalf("%v has %v", list, p)
+			}
+		}
 	}
 	for _, p := range n.OnLink {
-		if !p.IsValid() || p.Bits() == 0 {
-			t.Fatalf("OnLink has %v", p)
+		if p.Bits() == 0 || slices.Contains(n.Tunnelled, p) {
+			t.Fatalf("OnLink has %v, tunnelled are %v", p, n.Tunnelled)
+		}
+	}
+	for _, p := range n.Multipath {
+		if !slices.Contains(n.Tunnelled, p) {
+			t.Fatalf("%v is in Multipath alone", p)
 		}
 	}
 }
 
 // FuzzNexthops: RTA_MULTIPATH of any shape gives gateways of its family, and
-// never more than one per rtnexthop.
+// no more hops than it has room for.
 func FuzzNexthops(f *testing.F) {
 	f.Add(multipath(f, "203.0.113.2", "203.0.113.3"), false)
 	f.Add(multipath(f, "fe80::2", "fe80::3"), true)
@@ -104,8 +127,12 @@ func FuzzNexthops(f *testing.F) {
 		if v6 {
 			zero = netip.IPv6Unspecified()
 		}
-		for _, h := range nexthops(b, zero) {
-			if h.addr.BitLen() != zero.BitLen() {
+		hops := nexthops(b, zero)
+		if len(hops) > len(b)/rtnhLen {
+			t.Fatalf("%d hops in %d bytes", len(hops), len(b))
+		}
+		for _, h := range hops {
+			if h.addr.IsValid() && h.addr.BitLen() != zero.BitLen() {
 				t.Fatalf("gateway %v of the wrong family", h.addr)
 			}
 		}
@@ -125,9 +152,31 @@ func FuzzParseLink(f *testing.F) {
 	f.Add(msg[:8])
 	f.Add(append(slices.Clone(msg), 8, 0, iflaIfname, 0, 'a', 0, 'b', 0))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		_, name, err := parseLink(b)
-		if err == nil && strings.ContainsRune(name, 0) {
-			t.Fatalf("name %q", name)
+		_, l, err := parseLink(b)
+		if err == nil && strings.ContainsRune(l.name, 0) {
+			t.Fatalf("name %q", l.name)
+		}
+	})
+}
+
+// FuzzParseAddr: parseAddr does not panic, and a far end is an address of the
+// message's family.
+func FuzzParseAddr(f *testing.F) {
+	msg := func(family uint8, attrs ...netlink.Attribute) []byte {
+		a, err := netlink.MarshalAttributes(attrs)
+		if err != nil {
+			f.Fatal(err)
+		}
+		return append(binary.NativeEndian.AppendUint32([]byte{family, 32, 0, 0}, 4), a...)
+	}
+	f.Add(msg(afInet, netlink.Attribute{Type: ifaAddress, Data: ipBytes("10.8.0.1")}, netlink.Attribute{Type: ifaLocal, Data: ipBytes("10.8.0.2")}))
+	f.Add(msg(afInet6, netlink.Attribute{Type: ifaAddress, Data: ipBytes("fe80::1")}, netlink.Attribute{Type: ifaLocal, Data: ipBytes("fe80::2")}))
+	f.Add(msg(afInet, netlink.Attribute{Type: ifaAddress, Data: ipBytes("fe80::1")}, netlink.Attribute{Type: ifaLocal, Data: ipBytes("10.8.0.2")}))
+	f.Add(msg(afInet)[:6])
+	f.Fuzz(func(t *testing.T, b []byte) {
+		e, ok, err := parseAddr(b)
+		if ok && (err != nil || !e.addr.IsValid() || e.addr.Is4() != (b[0] == afInet)) {
+			t.Fatalf("far end %v of family %d (%v)", e.addr, b[0], err)
 		}
 	})
 }
@@ -212,6 +261,11 @@ func specText(s *Spec) string {
 	for _, g := range s.Network.Gateways6 {
 		fmt.Fprintf(&b, "gateway6 %s %s\n", g.Interface, g.Addr)
 	}
+	for _, p := range s.Network.PointToPoint {
+		fmt.Fprintf(&b, "pointtopoint %s\n", p)
+	}
+	fmt.Fprintf(&b, "refused %s\ntunnelled %s\nmultipath %s\n",
+		addrText(s.Network.Refused), netText(s.Network.Tunnelled), netText(s.Network.Multipath))
 	fmt.Fprintf(&b, "onlink %s\nbaredefault %t\nopen %s\n", netText(s.Network.OnLink), s.Network.BareDefault, netText(s.OpenNets))
 	for _, t := range s.Supersede {
 		fmt.Fprintf(&b, "supersede %s\n", t)
@@ -266,6 +320,14 @@ func parseSpecText(text string) *Spec {
 			} else {
 				s.Network.Gateways6 = append(s.Network.Gateways6, g)
 			}
+		case "pointtopoint":
+			s.Network.PointToPoint = append(s.Network.PointToPoint, rest)
+		case "refused":
+			s.Network.Refused = nilIfEmpty(addrs(words))
+		case "tunnelled":
+			s.Network.Tunnelled = nilIfEmpty(nets(words))
+		case "multipath":
+			s.Network.Multipath = nilIfEmpty(nets(words))
 		case "onlink":
 			s.Network.OnLink = nets(words)
 		case "baredefault":
@@ -363,6 +425,8 @@ func cloneSpec(s *Spec) *Spec {
 	}
 	c.BlockNets, c.BlockPorts, c.Resolvers = slices.Clone(s.BlockNets), slices.Clone(s.BlockPorts), slices.Clone(s.Resolvers)
 	c.Network.Gateways, c.Network.Gateways6 = slices.Clone(s.Network.Gateways), slices.Clone(s.Network.Gateways6)
+	c.Network.Refused, c.Network.PointToPoint = slices.Clone(s.Network.Refused), slices.Clone(s.Network.PointToPoint)
+	c.Network.Tunnelled, c.Network.Multipath = slices.Clone(s.Network.Tunnelled), slices.Clone(s.Network.Multipath)
 	c.Network.OnLink, c.OpenNets, c.Supersede = slices.Clone(s.Network.OnLink), slices.Clone(s.OpenNets), slices.Clone(s.Supersede)
 	return &c
 }
@@ -381,7 +445,12 @@ func compileSeeds() []*Spec {
 	odd.Network.Gateways6 = append(odd.Network.Gateways6, Gateway{"lan0", addr("192.0.2.1")}, Gateway{"lan0", addr("::ffff:192.0.2.1")},
 		Gateway{"lan0", addr("fe80::7%lan0")}, Gateway{"", addr("fe80::8")})
 	odd.Network.OnLink = append(odd.Network.OnLink, pfx("0.0.0.0/0"), pfx("::/0"))
-	return []*Spec{sparkSpec(), ipv4Spec(), refusedSpec(false), refusedSpec(true), pools, bridged, bad, odd, {}}
+	tunnel := sparkSpec()
+	tunnel.Network.PointToPoint = []string{"tun0"}
+	tunnel.Network.Refused = []netip.Addr{addr("10.8.0.1"), addr("fe80::8")}
+	tunnel.Network.Tunnelled = []netip.Prefix{pfx("10.8.0.0/16"), pfx("203.0.113.0/24"), pfx("2001:db8:8::/48")}
+	tunnel.Network.Multipath = []netip.Prefix{pfx("203.0.113.0/24"), pfx("2001:db8:8::/48")}
+	return []*Spec{sparkSpec(), ipv4Spec(), refusedSpec(false), refusedSpec(true), pools, bridged, bad, odd, tunnel, {}}
 }
 
 // TestSpecText: the seeds of FuzzCompile are the specs of the other tests.
@@ -462,7 +531,8 @@ func checkSets(t *testing.T, r *Rules) {
 			}
 		}
 		for _, g := range s.Gateways {
-			if s.Type != IfIPv6 || !g.Addr.Is6() || g.Addr.Zone() != "" {
+			family := s.Type == IfIPv4 && g.Addr.Is4() || s.Type == IfIPv6 && g.Addr.Is6() && !g.Addr.Is4In6()
+			if !family || g.Addr.Zone() != "" || g.Interface == "" || len(g.Interface) >= ifnamsiz {
 				t.Fatalf("set %s (%v) has gateway %q %v", s.Name, s.Type, g.Interface, g.Addr)
 			}
 		}
@@ -484,7 +554,7 @@ func checkRefused(t *testing.T, spec *Spec, r *Rules) {
 			bridges[b] = true
 		}
 	}
-	for _, g := range r.Gateways6 {
+	for _, g := range slices.Concat(r.Gateways4, r.Gateways6) {
 		if bridges[g.Interface] {
 			t.Fatalf("gateway %v on bridge %s", g.Addr, g.Interface)
 		}
@@ -505,6 +575,26 @@ func checkRefused(t *testing.T, spec *Spec, r *Rules) {
 	for _, p := range Baseline6 {
 		if !covered(p, r.Blocked6) {
 			t.Fatalf("%v is not refused: %v", p, r.Blocked6)
+		}
+	}
+	for _, a := range spec.Network.Refused {
+		if a.IsValid() && !covered(netip.PrefixFrom(a, a.BitLen()), append(slices.Clone(r.Blocked), r.Blocked6...)) {
+			t.Fatalf("%v is not refused", a)
+		}
+	}
+	// What is spread over a tunnel and another way is in the sets.
+	for _, p := range spec.Network.Multipath {
+		in := false
+		for _, s := range r.Sets {
+			if s.Name != setBlocked && s.Name != setBlocked6 {
+				continue
+			}
+			for _, e := range s.Elements {
+				in = in || e.From.Is4() == p.Addr().Is4() && !p.Masked().Addr().Less(e.From) && !e.To.Less(p.Masked().Addr())
+			}
+		}
+		if !in {
+			t.Fatalf("%v is not in the refused sets", p)
 		}
 	}
 }

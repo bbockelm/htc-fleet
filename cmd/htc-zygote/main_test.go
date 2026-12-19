@@ -16,6 +16,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/agent"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // Settings that move the agent's files elsewhere stop every command before
@@ -198,5 +199,27 @@ func TestStopJobsLeavesCleanEnds(t *testing.T) {
 	}
 	if !slices.Equal(calls, want) {
 		t.Errorf("calls %+v, want %+v", calls, want)
+	}
+}
+
+func TestDescribeActivity(t *testing.T) {
+	at := time.Now()
+	var out bytes.Buffer
+	describe(&out, &agent.Overview{Service: "https://fleet.test", Enrolled: true, Release: "r 1",
+		Activity: &agent.Activity{State: agent.StateWorking, Why: "jobs have 4 cores", Reports: []agent.ComponentReport{
+			{Component: "ep", At: at, Report: release.Report{JobsDone: 12, JobsCut: 1, BytesIn: 2_500_000, BytesOut: 512}},
+			{Component: "other", Error: "report exited with status 1"},
+		}}})
+	for _, want := range []string{"Running r 1.\nNow running jobs: jobs have 4 cores.\n",
+		"ep         12             1              2.5 MB   512 B", "other      cannot be read: report exited with status 1"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
+	}
+	out.Reset()
+	describe(&out, &agent.Overview{Service: "https://fleet.test", Enrolled: true, Status: api.Status{OwnerPaused: true},
+		Activity: &agent.Activity{State: agent.StatePaused, Why: "paused by the owner"}})
+	if strings.Contains(out.String(), "Now") {
+		t.Errorf("paused twice:\n%s", out.String())
 	}
 }

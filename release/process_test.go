@@ -3,6 +3,7 @@ package release
 import (
 	"crypto/mldsa"
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -92,6 +93,8 @@ func TestProcesses(t *testing.T) {
 		"reload in a config dir": func(r *Release) { r.Components[1].Reload = []string{"/private/var/htc-mac/pool.d/r"} },
 		"drain in a config dir":  func(r *Release) { r.Components[1].Drain = []string{"/private/var/htc-mac/pool.d/d"} },
 		"idle in a config dir":   func(r *Release) { r.Components[1].Idle = []string{"/private/var/htc-mac/pool.d/i"} },
+		"report in PATH":         func(r *Release) { r.Components[1].Report = []string{"report"} },
+		"report in a config dir": func(r *Release) { r.Components[1].Report = []string{"/private/var/htc-mac/pool.d/r"} },
 	} {
 		r := mac()
 		change(r)
@@ -106,6 +109,14 @@ func TestProcesses(t *testing.T) {
 	r.Components[1].Program = "/private/var/htc-mac/pool.dx/start" // beside a directory, not in it
 	if err := r.Validate(); err != nil {
 		t.Errorf("a directory of its own: %v", err)
+	}
+	r = mac()
+	r.Components[1].Report = []string{"/opt/htc-mac/libexec/report-condor", "--now"}
+	if err := r.Validate(); err != nil {
+		t.Errorf("report: %v", err)
+	}
+	if got := r.Components[1].HostPrograms(); !slices.Contains(got, "/opt/htc-mac/libexec/report-condor") {
+		t.Errorf("host programs %v", got)
 	}
 	r = sample()
 	r.Components[0].Program = "/bin/sh"

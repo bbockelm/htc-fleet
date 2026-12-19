@@ -32,8 +32,18 @@ explains how the parts work together.
   job out.
 
 The machine needs Linux on ARM, Docker 23 or later with the NVIDIA Container
-Toolkit, systemd, cgroup v2 and nftables. Jobs reach the internet only through a
-gateway: where the default route has none, as with some VPNs, they reach nothing.
+Toolkit, systemd, cgroup v2 and nftables. Jobs never reach the machine's
+networks, including its own VPNs. The exceptions: the execution point reaches
+the pool on port 9618 at any address, and the broker on its port at public
+addresses or in `HTC_EP_ALLOWED_NETWORKS`; jobs and the execution point reach
+`HTC_EP_ALLOWED_NETWORKS`, and the machine's name servers on port 53. A VPN is
+recognised by its point-to-point interface, as tun, WireGuard and PPP
+interfaces are. A VPN over an Ethernet-like (TAP) interface, such as ZeroTier
+or OpenVPN's tap, and IPsec by policy are treated as the LAN: the networks the
+machine is directly on through them are refused, and those behind their
+gateways are reached. Jobs reach the internet only through a gateway that is not behind a
+point-to-point interface: where the default route has none, they reach
+nothing.
 
 ## Settings
 
@@ -47,6 +57,11 @@ START = $(START) && (TARGET.WantTestMachines =?= true)
 StartIdleTime = 2 * $(MINUTE)
 SETTABLE_ATTRS_OWNER = StartIdleTime
 ```
+
+With this profile a machine's owner may set `StartIdleTime` to 2 minutes or
+longer. An owner may only choose values that give the pool the same as the
+profile or less; [htc-fleetd's documentation](../docs/fleetd.md#the-repository)
+lists them.
 
 | | Default | |
 |---|---|---|
@@ -62,7 +77,7 @@ SETTABLE_ATTRS_OWNER = StartIdleTime
 | `EvictFreeMemory` | 16384 | Free memory, in MB, below which the job is asked to leave |
 | `HurryFreeMemory` | 10240 | Free memory, in MB, below which the startd kills the job |
 | `KillFreeMemory` | 6144 | Free memory, in MB, below which jobs are killed without the startd or Docker |
-| `HTC_EP_ALLOWED_NETWORKS` | | Private or local networks that jobs may reach anyway |
+| `HTC_EP_ALLOWED_NETWORKS` | | Private or local networks, or networks of the machine's VPNs, that jobs may reach anyway. The pool's `CONDOR_HOST` needs none, and the broker of `CCB_OUTBOUND_NEXT_HOP` none at a public address. |
 | `HTC_EP_BLOCKED_NETWORKS` | | More networks that jobs may not reach |
 | `DEFAULT_CONTAINER_IMAGE` | `"docker://` the release's own image `"` | The image for jobs that name none |
 
@@ -85,7 +100,7 @@ network lists reach the firewall at once.
 | `/run/htc-ep` | What `guard` and `watch` report to `ep` |
 | `/var/lib/htc-ep/execute` | Jobs' sandboxes |
 | Docker networks `htc-ep` and `chtc-jobs` (`chtc-vpn` with the VPN) | Bridges `htc-ep0` and `chtc-jobs0` |
-| nftables table `inet htc_ep` | The firewall. It stays when `guard` stops. Jobs reach only what is behind one of the machine's gateways, so a network the machine joins is out of their reach at once. |
+| nftables table `inet htc_ep` | The firewall. It stays when `guard` stops. Jobs reach only what is behind one of the machine's gateways, other than those through a point-to-point interface, so a network or VPN the machine joins is out of their reach at once. |
 | AppArmor profiles `htc-ep` and `htc-ep-watch` | |
 
 Earlier releases used `/run/chtc-spark`, `/var/lib/chtc-spark`, the
@@ -108,6 +123,8 @@ logs, the firewall's and the VPN's messages, and a line for each of these: the
 owner comes or goes, jobs may start, must wait or must leave and why, a job's
 container ends, an image is downloaded. These name jobs, their owners, their
 executables and images, and give the machine's addresses and its idle time.
+The service shows the machine's owner `a user` where HTCondor names a job's
+user in a known form; staff see the lines as sent.
 
 Jobs' arguments, environments, files and output are left out, as are the token
 and the query part of URLs.
@@ -118,8 +135,11 @@ The pool token needs the identity `EP@POOL` and only the `ADVERTISE_STARTD`
 authorization.
 
 The machine advertises `IsDesktop`, `BackfillSlot`, `HasSIF`, `SifMethod`
-(`fuse` or `unpacked`), `JobNetwork` and `JobsReason`, which says why it takes
-jobs or does not. It runs jobs that set `+is_resumable = true` and request a
+(`fuse` or `unpacked`), `JobNetwork`, `JobsReason`, which says why it takes
+jobs or does not, and `JobsBlockedBy`, the same as categories: `owner`,
+`unseen`, `memory`, `disk`, `load`, `fault`, `vpn` and `draining`, and
+`JobsBlockedReason`, the reasons of those categories that come first: a
+problem, then draining, then the owner. It runs jobs that set `+is_resumable = true` and request a
 GPU, or, on a machine without a GPU, any jobs that set it. On a DGX Spark,
 jobs also need `requirements = (Arch == "aarch64")` and software built for
 ARM, and the GPU shares the machine's memory, so `request_memory` should cover

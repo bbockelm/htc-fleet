@@ -635,7 +635,7 @@ func (i *isolator) reported(st isolation.Status) {
 	}
 	if st.Loaded {
 		i.log.Info("loaded the isolation of the release's networks", "blocked", st.Rules.BlockedText(),
-			"left_out", strings.Join(st.Rules.Dropped, "; "))
+			"point_to_point", strings.Join(st.Rules.PointToPoint, ","), "left_out", strings.Join(st.Rules.Dropped, "; "))
 	}
 	if became {
 		i.wake()

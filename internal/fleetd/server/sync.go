@@ -178,12 +178,15 @@ func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
 	if err != nil {
 		return err
 	}
-	changed, held := 0, []impact{}
+	changed, held, limits := 0, []impact{}, []impact{}
 	for _, i := range impacts(s.snapshot(), snap, hosts) {
 		if i.Problem == "" {
 			changed++
 		} else {
 			held = append(held, i)
+		}
+		if len(i.Limited) > 0 && i.Problem == "" {
+			limits = append(limits, i)
 		}
 	}
 	names := make([]store.ReleaseName, 0, len(snap.Releases))
@@ -204,6 +207,9 @@ func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {
 	for _, i := range held {
 		s.log.Warn("a machine keeps its previous configuration", "commit", snap.Commit, "host", i.Host.ID, "label", i.Host.Label,
 			"problem", i.Problem)
+	}
+	for _, i := range limits {
+		s.logLimited(i.Host, i.Host.Profile, snap.Commit, i.Limited)
 	}
 	s.warnDefaultProfile(snap)
 	s.hub.allChanged()

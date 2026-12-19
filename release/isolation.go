@@ -13,19 +13,22 @@ import (
 // away from the host and its local networks. The host makes the rules itself.
 //
 // From a zone's bridge, nothing reaches the host, the IPv4 ranges 10/8,
-// 172.16/12, 192.168/16, 100.64/10, 169.254/16, 127/8 and 224/4, the IPv6
-// ranges ::/96, ::ffff:0:0/96, ::ffff:0:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48,
-// 2001::/32, 2002::/16, fc00::/7, fe80::/10, fec0::/10 and ff00::/8, any
-// network the host is directly on, or the host's gateways themselves, and
-// nothing outside opens a connection into the bridge. A release cannot
-// change that. Reach makes exceptions, within what the host's policy allows;
-// Block adds to it.
+// 172.16/12, 192.168/16, 100.64/10, 169.254/16, 127/8, 0/8, 192.0.0/24,
+// 198.18/15, 224/4 and 240/4, the IPv6 ranges ::/96, ::ffff:0:0/96,
+// ::ffff:0:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48, 2001::/32, 2002::/16,
+// fc00::/7, fe80::/10, fec0::/10 and ff00::/8, any
+// network the host is directly on or reaches through a point-to-point
+// interface, such as its VPNs' tunnels, or the host's gateways themselves,
+// and nothing outside opens a connection into the bridge. Other networks are
+// reached through the host's gateways, other than those through a
+// point-to-point interface. A release cannot change that. Reach makes exceptions,
+// within what the host's policy allows; Block adds to it.
 //
 // Over IPv6, the site's other networks, and a NAT64 prefix of its own, are
 // refused only if Block lists them. Through DNS64, a Reach.Host resolves to
 // addresses in 64:ff9b::/96, which are refused unless they lie in the
-// open_nets of the host's policy or Pool is set. Without an IPv6 gateway on
-// the host, only the exceptions leave over IPv6. A gateway that
+// open_nets of the host's policy or Pool is set. Without an IPv6
+// gateway on the host, only the exceptions leave over IPv6. A gateway that
 // is reached through a zone's bridge is not one of the host's gateways.
 type Isolation struct {
 	Zones []Zone `json:"zones"`

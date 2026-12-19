@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/docker"
@@ -28,7 +29,10 @@ import (
 //
 // The files are not below RUN because that is usually mounted noexec, and some
 // of them are programs.
-type shared struct{ run, state string }
+type shared struct {
+	run, state string
+	recordsMu  sync.Mutex // the record files, which makers and the engine write
+}
 
 func openShared(cfg *Config) (*shared, error) {
 	r := &shared{run: cfg.runDir, state: cfg.stateDir}
@@ -73,10 +77,27 @@ func (r *shared) records() map[string]*record {
 }
 
 func (r *shared) saveRecord(name string, rec *record) error {
+	r.recordsMu.Lock()
+	defer r.recordsMu.Unlock()
+	return r.writeRecord(name, rec)
+}
+
+func (r *shared) writeRecord(name string, rec *record) error {
 	if err := makeDir(r.component(name), 0o700); err != nil {
 		return err
 	}
 	return writeJSON(filepath.Join(r.component(name), "record"), rec)
+}
+
+// updateRecord saves a record only over the record of the same container. It
+// returns whether it did.
+func (r *shared) updateRecord(name string, rec *record) (bool, error) {
+	r.recordsMu.Lock()
+	defer r.recordsMu.Unlock()
+	if r.record(name).Container != rec.Container {
+		return false, nil
+	}
+	return true, r.writeRecord(name, rec)
 }
 
 // setOwner tells components what the owner wants.

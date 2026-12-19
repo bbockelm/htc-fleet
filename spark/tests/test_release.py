@@ -67,6 +67,17 @@ class Release(unittest.TestCase):
         self.assertNotIn("default", release["variables"]["CCB_OUTBOUND_NEXT_HOP"])
         self.assertEqual([n["name"] for n in release["networks"]], ["htc-ep", "chtc-vpn"])
 
+    def test_only_the_vpn_releases_guard_reaches_a_broker(self):
+        for flags, template in (([], "@guard.network"), (["--vpn"], "@guard.vpn.network")):
+            out, release = self.write("g" + "".join(flags), *flags)
+            guard = next(c for c in release["components"] if c["name"] == "guard")
+            self.assertEqual([f["template"] for f in guard["files"]], [template])
+            with open(os.path.join(out, template[1:]), encoding="utf-8") as f:
+                lines = f.read().splitlines()
+            with open(os.path.join(TOP, "release", "guard.network"), encoding="utf-8") as f:
+                self.assertLessEqual(set(f.read().splitlines()), set(lines), "the VPN's has what the other has")
+            self.assertEqual("BROKER={{CCB_OUTBOUND_NEXT_HOP}}" in lines, bool(flags))
+
     def test_a_drain_ends_before_the_ep_is_stopped(self):
         _, release = self.write("r")
         limit = next(c["drain_limit_seconds"] for c in release["components"] if c["name"] == "ep")
@@ -101,7 +112,7 @@ class Release(unittest.TestCase):
             # Only the guard's file, which is not HTCondor's, has values filled in.
             for name in os.listdir(out):
                 with open(os.path.join(out, name), encoding="utf-8") as f:
-                    if name != "guard.network":
+                    if name not in ("guard.network", "guard.vpn.network"):
                         self.assertNotIn("{{", f.read(), name)
 
     def test_int_settings(self):
