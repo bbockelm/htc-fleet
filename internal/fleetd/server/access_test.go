@@ -66,6 +66,7 @@ var rules = map[string]access{
 	"GET /web/v1/machines/{id}/logs/download": ownerOrStaff,
 	"POST /web/v1/machines/{id}/label":        ownerOrStaff,
 	"POST /web/v1/machines/{id}/values":       ownerOrStaff,
+	"POST /web/v1/machines/{id}/test":         ownerOrStaff,
 	"POST /web/v1/machines/{id}/revoke":       ownerOrStaff,
 	"POST /web/v1/machines/{id}/suspended":    staffOnly,
 	"GET /web/v1/machines/{id}/profile":       staffOnly,

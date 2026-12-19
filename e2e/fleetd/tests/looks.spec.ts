@@ -38,6 +38,10 @@ for (const look of looks) {
       await page.getByRole('link', { name: 'See the machine' }).click();
       await expect(page.getByText('Running the latest configuration.')).toBeVisible();
       await check('machine');
+      const closed = page.getByRole('main').locator('section > h2 > button[aria-expanded="false"]');
+      while ((await closed.count()) > 0) await closed.first().click();
+      await expect(page.getByRole('table', { name: 'Audit log' })).toBeVisible();
+      await check('machine-open');
       for (const [name, at, seen] of [
         ['machines', '/', host],
         ['add', '/add', 'Install htc-zygote'],

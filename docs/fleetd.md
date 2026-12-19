@@ -607,6 +607,26 @@ A machine's value comes from the machine itself if it has one, then from its
 profile, then from the release. Staff may set any variable of a machine; its
 owner only those in `SETTABLE_ATTRS_OWNER`.
 
+A machine's page shows each variable under Settings, with its value and where
+it comes from. In a release of format 2 some knobs have fields of their own:
+`StartIdleTime` and `DrainRetirement` take durations such as `90s`, `15m` or
+`2h30m` and are stored as seconds; `RESERVED_MEMORY`, `RESERVED_DISK`,
+`StartFreeMemory`, `EvictFreeMemory`, `HurryFreeMemory` and `KillFreeMemory`
+take MB or GB, where 1 GB is 1024 MB; `HTC_EP_ALLOWED_NETWORKS` and
+`HTC_EP_BLOCKED_NETWORKS` take one network at a time.
+
+`CONDOR_HOST` and `CCB_OUTBOUND_NEXT_HOP` have a Test button for whoever may
+set them on the machine. htc-fleetd, not the machine, resolves the name and
+connects, only to the port of the setting's default (the profile's value, or
+else the release's): for a central manager the default's port or 9618; for a
+broker the default's port or 443, with TLS and a WebSocket request to the
+default's path, or `/ccb/tunnel`. A value with another port is not tested. A
+broker passes if it accepts the WebSocket or refuses it as golang-ccb does
+without a token. Only public addresses are tested: not private, shared,
+loopback, link-local or htc-fleetd's own, and of IPv6 only `2000::/3`. Each
+person may test 6 times a minute, and each test is in the audit log as
+`fleet.machine.tested`.
+
 Profiles and fleet settings in JSON, `profiles/NAME.json` and `fleet.json`, are
 read as well; see [Profiles in JSON](#profiles-in-json). A profile in both
 forms, or both `fleet.conf` and `fleet.json`, refuses the commit.
@@ -634,8 +654,9 @@ once it reports a policy that takes it. A machine that has not reported its
 policy is not held. A release of format 2 is held in the same way from a
 machine that has not reported that it reads format 2.
 
-A machine's page shows where each of its settings comes from, as a file and
-line, and what its policy lets a release do, as the machine reported them. Versions of
+A machine's page shows, under Local configuration, where each of htc-zygote's
+own settings comes from, as a file and line, and what its policy lets a release
+do, as the machine reported them. Versions of
 htc-zygote before this one do not report them. A policy with more than 128
 entries in a list, or entries that are too long, is not kept, and a machine
 leaves out a policy that would make its report too large; the page says so.

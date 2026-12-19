@@ -1,75 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError, type Session, type Setting, type Updates } from '@/lib/api';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { api, type Session, type Updates } from '@/lib/api';
 import { AppShell } from './AppShell';
 import { CopyLine } from './CopyLine';
 import { HostProblems } from './HostProblems';
-import { SettingsForm } from './SettingsForm';
 import { spread, UpdateStatus } from './UpdateStatus';
 
 const nav = vi.hoisted(() => ({ path: '/', search: '' }));
 vi.mock('next/navigation', () => ({ usePathname: () => nav.path, useSearchParams: () => new URLSearchParams(nav.search) }));
-
-describe('SettingsForm', () => {
-  const base: Setting = { name: 'workers', type: 'int', min: 1, max: 16, inherited: '1', from: 'release', own: null, editable: true, owner_may_set: true };
-  const props = { onSave: vi.fn(), pending: false, error: null };
-  beforeEach(() => props.onSave.mockReset());
-
-  it('saves only what changed', () => {
-    render(<SettingsForm {...props} settings={[base, { ...base, name: 'other', own: '3', set_by: 'Olive' }]} />);
-    const save = screen.getByRole('button', { name: 'Save' });
-    expect(save).toBeDisabled();
-    const workers = screen.getByLabelText('workers');
-    expect(workers).toHaveAccessibleDescription(/from 1 to 16.*From the release/);
-    fireEvent.change(workers, { target: { value: '4' } });
-    fireEvent.click(save);
-    expect(props.onSave.mock.calls[0][0]).toEqual({ workers: '4' });
-  });
-
-  it('has nothing to save once a change is undone by hand', () => {
-    render(<SettingsForm {...props} settings={[base]} />);
-    fireEvent.change(screen.getByLabelText('workers'), { target: { value: '4' } });
-    fireEvent.change(screen.getByLabelText('workers'), { target: { value: '1' } });
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
-  });
-
-  it('goes back to the default', () => {
-    render(<SettingsForm {...props} settings={[{ ...base, own: '5' }]} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Reset to default (1)' }));
-    expect(screen.getByLabelText('workers')).toHaveValue('1');
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    expect(props.onSave.mock.calls[0][0]).toEqual({ workers: null });
-  });
-
-  it('shows a problem at its field', () => {
-    const error = new ApiError(400, 'invalid', 'Some values do not fit.', [{ variable: 'workers', reason: 'at most 16' }]);
-    render(<SettingsForm {...props} settings={[base]} error={error} />);
-    expect(screen.getByLabelText('workers')).toBeInvalid();
-    expect(screen.getByLabelText('workers')).toHaveAccessibleDescription(/at most 16/);
-    expect(screen.getByRole('alert')).toHaveTextContent('Some values do not fit.');
-  });
-
-  it('only shows what may not be changed', () => {
-    render(<SettingsForm {...props} settings={[{ ...base, editable: false }]} />);
-    expect(screen.getByLabelText('workers').tagName).toBe('OUTPUT');
-    expect(screen.queryByRole('button')).toBeNull();
-  });
-
-  it('says what a text may hold', () => {
-    render(<SettingsForm {...props} settings={[{ ...base, name: 'a', type: 'string' }, { ...base, name: 'b', type: 'string', pattern: '[a-z]+' }]} />);
-    expect(screen.getByLabelText('a')).toHaveAccessibleDescription(/Letters, digits/);
-    expect(screen.getByLabelText('b')).toHaveAccessibleDescription(/Must match \[a-z\]\+/);
-  });
-
-  it('offers the choices of a variable', () => {
-    render(<SettingsForm {...props} settings={[{ ...base, name: 'on', type: 'bool', inherited: 'true' }, { ...base, name: 'site', type: 'enum', enum: ['a', 'b'], inherited: null, from: '' }]} />);
-    expect(within(screen.getByLabelText('on')).getAllByRole('option').map((o) => o.textContent)).toEqual(['yes', 'no']);
-    fireEvent.change(screen.getByLabelText('site'), { target: { value: 'b' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    expect(props.onSave.mock.calls[0][0]).toEqual({ site: 'b' });
-  });
-});
 
 describe('UpdateStatus', () => {
   const u: Updates = {

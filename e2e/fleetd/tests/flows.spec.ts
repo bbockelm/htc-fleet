@@ -1,5 +1,11 @@
+import AxeBuilder from '@axe-core/playwright';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { authorize, expect, signIn, signOut, test, zygoteVersion, type Host } from '../fixtures';
+import { release } from '../paths';
 
 // The tests share one demo, and each builds on those before it.
 test.describe.configure({ mode: 'serial' });
@@ -72,9 +78,12 @@ test('an owner changes a value, and the machine gets it', async ({ page, demo })
   await signIn(page, demo, 'olive', new URL(labURL).pathname);
   const workers = page.getByLabel('workers', { exact: true });
   await workers.fill('400');
-  await page.getByRole('button', { name: 'Save' }).click();
   await expect(workers).toHaveAccessibleDescription(/16/);
-  await expect(page.getByRole('main').getByRole('alert').first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled();
+  // A text must fit the release.
+  await page.getByLabel('greeting', { exact: true }).fill('no <tags>');
+  await expect(page.getByLabel('greeting', { exact: true })).toHaveAccessibleDescription(/does not fit/);
+  await page.getByLabel('greeting', { exact: true }).fill('hello');
 
   await workers.fill('4');
   await page.getByLabel('greeting', { exact: true }).fill('good day');
@@ -83,6 +92,7 @@ test('an owner changes a value, and the machine gets it', async ({ page, demo })
   await lab.said('applied', (d) => d.values.workers === '4' && d.values.greeting === 'good day');
 
   // Staff did not leave this one to owners.
+  await page.getByText('Only staff can change these (1)').click();
   await expect(page.getByLabel('log_level')).toHaveText('info');
   await expect(page.locator('select#setting-log_level')).toHaveCount(0);
 });
@@ -141,6 +151,110 @@ test('staff see the effect of another profile before they choose it', async ({ p
   await lab.said('applied', (d) => d.suspended);
   await page.getByRole('button', { name: 'Resume' }).click();
   await lab.said('applied', (d) => !d.suspended);
+});
+
+// knobs is a release whose settings are HTCondor's knobs, as chtc-spark's are.
+const knobs = {
+  format: 2,
+  name: 'knobs',
+  version: '1.0',
+  epoch: 1,
+  variables: {
+    CONDOR_HOST: { type: 'string', description: "The pool's central manager", default: 'cm.example.org', pattern: '[A-Za-z0-9.:-]+' },
+    START: { type: 'expr', description: 'When a job may start here.', default: '$(START)' },
+    StartIdleTime: { type: 'int', description: 'Seconds without the owner before a job may start', default: '900', min: 60, max: 86400 },
+    RESERVED_MEMORY: { type: 'int', description: 'Memory, in MB, that jobs are never offered', default: '2048', min: 1024 },
+    HTC_EP_JOB_NETWORK: { type: 'enum', description: 'What jobs can reach.', default: 'nat', enum: ['nat', 'none'] },
+    HTC_EP_ALLOWED_NETWORKS: {
+      type: 'string',
+      description: 'Private or local networks that jobs may reach',
+      default: '',
+      pattern: '([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?',
+    },
+  },
+  components: [
+    {
+      name: 'ep',
+      image: 'docker.io/library/busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028',
+      network: 'none',
+      config_dir: '/etc/condor',
+      files: [
+        { path: '30-defaults.conf', template: '', layer: 'defaults' },
+        { path: '40-profile.conf', template: '', layer: 'profile' },
+        { path: '50-machine.conf', template: '', layer: 'machine' },
+      ],
+    },
+  ],
+};
+
+test('settings take durations, sizes and networks, and staff test the central manager', async ({ page, demo }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'knobs-'));
+  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify(knobs));
+  demo.commit({
+    'releases/knobs-1.0.json': execFileSync(release, ['sign', '-key', demo.ready.signing_key_file, dir], { encoding: 'utf8' }),
+    'profiles/knobs.conf': 'FLEET_DESCRIPTION = Settings that are knobs.\nFLEET_RELEASE = knobs/1.0\nSETTABLE_ATTRS_OWNER = StartIdleTime, HTC_EP_ALLOWED_NETWORKS\n',
+  });
+  fs.rmSync(dir, { recursive: true });
+  await signIn(page, demo, 'stan', new URL(labURL).pathname);
+  const profile = page.getByRole('combobox', { name: 'Profile' });
+  await expect(async () => {
+    await page.reload();
+    await expect(profile.locator('option', { hasText: 'knobs' })).toHaveCount(1, { timeout: 1000 });
+  }).toPass();
+  await profile.selectOption('knobs');
+  await page.getByRole('button', { name: /change the profile$/ }).click();
+  // The machine's own values of the other release are gone.
+  await lab.said('applied', (d) => !d.values?.site);
+  await expect(page.getByText('knobs 1.0').first()).toBeVisible();
+
+  // A central manager is tested from the service, which leaves out its own networks.
+  const host = page.getByLabel('CONDOR_HOST', { exact: true });
+  await host.fill('127.0.0.1');
+  await page.getByRole('button', { name: 'Test', exact: true }).click();
+  await expect(page.getByText('127.0.0.1 cannot be reached from the fleet service.')).toBeVisible();
+  await expect(page.getByText('127.0.0.1 has no public address that the fleet service tests.')).toBeVisible();
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(host).toHaveValue('cm.example.org');
+
+  const idle = page.getByLabel('StartIdleTime', { exact: true });
+  await expect(idle).toHaveValue('15m');
+  await idle.fill('soon');
+  await expect(idle).toHaveAccessibleDescription(/soon is not a duration/);
+  await idle.fill('2h30m');
+  const memory = page.getByLabel('RESERVED_MEMORY', { exact: true });
+  await expect(memory).toHaveValue('2');
+  await expect(page.getByLabel('RESERVED_MEMORY unit')).toHaveValue('GB');
+  await memory.fill('4');
+  await page.getByLabel('RESERVED_MEMORY unit').selectOption('MB');
+  await expect(memory).toHaveValue('4096');
+  const nets = page.getByLabel('HTC_EP_ALLOWED_NETWORKS', { exact: true });
+  await nets.fill('10.300.0.0/16');
+  await nets.press('Enter');
+  await expect(nets).toHaveAccessibleDescription(/10.300.0.0\/16 is not an IPv4 network, such as/);
+  await expect(page.getByText('IPv4 networks only.')).toBeVisible();
+  await nets.fill('10.1.0.0/16');
+  await nets.press('Enter');
+  await expect(page.getByRole('list', { name: 'HTC_EP_ALLOWED_NETWORKS: networks' }).getByRole('listitem')).toHaveText(['10.1.0.0/16×']);
+  await expect(page.getByLabel('START', { exact: true })).toHaveValue('$(START)');
+  const { violations } = await new AxeBuilder({ page }).include('section[aria-label="Settings"]').analyze();
+  expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' ')}`)).toEqual([]);
+  if (process.env.E2E_SCREENSHOTS) await page.getByRole('region', { name: 'Settings' }).screenshot({ path: path.join(process.env.E2E_SCREENSHOTS, 'settings-staff.png') });
+  await page.getByRole('button', { name: 'Save' }).click();
+  await lab.said('applied', (d) => d.values?.StartIdleTime === '9000' && d.values?.RESERVED_MEMORY === '4096' && d.values?.HTC_EP_ALLOWED_NETWORKS === '10.1.0.0/16');
+  await expect(page.getByText('This machine').first()).toBeVisible();
+
+  // The owner changes what the profile leaves to owners, and sees the rest.
+  await signOut(page);
+  await signIn(page, demo, 'olive', new URL(labURL).pathname);
+  await expect(page.getByLabel('StartIdleTime', { exact: true })).toHaveValue('2h30m');
+  await page.getByText(/^Only staff can change these/).click();
+  await expect(page.getByLabel('RESERVED_MEMORY', { exact: true })).toHaveText('4 GB');
+  await expect(page.getByLabel('CONDOR_HOST', { exact: true })).toHaveText('cm.example.org');
+  await expect(page.getByRole('button', { name: 'Test', exact: true })).toHaveCount(0);
+  if (process.env.E2E_SCREENSHOTS) await page.getByRole('region', { name: 'Settings' }).screenshot({ path: path.join(process.env.E2E_SCREENSHOTS, 'settings-owner.png') });
+  await page.getByRole('button', { name: 'Remove 10.1.0.0/16' }).click();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await lab.said('applied', (d) => d.values?.HTC_EP_ALLOWED_NETWORKS === '');
 });
 
 test('staff find machines in the fleet', async ({ page, demo }) => {

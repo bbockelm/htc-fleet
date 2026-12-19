@@ -9,6 +9,8 @@ export const pageSize = 50;
 interface Looks<T> {
   label: string;
   rowKey: (row: T) => string;
+  // scroll keeps the rows within a fixed height, under their headings.
+  scroll?: boolean;
 }
 
 // DataTable shows rows that are all here, sorted and filtered as the view
@@ -200,12 +202,12 @@ export function SortChoice<T>({ id, columns, view, fallback }: { id: string; col
 
 // Table is a table on a wide screen and a stack of cards on a phone. The
 // first column names the row.
-export function Table<T>({ columns, rows, view, fallback, label, rowKey }: Looks<T> & { columns: Column<T>[]; rows: T[]; view: View; fallback: string }) {
+export function Table<T>({ columns, rows, view, fallback, label, rowKey, scroll }: Looks<T> & { columns: Column<T>[]; rows: T[]; view: View; fallback: string }) {
   const by = order(view, fallback);
   return (
-    <div className="rounded-lg border border-line bg-card">
+    <div className={`rounded-lg border border-line bg-card ${scroll ? 'max-h-[28rem] overflow-y-auto' : ''}`} tabIndex={scroll ? 0 : undefined}>
       <table aria-label={label} className="w-full text-sm">
-        <thead className="hidden border-b border-line text-left text-muted md:table-header-group">
+        <thead className={`hidden border-b border-line text-left text-muted md:table-header-group ${scroll ? 'sticky top-0 z-[1] bg-card' : ''}`}>
           <tr>
             {columns.map((c) => {
               if (!c.sort) {

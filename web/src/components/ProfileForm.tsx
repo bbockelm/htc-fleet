@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, type Machine } from '@/lib/api';
 import { useChange } from '@/lib/hooks';
-import { ErrorText, Loaded, Notice } from './ui';
+import { ErrorText, Loaded, Notice, StaffOnly } from './ui';
 
 // ProfileForm shows what another profile would change before it is chosen.
 export function ProfileForm({ machine }: { machine: Machine }) {
@@ -17,9 +17,12 @@ export function ProfileForm({ machine }: { machine: Machine }) {
   const change = useChange((a: { profile: string; remove: string[] }) => api.setProfile(machine.id, a.profile, a.remove));
   return (
     <div className="space-y-3">
-      <label htmlFor="profile" className="block font-medium text-strong">
-        Profile
-      </label>
+      <div className="flex flex-wrap items-center gap-3">
+        <label htmlFor="profile" className="font-medium text-strong">
+          Profile
+        </label>
+        <StaffOnly />
+      </div>
       <select id="profile" className="field sm:max-w-md" value={choice} disabled={change.isPending} onChange={(e) => setChoice(e.target.value)}>
         <option value="">None (runs nothing)</option>
         {[...new Set([...(machine.profiles ?? []), machine.profile])].filter(Boolean).map((p) => (

@@ -143,6 +143,8 @@ type Server struct {
 	enrollLimit, registerLimit, networkLimit, failLimit *limiter
 	webhookLimit, loginLimit, codeLimit, downloadLimit  *limiter
 	knownLimit                                          *limiter // by host and network
+	testLimit                                           *limiter // by person
+	probe                                               *prober
 	// By host.
 	clientLimit, desiredLimit, statusLimit, poolLimit *limiter
 	// eventLogLimit bounds the lines that a host's reports bring to the log,
@@ -216,6 +218,8 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		eventLogLimit: newLimiter(6, 20),
 		poolLimit:     newLimiter(1, 10),
 		downloadLimit: newLimiter(300, 300),
+		testLimit:     newLimiter(testsPerMinute, testsBurst),
+		probe:         newProber(),
 
 		intakes:      make(chan struct{}, maxIntakes),
 		reading:      make(chan struct{}, maxReaders),

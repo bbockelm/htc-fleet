@@ -27,6 +27,9 @@ type webSetting struct {
 	Min         *int64   `json:"min,omitempty"`
 	Max         *int64   `json:"max,omitempty"`
 	Pattern     string   `json:"pattern,omitempty"`
+	// Kind says what the value means beyond its type: kindDuration and the
+	// others. Empty if nothing more is known.
+	Kind string `json:"kind,omitempty"`
 	// Inherited is the value without the host's own: the profile's, or the
 	// release's default. It is nil if neither has one.
 	Inherited *string `json:"inherited"`
@@ -37,6 +40,9 @@ type webSetting struct {
 	SetByWho *webPerson `json:"set_by_person,omitempty"`
 	SetAt    *time.Time `json:"set_at,omitempty"`
 	Editable bool       `json:"editable"`
+	// Removable says that the host's own value may be removed: by staff, or
+	// by the owner, who may always take back a value they set.
+	Removable bool `json:"removable"`
 	// OwnerMaySet says that the profile leaves this to the owner.
 	OwnerMaySet bool `json:"owner_may_set"`
 	// Problem is why the present value cannot be used.
@@ -55,6 +61,7 @@ func settings(a *assignment, own map[string]store.Value, who people, q *request)
 	withOwn := func(v webSetting) webSetting {
 		if o, ok := own[v.Name]; ok {
 			v.Own, v.SetBy, v.SetAt = &o.Value, o.SetBy, timeOrNil(o.SetAt)
+			v.Removable = v.Editable || !o.ByStaff
 			if o.SetByPrincipal != "" {
 				p := who.show(q, o.SetByPrincipal, o.SetBy)
 				v.SetByWho = &p
@@ -62,14 +69,14 @@ func settings(a *assignment, own map[string]store.Value, who people, q *request)
 		}
 		return v
 	}
-	declared := map[string]release.Variable{}
+	declared, format := map[string]release.Variable{}, 0
 	if a.Release != nil {
-		declared = a.Release.Variables
+		declared, format = a.Release.Variables, a.Release.Format
 	}
 	for _, name := range sortedKeys(declared) {
 		d := declared[name]
 		v := webSetting{Name: name, Type: d.Type, Description: d.Description, Enum: d.Enum, Min: d.Min, Max: d.Max,
-			Pattern: d.Pattern, Problem: problems[name], OwnerMaySet: slices.Contains(a.Profile.OwnerMaySet, name)}
+			Pattern: d.Pattern, Kind: knobKind(format, name, d), Problem: problems[name], OwnerMaySet: slices.Contains(a.Profile.OwnerMaySet, name)}
 		if p, ok := a.Profile.Values[name]; ok {
 			v.Inherited, v.From = &p, "profile"
 		} else if d.Default != nil {
