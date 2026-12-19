@@ -19,13 +19,17 @@ const teamSchema = `
 CREATE TABLE IF NOT EXISTS teams (
 	id             TEXT PRIMARY KEY,
 	title          TEXT NOT NULL,
-	title_key      TEXT NOT NULL UNIQUE,
+	title_key      TEXT NOT NULL,
 	created_by     TEXT NOT NULL,
 	created_name   TEXT NOT NULL,
 	created_at     INTEGER NOT NULL,
 	visible        INTEGER NOT NULL DEFAULT 0,
 	institution_id TEXT NOT NULL DEFAULT ''
 );
+-- A title is taken only among visible teams, and among the hidden teams of
+-- one creator, so that a hidden team neither shows nor reserves its title.
+CREATE UNIQUE INDEX IF NOT EXISTS teams_visible_title ON teams(title_key) WHERE visible = 1;
+CREATE UNIQUE INDEX IF NOT EXISTS teams_hidden_title ON teams(created_by, title_key) WHERE visible = 0;
 CREATE TABLE IF NOT EXISTS team_members (
 	id        INTEGER PRIMARY KEY AUTOINCREMENT,
 	team_id   TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
@@ -80,6 +84,13 @@ CREATE TABLE IF NOT EXISTS institution_requests (
 	note           TEXT NOT NULL,
 	asked_at       INTEGER NOT NULL
 );
+-- asks are when each person last asked to join a team, or for a team to join
+-- an institution, for a day.
+CREATE TABLE IF NOT EXISTS asks (
+	principal TEXT NOT NULL,
+	at        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS asks_principal ON asks(principal, at);
 CREATE TABLE IF NOT EXISTS team_institution_history (
 	team_id        TEXT NOT NULL,
 	institution_id TEXT NOT NULL,
@@ -95,6 +106,16 @@ var (
 	ErrMember     = errors.New("already a member")
 	ErrNotMember  = errors.New("not a member")
 	ErrInstituted = errors.New("the team is already in an institution")
+	ErrLastLead   = errors.New("the team's only lead, with others in it")
+	ErrAskLimit   = errors.New("asked too often")
+)
+
+const (
+	// MaxAsksPerDay is how often a person may ask, in a day, to join teams
+	// or for teams to join institutions.
+	MaxAsksPerDay = 20
+	// RequestLifetime is how long a request waits for a decision.
+	RequestLifetime = 90 * 24 * time.Hour
 )
 
 // TooSoonError refuses a change of a machine's team before Until.
@@ -174,9 +195,6 @@ type CountingSpan struct {
 	InstitutionID string
 	From, To      time.Time
 }
-
-// titleKey is what two titles must not share.
-func titleKey(title string) string { return strings.ToLower(strings.Join(strings.Fields(title), " ")) }
 
 const teamColumns = `t.id, t.title, t.created_by, t.created_name, t.created_at, t.visible, t.institution_id,
 	(SELECT COUNT(*) FROM machine_teams m WHERE m.team_id = t.id)`
@@ -290,9 +308,10 @@ func (s *Store) RequestsOf(ctx context.Context, principal string) ([]*TeamReques
 }
 
 // CreateTeam makes a team that only its members and staff see until staff
-// make it visible. Its creator is its lead. It returns ErrNameTaken if
-// another team has the title, and ErrTooMany if the creator has
-// MaxHiddenTeams teams that are not visible yet.
+// make it visible. Its creator is its lead. It returns ErrNameTaken if a
+// visible team, or another hidden team of the creator's, has a title that
+// looks the same, and ErrTooMany if the creator has MaxHiddenTeams teams that
+// are not visible yet.
 func (s *Store) CreateTeam(ctx context.Context, a Actor, title string) (*Team, error) {
 	x := &Team{ID: secret.ID("t-"), Title: title, CreatedBy: Actor{Principal: a.Principal, Name: a.Name}, CreatedAt: fromMillis(millis(s.now()))}
 	err := s.tx(ctx, func(t *sql.Tx) error {
@@ -303,9 +322,12 @@ func (s *Store) CreateTeam(ctx context.Context, a Actor, title string) (*Team, e
 		if hidden >= MaxHiddenTeams {
 			return ErrTooMany
 		}
+		if taken, err := visibleTitle(ctx, t, TitleKey(title), x.ID); err != nil || taken {
+			return errors.Join(err, cond(taken, ErrNameTaken))
+		}
 		now := millis(x.CreatedAt)
 		if _, err := t.ExecContext(ctx, `INSERT INTO teams (id, title, title_key, created_by, created_name, created_at) VALUES (?,?,?,?,?,?)`,
-			x.ID, title, titleKey(title), a.Principal, a.Name, now); err != nil {
+			x.ID, title, TitleKey(title), a.Principal, a.Name, now); err != nil {
 			if isUnique(err) {
 				return ErrNameTaken
 			}
@@ -320,6 +342,127 @@ func (s *Store) CreateTeam(ctx context.Context, a Actor, title string) (*Team, e
 		return nil, err
 	}
 	return x, nil
+}
+
+// cond is err if c, and nil otherwise.
+func cond(c bool, err error) error {
+	if c {
+		return err
+	}
+	return nil
+}
+
+// visibleTitle reports whether a visible team other than id has a title
+// whose key is key.
+func visibleTitle(ctx context.Context, t *sql.Tx, key, id string) (bool, error) {
+	var n int
+	err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM teams WHERE title_key = ? AND visible = 1 AND id != ?`, key, id).Scan(&n)
+	return n > 0, err
+}
+
+// TitleLookalikes returns the visible teams, other than teamID, whose titles
+// look the same as title.
+func (s *Store) TitleLookalikes(ctx context.Context, teamID, title string) ([]*Team, error) {
+	return scanTeams(s.read.QueryContext(ctx, `SELECT `+teamColumns+` FROM teams t WHERE t.title_key = ? AND t.visible = 1 AND t.id != ?
+		ORDER BY t.title`, TitleKey(title), teamID))
+}
+
+// RenameTeam gives a team a new title. It returns ErrNameTaken if a visible
+// team has a title that looks the same and the team is visible, or if
+// another hidden team of its creator's has, and the team is hidden.
+func (s *Store) RenameTeam(ctx context.Context, a Actor, teamID, title string) error {
+	return s.tx(ctx, func(t *sql.Tx) error {
+		was, err := teamTitle(ctx, t, teamID)
+		if err != nil || was == title {
+			return err
+		}
+		if _, err := t.ExecContext(ctx, `UPDATE teams SET title = ?, title_key = ? WHERE id = ?`, title, TitleKey(title), teamID); err != nil {
+			if isUnique(err) {
+				return ErrNameTaken
+			}
+			return err
+		}
+		return s.audit(ctx, t, a, TeamRenamed, "", fmt.Sprintf("Renamed the team %s to %s.", quote(was), quote(title)),
+			Fields{"Team": teamID, "Title": title, "Previous": was})
+	})
+}
+
+// DeleteTeam deletes a team, its members and requests. Its machines stop
+// counting toward it; what they did stays with it. It returns ErrNotFound if
+// there is no such team.
+func (s *Store) DeleteTeam(ctx context.Context, a Actor, teamID string) error {
+	return s.tx(ctx, func(t *sql.Tx) error {
+		title, err := teamTitle(ctx, t, teamID)
+		if err != nil {
+			return err
+		}
+		return s.deleteTeam(ctx, t, a, teamID, title, "")
+	})
+}
+
+func (s *Store) deleteTeam(ctx context.Context, t *sql.Tx, a Actor, teamID, title, why string) error {
+	now := millis(s.now())
+	if err := s.endMachineTeams(ctx, t, a, now, `SELECT host_id FROM machine_teams WHERE team_id = ? ORDER BY host_id`, teamID); err != nil {
+		return err
+	}
+	if _, err := t.ExecContext(ctx, `UPDATE team_institution_history SET to_ms = ? WHERE team_id = ? AND to_ms = 0`, now, teamID); err != nil {
+		return err
+	}
+	if _, err := t.ExecContext(ctx, `DELETE FROM teams WHERE id = ?`, teamID); err != nil {
+		return err
+	}
+	return s.audit(ctx, t, a, TeamDeleted, "", strings.TrimSpace(fmt.Sprintf("Deleted the team %s. %s", quote(title), why)),
+		Fields{"Team": teamID, "Title": title})
+}
+
+// endMachineTeams stops the machines that query, with args, returns
+// counting toward their team, and notes it on each.
+func (s *Store) endMachineTeams(ctx context.Context, t *sql.Tx, a Actor, now int64, query string, args ...any) error {
+	rows, err := t.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	var hosts []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		hosts = append(hosts, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, h := range hosts {
+		if err := s.endMachineTeam(ctx, t, a, now, h); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// endMachineTeam stops a machine counting toward its team, if it has one,
+// and notes it on the machine.
+func (s *Store) endMachineTeam(ctx context.Context, t *sql.Tx, a Actor, now int64, hostID string) error {
+	var was, title string
+	err := t.QueryRowContext(ctx, `SELECT m.team_id, COALESCE(t.title, '') FROM machine_teams m LEFT JOIN teams t ON t.id = m.team_id
+		WHERE m.host_id = ? AND m.team_id != ''`, hostID).Scan(&was, &title)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := t.ExecContext(ctx, `UPDATE machine_team_history SET to_ms = ? WHERE host_id = ? AND to_ms = 0`, now, hostID); err != nil {
+		return err
+	}
+	// changed_at stays: the owner did not choose.
+	if _, err := t.ExecContext(ctx, `UPDATE machine_teams SET team_id = '', since = ? WHERE host_id = ?`, now, hostID); err != nil {
+		return err
+	}
+	return s.audit(ctx, t, a, MachineTeamChanged, hostID, fmt.Sprintf("The machine no longer counts toward the team %s.", quote(title)),
+		Fields{"Team": "", "Title": "", "Previous": was})
 }
 
 // teamTitle returns a team's title, or ErrNotFound.
@@ -342,6 +485,8 @@ func personName(ctx context.Context, t *sql.Tx, principal string) (string, error
 }
 
 // SetTeamVisible shows a team to everybody and ranks it, or hides it again.
+// It returns ErrNameTaken if a visible team has a title that looks the same,
+// or, to hide it, if its creator has another hidden team that has.
 func (s *Store) SetTeamVisible(ctx context.Context, a Actor, teamID string, visible bool) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		title, err := teamTitle(ctx, t, teamID)
@@ -349,6 +494,9 @@ func (s *Store) SetTeamVisible(ctx context.Context, a Actor, teamID string, visi
 			return err
 		}
 		res, err := t.ExecContext(ctx, `UPDATE teams SET visible = ? WHERE id = ? AND visible != ?`, visible, teamID, visible)
+		if isUnique(err) {
+			return ErrNameTaken
+		}
 		if err != nil {
 			return err
 		}
@@ -363,8 +511,10 @@ func (s *Store) SetTeamVisible(ctx context.Context, a Actor, teamID string, visi
 	})
 }
 
-// AskToJoin asks a team's leads to let a in. Asking again replaces the note.
-// It returns ErrMember if a is in the team already.
+// AskToJoin asks a team's leads to let a in. Asking again with another note
+// replaces it; with the same note it changes nothing. It returns ErrMember if
+// a is in the team already, and ErrAskLimit if a asked MaxAsksPerDay times in
+// the last day.
 func (s *Store) AskToJoin(ctx context.Context, a Actor, teamID, note string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		title, err := teamTitle(ctx, t, teamID)
@@ -378,6 +528,17 @@ func (s *Store) AskToJoin(ctx context.Context, a Actor, teamID, note string) err
 		if n > 0 {
 			return ErrMember
 		}
+		var was string
+		err = t.QueryRowContext(ctx, `SELECT note FROM team_requests WHERE team_id = ? AND principal = ?`, teamID, a.Principal).Scan(&was)
+		if err == nil && was == note {
+			return nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := s.counted(ctx, t, a.Principal); err != nil {
+			return err
+		}
 		if _, err := t.ExecContext(ctx, `INSERT INTO team_requests (team_id, principal, note, asked_at) VALUES (?,?,?,?)
 			ON CONFLICT (team_id, principal) DO UPDATE SET note = excluded.note, asked_at = excluded.asked_at`,
 			teamID, a.Principal, note, millis(s.now())); err != nil {
@@ -385,6 +546,24 @@ func (s *Store) AskToJoin(ctx context.Context, a Actor, teamID, note string) err
 		}
 		return s.audit(ctx, t, a, TeamAsked, "", fmt.Sprintf("Asked to join the team %s.", quote(title)), Fields{"Team": teamID, "Title": title})
 	})
+}
+
+// counted counts an ask of a person's, or returns ErrAskLimit if they asked
+// MaxAsksPerDay times in the last day.
+func (s *Store) counted(ctx context.Context, t *sql.Tx, principal string) error {
+	now := s.now()
+	if _, err := t.ExecContext(ctx, `DELETE FROM asks WHERE principal = ? AND at <= ?`, principal, millis(now.Add(-24*time.Hour))); err != nil {
+		return err
+	}
+	var n int
+	if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM asks WHERE principal = ?`, principal).Scan(&n); err != nil {
+		return err
+	}
+	if n >= MaxAsksPerDay {
+		return ErrAskLimit
+	}
+	_, err := t.ExecContext(ctx, `INSERT INTO asks (principal, at) VALUES (?, ?)`, principal, millis(now))
+	return err
 }
 
 // WithdrawRequest takes back a's request to join a team, or returns
@@ -436,36 +615,69 @@ func (s *Store) DecideTeamRequest(ctx context.Context, a Actor, teamID string, r
 }
 
 // dropMachines stops the machines of a person counting toward a team.
-func (s *Store) dropMachines(ctx context.Context, t *sql.Tx, teamID, principal string, now int64) error {
-	if _, err := t.ExecContext(ctx, `UPDATE machine_team_history SET to_ms = ? WHERE to_ms = 0 AND team_id = ?
-		AND host_id IN (SELECT id FROM hosts WHERE owner = ?)`, now, teamID, principal); err != nil {
-		return err
-	}
-	_, err := t.ExecContext(ctx, `UPDATE machine_teams SET team_id = '', since = ? WHERE team_id = ?
-		AND host_id IN (SELECT id FROM hosts WHERE owner = ?)`, now, teamID, principal)
-	return err
+func (s *Store) dropMachines(ctx context.Context, t *sql.Tx, a Actor, teamID, principal string, now int64) error {
+	return s.endMachineTeams(ctx, t, a, now, `SELECT m.host_id FROM machine_teams m JOIN hosts h ON h.id = m.host_id
+		WHERE m.team_id = ? AND h.owner = ? ORDER BY m.host_id`, teamID, principal)
 }
 
-// LeaveTeam takes a out of a team. Their machines stop counting toward it.
-// It returns ErrNotMember if they are not in it.
+// lastLead returns ErrLastLead if principal is the team's only lead and
+// others are in it.
+func lastLead(ctx context.Context, t *sql.Tx, teamID, principal string) error {
+	var lead bool
+	var leads, others int
+	err := t.QueryRowContext(ctx, `SELECT COALESCE(MAX(lead) FILTER (WHERE principal = ?1), 0),
+		COUNT(*) FILTER (WHERE lead = 1), COUNT(*) FILTER (WHERE principal != ?1)
+		FROM team_members WHERE team_id = ?2`, principal, teamID).Scan(&lead, &leads, &others)
+	if err != nil {
+		return err
+	}
+	return cond(lead && leads == 1 && others > 0, ErrLastLead)
+}
+
+// emptied deletes a hidden team that nobody is in any longer, so that its
+// title and its creator's place for a hidden team are free.
+func (s *Store) emptied(ctx context.Context, t *sql.Tx, a Actor, teamID, title string) error {
+	var hidden bool
+	var n int
+	if err := t.QueryRowContext(ctx, `SELECT visible = 0, (SELECT COUNT(*) FROM team_members WHERE team_id = ?1) FROM teams WHERE id = ?1`,
+		teamID).Scan(&hidden, &n); err != nil {
+		return err
+	}
+	if !hidden || n > 0 {
+		return nil
+	}
+	return s.deleteTeam(ctx, t, a, teamID, title, "Nobody was in it, and it was not visible yet.")
+}
+
+// LeaveTeam takes a out of a team. Their machines stop counting toward it. A
+// hidden team that nobody is left in is deleted. It returns ErrNotMember if
+// they are not in it, and ErrLastLead if they are its only lead and others
+// are in it.
 func (s *Store) LeaveTeam(ctx context.Context, a Actor, teamID string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		title, err := teamTitle(ctx, t, teamID)
 		if err != nil {
 			return err
 		}
+		if err := lastLead(ctx, t, teamID, a.Principal); err != nil {
+			return err
+		}
 		if err := execOne(ctx, t, ErrNotMember, `DELETE FROM team_members WHERE team_id = ? AND principal = ?`, teamID, a.Principal); err != nil {
 			return err
 		}
-		if err := s.dropMachines(ctx, t, teamID, a.Principal, millis(s.now())); err != nil {
+		if err := s.dropMachines(ctx, t, a, teamID, a.Principal, millis(s.now())); err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, TeamLeft, "", fmt.Sprintf("Left the team %s.", quote(title)), Fields{"Team": teamID, "Title": title})
+		if err := s.audit(ctx, t, a, TeamLeft, "", fmt.Sprintf("Left the team %s.", quote(title)), Fields{"Team": teamID, "Title": title}); err != nil {
+			return err
+		}
+		return s.emptied(ctx, t, a, teamID, title)
 	})
 }
 
 // RemoveTeamMember takes a member out of a team. Their machines stop
-// counting toward it. It returns ErrNotFound if the team has no such member.
+// counting toward it. It returns ErrNotFound if the team has no such member,
+// and ErrLastLead if they are its only lead and others are in it.
 func (s *Store) RemoveTeamMember(ctx context.Context, a Actor, teamID string, member int64) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		title, err := teamTitle(ctx, t, teamID)
@@ -473,27 +685,37 @@ func (s *Store) RemoveTeamMember(ctx context.Context, a Actor, teamID string, me
 			return err
 		}
 		var who string
-		err = t.QueryRowContext(ctx, `DELETE FROM team_members WHERE id = ? AND team_id = ? RETURNING principal`, member, teamID).Scan(&who)
+		err = t.QueryRowContext(ctx, `SELECT principal FROM team_members WHERE id = ? AND team_id = ?`, member, teamID).Scan(&who)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if err := s.dropMachines(ctx, t, teamID, who, millis(s.now())); err != nil {
+		if err := lastLead(ctx, t, teamID, who); err != nil {
+			return err
+		}
+		if _, err := t.ExecContext(ctx, `DELETE FROM team_members WHERE id = ?`, member); err != nil {
+			return err
+		}
+		if err := s.dropMachines(ctx, t, a, teamID, who, millis(s.now())); err != nil {
 			return err
 		}
 		name, err := personName(ctx, t, who)
 		if err != nil {
 			return err
 		}
-		return s.audit(ctx, t, a, TeamRemoved, "", fmt.Sprintf("Removed %s (%s) from the team %s.", quote(name), who, quote(title)),
-			Fields{"Team": teamID, "Title": title, "Person": who, "Name": name})
+		if err := s.audit(ctx, t, a, TeamRemoved, "", fmt.Sprintf("Removed %s (%s) from the team %s.", quote(name), who, quote(title)),
+			Fields{"Team": teamID, "Title": title, "Person": who, "Name": name}); err != nil {
+			return err
+		}
+		return s.emptied(ctx, t, a, teamID, title)
 	})
 }
 
 // SetTeamLead makes a member a lead of the team, or no longer one. It
-// returns ErrNotFound if the team has no such member.
+// returns ErrNotFound if the team has no such member, and ErrLastLead to
+// make its only lead no longer one while others are in it.
 func (s *Store) SetTeamLead(ctx context.Context, a Actor, teamID string, member int64, lead bool) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		title, err := teamTitle(ctx, t, teamID)
@@ -508,6 +730,11 @@ func (s *Store) SetTeamLead(ctx context.Context, a Actor, teamID string, member 
 		}
 		if err != nil || was == lead {
 			return err
+		}
+		if !lead {
+			if err := lastLead(ctx, t, teamID, who); err != nil {
+				return err
+			}
 		}
 		if _, err := t.ExecContext(ctx, `UPDATE team_members SET lead = ? WHERE id = ?`, lead, member); err != nil {
 			return err
@@ -564,29 +791,31 @@ func (s *Store) MachineTeams(ctx context.Context, owner string) (map[string]Mach
 // SetMachineTeam makes a machine count toward a team from now, or toward
 // none if teamID is "". Its owner must be in the team. Unless anyTime, it
 // returns a TooSoonError within wait of the last choice. It returns
-// ErrNotFound if there is no such machine or team, and ErrNotMember if the
-// owner is not in the team.
+// ErrNotFound if there is no such machine, ErrState if it is not active, and
+// ErrNotMember if there is no such team or the owner is not in it.
 func (s *Store) SetMachineTeam(ctx context.Context, a Actor, hostID, teamID string, wait time.Duration, anyTime bool) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
-		var owner, label string
-		err := t.QueryRowContext(ctx, `SELECT owner, label FROM hosts WHERE id = ?`, hostID).Scan(&owner, &label)
+		var owner, state string
+		err := t.QueryRowContext(ctx, `SELECT owner, state FROM hosts WHERE id = ?`, hostID).Scan(&owner, &state)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
+		if state != string(StateActive) {
+			return ErrState
+		}
 		title := ""
 		if teamID != "" {
-			if title, err = teamTitle(ctx, t, teamID); err != nil {
-				return err
-			}
-			var n int
-			if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM team_members WHERE team_id = ? AND principal = ?`, teamID, owner).Scan(&n); err != nil {
-				return err
-			}
-			if n == 0 {
+			// A team that is not there is one the owner is not in.
+			err := t.QueryRowContext(ctx, `SELECT t.title FROM teams t JOIN team_members m ON m.team_id = t.id
+				WHERE t.id = ? AND m.principal = ?`, teamID, owner).Scan(&title)
+			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotMember
+			}
+			if err != nil {
+				return err
 			}
 		}
 		var was string
@@ -726,7 +955,7 @@ func (s *Store) CreateInstitution(ctx context.Context, a Actor, title string, pe
 		CreatedAt: fromMillis(millis(s.now())), People: people, Groups: groups}
 	err := s.tx(ctx, func(t *sql.Tx) error {
 		if _, err := t.ExecContext(ctx, `INSERT INTO institutions (id, title, title_key, created_by, created_name, created_at) VALUES (?,?,?,?,?,?)`,
-			x.ID, title, titleKey(title), a.Principal, a.Name, millis(x.CreatedAt)); err != nil {
+			x.ID, title, TitleKey(title), a.Principal, a.Name, millis(x.CreatedAt)); err != nil {
 			if isUnique(err) {
 				return ErrNameTaken
 			}
@@ -807,8 +1036,10 @@ func (s *Store) TeamInstitutionRequest(ctx context.Context, teamID string) (*Ins
 }
 
 // AskInstitution asks an institution's admins to take a team in. It replaces
-// a request the team made before. It returns ErrInstituted if the team is in
-// an institution, and ErrNotFound if there is no such team or institution.
+// a request the team made before; the same request again changes nothing. It
+// returns ErrInstituted if the team is in an institution, ErrNotFound if
+// there is no such team or institution, and ErrAskLimit if a asked
+// MaxAsksPerDay times in the last day.
 func (s *Store) AskInstitution(ctx context.Context, a Actor, teamID, institutionID, note string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		var title, in string
@@ -830,6 +1061,17 @@ func (s *Store) AskInstitution(ctx context.Context, a Actor, teamID, institution
 		if err != nil {
 			return err
 		}
+		var wasInst, wasNote string
+		err = t.QueryRowContext(ctx, `SELECT institution_id, note FROM institution_requests WHERE team_id = ?`, teamID).Scan(&wasInst, &wasNote)
+		if err == nil && wasInst == institutionID && wasNote == note {
+			return nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := s.counted(ctx, t, a.Principal); err != nil {
+			return err
+		}
 		if _, err := t.ExecContext(ctx, `INSERT INTO institution_requests (team_id, institution_id, asked_by, asked_name, note, asked_at)
 			VALUES (?,?,?,?,?,?) ON CONFLICT (team_id) DO UPDATE SET institution_id = excluded.institution_id, asked_by = excluded.asked_by,
 			asked_name = excluded.asked_name, note = excluded.note, asked_at = excluded.asked_at`,
@@ -838,6 +1080,79 @@ func (s *Store) AskInstitution(ctx context.Context, a Actor, teamID, institution
 		}
 		return s.audit(ctx, t, a, InstitutionAsked, "", fmt.Sprintf("Asked for the team %s to join the institution %s.", quote(title), quote(name)),
 			Fields{"Team": teamID, "Title": title, "Institution": institutionID, "InstitutionTitle": name})
+	})
+}
+
+// WithdrawInstitutionRequest takes back a team's request to join an
+// institution, or returns ErrNotFound if it made none.
+func (s *Store) WithdrawInstitutionRequest(ctx context.Context, a Actor, teamID string) error {
+	return s.tx(ctx, func(t *sql.Tx) error {
+		var title, inst, name string
+		err := t.QueryRowContext(ctx, `DELETE FROM institution_requests WHERE team_id = ? RETURNING institution_id`, teamID).Scan(&inst)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := t.QueryRowContext(ctx, `SELECT t.title, i.title FROM teams t, institutions i WHERE t.id = ? AND i.id = ?`,
+			teamID, inst).Scan(&title, &name); err != nil {
+			return err
+		}
+		return s.audit(ctx, t, a, InstitutionWithdrawn, "", fmt.Sprintf("Withdrew the request for the team %s to join the institution %s.",
+			quote(title), quote(name)), Fields{"Team": teamID, "Title": title, "Institution": inst, "InstitutionTitle": name})
+	})
+}
+
+// RenameInstitution gives an institution a new title. It returns ErrNotFound
+// if there is no such institution, and ErrNameTaken if another has a title
+// that looks the same.
+func (s *Store) RenameInstitution(ctx context.Context, a Actor, id, title string) error {
+	return s.tx(ctx, func(t *sql.Tx) error {
+		var was string
+		err := t.QueryRowContext(ctx, `SELECT title FROM institutions WHERE id = ?`, id).Scan(&was)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil || was == title {
+			return err
+		}
+		if _, err := t.ExecContext(ctx, `UPDATE institutions SET title = ?, title_key = ? WHERE id = ?`, title, TitleKey(title), id); err != nil {
+			if isUnique(err) {
+				return ErrNameTaken
+			}
+			return err
+		}
+		return s.audit(ctx, t, a, InstitutionRenamed, "", fmt.Sprintf("Renamed the institution %s to %s.", quote(was), quote(title)),
+			Fields{"Institution": id, "Title": title, "Previous": was})
+	})
+}
+
+// DeleteInstitution deletes an institution, its admins and the requests to
+// join it. Its teams leave it; what they did stays with it. It returns
+// ErrNotFound if there is no such institution.
+func (s *Store) DeleteInstitution(ctx context.Context, a Actor, id string) error {
+	return s.tx(ctx, func(t *sql.Tx) error {
+		var title string
+		err := t.QueryRowContext(ctx, `SELECT title FROM institutions WHERE id = ?`, id).Scan(&title)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := t.ExecContext(ctx, `UPDATE team_institution_history SET to_ms = ? WHERE institution_id = ? AND to_ms = 0`,
+			millis(s.now()), id); err != nil {
+			return err
+		}
+		if _, err := t.ExecContext(ctx, `UPDATE teams SET institution_id = '' WHERE institution_id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := t.ExecContext(ctx, `DELETE FROM institutions WHERE id = ?`, id); err != nil {
+			return err
+		}
+		return s.audit(ctx, t, a, InstitutionDeleted, "", fmt.Sprintf("Deleted the institution %s.", quote(title)),
+			Fields{"Institution": id, "Title": title})
 	})
 }
 

@@ -104,15 +104,20 @@ var (
 	TeamLeft      = Event{"fleet.team.left", "left a team", false, Success}
 	TeamRemoved   = Event{"fleet.team.removed", "removed a person from a team", false, Success}
 	TeamLead      = Event{"fleet.team.lead", "changed who leads a team", false, Success}
+	TeamRenamed   = Event{"fleet.team.renamed", "renamed a team", false, Success}
+	TeamDeleted   = Event{"fleet.team.deleted", "deleted a team", false, Success}
 
 	MachineTeamChanged = Event{"fleet.machine.team", "changed which team the machine counts toward", false, Success}
 
-	InstitutionCreated  = Event{"fleet.institution.created", "created an institution", false, Success}
-	InstitutionAdmins   = Event{"fleet.institution.admins", "changed the admins of an institution", false, Success}
-	InstitutionAsked    = Event{"fleet.institution.asked", "asked for a team to join an institution", false, Success}
-	InstitutionJoined   = Event{"fleet.institution.joined", "took a team into an institution", false, Success}
-	InstitutionDeclined = Event{"fleet.institution.declined", "turned down a team for an institution", false, Success}
-	InstitutionLeft     = Event{"fleet.institution.left", "took a team out of an institution", false, Success}
+	InstitutionCreated   = Event{"fleet.institution.created", "created an institution", false, Success}
+	InstitutionAdmins    = Event{"fleet.institution.admins", "changed the admins of an institution", false, Success}
+	InstitutionAsked     = Event{"fleet.institution.asked", "asked for a team to join an institution", false, Success}
+	InstitutionJoined    = Event{"fleet.institution.joined", "took a team into an institution", false, Success}
+	InstitutionDeclined  = Event{"fleet.institution.declined", "turned down a team for an institution", false, Success}
+	InstitutionLeft      = Event{"fleet.institution.left", "took a team out of an institution", false, Success}
+	InstitutionWithdrawn = Event{"fleet.institution.withdrawn", "withdrew a team's request to join an institution", false, Success}
+	InstitutionRenamed   = Event{"fleet.institution.renamed", "renamed an institution", false, Success}
+	InstitutionDeleted   = Event{"fleet.institution.deleted", "deleted an institution", false, Success}
 )
 
 // Events are all of them, in the order in which people see them.
@@ -123,8 +128,10 @@ var Events = []Event{
 	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused,
 	ToolApproved, ToolRefused, ToolToken, AccessRefused, AssertionRefused, RefusalsOmitted,
 	TokenMinted, UpdateFound, UpdateOffered, UpdateStopped, UpdateResumed, CommitAccepted, CommitRefused, JournalCut, TrailBroken, TrailTrimmed,
-	TeamCreated, TeamShown, TeamHidden, TeamAsked, TeamWithdrawn, TeamJoined, TeamDeclined, TeamLeft, TeamRemoved, TeamLead, MachineTeamChanged,
-	InstitutionCreated, InstitutionAdmins, InstitutionAsked, InstitutionJoined, InstitutionDeclined, InstitutionLeft,
+	TeamCreated, TeamShown, TeamHidden, TeamAsked, TeamWithdrawn, TeamJoined, TeamDeclined, TeamLeft, TeamRemoved, TeamLead, TeamRenamed, TeamDeleted,
+	MachineTeamChanged,
+	InstitutionCreated, InstitutionAdmins, InstitutionAsked, InstitutionJoined, InstitutionDeclined, InstitutionLeft, InstitutionWithdrawn,
+	InstitutionRenamed, InstitutionDeleted,
 }
 
 // Fields are an entry's details, for programs.

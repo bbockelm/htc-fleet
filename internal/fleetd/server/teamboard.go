@@ -77,13 +77,12 @@ func (s *Server) webTeamBoard(w http.ResponseWriter, r *http.Request, _ *request
 		}
 	} else {
 		for _, x := range insts {
+			// Only its visible teams count, as on the board of teams.
 			e := webBoardEntry{ID: x.ID, Title: x.Title}
 			for _, t := range teams {
-				if t.InstitutionID == x.ID {
+				if t.InstitutionID == x.ID && t.Visible {
 					e.Machines += t.Machines
-					if t.Visible {
-						e.Teams++
-					}
+					e.Teams++
 				}
 			}
 			entries = append(entries, e)
@@ -97,7 +96,11 @@ func (s *Server) webTeamBoard(w http.ResponseWriter, r *http.Request, _ *request
 		if span > 0 {
 			from = now.Add(-span)
 		}
-		sums, err := s.spanSums(ctx, from, now, unit == "institutions")
+		visible := map[string]bool{}
+		for _, t := range teams {
+			visible[t.ID] = t.Visible
+		}
+		sums, err := s.spanSums(ctx, from, now, unit == "institutions", visible)
 		if err != nil {
 			s.webFail(w, r, err)
 			return
@@ -119,12 +122,14 @@ func (s *Server) webTeamBoard(w http.ResponseWriter, r *http.Request, _ *request
 }
 
 // spanSums adds up what machines did between from and to, by team or by
-// institution.
-func (s *Server) spanSums(ctx context.Context, from, to time.Time, byInstitution bool) (map[string]Sum, error) {
-	spans, err := s.store.CountingSpans(ctx, from, to)
+// institution, for the teams that are visible now. A team that staff hide
+// takes all it did off the board, and brings it back when shown again.
+func (s *Server) spanSums(ctx context.Context, from, to time.Time, byInstitution bool, visible map[string]bool) (map[string]Sum, error) {
+	all, err := s.store.CountingSpans(ctx, from, to)
 	if err != nil {
 		return nil, err
 	}
+	spans := slices.DeleteFunc(all, func(sp store.CountingSpan) bool { return !visible[sp.TeamID] })
 	sums, err := s.sums.SumSpans(ctx, spans)
 	if err != nil {
 		return nil, err

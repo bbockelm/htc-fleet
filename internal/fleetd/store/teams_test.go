@@ -152,7 +152,8 @@ func TestMachineTeam(t *testing.T) {
 	if err := x.SetMachineTeam(ctx, olive, spark, chen.ID, week, false); !errors.Is(err, ErrNotMember) {
 		t.Errorf("not a member: %v", err)
 	}
-	if err := x.SetMachineTeam(ctx, olive, spark, "t-none", week, false); !errors.Is(err, ErrNotFound) {
+	// A team that is not there is one the owner is not in.
+	if err := x.SetMachineTeam(ctx, olive, spark, "t-none", week, false); !errors.Is(err, ErrNotMember) {
 		t.Errorf("no team: %v", err)
 	}
 	t0 := x.at
@@ -288,5 +289,202 @@ func TestInstitutions(t *testing.T) {
 	noErr(t, x.DecideInstitutionRequest(ctx, mei, mir.ID, team.ID, false))
 	if len(x.audited(InstitutionDeclined)) != 1 {
 		t.Error("declined")
+	}
+}
+
+func TestTitles(t *testing.T) {
+	for _, same := range [][2]string{
+		{"Chen Lab", "  chen   LAB "},
+		{"Chen Lab", "\u0421hen L\u0430b"}, // Cyrillic Es and a
+		{"Chen Lab", "Chen \u0399ab"},      // Greek Iota
+		{"Chen Lab", "Chen 1ab"},
+		{"UW-Madison", "UW\u2013Madison"}, // en dash
+		{"UW-Madison", "ＵＷ-Ｍａｄｉｓｏｎ"},      // full width
+		{"Modern", "rnodern"},
+		{"Cool", "C00l"},
+	} {
+		if TitleKey(same[0]) != TitleKey(same[1]) {
+			t.Errorf("%q and %q: %q, %q", same[0], same[1], TitleKey(same[0]), TitleKey(same[1]))
+		}
+	}
+	for _, other := range [][2]string{{"Chen Lab", "Chen Labs"}, {"UW Madison", "UW-Madison"}, {"Café", "Cafe"}} {
+		if TitleKey(other[0]) == TitleKey(other[1]) {
+			t.Errorf("%q and %q are the same", other[0], other[1])
+		}
+	}
+	for _, ok := range []string{"Chen Lab", "Équipe 7", "東京大学", "R2-D2"} {
+		if !TitleOK(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+	for _, bad := range []string{"", " Chen", "Chen\u3164Lab", "\u3164", "\u115f", "\u1160x", "\u2800", "\uffa0", "a\u200bb", "a\u2060b",
+		"a\u202eb", "a\nb", "a\tb", "a\u00a0b", "...", "-", string(make([]rune, MaxTitle+1))} {
+		if TitleOK(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+// Titles are taken among visible teams, and among one creator's hidden ones.
+func TestTeamTitlesTaken(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	stan := Actor{Principal: "i,stan", Name: "Stan"}
+	mei := x.signedIn(Actor{Principal: "i,mei", Name: "Mei"})
+	olive := x.signedIn(Actor{Principal: "i,olive", Name: "Olive"})
+	chen, err := x.CreateTeam(ctx, mei, "Chen Lab")
+	noErr(t, err)
+	theirs, err := x.CreateTeam(ctx, olive, "Chen Lab")
+	noErr(t, err)
+	if _, err := x.CreateTeam(ctx, olive, "chen lab"); !errors.Is(err, ErrNameTaken) {
+		t.Errorf("her own: %v", err)
+	}
+	noErr(t, x.SetTeamVisible(ctx, stan, chen.ID, true))
+	if err := x.SetTeamVisible(ctx, stan, theirs.ID, true); !errors.Is(err, ErrNameTaken) {
+		t.Errorf("visible twice: %v", err)
+	}
+	if same, err := x.TitleLookalikes(ctx, theirs.ID, theirs.Title); err != nil || len(same) != 1 || same[0].ID != chen.ID {
+		t.Errorf("%+v %v", same, err)
+	}
+	if _, err := x.CreateTeam(ctx, olive, "Chen Lab"); !errors.Is(err, ErrNameTaken) {
+		t.Errorf("a visible one's: %v", err)
+	}
+	noErr(t, x.RenameTeam(ctx, stan, theirs.ID, "Souza"))
+	noErr(t, x.SetTeamVisible(ctx, stan, theirs.ID, true))
+	if err := x.RenameTeam(ctx, stan, chen.ID, "SOUZA"); !errors.Is(err, ErrNameTaken) {
+		t.Errorf("renamed to a visible one's: %v", err)
+	}
+	if err := x.RenameTeam(ctx, stan, "t-none", "X"); !errors.Is(err, ErrNotFound) {
+		t.Error(err)
+	}
+}
+
+// A team with others in it keeps a lead; a hidden one nobody is in goes,
+// and frees its creator's place.
+func TestTeamLeads(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	mei := x.signedIn(Actor{Principal: "i,mei", Name: "Mei"})
+	olive := x.signedIn(Actor{Principal: "i,olive", Name: "Olive"})
+	chen, err := x.CreateTeam(ctx, mei, "Chen Lab")
+	noErr(t, err)
+	noErr(t, x.AskToJoin(ctx, olive, chen.ID, ""))
+	reqs, _ := x.TeamRequests(ctx, chen.ID)
+	noErr(t, x.DecideTeamRequest(ctx, mei, chen.ID, reqs[0].ID, true))
+	members, _ := x.TeamMembers(ctx, chen.ID)
+	if err := x.LeaveTeam(ctx, mei, chen.ID); !errors.Is(err, ErrLastLead) {
+		t.Errorf("leave: %v", err)
+	}
+	if err := x.SetTeamLead(ctx, mei, chen.ID, members[0].ID, false); !errors.Is(err, ErrLastLead) {
+		t.Errorf("step down: %v", err)
+	}
+	if err := x.RemoveTeamMember(ctx, mei, chen.ID, members[0].ID); !errors.Is(err, ErrLastLead) {
+		t.Errorf("remove: %v", err)
+	}
+	noErr(t, x.RemoveTeamMember(ctx, mei, chen.ID, members[1].ID))
+	// Alone, the lead may leave; the hidden team goes.
+	noErr(t, x.LeaveTeam(ctx, mei, chen.ID))
+	if _, err := x.Team(ctx, chen.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an empty hidden team: %v", err)
+	}
+	if len(x.audited(TeamDeleted)) != 1 {
+		t.Error("its deletion is not noted")
+	}
+	for i := range MaxHiddenTeams {
+		_, err := x.CreateTeam(ctx, mei, "Team "+string(rune('A'+i)))
+		noErr(t, err)
+	}
+}
+
+// Asks are limited to MaxAsksPerDay a day; asking the same again is none.
+// Requests lapse after RequestLifetime.
+func TestAsks(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	stan := Actor{Principal: "i,stan", Name: "Stan"}
+	mei := x.signedIn(Actor{Principal: "i,mei", Name: "Mei"})
+	dan := x.signedIn(Actor{Principal: "i,dan", Name: "Dan"})
+	chen, err := x.CreateTeam(ctx, mei, "Chen Lab")
+	noErr(t, err)
+	uw, err := x.CreateInstitution(ctx, stan, "UW", nil, nil)
+	noErr(t, err)
+
+	noErr(t, x.AskToJoin(ctx, dan, chen.ID, "hi"))
+	noErr(t, x.AskToJoin(ctx, dan, chen.ID, "hi"))
+	if n := len(x.audited(TeamAsked)); n != 1 {
+		t.Errorf("%d noted", n)
+	}
+	noErr(t, x.AskInstitution(ctx, mei, chen.ID, uw.ID, "bio"))
+	noErr(t, x.AskInstitution(ctx, mei, chen.ID, uw.ID, "bio"))
+	if n := len(x.audited(InstitutionAsked)); n != 1 {
+		t.Errorf("%d noted", n)
+	}
+	for i := 1; i < MaxAsksPerDay; i++ {
+		noErr(t, x.AskToJoin(ctx, dan, chen.ID, string(rune('a'+i))))
+	}
+	if err := x.AskToJoin(ctx, dan, chen.ID, "more"); !errors.Is(err, ErrAskLimit) {
+		t.Errorf("over the limit: %v", err)
+	}
+	x.at = x.at.Add(24*time.Hour + time.Second)
+	noErr(t, x.AskToJoin(ctx, dan, chen.ID, "next day"))
+
+	noErr(t, x.WithdrawInstitutionRequest(ctx, mei, chen.ID))
+	if err := x.WithdrawInstitutionRequest(ctx, mei, chen.ID); !errors.Is(err, ErrNotFound) {
+		t.Error(err)
+	}
+	noErr(t, x.AskInstitution(ctx, mei, chen.ID, uw.ID, "again"))
+
+	x.at = x.at.Add(RequestLifetime + time.Hour)
+	keep := Lifetimes{SessionIdle: time.Hour, Session: time.Hour, Approval: time.Hour, RoutineAudit: time.Hour, Trail: time.Hour, People: time.Hour}
+	noErr(t, x.Prune(ctx, keep))
+	if r, _ := x.TeamRequests(ctx, chen.ID); len(r) != 0 {
+		t.Errorf("%+v", r)
+	}
+	if r, _ := x.InstitutionRequests(ctx, uw.ID); len(r) != 0 {
+		t.Errorf("%+v", r)
+	}
+	// With the request gone, dan's name goes too.
+	if p, _ := x.People(ctx, []string{"i,dan"}); p["i,dan"] != nil {
+		t.Error("dan is kept")
+	}
+}
+
+// A machine that stops counting toward a team, for whatever reason, says so;
+// a revoked one stops.
+func TestMachineTeamEnds(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	stan := Actor{Principal: "i,stan", Name: "Stan"}
+	mei := x.signedIn(Actor{Principal: "i,mei", Name: "Mei"})
+	chen, err := x.CreateTeam(ctx, mei, "Chen Lab")
+	noErr(t, err)
+	a, b := x.ownedHost(mei, "a"), x.ownedHost(mei, "b")
+	week := 7 * 24 * time.Hour
+	noErr(t, x.SetMachineTeam(ctx, mei, a, chen.ID, week, false))
+	noErr(t, x.SetMachineTeam(ctx, mei, b, chen.ID, week, false))
+	t0 := x.at
+	x.at = t0.Add(time.Hour)
+	noErr(t, x.Revoke(ctx, stan, a))
+	if m, _ := x.MachineTeam(ctx, a); m.TeamID != "" {
+		t.Errorf("revoked: %+v", m)
+	}
+	if err := x.SetMachineTeam(ctx, stan, a, chen.ID, week, true); !errors.Is(err, ErrState) {
+		t.Errorf("a revoked machine: %v", err)
+	}
+	x.at = t0.Add(2 * time.Hour)
+	noErr(t, x.DeleteTeam(ctx, stan, chen.ID))
+	changed := x.audited(MachineTeamChanged)
+	// Newest first: b as the team went, a as it was revoked.
+	if len(changed) != 4 || changed[0].HostID != b || changed[1].HostID != a || fields(t, changed[0])["Previous"] != chen.ID {
+		t.Errorf("%+v", changed)
+	}
+	// Spans come by machine, and machines' identifiers are random.
+	spans, err := x.CountingSpans(ctx, t0, t0.Add(3*time.Hour))
+	if err == nil && len(spans) == 2 && spans[0].HostID != a {
+		spans[0], spans[1] = spans[1], spans[0]
+	}
+	if err != nil || len(spans) != 2 || !sameSpan(spans[0], CountingSpan{HostID: a, TeamID: chen.ID, From: t0, To: t0.Add(time.Hour)}) ||
+		!sameSpan(spans[1], CountingSpan{HostID: b, TeamID: chen.ID, From: t0, To: t0.Add(2 * time.Hour)}) {
+		t.Errorf("%+v %v", spans, err)
 	}
 }

@@ -432,29 +432,52 @@ most 5 teams of their own that are not visible yet. Anybody signed in sees a
 visible team: its name, its institution, how many machines count toward it,
 and their totals. Who is in a team only its members and staff see.
 
+A name has 1 to 80 characters, at least one a letter or a digit, and no
+control characters or characters that show as blank. Names that look alike
+are the same name: case, runs of spaces, kinds of dash, full-width forms, and
+Cyrillic and Greek letters that look like Latin ones do not tell them apart.
+Two visible teams cannot have the same name, nor two teams of one person that
+are not visible yet; staff cannot make a team visible while a visible team has
+its name. Staff rename and delete teams and institutions.
+
 Others ask to join a team; a lead or staff lets them in or turns them down.
-Leads also remove members and make other members leads. A member may leave.
+A person may ask 20 times a day, to join teams and for teams to join
+institutions together; asking again with the same note is not another ask. A
+request that nobody decides lapses after 90 days. Who asked may withdraw the
+request even after staff hide the team. Leads also remove members and make
+other members leads. A member may leave. A team that others are in always has
+a lead: its only lead must make someone else a lead before leaving or
+stepping down. A team that is not visible yet and that nobody is in any longer
+is deleted.
 
 Each machine counts toward at most one team, chosen on its page by its owner
 among the teams they are in, or by staff, among the same teams. The owner may
 change it once every 7 days; staff at any time. When the owner leaves a team,
-or is removed, their machines stop counting toward it. Hours stay with the team
-that a machine counted toward at the time.
+or is removed, or the team is deleted, or the machine is revoked, it stops
+counting toward the team. Hours stay with the team that a machine counted
+toward at the time. Only visible teams count on the leaderboard, for teams and
+for institutions; a team that staff hide again takes its hours off the board.
 
 Staff create institutions and name their admins: people, who must have signed
-in once, and groups. A member of an admin group counts from a sign-in with
-that group. A team's lead asks for the team to join an institution; one of its
-admins or staff decides. A team is in at most one institution, and counts
-toward it while it is in it. Admins and staff remove a team; a lead takes it
-out.
+in once, and groups. Admin groups must be groups that CILogon's COmanage
+manages, so that nobody can add themselves to one. A group's name has at most
+196 bytes, and matches only a group of exactly that name. A member of an
+admin group counts from a sign-in with that group. A team's lead asks for the
+team to join an institution, and may withdraw the request; one of its admins
+or staff decides. Admins see which team asks, and not who in it asked. A team
+is in at most one institution, and counts toward it while it is in it. Admins
+and staff remove a team; a lead takes it out.
 
 The audit log records each change: `fleet.team.created`, `fleet.team.shown`,
 `fleet.team.hidden`, `fleet.team.asked`, `fleet.team.withdrawn`,
 `fleet.team.joined`, `fleet.team.declined`, `fleet.team.left`,
-`fleet.team.removed`, `fleet.team.lead`, `fleet.machine.team` (with
-`Previous`), `fleet.institution.created`, `fleet.institution.admins`,
-`fleet.institution.asked`, `fleet.institution.joined`,
-`fleet.institution.declined` and `fleet.institution.left`.
+`fleet.team.removed`, `fleet.team.lead`, `fleet.team.renamed`,
+`fleet.team.deleted`, `fleet.machine.team` (with `Previous`, on the machine),
+`fleet.institution.created`, `fleet.institution.admins`,
+`fleet.institution.asked`, `fleet.institution.withdrawn`,
+`fleet.institution.joined`, `fleet.institution.declined`,
+`fleet.institution.left`, `fleet.institution.renamed` and
+`fleet.institution.deleted`.
 
 ## Lists of known machines
 

@@ -17,12 +17,14 @@ import (
 // staff see.
 
 const (
-	maxTitle = 80
 	// teamWait is how long an owner waits between choices of a machine's
 	// team. Staff do not.
 	teamWait = 7 * 24 * time.Hour
 	// maxAdmins bounds the people and the groups of an institution.
 	maxAdmins = 50
+	// maxAdminGroup is the longest name of an admin group: no group that a
+	// sign-in cut short is as short.
+	maxAdminGroup = maxField - utf8.UTFMax
 )
 
 type webRef struct {
@@ -59,22 +61,34 @@ type webTeamRequest struct {
 }
 
 type webInstitutionAsk struct {
-	Team        webRef    `json:"team"`
-	TeamVisible bool      `json:"team_visible"`
-	Institution webRef    `json:"institution"`
-	AskedBy     webPerson `json:"asked_by"`
-	Note        string    `json:"note"`
-	AskedAt     time.Time `json:"asked_at"`
+	Team        webRef `json:"team"`
+	TeamVisible bool   `json:"team_visible"`
+	Institution webRef `json:"institution"`
+	// AskedBy is told only to staff and the team's members.
+	AskedBy *webPerson `json:"asked_by,omitempty"`
+	Note    string     `json:"note"`
+	AskedAt time.Time  `json:"asked_at"`
 }
 
-// teamTitleOK reports whether a title, as sent, may name a team or an
-// institution.
-func teamTitleOK(title string) bool {
-	return title != "" && title == cleanText(title, len(title)) && utf8.RuneCountInString(title) <= maxTitle
+// readTitle reads the title of a team or an institution, or refuses it.
+func readTitle(w http.ResponseWriter, title string) (string, bool) {
+	title = strings.TrimSpace(title)
+	if !store.TitleOK(title) {
+		webError(w, http.StatusUnprocessableEntity, "bad_title",
+			"The name must have 1 to 80 characters, at least one a letter or a digit, and no line breaks, control characters or blank characters.")
+		return "", false
+	}
+	return title, true
 }
 
-func badTitle(w http.ResponseWriter) {
-	webError(w, http.StatusUnprocessableEntity, "bad_title", "The name must have 1 to 80 characters, with no line breaks or control characters.")
+func personRef(p webPerson) *webPerson { return &p }
+
+func lastLead(w http.ResponseWriter) {
+	webError(w, http.StatusConflict, "last_lead", "You are the team's only lead. Make someone else a lead first.")
+}
+
+func askLimit(w http.ResponseWriter) {
+	webError(w, http.StatusTooManyRequests, "too_many_asks", "You have asked too often today. Try again tomorrow.")
 }
 
 func noTeam(w http.ResponseWriter) {
@@ -104,7 +118,8 @@ type teamView struct {
 	member, lead bool
 }
 
-// loadTeam reads the team that {team} names, if q may see it.
+// loadTeam reads the team that {team} names, if q may see it: if it is
+// visible, or q is in it, asked to join it, or is staff.
 func (s *Server) loadTeam(w http.ResponseWriter, r *http.Request, q *request) (*teamView, bool) {
 	t, err := s.store.Team(r.Context(), r.PathValue("team"))
 	if errors.Is(err, store.ErrNotFound) {
@@ -121,8 +136,16 @@ func (s *Server) loadTeam(w http.ResponseWriter, r *http.Request, q *request) (*
 	}
 	lead, member := mine[t.ID]
 	if !t.Visible && !member && !q.staff {
-		noTeam(w)
-		return nil, false
+		// Who asked to join before staff hid it still sees it, to withdraw.
+		reqs, err := s.store.RequestsOf(r.Context(), q.session.Principal)
+		if err != nil {
+			s.webFail(w, r, err)
+			return nil, false
+		}
+		if !asked(reqs, t.ID) {
+			noTeam(w)
+			return nil, false
+		}
 	}
 	return &teamView{team: t, member: member, lead: lead}, true
 }
@@ -163,7 +186,7 @@ func (s *Server) webTeams(w http.ResponseWriter, r *http.Request, q *request) {
 	out := []webTeam{}
 	for _, t := range teams {
 		lead, member := mine[t.ID]
-		if !t.Visible && !member && !q.staff {
+		if !t.Visible && !member && !q.staff && !asked(reqs, t.ID) {
 			continue
 		}
 		out = append(out, webTeam{ID: t.ID, Title: t.Title, Visible: t.Visible, Institution: refOf(insts, t.InstitutionID), Machines: t.Machines,
@@ -179,14 +202,14 @@ func (s *Server) webCreateTeam(w http.ResponseWriter, r *http.Request, q *reques
 	if !webRead(w, r, &in) {
 		return
 	}
-	if in.Title = strings.TrimSpace(in.Title); !teamTitleOK(in.Title) {
-		badTitle(w)
+	title, ok := readTitle(w, in.Title)
+	if !ok {
 		return
 	}
-	t, err := s.store.CreateTeam(r.Context(), q.actor(), in.Title)
+	t, err := s.store.CreateTeam(r.Context(), q.actor(), title)
 	switch {
 	case errors.Is(err, store.ErrNameTaken):
-		webError(w, http.StatusConflict, "title_taken", "Another team has that name.")
+		webError(w, http.StatusConflict, "title_taken", "A visible team, or another of your teams, has a name that looks the same.")
 		return
 	case errors.Is(err, store.ErrTooMany):
 		webError(w, http.StatusConflict, "too_many", "You have created teams that staff have yet to make visible. Wait until they do.")
@@ -222,6 +245,19 @@ func (s *Server) webTeam(w http.ResponseWriter, r *http.Request, q *request) {
 			s.webFail(w, r, err)
 			return
 		}
+	}
+	if q.staff && !t.Visible {
+		// What would keep staff from making it visible.
+		same, err := s.store.TitleLookalikes(ctx, t.ID, t.Title)
+		if err != nil {
+			s.webFail(w, r, err)
+			return
+		}
+		refs := []webRef{}
+		for _, x := range same {
+			refs = append(refs, webRef{x.ID, x.Title})
+		}
+		out["lookalikes"] = refs
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -275,7 +311,7 @@ func (s *Server) teamInside(ctx context.Context, q *request, v *teamView, insts 
 	if ask != nil {
 		if inst := refOf(insts, ask.InstitutionID); inst != nil {
 			out["institution_request"] = webInstitutionAsk{Team: webRef{t.ID, t.Title}, TeamVisible: t.Visible, Institution: *inst,
-				AskedBy: who.show(q, ask.AskedBy.Principal, ask.AskedBy.Name), Note: ask.Note, AskedAt: ask.AskedAt}
+				AskedBy: personRef(who.show(q, ask.AskedBy.Principal, ask.AskedBy.Name)), Note: ask.Note, AskedAt: ask.AskedAt}
 		}
 	}
 	return nil
@@ -289,21 +325,30 @@ func (s *Server) webAskTeam(w http.ResponseWriter, r *http.Request, q *request) 
 	if !webRead(w, r, &in) {
 		return
 	}
+	if in.Withdraw {
+		// Whatever has become of the team: one's own request is one's own.
+		err := s.store.WithdrawRequest(r.Context(), q.actor(), r.PathValue("team"))
+		if errors.Is(err, store.ErrNotFound) {
+			webError(w, http.StatusNotFound, "not_found", "You have not asked to join that team.")
+			return
+		}
+		if err != nil {
+			s.webFail(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct{}{})
+		return
+	}
 	v, ok := s.loadTeam(w, r, q)
 	if !ok {
 		return
 	}
-	var err error
-	if in.Withdraw {
-		err = s.store.WithdrawRequest(r.Context(), q.actor(), v.team.ID)
-	} else {
-		err = s.store.AskToJoin(r.Context(), q.actor(), v.team.ID, cleanText(in.Note, maxField))
-	}
+	err := s.store.AskToJoin(r.Context(), q.actor(), v.team.ID, cleanText(in.Note, maxField))
 	switch {
 	case errors.Is(err, store.ErrMember):
 		webError(w, http.StatusConflict, "member", "You are in this team already.")
-	case errors.Is(err, store.ErrNotFound):
-		webError(w, http.StatusNotFound, "not_found", "You have not asked to join this team.")
+	case errors.Is(err, store.ErrAskLimit):
+		askLimit(w)
 	case err != nil:
 		s.webFail(w, r, err)
 	default:
@@ -348,6 +393,10 @@ func (s *Server) webLeaveTeam(w http.ResponseWriter, r *http.Request, q *request
 		webError(w, http.StatusConflict, "not_member", "You are not in this team.")
 		return
 	}
+	if errors.Is(err, store.ErrLastLead) {
+		lastLead(w)
+		return
+	}
 	if err != nil {
 		s.webFail(w, r, err)
 		return
@@ -369,6 +418,10 @@ func (s *Server) webRemoveTeamMember(w http.ResponseWriter, r *http.Request, q *
 	err := s.store.RemoveTeamMember(r.Context(), q.actor(), v.team.ID, in.Member)
 	if errors.Is(err, store.ErrNotFound) {
 		webError(w, http.StatusNotFound, "not_found", "That person is not in the team. Reload the page.")
+		return
+	}
+	if errors.Is(err, store.ErrLastLead) {
+		webError(w, http.StatusConflict, "last_lead", "That is the team's only lead. Make someone else a lead first.")
 		return
 	}
 	if err != nil {
@@ -395,6 +448,10 @@ func (s *Server) webTeamLead(w http.ResponseWriter, r *http.Request, q *request)
 		webError(w, http.StatusNotFound, "not_found", "That person is not in the team. Reload the page.")
 		return
 	}
+	if errors.Is(err, store.ErrLastLead) {
+		webError(w, http.StatusConflict, "last_lead", "That is the team's only lead. Make someone else a lead first.")
+		return
+	}
 	if err != nil {
 		s.webFail(w, r, err)
 		return
@@ -414,6 +471,10 @@ func (s *Server) webTeamVisible(w http.ResponseWriter, r *http.Request, q *reque
 		noTeam(w)
 		return
 	}
+	if errors.Is(err, store.ErrNameTaken) {
+		webError(w, http.StatusConflict, "title_taken", "Another team has a name that looks the same. Rename one of them first.")
+		return
+	}
 	if err != nil {
 		s.webFail(w, r, err)
 		return
@@ -421,12 +482,55 @@ func (s *Server) webTeamVisible(w http.ResponseWriter, r *http.Request, q *reque
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 
-// webTeamInstitution asks for the team to join an institution, or takes it
-// out of the one it is in.
+// webRenameTeam is for staff.
+func (s *Server) webRenameTeam(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Title string `json:"title"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	title, ok := readTitle(w, in.Title)
+	if !ok {
+		return
+	}
+	err := s.store.RenameTeam(r.Context(), q.actor(), r.PathValue("team"), title)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		noTeam(w)
+	case errors.Is(err, store.ErrNameTaken):
+		webError(w, http.StatusConflict, "title_taken", "Another team has a name that looks the same.")
+	case err != nil:
+		s.webFail(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
+}
+
+// webDeleteTeam is for staff.
+func (s *Server) webDeleteTeam(w http.ResponseWriter, r *http.Request, q *request) {
+	if !webRead(w, r, &struct{}{}) {
+		return
+	}
+	err := s.store.DeleteTeam(r.Context(), q.actor(), r.PathValue("team"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		noTeam(w)
+	case err != nil:
+		s.webFail(w, r, err)
+	default:
+		s.log.Info("a team was deleted", "team", r.PathValue("team"), "by", q.session.Principal)
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
+}
+
+// webTeamInstitution asks for the team to join an institution, takes back
+// its request, or takes it out of the one it is in.
 func (s *Server) webTeamInstitution(w http.ResponseWriter, r *http.Request, q *request) {
 	var in struct {
 		Institution string `json:"institution"`
 		Note        string `json:"note"`
+		Withdraw    bool   `json:"withdraw"`
 	}
 	if !webRead(w, r, &in) {
 		return
@@ -436,12 +540,18 @@ func (s *Server) webTeamInstitution(w http.ResponseWriter, r *http.Request, q *r
 		return
 	}
 	var err error
-	if in.Institution == "" {
+	switch {
+	case in.Withdraw:
+		if err = s.store.WithdrawInstitutionRequest(r.Context(), q.actor(), v.team.ID); errors.Is(err, store.ErrNotFound) {
+			webError(w, http.StatusNotFound, "not_found", "The team has not asked to join an institution.")
+			return
+		}
+	case in.Institution == "":
 		if err = s.store.LeaveInstitution(r.Context(), q.actor(), v.team.ID, v.team.InstitutionID); errors.Is(err, store.ErrNotFound) {
 			webError(w, http.StatusConflict, "no_institution", "The team is in no institution.")
 			return
 		}
-	} else {
+	default:
 		err = s.store.AskInstitution(r.Context(), q.actor(), v.team.ID, in.Institution, cleanText(in.Note, maxField))
 		switch {
 		case errors.Is(err, store.ErrInstituted):
@@ -449,6 +559,9 @@ func (s *Server) webTeamInstitution(w http.ResponseWriter, r *http.Request, q *r
 			return
 		case errors.Is(err, store.ErrNotFound):
 			webError(w, http.StatusNotFound, "not_found", "There is no such institution.")
+			return
+		case errors.Is(err, store.ErrAskLimit):
+			askLimit(w)
 			return
 		}
 	}
@@ -519,9 +632,10 @@ func (s *Server) webMachineTeam(w http.ResponseWriter, r *http.Request, q *reque
 		webError(w, http.StatusConflict, "too_soon", "A machine's team can change once every 7 days. This one can change again after "+
 			soon.Until.UTC().Format("2 Jan 2006 15:04 UTC")+".")
 	case errors.Is(err, store.ErrNotMember):
+		// The same for a team that is not there, or that is hidden.
 		webError(w, http.StatusConflict, "not_member", "The machine's owner is not in that team.")
-	case errors.Is(err, store.ErrNotFound):
-		noTeam(w)
+	case errors.Is(err, store.ErrState):
+		webError(w, http.StatusConflict, "state", "Only a machine that has joined, and is not revoked, counts toward a team.")
 	case err != nil:
 		s.webFail(w, r, err)
 	default:
@@ -559,7 +673,9 @@ func (s *Server) isAdmin(ctx context.Context, q *request, x *store.Institution) 
 	if err != nil {
 		return false, err
 	}
-	return x.IsAdmin(q.session.Principal, sent.Groups), nil
+	// A group cut short at sign-in is not the group it was.
+	whole := slices.DeleteFunc(slices.Clone(sent.Groups), cut)
+	return x.IsAdmin(q.session.Principal, whole), nil
 }
 
 func (s *Server) webInstitutions(w http.ResponseWriter, r *http.Request, q *request) {
@@ -599,8 +715,10 @@ func readAdmins(w http.ResponseWriter, people, groups []string) ([]string, bool)
 	}
 	gs := []string{}
 	for _, g := range groups {
-		if g = strings.TrimSpace(g); g == "" || g != cleanText(g, maxField) {
-			webError(w, http.StatusUnprocessableEntity, "bad_group", "A group's name must have 1 to 200 characters, with no control characters.")
+		// Groups are kept from a sign-in up to maxField bytes, and a longer
+		// one cut; an admin group must be one that is kept whole.
+		if g = strings.TrimSpace(g); g == "" || len(g) > maxAdminGroup || g != cleanText(g, maxField) {
+			webError(w, http.StatusUnprocessableEntity, "bad_group", "A group's name must have 1 to 196 bytes, with no control characters.")
 			return nil, false
 		}
 		gs = append(gs, g)
@@ -617,18 +735,18 @@ func (s *Server) webCreateInstitution(w http.ResponseWriter, r *http.Request, q 
 	if !webRead(w, r, &in) {
 		return
 	}
-	if in.Title = strings.TrimSpace(in.Title); !teamTitleOK(in.Title) {
-		badTitle(w)
+	title, ok := readTitle(w, in.Title)
+	if !ok {
 		return
 	}
 	groups, ok := readAdmins(w, in.People, in.Groups)
 	if !ok {
 		return
 	}
-	x, err := s.store.CreateInstitution(r.Context(), q.actor(), in.Title, in.People, groups)
+	x, err := s.store.CreateInstitution(r.Context(), q.actor(), title, in.People, groups)
 	switch {
 	case errors.Is(err, store.ErrNameTaken):
-		webError(w, http.StatusConflict, "title_taken", "Another institution has that name.")
+		webError(w, http.StatusConflict, "title_taken", "Another institution has a name that looks the same.")
 	case errors.Is(err, store.ErrNotFound):
 		webError(w, http.StatusNotFound, "not_found", "One of the people has never signed in. They must sign in once first.")
 	case err != nil:
@@ -698,24 +816,39 @@ func (s *Server) webInstitution(w http.ResponseWriter, r *http.Request, q *reque
 		return
 	}
 	teams, err := s.store.Teams(ctx)
+	var mine map[string]bool
+	if err == nil {
+		mine, err = s.store.Memberships(ctx, q.session.Principal)
+	}
 	if err != nil {
 		s.webFail(w, r, err)
 		return
 	}
+	manage := admin || q.staff
 	list := []webTeam{}
 	byID := map[string]*store.Team{}
+	shown := 0
 	for _, t := range teams {
 		byID[t.ID] = t
-		if t.Visible && t.InstitutionID == x.ID {
-			list = append(list, webTeam{ID: t.ID, Title: t.Title, Visible: true, Institution: &webRef{x.ID, x.Title}, Machines: t.Machines})
+		// Its admins and staff see the teams in it that are not visible
+		// yet, to take them out.
+		if t.InstitutionID == x.ID && (t.Visible || manage) {
+			lead, member := mine[t.ID]
+			list = append(list, webTeam{ID: t.ID, Title: t.Title, Visible: t.Visible, Institution: &webRef{x.ID, x.Title}, Machines: t.Machines,
+				Member: member, Lead: lead})
+			if t.Visible {
+				shown++
+			}
 		}
 	}
-	out := map[string]any{"institution": webInstitution{ID: x.ID, Title: x.Title, Teams: len(list), Admin: admin}, "teams": list}
-	if admin || q.staff {
+	out := map[string]any{"institution": webInstitution{ID: x.ID, Title: x.Title, Teams: shown, Admin: admin}, "teams": list}
+	if manage {
 		reqs, err := s.store.InstitutionRequests(ctx, x.ID)
 		principals := slices.Clone(x.People)
 		for _, a := range reqs {
-			principals = append(principals, a.AskedBy.Principal)
+			if _, member := mine[a.TeamID]; member || q.staff {
+				principals = append(principals, a.AskedBy.Principal)
+			}
 		}
 		var who people
 		if err == nil {
@@ -728,8 +861,14 @@ func (s *Server) webInstitution(w http.ResponseWriter, r *http.Request, q *reque
 		asks := []webInstitutionAsk{}
 		for _, a := range reqs {
 			if t := byID[a.TeamID]; t != nil {
-				asks = append(asks, webInstitutionAsk{Team: webRef{t.ID, t.Title}, TeamVisible: t.Visible, Institution: webRef{x.ID, x.Title},
-					AskedBy: who.show(q, a.AskedBy.Principal, a.AskedBy.Name), Note: a.Note, AskedAt: a.AskedAt})
+				ask := webInstitutionAsk{Team: webRef{t.ID, t.Title}, TeamVisible: t.Visible, Institution: webRef{x.ID, x.Title},
+					Note: a.Note, AskedAt: a.AskedAt}
+				// Who asked is in the team, which only its members and
+				// staff may know.
+				if _, member := mine[t.ID]; member || q.staff {
+					ask.AskedBy = personRef(who.show(q, a.AskedBy.Principal, a.AskedBy.Name))
+				}
+				asks = append(asks, ask)
 			}
 		}
 		admins := webAdmins{People: []webPerson{}, Groups: x.Groups}
@@ -739,6 +878,47 @@ func (s *Server) webInstitution(w http.ResponseWriter, r *http.Request, q *reque
 		out["requests"], out["admins"] = asks, admins
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// webRenameInstitution is for staff.
+func (s *Server) webRenameInstitution(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Title string `json:"title"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	title, ok := readTitle(w, in.Title)
+	if !ok {
+		return
+	}
+	err := s.store.RenameInstitution(r.Context(), q.actor(), r.PathValue("inst"), title)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		webError(w, http.StatusNotFound, "not_found", "There is no such institution.")
+	case errors.Is(err, store.ErrNameTaken):
+		webError(w, http.StatusConflict, "title_taken", "Another institution has a name that looks the same.")
+	case err != nil:
+		s.webFail(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
+}
+
+// webDeleteInstitution is for staff.
+func (s *Server) webDeleteInstitution(w http.ResponseWriter, r *http.Request, q *request) {
+	if !webRead(w, r, &struct{}{}) {
+		return
+	}
+	err := s.store.DeleteInstitution(r.Context(), q.actor(), r.PathValue("inst"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		webError(w, http.StatusNotFound, "not_found", "There is no such institution.")
+	case err != nil:
+		s.webFail(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
 }
 
 func (s *Server) webDecideInstitution(w http.ResponseWriter, r *http.Request, q *request) {

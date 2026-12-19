@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -201,9 +202,17 @@ func TestMachineTeamRules(t *testing.T) {
 	}
 
 	dan.expect(404, "POST", path, map[string]any{"team": chen}, nil) // not the owner
-	olive.expect(404, "POST", path, map[string]any{"team": "t-none"}, nil)
-	olive.expect(409, "POST", path, map[string]any{"team": chen}, nil) // not a member
-	stan.expect(409, "POST", path, map[string]any{"team": chen}, nil)  // nor for staff
+	// A team that is not there, a hidden one and a visible one the owner is
+	// not in answer alike.
+	hidden := mei.createTeam("Hidden")
+	none := olive.expect(409, "POST", path, map[string]any{"team": "t-none"}, nil)
+	if got := olive.expect(409, "POST", path, map[string]any{"team": hidden}, nil); got != none {
+		t.Errorf("a hidden team: %s, not %s", got, none)
+	}
+	if got := olive.expect(409, "POST", path, map[string]any{"team": chen}, nil); got != none { // not a member
+		t.Errorf("a visible team: %s, not %s", got, none)
+	}
+	stan.expect(409, "POST", path, map[string]any{"team": chen}, nil) // nor for staff
 	join(olive, mei, chen)
 	join(olive, mei, other)
 	olive.post(path, map[string]any{"team": chen})
@@ -237,9 +246,17 @@ func TestMachineTeamRules(t *testing.T) {
 	if team() != "" {
 		t.Error(team())
 	}
-	if e := f.audit(store.AuditFilter{Events: []string{store.MachineTeamChanged.Name}}); len(e) != 2 || e[0].HostID != spark {
+	// Each change is on the machine, that of leaving too.
+	if e := f.audit(store.AuditFilter{Events: []string{store.MachineTeamChanged.Name}, HostID: spark}); len(e) != 3 {
 		t.Errorf("%+v", e)
 	}
+	// A revoked machine stops counting.
+	stan.post("/machines/"+spark+"/team", map[string]any{"team": chen})
+	stan.post("/machines/"+spark+"/revoke", struct{}{})
+	if team() != "" {
+		t.Error("a revoked machine counts:", team())
+	}
+	olive.expect(409, "POST", path, map[string]any{"team": chen}, nil)
 }
 
 func TestInstitutionRules(t *testing.T) {
@@ -289,8 +306,12 @@ func TestInstitutionRules(t *testing.T) {
 	}
 	dan.expect(403, "POST", "/institutions/"+uw+"/decide", map[string]any{"team": chen, "accept": true}, nil)
 	mei.expect(403, "POST", "/institutions/"+uw+"/decide", map[string]any{"team": chen, "accept": true}, nil)
-	if p := page(ana); len(*p.Requests) != 1 || (*p.Requests)[0].Team.ID != chen || (*p.Requests)[0].AskedBy != (webPerson{Name: "mei"}) {
+	// An admin outside the team is not told who in it asked; staff are.
+	if p := page(ana); len(*p.Requests) != 1 || (*p.Requests)[0].Team.ID != chen || (*p.Requests)[0].AskedBy != nil {
 		t.Errorf("%+v", p.Requests)
+	}
+	if p := page(stan); (*p.Requests)[0].AskedBy == nil || (*p.Requests)[0].AskedBy.Principal != mei.who.Principal {
+		t.Errorf("staff: %+v", p.Requests)
 	}
 	gina.post("/institutions/"+uw+"/decide", map[string]any{"team": chen, "accept": true})
 	if p := dan.team(chen); p.Team.Institution == nil || p.Team.Institution.ID != uw {
@@ -375,12 +396,28 @@ func TestTeamBoard(t *testing.T) {
 		raw, _ := json.Marshal(got)
 		t.Errorf("by CPU: %s", raw)
 	}
-	// An institution adds up the spans of its teams while they were in it.
+	// An institution adds up the spans of its visible teams while they were
+	// in it; a hidden team in it counts for nothing.
+	olive.post("/teams/"+hidden+"/institution", map[string]any{"institution": made.Institution.ID})
+	stan.post("/institutions/"+made.Institution.ID+"/decide", map[string]any{"team": hidden, "accept": true})
+	sums[c+"/"+made.Institution.ID] = Sum{GPUSeconds: 36000}
 	got = get("unit=institutions")
 	if len(got.Entries) != 1 || *got.Entries[0].GPUHours != 1 || got.Entries[0].Teams != 1 || got.Entries[0].Machines != 1 {
 		raw, _ := json.Marshal(got)
 		t.Errorf("institutions: %s", raw)
 	}
+	// A team that staff hide takes what it did off the board.
+	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": false})
+	got = get("unit=institutions")
+	if len(got.Entries) != 1 || *got.Entries[0].GPUHours != 0 || got.Entries[0].Teams != 0 || got.Entries[0].Machines != 0 {
+		raw, _ := json.Marshal(got)
+		t.Errorf("institutions, once hidden: %s", raw)
+	}
+	if got = get("unit=teams"); len(got.Entries) != 1 || got.Entries[0].ID != souza {
+		raw, _ := json.Marshal(got)
+		t.Errorf("teams, once hidden: %s", raw)
+	}
+	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": true})
 	for _, bad := range []string{"", "unit=people", "unit=teams&by=x", "unit=teams&period=1d"} {
 		olive.expect(400, "GET", "/leaderboard/teams?"+bad, nil, nil)
 	}
@@ -400,5 +437,196 @@ func TestTeamBoardPending(t *testing.T) {
 	mei.get("/leaderboard/teams?unit=teams", &out)
 	if out.Totals != "pending" || len(out.Entries) != 1 || out.Entries[0]["rank"] != nil || out.Entries[0]["gpu_hours"] != nil {
 		t.Errorf("%+v", out)
+	}
+}
+
+// Titles are taken among visible teams only, and among one creator's hidden
+// teams; titles that look alike are the same.
+func TestTeamTitles(t *testing.T) {
+	f := newFleet(t)
+	mei, olive, dan, stan := f.signIn("mei"), f.signIn("olive"), f.signIn("dan"), f.staff()
+	chen := mei.createTeam("Chen Lab")
+	// Another's hidden team neither shows nor reserves its title.
+	theirs := olive.createTeam("Chen Lab")
+	olive.expect(409, "POST", "/teams", map[string]any{"title": "chen  LAB"}, nil) // her own
+	for _, bad := range []string{"Chen\u3164Lab", "\u3164", "\u2800\u2800", "Lab\u200b", "\u115f\u1160", "...", "a\u00a0b"} {
+		mei.expect(422, "POST", "/teams", map[string]any{"title": bad}, nil)
+	}
+
+	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": true})
+	for _, same := range []string{"Chen Lab", "CHEN   lab", "\u0421hen L\u0430b", "Chen \u0399ab", "Ch\u0435n Lab"} {
+		dan.expect(409, "POST", "/teams", map[string]any{"title": same}, nil)
+	}
+	dan.createTeam("Chen Labs")
+
+	// Staff see what keeps a team from being made visible.
+	var page struct{ Lookalikes []webRef }
+	stan.get("/teams/"+theirs, &page)
+	if len(page.Lookalikes) != 1 || page.Lookalikes[0].ID != chen {
+		t.Errorf("%+v", page)
+	}
+	var mine struct{ Lookalikes *[]webRef }
+	olive.get("/teams/"+theirs, &mine)
+	if mine.Lookalikes != nil {
+		t.Error("a lead is told of lookalikes")
+	}
+	text := stan.expect(409, "POST", "/teams/"+theirs+"/visible", map[string]any{"visible": true}, nil)
+	if !strings.Contains(text, "title_taken") {
+		t.Error(text)
+	}
+
+	// Staff rename and delete teams.
+	mei.expect(403, "POST", "/teams/"+theirs+"/rename", map[string]any{"title": "Souza group"}, nil)
+	// dan's "Chen Labs" is hidden: its title is free.
+	stan.post("/teams/"+chen+"/rename", map[string]any{"title": "chen labs"})
+	stan.post("/teams/"+chen+"/rename", map[string]any{"title": "Chen Lab"})
+	stan.post("/teams/"+theirs+"/rename", map[string]any{"title": "Souza group"})
+	stan.post("/teams/"+theirs+"/visible", map[string]any{"visible": true})
+	stan.expect(409, "POST", "/teams/"+chen+"/rename", map[string]any{"title": "souza GROUP"}, nil)
+	stan.expect(422, "POST", "/teams/"+chen+"/rename", map[string]any{"title": "\u3164"}, nil)
+	stan.post("/teams/"+chen+"/delete", struct{}{})
+	mei.expect(404, "GET", "/teams/"+chen, nil, nil)
+	stan.expect(404, "POST", "/teams/"+chen+"/delete", struct{}{}, nil)
+	dan.createTeam("Chen Lab") // free again
+
+	// Institutions too.
+	var made struct{ Institution webRef }
+	stan.expect(200, "POST", "/institutions", map[string]any{"title": "UW"}, &made)
+	stan.expect(409, "POST", "/institutions", map[string]any{"title": "U\u051c"}, nil)
+	uw := made.Institution.ID
+	olive.post("/teams/"+theirs+"/institution", map[string]any{"institution": uw})
+	stan.post("/institutions/"+uw+"/decide", map[string]any{"team": theirs, "accept": true})
+	stan.post("/institutions/"+uw+"/rename", map[string]any{"title": "UW-Madison"})
+	if x := olive.team(theirs).Team.Institution; x == nil || x.Title != "UW-Madison" {
+		t.Errorf("%+v", x)
+	}
+	stan.post("/institutions/"+uw+"/delete", struct{}{})
+	if x := olive.team(theirs).Team.Institution; x != nil {
+		t.Errorf("in a deleted institution: %+v", x)
+	}
+	stan.expect(404, "GET", "/institutions/"+uw, nil, nil)
+	for _, e := range []store.Event{store.TeamRenamed, store.TeamDeleted, store.InstitutionRenamed, store.InstitutionDeleted} {
+		if len(f.audit(store.AuditFilter{Events: []string{e.Name}})) == 0 {
+			t.Errorf("no %s", e.Name)
+		}
+	}
+}
+
+// A team with members always has a lead; a hidden team nobody is in goes.
+func TestLastLead(t *testing.T) {
+	f := newFleet(t)
+	mei, olive, stan := f.signIn("mei"), f.signIn("olive"), f.staff()
+	chen := mei.createTeam("Chen Lab")
+	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": true})
+	join(olive, mei, chen)
+	members := *mei.team(chen).Members
+	meiID, oliveID := members[0].ID, members[1].ID
+
+	for _, try := range []struct {
+		p    *browser
+		path string
+		body any
+	}{
+		{mei, "/leave", struct{}{}},
+		{mei, "/lead", map[string]any{"member": meiID, "lead": false}},
+		{mei, "/remove", map[string]any{"member": meiID}},
+		{stan, "/lead", map[string]any{"member": meiID, "lead": false}},
+	} {
+		if text := try.p.expect(409, "POST", "/teams/"+chen+try.path, try.body, nil); !strings.Contains(text, "last_lead") {
+			t.Errorf("%s: %s", try.path, text)
+		}
+	}
+	mei.post("/teams/"+chen+"/lead", map[string]any{"member": oliveID, "lead": true})
+	mei.post("/teams/"+chen+"/leave", struct{}{})
+	// The last one out of a visible team leaves it be, for staff.
+	olive.post("/teams/"+chen+"/leave", struct{}{})
+	if x, ok := stan.teams()[chen]; !ok || x.Machines != 0 {
+		t.Errorf("%+v", x)
+	}
+
+	// A hidden team that its only member leaves is deleted.
+	solo := olive.createTeam("Solo")
+	olive.post("/teams/"+solo+"/leave", struct{}{})
+	stan.expect(404, "GET", "/teams/"+solo, nil, nil)
+	olive.createTeam("Solo")
+}
+
+// Requests: one's own is withdrawn whatever became of the team; asking is
+// limited, and asking again the same changes nothing.
+func TestTeamRequests(t *testing.T) {
+	f := newFleet(t)
+	mei, dan, eve, stan := f.signIn("mei"), f.signIn("dan"), f.signIn("eve"), f.staff()
+	chen := mei.createTeam("Chen Lab")
+	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": true})
+
+	dan.post("/teams/"+chen+"/ask", map[string]any{"note": "hi"})
+	asked := func() int { return len(f.audit(store.AuditFilter{Events: []string{store.TeamAsked.Name}})) }
+	before := asked()
+	dan.post("/teams/"+chen+"/ask", map[string]any{"note": "hi"})
+	if asked() != before {
+		t.Error("asking again the same was noted")
+	}
+
+	// Hidden since: who asked still sees it, and withdraws.
+	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": false})
+	if p := dan.team(chen); !p.Team.Asked || p.Members != nil {
+		t.Errorf("%+v", p)
+	}
+	if x, ok := dan.teams()[chen]; !ok || !x.Asked {
+		t.Errorf("%+v", x)
+	}
+	// Somebody else: the same answer as for a team that is not there.
+	none := eve.expect(404, "POST", "/teams/t-none/ask", map[string]any{"withdraw": true}, nil)
+	if got := eve.expect(404, "POST", "/teams/"+chen+"/ask", map[string]any{"withdraw": true}, nil); got != none {
+		t.Errorf("%s, not %s", got, none)
+	}
+	eve.expect(404, "GET", "/teams/"+chen, nil, nil)
+	dan.post("/teams/"+chen+"/ask", map[string]any{"withdraw": true})
+	dan.expect(404, "GET", "/teams/"+chen, nil, nil)
+
+	// At most MaxAsksPerDay asks, of teams and institutions together.
+	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": true})
+	n := 0
+	for i := range store.MaxAsksPerDay {
+		if code, _ := eve.request("POST", webPrefix+"/teams/"+chen+"/ask", map[string]any{"note": fmt.Sprint(i)}); code == 200 {
+			n++
+		}
+	}
+	if n != store.MaxAsksPerDay {
+		t.Errorf("%d asks", n)
+	}
+	if text := eve.expect(429, "POST", "/teams/"+chen+"/ask", map[string]any{"note": "more"}, nil); !strings.Contains(text, "too_many_asks") {
+		t.Error(text)
+	}
+	eve.post("/teams/"+chen+"/ask", map[string]any{"note": fmt.Sprint(store.MaxAsksPerDay - 1)}) // the same: not an ask
+
+	// A lead withdraws the team's request to join an institution.
+	var made struct{ Institution webRef }
+	stan.expect(200, "POST", "/institutions", map[string]any{"title": "UW"}, &made)
+	mei.post("/teams/"+chen+"/institution", map[string]any{"institution": made.Institution.ID})
+	dan.expect(403, "POST", "/teams/"+chen+"/institution", map[string]any{"withdraw": true}, nil)
+	mei.post("/teams/"+chen+"/institution", map[string]any{"withdraw": true})
+	if p := mei.team(chen); p.InstitutionRequest != nil {
+		t.Errorf("%+v", p.InstitutionRequest)
+	}
+	mei.expect(404, "POST", "/teams/"+chen+"/institution", map[string]any{"withdraw": true}, nil)
+	if len(f.audit(store.AuditFilter{Events: []string{store.InstitutionWithdrawn.Name}})) != 1 {
+		t.Error("no withdrawal noted")
+	}
+}
+
+// Admin groups are kept whole, and matched whole.
+func TestInstitutionAdminGroups(t *testing.T) {
+	f := newFleet(t)
+	stan := f.staff()
+	long := strings.Repeat("g", maxAdminGroup+1)
+	stan.expect(422, "POST", "/institutions", map[string]any{"title": "UW", "groups": []string{long}}, nil)
+	stan.expect(200, "POST", "/institutions", map[string]any{"title": "UW", "groups": []string{long[:maxAdminGroup]}}, nil)
+	// A group cut short at sign-in matches no admin group.
+	gus := f.signIn("gus", strings.Repeat("g", maxField+10))
+	var list struct{ Institutions []webInstitution }
+	gus.get("/institutions", &list)
+	if len(list.Institutions) != 1 || list.Institutions[0].Admin {
+		t.Errorf("%+v", list)
 	}
 }
