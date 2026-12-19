@@ -135,6 +135,23 @@ class Door(unittest.TestCase):
         with self.door.room.lock:
             self.assertEqual(self.door.room.taken, 0)
 
+    def test_a_download_whose_client_went_away_counts_until_it_is_cached(self):
+        room = cache.Room()
+        room.size, room.taken = 1000, 200
+        answers = iter([(504, 0), (504, 0), (200, 5)])
+        waited = []
+        with mock.patch.object(cache, "ask", side_effect=lambda *_: next(answers)):
+            room.give_back_once_cached("/public/x", 200, wait=waited.append)
+        self.assertEqual((room.taken, len(waited)), (0, 3))
+        room.taken = 200
+        with mock.patch.object(cache, "ask", side_effect=OSError("gone")):
+            room.give_back_once_cached("/public/x", 200, wait=waited.append)
+        self.assertEqual(room.taken, 0)
+        room.taken = 200
+        with mock.patch.object(cache, "ask", return_value=(504, 0)), mock.patch.object(cache, "LINGER", 20):
+            room.give_back_once_cached("/public/x", 200, wait=lambda _: None)
+        self.assertEqual(room.taken, 0, "after LINGER")
+
     def test_without_pelican(self):
         self.pelican.shutdown()
         self.pelican.server_close()

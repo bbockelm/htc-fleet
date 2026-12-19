@@ -42,6 +42,7 @@ PER_MINUTE = 60    # lines of Pelican's that go to the log
 CONNECTIONS = 64
 IDLE = 60          # seconds that a client or Pelican may take over the next bytes
 BLOCK = 1 << 20
+LINGER = 3600      # seconds that a download whose client went away is counted at most
 
 
 def say(text):
@@ -75,6 +76,20 @@ class Room:
     def give_back(self, length):
         with self.lock:
             self.taken -= length
+
+    def give_back_once_cached(self, path, length, wait=time.sleep):
+        """Pelican goes on with a download whose client went away: count it until Pelican
+        has the object, or stops answering, or LINGER has passed."""
+        try:
+            for _ in range(LINGER // 5):
+                wait(5)
+                try:
+                    if ask(path, {"Cache-Control": "only-if-cached"})[0] == 200:
+                        return
+                except OSError:
+                    return
+        finally:
+            self.give_back(length)
 
 
 # The headers that a client may send, and what they may say. Pelican learns of no other.
@@ -150,7 +165,7 @@ class Door(http.server.BaseHTTPRequestHandler):
 
     def serve(self):
         self.close_connection = True
-        taken = 0
+        taken, path, whole = 0, None, False
         try:
             if "Authorization" in self.headers:
                 raise Refused(403, "only public objects are kept here")
@@ -167,6 +182,7 @@ class Door(http.server.BaseHTTPRequestHandler):
                 taken = self.admit(path, headers)
             with send(self.command, path, headers) as s:
                 self.relay(s)
+            whole = True
         except Refused as why:
             self.refuse(why.status, str(why))
         except UnicodeError:
@@ -175,7 +191,10 @@ class Door(http.server.BaseHTTPRequestHandler):
             if not self.wfile_used:
                 self.refuse(503, "the cache is not running")
         finally:
-            self.server.room.give_back(taken)
+            if taken and not whole:
+                threading.Thread(target=self.server.room.give_back_once_cached, args=(path, taken), daemon=True).start()
+            else:
+                self.server.room.give_back(taken)
 
     do_GET = do_HEAD = do_PROPFIND = serve
     wfile_used = False
