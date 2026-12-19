@@ -160,6 +160,10 @@ startd's policy only follows. The reason is in the machine's ad and in the log.
 bytes that file transfer moved since the startd started (the startd's
 `TotalTransferInputMB` and `TotalTransferOutputMB`), and `JobsBlockedBy` and
 `JobsReason` from the slots; before the startd runs, `selftest` or `vpn`.
+It also counts the jobs that ended since the container started, from the
+startd's history: `JobsCut` if the startd preempted or drained the job or it
+ended without an exit code of its own, `JobsDone` otherwise. It keeps how far
+it has read each history file in `/run/htc-ep-local`.
 
 ## When the execution point dies
 
