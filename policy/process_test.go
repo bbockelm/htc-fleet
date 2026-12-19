@@ -12,7 +12,7 @@ func TestPolicyOnProcesses(t *testing.T) {
 	p := Policy{
 		Programs:    []string{"/opt/x/bin/x", "/opt/x/libexec/reload"},
 		ConfigDirs:  []string{"/private/var/x/pool.d", "/private/var/x/tokens.d"},
-		Environment: []string{"CONDOR_CONFIG"},
+		Environment: []string{"HTC_MAC_DEBUG"},
 	}
 	if err := p.Validate(); err != nil {
 		t.Fatal(err)
@@ -31,9 +31,9 @@ func TestPolicyOnProcesses(t *testing.T) {
 		"below a config dir": {func(c *release.Component) { c.ConfigDir = "/private/var/x/pool.d/sub" }, "owning /private/var/x/pool.d/sub"},
 		"another token dir":  {func(c *release.Component) { c.TokenFile = "/private/var/x/pool.d/token" }, ""},
 		"token elsewhere":    {func(c *release.Component) { c.TokenFile = "/etc/token" }, "owning /etc"},
-		"allowed variable":   {func(c *release.Component) { c.Env = map[string]string{"CONDOR_CONFIG": "/x"} }, ""},
+		"allowed variable":   {func(c *release.Component) { c.Env = map[string]string{"HTC_MAC_DEBUG": "1"} }, ""},
 		"another variable":   {func(c *release.Component) { c.Env = map[string]string{"LANG": "C"} }, "setting LANG is not allowed"},
-		"variable in case":   {func(c *release.Component) { c.Env = map[string]string{"condor_config": "/x"} }, "setting condor_config"},
+		"variable in case":   {func(c *release.Component) { c.Env = map[string]string{"htc_mac_debug": "1"} }, "setting htc_mac_debug is not allowed"},
 		"DYLD_ variable": {func(c *release.Component) { c.Env = map[string]string{"DYLD_INSERT_LIBRARIES": "/x"} },
 			"setting DYLD_INSERT_LIBRARIES is never allowed"},
 		"program in a config dir": {func(c *release.Component) { c.Program = "/private/var/x/tokens.d/x" }, "it lies in /private/var/x/tokens.d"},
@@ -67,7 +67,7 @@ func TestPolicyOnProcesses(t *testing.T) {
 			t.Errorf("%+v: accepted", bad)
 		}
 	}
-	if got := (&Policy{}).Lacks(&p); strings.Join(got, "|") != "programs /opt/x/bin/x, /opt/x/libexec/reload|config_dirs /private/var/x/pool.d, /private/var/x/tokens.d|environment CONDOR_CONFIG" {
+	if got := (&Policy{}).Lacks(&p); strings.Join(got, "|") != "programs /opt/x/bin/x, /opt/x/libexec/reload|config_dirs /private/var/x/pool.d, /private/var/x/tokens.d|environment HTC_MAC_DEBUG" {
 		t.Errorf("lacks %q", got)
 	}
 	if def, err := Default(); err != nil || len(def.Programs)+len(def.ConfigDirs)+len(def.Environment) > 0 {

@@ -51,11 +51,13 @@ func (c *Component) HostDirs() []string {
 var refusedEnv = []string{
 	"PATH", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "CDPATH", "GLOBIGNORE",
 	"SHELL", "ZDOTDIR", "HOME", "TMPDIR", "OPENSSL_CONF", "OPENSSL_ENGINES", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
-	"JDK_JAVA_OPTIONS", "TCLLIBPATH", "GCONV_PATH", "LOCPATH", "NLSPATH",
+	"JDK_JAVA_OPTIONS", "TCLLIBPATH", "GCONV_PATH", "LOCPATH", "NLSPATH", "PERLLIB", "CLASSPATH", "CONDOR_CONFIG",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY",
 }
 
 // refusedEnvPrefixes start the names of more such variables.
-var refusedEnvPrefixes = []string{"DYLD_", "LD_", "PYTHON", "PERL5", "PERL_", "RUBY", "NODE_", "LUA_", "BASH_FUNC_", "MALLOC", "GIT_"}
+var refusedEnvPrefixes = []string{"DYLD_", "LD_", "PYTHON", "PERL5", "PERL_", "RUBY", "NODE_", "LUA_", "BASH_FUNC_", "MALLOC", "GIT_",
+	"_CONDOR_"}
 
 // RefusedEnv reports whether a process may never set the variable name, in
 // any case.

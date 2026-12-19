@@ -394,9 +394,11 @@ ZYGOTE_ALLOWED_ENVIRONMENT =
   each `token_file`.
 - `ZYGOTE_ALLOWED_ENVIRONMENT` must hold each name in `env`. A process may
   never set `PATH`, `IFS`, `ENV`, `BASH_ENV`, `HOME`, `TMPDIR`, `SHELL` and
-  other variables of the shells, or a name that starts with `DYLD_`, `LD_`,
-  `PYTHON`, `PERL5`, `PERL_`, `RUBY`, `NODE_`, `LUA_`, `BASH_FUNC_`, `MALLOC`
-  or `GIT_`, in any case, whatever this setting says.
+  other variables of the shells, `PERLLIB`, `CLASSPATH`, `CONDOR_CONFIG`,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, the proxy variables such as `HTTPS_PROXY`,
+  or a name that starts with `DYLD_`, `LD_`, `PYTHON`, `PERL5`, `PERL_`,
+  `RUBY`, `NODE_`, `LUA_`, `BASH_FUNC_`, `MALLOC`, `GIT_` or `_CONDOR_`, in
+  any case, whatever this setting says.
 - A process's `files` are not executable.
 - Each program, and every directory above it or above a config directory,
   must belong to root and be writable by root alone, and have no access

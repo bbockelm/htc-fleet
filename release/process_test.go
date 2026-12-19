@@ -94,7 +94,7 @@ func TestProcesses(t *testing.T) {
 	r := mac()
 	r.Components[0].ConfigDir = "/private/var/htc-mac/guard.d"
 	r.Components[0].User = "_htcondor"
-	r.Components[0].Env = map[string]string{"CONDOR_CONFIG": "/private/var/htc-mac/condor_config", "LANG": "C"}
+	r.Components[0].Env = map[string]string{"HTC_MAC_DEBUG": "1", "LANG": "C"}
 	r.Components[1].Program = "/private/var/htc-mac/pool.dx/start" // beside a directory, not in it
 	if err := r.Validate(); err != nil {
 		t.Errorf("a directory of its own: %v", err)
@@ -149,5 +149,20 @@ func TestContainerJSON(t *testing.T) {
 	}
 	if _, ok := fields["image"]; !ok {
 		t.Error("image is not written")
+	}
+}
+
+func TestRefusedEnv(t *testing.T) {
+	for _, name := range []string{"PATH", "dyld_insert_libraries", "PERLLIB", "CLASSPATH", "CONDOR_CONFIG", "_CONDOR_MASTER",
+		"_condor_STARTD_CRON_JOBLIST", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "https_proxy", "ALL_PROXY", "no_proxy",
+		"FTP_PROXY"} {
+		if !RefusedEnv(name) {
+			t.Errorf("%s is not refused", name)
+		}
+	}
+	for _, name := range []string{"LANG", "HTC_MAC_DEBUG", "CONDOR", "MY_CONDOR_X", "PROXY"} {
+		if RefusedEnv(name) {
+			t.Errorf("%s is refused", name)
+		}
 	}
 }
