@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { createContext, useContext, useId, useState } from 'react';
 import { useNow } from '@/lib/hooks';
 import { ago, dateTime } from '@/lib/format';
 import type { Agent, State } from '@/lib/api';
@@ -29,6 +29,11 @@ export function Card({ title, children, id }: { title?: string; children: React.
 
 // Section is a card whose heading opens and closes it. A closed one does not
 // render what it holds. hint says, in the heading, what is inside.
+// Shown says whether what is inside a Section is in view. What polls stops
+// while its section is closed.
+const Shown = createContext(true);
+export const useShown = () => useContext(Shown);
+
 export function Section({ title, hint, open: initial = true, children }: { title: string; hint?: string; open?: boolean; children: React.ReactNode }) {
   const [open, setOpen] = useState(initial);
   // What is inside is made on the first opening, and kept after: closing a
@@ -56,7 +61,7 @@ export function Section({ title, hint, open: initial = true, children }: { title
         </button>
       </h2>
       <div id={id} hidden={!open} className="px-4 pb-4 sm:px-5 sm:pb-5">
-        {opened && children}
+        {opened && <Shown.Provider value={open}>{children}</Shown.Provider>}
       </div>
     </section>
   );

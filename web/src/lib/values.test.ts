@@ -30,6 +30,8 @@ describe('durations', () => {
   });
   it('are refused clearly when they cannot be stored', () => {
     expect(parseDuration('500ms').error).toBe('500ms is not a whole number of seconds.');
+    expect(parseDuration('277777.77777h').error).toBe('277777.77777h is not a whole number of seconds.');
+    expect(parseDuration('0.1h')).toEqual({ value: '360' });
     expect(parseDuration('1500ms').error).toBe('1500ms is not a whole number of seconds.');
     expect(parseDuration('+5m').error).toBe('Write the duration without a sign, such as 90s, 15m or 2h30m.');
     expect(parseDuration('-5m').error).toBe('Write the duration without a sign, such as 90s, 15m or 2h30m.');
@@ -91,6 +93,11 @@ describe('networks', () => {
     expect(ipv4Only(s)).toBe(true);
     expect(ipv4Only({ pattern: undefined })).toBe(false);
     expect(ipv4Only({ pattern: '[0-9A-Fa-f.:,/]*' })).toBe(false);
+    // One that takes some IPv6 is not IPv4 only; what it refuses does not fit.
+    for (const pattern of ['([0-9.]+(/[0-9]+)?|fd00::/8)(,([0-9.]+(/[0-9]+)?|fd00::/8))*', '[0-9.,/]*|::/0']) {
+      expect(ipv4Only({ pattern }), pattern).toBe(false);
+      expect(problem({ ...s, pattern }, '2001:db8::/32'), pattern).toMatch(/does not fit/);
+    }
     expect(problem(s, '2001:db8::/32')).toBe('This setting takes IPv4 networks only.');
     expect(problem(s, 'lab')).toBe('lab is not an IPv4 network, such as 10.1.0.0/16 or 192.168.1.5.');
     expect(networkProblem('lab', true)).not.toMatch(/IPv6|2001/);

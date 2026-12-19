@@ -5,6 +5,7 @@ import { api, type AuditPage, type LogPage, type Machine, type MachineSummary } 
 import { AuditLog } from './AuditLog';
 import { addLines, LogViewer } from './LogViewer';
 import { MachineList } from './MachineList';
+import { Section } from './ui';
 
 // As Next does it: the parameters follow the address when a script changes it.
 vi.mock('next/navigation', async () => {
@@ -117,6 +118,30 @@ describe('AuditLog', () => {
     expect(within(host).getByText('<b>raw</b>')).toBeInTheDocument();
     expect(screen.queryByRole('columnheader', { name: 'Machine' })).toBeNull();
   });
+  it('stops asking while its section is closed', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'setTimeout', 'clearInterval', 'clearTimeout'] });
+    try {
+      const audit = vi.spyOn(api, 'audit').mockResolvedValue(page);
+      show(
+        <Section title="Audit log">
+          <AuditLog machine="h-1" prefix="audit" />
+        </Section>,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(audit).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole('button', { name: /Audit log/ }));
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(audit).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole('button', { name: /Audit log/ }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(audit).toHaveBeenCalledTimes(3);
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(audit).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('tells staff when the journal is behind', async () => {
     vi.spyOn(api, 'audit').mockResolvedValue({ ...page, behind: 3, problem: 'no space left' });
     show(<AuditLog />);
@@ -149,6 +174,25 @@ describe('LogViewer', () => {
     expect(Object.fromEntries(logs.mock.lastCall![1])).toEqual({ source: 'worker', after: '1.9', wait: '1' });
     fireEvent.click(screen.getByLabelText('Follow'));
     expect(logs.mock.lastCall![2]!.aborted).toBe(true);
+  });
+  it('stops following while its section is closed, and goes on from where it was', async () => {
+    const logs = answer({ lines: [line('one')], newer: '1.5' });
+    show(
+      <Section title="Logs">
+        <LogViewer machine={m} />
+      </Section>,
+    );
+    await screen.findByText('one');
+    fireEvent.click(screen.getByLabelText('Follow'));
+    await waitFor(() => expect(logs).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: /^Logs/ }));
+    expect(logs.mock.lastCall![2]!.aborted).toBe(true);
+    expect(logs).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: /^Logs/ }));
+    expect(screen.getByLabelText('Follow')).toBeChecked();
+    await waitFor(() => expect(logs).toHaveBeenCalledTimes(3));
+    expect(Object.fromEntries(logs.mock.lastCall![1])).toEqual({ source: 'worker', after: '1.5', wait: '1' });
+    expect(screen.getByText('one')).toBeVisible();
   });
   it('goes back, and changes the source', async () => {
     const logs = answer({ lines: [line('two')], older: '1.5', newer: '1.9' }, { lines: [line('one')], newer: '1.9' }, { lines: [], newer: '' });

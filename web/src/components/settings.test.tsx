@@ -143,6 +143,20 @@ describe('SettingsForm', () => {
     expect(saved()).toEqual({ RESERVED_MEMORY: '2048' });
   });
 
+  it.each(['1000', '100', '1536', '1'])('shows %s MB in GB and back without changing it', (mb) => {
+    render(<SettingsForm {...props} settings={[{ ...base, name: 'RESERVED_MEMORY', kind: 'megabytes', inherited: mb, min: undefined, max: undefined }]} />);
+    const amount = screen.getByLabelText('RESERVED_MEMORY');
+    const unit = screen.getByLabelText('RESERVED_MEMORY unit');
+    for (const u of ['GB', 'MB', 'GB', 'MB']) {
+      fireEvent.change(unit, { target: { value: u } });
+      expect(amount).toBeValid();
+      expect(Number((amount as HTMLInputElement).value) * (u === 'GB' ? 1024 : 1)).toBe(Number(mb));
+      expect(screen.queryByRole('status')).toBeNull(); // nothing changed
+      expect(screen.queryByText(/first\.$/)).toBeNull();
+    }
+    expect(amount).toHaveValue(Number(mb));
+  });
+
   it('shows the same size in the unit chosen', () => {
     render(<SettingsForm {...props} settings={[{ ...base, name: 'RESERVED_MEMORY', kind: 'megabytes', inherited: '1536', min: undefined, max: undefined }]} />);
     const amount = screen.getByLabelText('RESERVED_MEMORY');

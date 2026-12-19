@@ -46,7 +46,7 @@ export function parseDuration(text: string): Parsed {
   }
   if (!(total <= Number.MAX_SAFE_INTEGER)) return { error: `${shown} is too long.` };
   const whole = Math.round(total);
-  if (Math.abs(total - whole) > 1e-9 * Math.max(1, total)) return { error: `${shown} is not a whole number of seconds.` };
+  if (Math.abs(total - whole) > 1e-12 * Math.max(1, total)) return { error: `${shown} is not a whole number of seconds.` };
   return { value: String(whole) };
 }
 
@@ -113,8 +113,10 @@ export function networkProblem(item: string, v4only = false): string {
 }
 
 // ipv4Only reports whether a list of networks takes IPv4 networks only:
-// whether its pattern refuses an IPv6 one.
-export const ipv4Only = (s: Pick<Setting, 'pattern'>) => !!s.pattern && fits(s.pattern, '10.1.0.0/16') && !fits(s.pattern, '2001:db8::/32');
+// whether its pattern refuses every IPv6 network tried.
+const ipv6Samples = ['2001:db8::/32', 'fd00::/8', '::/0', '2001:db8::1'];
+export const ipv4Only = (s: Pick<Setting, 'pattern'>) =>
+  !!s.pattern && fits(s.pattern, '10.1.0.0/16') && ipv6Samples.every((n) => !fits(s.pattern!, n));
 
 export const splitList = (v: string | null) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 

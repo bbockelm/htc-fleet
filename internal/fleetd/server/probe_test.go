@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -407,8 +408,16 @@ func TestSettingKindsAndTests(t *testing.T) {
 		t.Errorf("a long name: %+v", r)
 	}
 	last := f.audit(store.AuditFilter{Events: []string{store.SettingTested.Name}})[0]
-	if len(last.Detail) > 200 || strings.Count(last.Detail, "aaaa") > 30 || len(last.Fields) > 300 {
-		t.Errorf("long value: %q %v", last.Detail, last.Fields)
+	var fields struct{ Value string }
+	if err := json.Unmarshal(last.Fields, &fields); err != nil {
+		t.Fatal(err)
+	}
+	shown := []rune(fields.Value)
+	if len(shown) == 0 || len(shown) > maxTestedValue+1 || !strings.HasPrefix(long, strings.TrimSuffix(fields.Value, "…")) {
+		t.Errorf("long value in the fields: %q", fields.Value)
+	}
+	if want := "CONDOR_HOST = " + fields.Value + ": not reached from the service."; last.Detail != want {
+		t.Errorf("long value in the detail: %q, want %q", last.Detail, want)
 	}
 
 	for _, d := range n.dials() {

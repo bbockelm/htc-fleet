@@ -8,7 +8,7 @@ import { order, type Column, type View } from '@/lib/table';
 import { useView } from '@/lib/useView';
 import { Choice, cleared, Found, Nothing, Pager, SortChoice, Table, TextFilter, TimeFilter, Tools } from './DataTable';
 import { PersonName } from './Person';
-import { Badge, Loaded, Notice } from './ui';
+import { Badge, Loaded, Notice, useShown } from './ui';
 
 const filterKeys = ['q', 'source', 'machine', 'actor', 'event', 'from', 'to', 'failed'];
 
@@ -29,11 +29,13 @@ export function auditQuery(view: View, events: string[] = []): URLSearchParams {
 }
 
 function useAudit(machine: string | undefined, query: URLSearchParams) {
+  const shown = useShown();
   return useQuery({
     queryKey: ['audit', machine ?? '', query.toString()],
     queryFn: () => api.audit(machine, query),
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    enabled: shown,
+    refetchInterval: shown ? 15_000 : false,
   });
 }
 

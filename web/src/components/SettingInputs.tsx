@@ -65,6 +65,12 @@ export function DurationField(p: FieldProps) {
   );
 }
 
+// exactly is mb in unit, if it reads back as exactly mb.
+function exactly(mb: number, unit: SizeUnit): string | null {
+  const text = String(mb / sizeUnits[unit]);
+  return parseSize(text, unit).value === String(mb) ? text : null;
+}
+
 // SizeField takes an amount in MB or GB, with steps, and stores MB.
 export function SizeField(p: FieldProps) {
   const [unit, setUnit] = useState<SizeUnit>(() => (/^\d+$/.test(p.value) ? bestUnit(Number(p.value)) : 'MB'));
@@ -95,12 +101,15 @@ export function SizeField(p: FieldProps) {
         onChange={(e) => {
           const next = e.target.value as SizeUnit;
           setUnit(next);
-          // The same amount in the other unit; what cannot be read yet is
-          // read again in the unit chosen.
-          if (parseSize(typed.text, unit).value === p.value && /^\d+$/.test(p.value)) {
-            typed.setText(String(Number((Number(p.value) / sizeUnits[next]).toFixed(6))));
-          } else {
+          // The same amount in the other unit, exactly; what cannot be read
+          // yet is read again in the unit chosen.
+          const same = /^\d+$/.test(p.value) && parseSize(typed.text, unit).value === p.value ? exactly(Number(p.value), next) : null;
+          if (same !== null) {
+            typed.setText(same);
+          } else if (parseSize(typed.text, unit).value === undefined) {
             typedField(p, parseSize(typed.text, next), typed.text, typed);
+          } else {
+            setUnit(unit); // no exact amount in that unit
           }
         }}
       >

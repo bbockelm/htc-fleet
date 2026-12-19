@@ -5,12 +5,13 @@ import { api, logDownload, type LogLine, type LogPage, type Machine } from '@/li
 import { clock, count, day, number, size } from '@/lib/format';
 import { useView } from '@/lib/useView';
 import { cleared, TextFilter, TimeFilter, Tools } from './DataTable';
-import { Ago, ErrorText, Notice } from './ui';
+import { Ago, ErrorText, Notice, useShown } from './ui';
 
 // LogViewer shows the logs of the software that a machine runs.
 export function LogViewer({ machine: m }: { machine: Machine }) {
   const view = useView('log');
   const [follow, setFollow] = useState(false);
+  const shown = useShown();
   const chosen = view.get('source');
   const source = m.logs.find((l) => l.name === chosen)?.name ?? m.logs[0]?.name;
   const off = m.sends_logs === false && (
@@ -64,7 +65,7 @@ export function LogViewer({ machine: m }: { machine: Machine }) {
           </button>
         )}
       </div>
-      <Lines key={query.toString()} machine={m.id} query={query.toString()} follow={live} filtered={active.length > 0} />
+      <Lines key={query.toString()} machine={m.id} query={query.toString()} follow={live && shown} filtered={active.length > 0} />
     </div>
   );
 }
