@@ -188,9 +188,13 @@ func (x *Index) Offers(format string, names []string) bool {
 // contents is refused. The indexes leave out the versions newer than the
 // newest in current, and, with a warning, the packages that cannot be read;
 // a package of current that cannot be read is an error, and the index of its
-// format does not offer it. The index is nil if there is none; the error
-// lists what went wrong, also beside an index.
+// format does not offer it. With no current package it builds nothing. The
+// index is nil if there is none; the error lists what went wrong, also beside
+// an index.
 func (r *Repo) Build(ctx context.Context, current []Source) (*Index, error) {
+	if len(current) == 0 {
+		return nil, errors.New("there is no current package")
+	}
 	pool := filepath.Join(r.Dir, packagesDir)
 	if err := os.MkdirAll(pool, 0o755); err != nil { //nolint:gosec // public files, in a private directory
 		return nil, err

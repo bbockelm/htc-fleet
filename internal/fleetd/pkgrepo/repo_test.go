@@ -218,7 +218,7 @@ func TestBuildNeverReplacesAPackage(t *testing.T) {
 // copied is kept, and the copy refused.
 func TestBuildKeepsAPackageWrittenMeanwhile(t *testing.T) {
 	r := fakeRepo(t)
-	if _, err := r.Build(t.Context(), nil); err != nil {
+	if err := os.MkdirAll(filepath.Join(r.Dir, packagesDir), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	src := source(deb1, []byte("deb 1"))
@@ -294,6 +294,21 @@ func TestBuildRemovesLeftovers(t *testing.T) {
 	}
 	if got := listing(t, filepath.Join(r.Dir, packagesDir), ""); got != deb1+"\n" {
 		t.Errorf("pool: %q", got)
+	}
+}
+
+func TestBuildWithoutCurrentPackages(t *testing.T) {
+	r := fakeRepo(t)
+	if _, err := r.Build(t.Context(), []Source{source(deb1, []byte("deb 1"))}); err != nil {
+		t.Fatal(err)
+	}
+	before := listing(t, r.Dir, "")
+	x, err := r.Build(t.Context(), nil)
+	if x != nil || err == nil {
+		t.Fatalf("index %v, error %v", x, err)
+	}
+	if after := listing(t, r.Dir, ""); after != before {
+		t.Errorf("built %q, was %q", after, before)
 	}
 }
 
