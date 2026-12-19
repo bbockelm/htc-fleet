@@ -60,6 +60,8 @@ class Release(unittest.TestCase):
             self.assertEqual([n for n, c in parts.items() if "NET_ADMIN" in c.get("cap_add", [])],
                              ["guard", "vpn"] if flags else ["guard"])
             self.assertIn("guard", parts["ep"]["after"])
+            self.assertEqual([n for n, c in parts.items() if c.get("report")], ["ep"])
+            self.assertEqual(parts["ep"]["report"], ["/usr/local/lib/htc-ep/ep", "report"])
 
     def test_the_vpn_release_has_no_other_network_for_jobs(self):
         _, release = self.write("v", "--vpn")
