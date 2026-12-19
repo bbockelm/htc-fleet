@@ -2,6 +2,8 @@ package agent
 
 import (
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -135,20 +137,79 @@ func TestCrashLoopWaitsForTheIsolation(t *testing.T) {
 	})
 }
 
-// stop-jobs, which systemd runs after a crash, stops what runs jobs and
-// removes the jobs. The next agent tells, and starts them again without
-// counting that as a failure.
-func TestStopJobs(t *testing.T) {
+// stop-jobs, which systemd runs after a crash, counts it: one or two leave
+// everything running for the next agent to adopt, and the third stops what
+// runs jobs and removes the jobs. The next start counts none of them again;
+// it tells, holds the components and starts them again later.
+func TestStopJobsCountsCrashes(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.job()
+		d := &session{fakeDocker: w.docker, dead: make(chan struct{})}
+		why, _ := WhyStopJobs("exit-code", "exited", "2")
+		crash := func() bool {
+			t.Helper()
+			w.kill()
+			var stopped bool
+			for range 2 { // as often as it is run
+				var err error
+				if stopped, err = stopJobsNow(t.Context(), w.cfg, d, why, true, func() string { return strconv.Itoa(w.boots) }, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return stopped
+		}
+		for range 2 {
+			if crash() {
+				t.Error("one crash stopped the jobs")
+			}
+			w.docker.mu.Lock()
+			if w.docker.running("ep") == nil || w.docker.jobs() != 1 {
+				t.Errorf("%s", strings.Join(w.docker.log, ", "))
+			}
+			w.docker.mu.Unlock()
+			time.Sleep(5 * time.Second)
+			w.start(0)
+			time.Sleep(time.Minute)
+		}
+		if r, err := readRuns(w.cfg.stateDir); err != nil || len(r.Unclean) != 2 || r.Held != nil {
+			t.Errorf("counted twice? %+v, %v", r, err)
+		}
+		if !crash() {
+			t.Error("the third crash did not stop the jobs")
+		}
+		w.docker.mu.Lock()
+		if w.docker.running("ep") != nil || w.docker.jobs() != 0 || w.docker.running("vpn") == nil {
+			t.Errorf("%s", strings.Join(w.docker.log, ", "))
+		}
+		w.docker.mu.Unlock()
+		time.Sleep(5 * time.Second)
+		w.start(0)
+		w.until("the reason", time.Minute, w.held)
+		w.recorded("jobs.stopped agent htc-zygote ended without exiting cleanly 3 times in 10m0s; the last: htc-zygote ended without exiting cleanly (exit-code: exited 2)",
+			"jobs.held agent")
+		w.until("ep again", calmFor+time.Minute, func() bool { return w.runs("ep", "1") })
+		if strings.Contains(w.log(), "component.failed") {
+			t.Errorf("the stop counted as a failure:\n%s", w.log())
+		}
+		r, err := readRuns(w.cfg.stateDir)
+		if err != nil || r.Stopped != nil || r.Held != nil || len(r.Unclean) != 0 {
+			t.Errorf("%+v, %v", r, err)
+		}
+	})
+}
+
+// stop-jobs run by hand stops what runs jobs at once. The next agent tells,
+// and starts them again without counting that as a failure.
+func TestStopJobsWhenAsked(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)
 		w.job()
 		w.kill()
 		d := &session{fakeDocker: w.docker, dead: make(chan struct{})}
-		why, _ := WhyStopJobs("exit-code", "exited", "2")
-		for range 2 { // as often as it is run
-			if err := stopJobsNow(t.Context(), w.cfg, d, why); err != nil {
-				t.Fatal(err)
-			}
+		why, _ := WhyStopJobs("", "", "")
+		if stopped, err := stopJobsNow(t.Context(), w.cfg, d, why, false, func() string { return strconv.Itoa(w.boots) }, time.Now()); err != nil || !stopped {
+			t.Fatal(stopped, err)
 		}
 		w.docker.mu.Lock()
 		if w.docker.running("ep") != nil || w.docker.jobs() != 0 || w.docker.running("vpn") == nil {
@@ -157,12 +218,11 @@ func TestStopJobs(t *testing.T) {
 		w.docker.mu.Unlock()
 		w.start(0)
 		w.until("ep again", 5*time.Minute, func() bool { return w.runs("ep", "1") })
-		w.recorded("jobs.stopped agent htc-zygote ended without exiting cleanly (exit-code: exited 2)")
+		w.recorded("jobs.stopped agent htc-zygote stop-jobs was run")
 		if strings.Contains(w.log(), `what=ep`) || strings.Contains(w.log(), "component.failed") {
 			t.Errorf("the stop counted as a failure:\n%s", w.log())
 		}
-		r, err := readRuns(w.cfg.stateDir)
-		if err != nil || r.Stopped != nil {
+		if r, err := readRuns(w.cfg.stateDir); err != nil || r.Stopped != nil {
 			t.Errorf("%+v, %v", r, err)
 		}
 	})
@@ -173,7 +233,7 @@ func TestStopJobsBesideAnAgent(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)
 		d := &session{fakeDocker: w.docker, dead: make(chan struct{})}
-		if err := stopJobsNow(t.Context(), w.cfg, d, "test"); err != nil {
+		if _, err := stopJobsNow(t.Context(), w.cfg, d, "test", false, nil, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if !w.runs("ep", "1") {
@@ -221,6 +281,11 @@ func TestBeginRun(t *testing.T) {
 		t.Errorf("trials counted: %+v", r)
 	}
 	begin("b", false)
+	begin("b", false)
+	if r := begin("b", false); len(r.Unclean) != 2 {
+		t.Errorf("%+v", r)
+	}
+	// Those of an earlier boot are forgotten.
 	begin("c", false)
 	if r := begin("c", false); len(r.Unclean) != 1 || r.Held != nil {
 		t.Errorf("%+v", r)
@@ -256,4 +321,19 @@ func TestCrashLoopOnAMac(t *testing.T) {
 		})
 		m.until("condor again", calmFor+time.Minute, func() bool { return m.runs("condor", "1") })
 	})
+}
+
+// The boot is known by an ID in the run directory, which a reboot empties.
+func TestBootID(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "run")
+	first := bootID(dir)
+	if first == "" || bootID(dir) != first {
+		t.Fatalf("%q, then %q", first, bootID(dir))
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if next := bootID(dir); next == first || next == "" {
+		t.Errorf("after a reboot: %q", next)
+	}
 }

@@ -100,8 +100,9 @@ func run(args []string) error {
 		if os.Geteuid() != 0 {
 			return errors.New("run this as root: sudo htc-zygote stop-jobs")
 		}
-		self, _ := os.Executable()
-		return stopJobs(ctx, self, os.Getenv)
+		return stopJobs(ctx, os.Getenv, func(ctx context.Context, why string, crashed bool) (bool, error) {
+			return agent.StopJobs(ctx, agent.DefaultPaths(), why, crashed)
+		})
 	}
 	command, ok := map[string]func(context.Context, *agent.Config, flags, []string) error{
 		"run": runAgent, "status": status, "enrolled": enrolled, "pause": pause, "resume": resume, "enroll": enroll,
@@ -260,19 +261,23 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 }
 
 // stopJobs is what systemd runs after the agent stops. If it did not exit
-// cleanly, the components that run jobs stop. An update on trial is left to
-// the guard, which puts the previous version back if it fails.
-func stopJobs(ctx context.Context, self string, getenv func(string) string) error {
-	why, stop := agent.WhyStopJobs(getenv("SERVICE_RESULT"), getenv("EXIT_CODE"), getenv("EXIT_STATUS"))
-	if !stop {
+// cleanly, the end counts, and the components that run jobs stop only if the
+// agent keeps failing; the end of an update on trial does not count. Run by
+// hand, it stops them at once.
+func stopJobs(ctx context.Context, getenv func(string) string, stop func(ctx context.Context, why string, crashed bool) (bool, error)) error {
+	why, act := agent.WhyStopJobs(getenv("SERVICE_RESULT"), getenv("EXIT_CODE"), getenv("EXIT_STATUS"))
+	if !act {
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(self), "update", "trial")); err == nil && getenv("SERVICE_RESULT") != "" {
-		fmt.Fprintln(os.Stderr, "htc-zygote: an update is on trial; the guard decides what happens next")
-		return nil
+	crashed := getenv("SERVICE_RESULT") != ""
+	stopped, err := stop(ctx, why, crashed)
+	switch {
+	case stopped:
+		fmt.Fprintln(os.Stderr, "htc-zygote: stopped the components that run jobs:", why)
+	case crashed && err == nil:
+		fmt.Fprintln(os.Stderr, "htc-zygote: what runs jobs goes on until the agent keeps failing:", why)
 	}
-	fmt.Fprintln(os.Stderr, "htc-zygote: stopping the components that run jobs:", why)
-	return agent.StopJobs(ctx, agent.DefaultPaths(), why)
+	return err
 }
 
 // started tells systemd that the agent is at work.

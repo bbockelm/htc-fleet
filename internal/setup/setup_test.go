@@ -171,15 +171,16 @@ func TestInstallWithoutAPackage(t *testing.T) {
 	}
 }
 
-// After an end without a clean exit, systemd has the program stop what runs
-// jobs; an older program, without the command, does not fail the unit.
+// After every stop, systemd runs stop-jobs, which counts an end without a
+// clean exit; an older program, without the command, does not fail the unit,
+// and an update on trial is not run.
 func TestUnitStopsJobsAfterACrash(t *testing.T) {
-	for binary, unit := range map[string]string{
-		localBinary:    localFiles(false)[filepath.Join(localUnits, serviceUnit)],
-		PackagedBinary: units(PackagedBinary, "", "")[serviceUnit],
+	for unit, want := range map[string]string{
+		localFiles(false)[filepath.Join(localUnits, serviceUnit)]: "\nExecStopPost=-/bin/sh -c 'test -e " + localDir + "/update/trial || exec " + localBinary + " stop-jobs'\n",
+		units(PackagedBinary, "", "")[serviceUnit]:                "\nExecStopPost=-" + PackagedBinary + " stop-jobs\n",
 	} {
-		if !strings.Contains(unit, "\nExecStopPost=-"+binary+" stop-jobs\n") {
-			t.Errorf("%s:\n%s", binary, unit)
+		if !strings.Contains(unit, want) {
+			t.Errorf("no %q in:\n%s", want, unit)
 		}
 	}
 }

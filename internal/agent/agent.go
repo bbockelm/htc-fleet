@@ -95,7 +95,7 @@ func New(cfg *Config, opts Options) (*Agent, func(), error) {
 		opts.Docker = NewRuntime(cfg)
 	}
 	if opts.boot == nil {
-		opts.boot = bootID
+		opts.boot = func() string { return bootID(cfg.runDir) }
 	}
 	early := cmp.Or(opts.Log, slog.Default())
 	hold, stoppedBy := heldBack(cfg, opts.Docker, opts.boot(), opts.Program.onTrial(), early.Warn)

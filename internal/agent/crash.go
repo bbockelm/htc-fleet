@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +25,7 @@ const (
 	crashLimit  = 3                // ends without a clean exit...
 	crashWindow = 10 * time.Minute // ...within this
 	calmFor     = 5 * time.Minute  // a run that lasts this long has recovered
-	stopJobsFor = 2 * time.Minute  // the most that stopping the jobs takes
+	stopJobsFor = time.Minute      // the most that stopping the jobs takes, within systemd's TimeoutStopSec
 )
 
 // runs is what the agent knows of its own runs, in the state directory's
@@ -33,8 +34,9 @@ type runs struct {
 	// Running is set while an agent runs. One that the next start finds was
 	// left by an agent that did not exit cleanly.
 	Running *runMark `json:"running,omitempty"`
-	// Unclean are when recent runs were found to have ended so.
+	// Unclean are when recent runs of boot Boot were found to have ended so.
 	Unclean []time.Time `json:"unclean,omitempty"`
+	Boot    string      `json:"boot,omitempty"`
 	// Held is set while the components that run jobs are kept stopped.
 	Held *held `json:"held,omitempty"`
 	// Stopped is what stop-jobs did, until an agent has reported it.
@@ -73,10 +75,21 @@ func readRuns(stateDir string) (runs, error) {
 // without a clean exit in the same boot. It returns what is known: Held is
 // set if the components that run jobs are to stay stopped. The lock is held.
 func beginRun(stateDir, boot string, trial bool, now time.Time) (runs, error) {
+	return endRun(stateDir, boot, now, &runMark{Boot: boot, Since: now, Trial: trial})
+}
+
+// endRun counts the end of the run that the file says is running, if it did
+// not exit cleanly, and sets Held if that makes crashLimit in crashWindow.
+// next is the run that begins now, if any. stop-jobs counts the end when
+// systemd tells it of one; otherwise the next start does. The lock is held.
+func endRun(stateDir, boot string, now time.Time, next *runMark) (runs, error) {
 	r, err := readRuns(stateDir)
 	if err != nil {
 		// What cannot be read says nothing; it is written anew.
 		r = runs{}
+	}
+	if r.Boot != boot {
+		r.Unclean, r.Boot = nil, boot
 	}
 	if m := r.Running; m != nil && !m.Trial && m.Boot == boot {
 		r.Unclean = append(r.Unclean, now)
@@ -86,7 +99,7 @@ func beginRun(stateDir, boot string, trial bool, now time.Time) (runs, error) {
 		r.Held = &held{Since: now, Reason: fmt.Sprintf(
 			"htc-zygote ended without exiting cleanly %d times in %s", len(r.Unclean), crashWindow)}
 	}
-	r.Running = &runMark{Boot: boot, Since: now, Trial: trial}
+	r.Running = next
 	return r, errors.Join(err, writeJSON(runsFile(stateDir), &r))
 }
 
@@ -100,9 +113,19 @@ func changeRuns(stateDir string, f func(*runs)) error {
 	return writeJSON(runsFile(stateDir), &r)
 }
 
-// bootID tells one boot of the machine from another. If it cannot, it is
-// empty, and every end counts.
-func bootID() string {
+// bootID tells one boot of the machine from another: an ID that it keeps in
+// the run directory, which every boot empties, also that of a machine in a
+// container. Without it, the kernel's. If it cannot tell, it is empty, and
+// every end counts. The lock is held.
+func bootID(runDir string) string {
+	path := filepath.Join(runDir, "boot")
+	if id, err := os.ReadFile(path); err == nil && len(id) > 0 { //nolint:gosec // our own directory
+		return string(id)
+	}
+	id := rand.Text()
+	if os.MkdirAll(runDir, 0o755) == nil && os.WriteFile(path, []byte(id), 0o644) == nil { //nolint:gosec // not a secret
+		return id
+	}
 	if id, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
 		return strings.TrimSpace(string(id))
 	}
@@ -175,33 +198,43 @@ func stopJobs(ctx context.Context, cfg *Config, d dockerAPI) ([]string, error) {
 	return names, errors.Join(errs...)
 }
 
-// StopJobs is htc-zygote stop-jobs, which systemd runs after the agent ended
-// without a clean exit: it stops the components that run jobs, as stopJobs
-// does, unless an agent runs. why is noted for the next agent to report.
-func StopJobs(ctx context.Context, cfg *Config, why string) error {
-	return stopJobsNow(ctx, cfg, NewRuntime(cfg), why)
+// StopJobs is htc-zygote stop-jobs. It stops the components that run jobs,
+// as stopJobs does, unless an agent runs; why is noted for the next agent to
+// report. crashed says that systemd runs it because the agent ended without a
+// clean exit: then the end is counted, and the components stop only if that
+// makes a crash loop. One end or two leave everything running for the next
+// agent to adopt. It reports whether it stopped them.
+func StopJobs(ctx context.Context, cfg *Config, why string, crashed bool) (bool, error) {
+	return stopJobsNow(ctx, cfg, NewRuntime(cfg), why, crashed, func() string { return bootID(cfg.runDir) }, time.Now())
 }
 
-func stopJobsNow(ctx context.Context, cfg *Config, d dockerAPI, why string) error {
+func stopJobsNow(ctx context.Context, cfg *Config, d dockerAPI, why string, crashed bool, boot func() string, now time.Time) (bool, error) {
 	unlock, err := lock(cfg.stateDir)
 	if errors.Is(err, ErrRunning) {
-		return nil // it looks after them
+		return false, nil // it looks after them
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
+	if crashed {
+		r, err := endRun(cfg.stateDir, boot(), now, nil)
+		if r.Held == nil {
+			return false, err
+		}
+		why = r.Held.Reason + "; the last: " + why
+	}
 	names, err := stopJobs(ctx, cfg, d)
-	s := &stopped{At: time.Now().UTC(), Why: why, Components: names}
+	s := &stopped{At: now.UTC(), Why: why, Components: names}
 	if err != nil {
 		s.Error = err.Error()
 	}
-	return errors.Join(err, changeRuns(cfg.stateDir, func(r *runs) { r.Stopped = s }))
+	return true, errors.Join(err, changeRuns(cfg.stateDir, func(r *runs) { r.Stopped = s }))
 }
 
-// WhyStopJobs says, from what systemd tells ExecStopPost, why the jobs are to
-// stop, or that they are not: the agent exited cleanly. Without any of it,
-// somebody asked.
+// WhyStopJobs says, from what systemd tells ExecStopPost, how the agent
+// ended, or that stop-jobs has nothing to do: the agent exited cleanly.
+// Without any of it, somebody asked.
 func WhyStopJobs(result, code, status string) (string, bool) {
 	switch result {
 	case "success":
