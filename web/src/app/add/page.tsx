@@ -3,14 +3,14 @@
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { CopyLine } from '@/components/CopyLine';
-import { Card, Page, SignedElsewhere } from '@/components/ui';
-import type { Session, ZygotePackage } from '@/lib/api';
+import { Card, Notice, Page, SignedElsewhere, StaffOnly } from '@/components/ui';
+import type { MacPackage, Session, ZygotePackage } from '@/lib/api';
 import { useSession } from '@/lib/hooks';
-import { archNames, packageSteps, repositorySteps, type Step } from '@/lib/install';
+import { archNames, macSteps, packageSteps, quote, repositorySteps, type Step } from '@/lib/install';
 
 const arches: Record<string, string> = { amd64: 'Intel or AMD', arm64: 'ARM' };
 
-type Method = 'script' | 'deb' | 'rpm';
+type Method = 'script' | 'deb' | 'rpm' | 'mac';
 
 const methods: { id: Method; label: string; about: string; fromRepository?: string }[] = [
   { id: 'script', label: 'One-line installer', about: 'Installs htc-zygote in one step. It updates itself when this service has a newer version.' },
@@ -26,6 +26,7 @@ const methods: { id: Method; label: string; about: string; fromRepository?: stri
     about: 'For machines that you look after with dnf. To upgrade, install a newer package from this page.',
     fromRepository: "For machines that you look after with dnf. Upgrades come with the system's own updates.",
   },
+  { id: 'mac', label: 'macOS (.pkg)', about: 'For Macs with Apple silicon. To upgrade, install a newer package from this page.' },
 ];
 
 const unavailable = <p>Install the htc-zygote package on the machine and start it with this service&rsquo;s address.</p>;
@@ -107,6 +108,26 @@ function Package({ service, packages, repoFile }: { service: string; packages: Z
   );
 }
 
+function Mac({ service, mac }: { service: string; mac: MacPackage }) {
+  return (
+    <div className="space-y-3">
+      {!mac.signed && (
+        <Notice tone="busy" title="Unsigned, for testing">
+          <div className="mt-1 space-y-2">
+            <p className="flex flex-wrap items-center gap-2">
+              Install it only on Macs that you test with. <StaffOnly />
+            </p>
+            <p>macOS may refuse a copy downloaded in a browser. To install that copy, first run:</p>
+            <CopyLine text={`xattr -d com.apple.quarantine ${quote(mac.name)}`} />
+          </div>
+        </Notice>
+      )}
+      <p className="text-sm text-muted">htc-zygote {mac.version}, with HTCondor, for Apple silicon. Requires macOS 26 or later.</p>
+      <Steps steps={macSteps(service, mac)} />
+    </div>
+  );
+}
+
 function Steps({ steps }: { steps: Step[] }) {
   return (
     <ol className="list-decimal space-y-3 pl-5">
@@ -123,17 +144,22 @@ function Steps({ steps }: { steps: Step[] }) {
 function Install({ session }: { session: Session }) {
   const packages = (format: Method) => (session.packages ?? []).filter((p) => p.format === format);
   const keys = session.release_keys ?? [];
-  const offered = methods.filter((m) => (m.id === 'script' ? !!session.install : !!session.service && keys.length > 0 && packages(m.id).length > 0));
+  const connects = !!session.service && keys.length > 0;
+  const offered = methods
+    .filter((m) => (m.id === 'script' ? !!session.install : m.id === 'mac' ? connects && !!session.mac : connects && packages(m.id).length > 0))
+    .map((m) => (m.id === 'mac' && !session.mac?.signed ? { ...m, label: 'macOS (.pkg, unsigned)' } : m));
   const [picked, setPicked] = useState<Method>('script');
   const method = offered.find((m) => m.id === picked) ?? offered[0];
   if (!method) return unavailable;
-  const repoFile = method.id === 'script' ? undefined : session.repository?.[method.id];
+  const repoFile = method.id === 'script' || method.id === 'mac' ? undefined : session.repository?.[method.id];
   return (
     <div className="space-y-4">
       {offered.length > 1 && <Choice legend="How to install it" name="method" options={offered} value={method.id} onChange={setPicked} />}
       <p className="text-sm text-muted">{repoFile ? method.fromRepository : method.about}</p>
       {method.id === 'script' ? (
         <Script session={session} />
+      ) : method.id === 'mac' && session.mac ? (
+        <Mac service={session.service ?? ''} mac={session.mac} />
       ) : (
         <Package key={method.id} service={session.service ?? ''} packages={packages(method.id)} repoFile={repoFile} />
       )}

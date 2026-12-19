@@ -478,6 +478,15 @@ fails, it removes the LaunchDaemon. Then:
 sudo htc-zygote install -service URL -release-keys /opt/htc-zygote/release-keys
 ```
 
+The service's Add a machine page offers the package of the service's release,
+with the commands that download it, check its SHA-256, install it with
+`sudo installer -pkg FILE -target /`, run `install` with the service's
+release keys, and show the machine's code. A release whose package is not yet
+signed has `htc-mac-VERSION-arm64-unsigned.pkg`, which the page shows to staff
+alone, marked as for testing. macOS may refuse an unsigned package downloaded
+in a browser; `xattr -d com.apple.quarantine FILE` lets it install. One
+downloaded with `curl` has no such mark.
+
 `install` bootstraps the LaunchDaemon `edu.wisc.chtc.htc-zygote`, or makes a
 running agent start the program on disk again. A new version of the package
 does the same once `install` has run. `self_update` is always `package`.
