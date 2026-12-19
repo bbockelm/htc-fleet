@@ -202,7 +202,7 @@ function Lines({ machine, query, follow, filtered }: { machine: string; query: s
       ))}
       {!shown.loaded && !error && <p className="text-muted">Loading…</p>}
       {shown.loaded && (
-        <div ref={box} role="region" aria-label="Lines of the log" tabIndex={0} className="max-h-[70vh] overflow-y-auto rounded-sm bg-sunk p-3 font-mono text-xs">
+        <div ref={box} role="region" aria-label="Lines of the log" tabIndex={0} className="max-h-[28rem] overflow-y-auto rounded-sm bg-sunk p-3 font-mono text-xs">
           {lines.length === 0 && <p>{older ? 'Nothing found yet. Older lines may match.' : filtered ? 'No matching lines.' : 'The log is empty.'}</p>}
           {lines.map(({ l, key }, i) => (
             <Line key={key} line={l} heading={i === 0 || day(lines[i - 1].l.time) !== day(l.time) ? day(l.time) : ''} />

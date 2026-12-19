@@ -104,7 +104,8 @@ test('staff search the audit log and download what they found', async ({ page, d
 async function open(page: Page, demo: Demo, who: string, name: string) {
   await signIn(page, demo, who, '/?q=live');
   await page.getByRole('link', { name }).click();
-  await expect(page.getByRole('region', { name: 'Logs' })).toBeVisible();
+  await page.getByRole('button', { name: /^Logs/ }).click();
+  await expect(page.getByRole('button', { name: /^Logs/ })).toHaveAttribute('aria-expanded', 'true');
 }
 
 test('an owner reads, searches, follows and downloads a log', async ({ page, demo }) => {
@@ -144,6 +145,7 @@ test('an owner reads, searches, follows and downloads a log', async ({ page, dem
 test('a machine whose owner turned the logs off says so', async ({ page, demo }) => {
   await open(page, demo, 'olive', 'live-3');
   await expect(page.getByText('The owner turned off log sending.')).toBeVisible();
+  await page.getByRole('button', { name: /^Audit log/ }).click();
   const audit = page.getByRole('region', { name: 'Audit log' }).first();
   await expect(audit.getByText('From the machine', { exact: true }).nth(1)).toBeVisible();
 });

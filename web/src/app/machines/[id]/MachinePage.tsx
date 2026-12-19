@@ -1,6 +1,7 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { AuditLog } from '@/components/AuditLog';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -12,9 +13,9 @@ import { MachineFactsList } from '@/components/MachineFactsList';
 import { PersonName } from '@/components/Person';
 import { ProfileForm } from '@/components/ProfileForm';
 import { SettingsForm, type Changes as NewValues } from '@/components/SettingsForm';
-import { AgentVersion, Ago, Badge, Card, ErrorText, Facts, Loaded, Notice, Page, SignedElsewhere, StateBadge } from '@/components/ui';
+import { AgentVersion, Ago, Badge, ErrorText, Facts, Loaded, Notice, Page, Section, SignedElsewhere, StaffOnly, StateBadge } from '@/components/ui';
 import { api, type Machine } from '@/lib/api';
-import { dateTime, shortImage, shortKey } from '@/lib/format';
+import { count, dateTime, memory, shortImage, shortKey } from '@/lib/format';
 import { useChange } from '@/lib/hooks';
 import type { Column } from '@/lib/table';
 import { useResolvedParams } from '@/lib/useResolvedParams';
@@ -32,7 +33,13 @@ export function MachinePage() {
 
 function Details({ machine: m }: { machine: Machine }) {
   const revoked = m.state.key === 'revoked';
+  const awaiting = m.state.key === 'awaiting';
   const save = useChange((changes: NewValues) => api.setValues(m.id, changes));
+  // A section whose view is in the address, as a link to a log gives, starts open.
+  const params = useSearchParams();
+  const asked = (prefix: string) => [...params.keys()].some((k) => k.startsWith(prefix + '-'));
+  const editable = m.settings.filter((s) => s.editable).length;
+  const own = m.settings.filter((s) => s.own !== null).length;
   return (
     <>
       <Notice tone={m.state.tone}>
@@ -43,22 +50,16 @@ function Details({ machine: m }: { machine: Machine }) {
       </Notice>
       {!revoked && <HostProblems machine={m} />}
 
-      {m.settings.length > 0 && (
-        <Card title="Settings">
-          <SettingsForm settings={m.settings} pending={save.isPending} error={save.error} onSave={(c, done) => save.mutate(c, { onSuccess: done })} />
-        </Card>
-      )}
-
-      <Card title="Status">
+      <Section title="Status">
         <Facts
           rows={[
             ['Release', m.release || 'none'],
             ['Running', m.running || 'nothing'],
             ['Held', m.held],
-            ['Profile', m.profile || 'none'],
             ['htc-zygote', <AgentVersion key="v" agent={m.agent} />],
             ['Updates', m.agent.text],
             ['Update error', m.agent.error],
+            ['Last contact', <Ago key="seen" at={m.seen_at} />],
           ]}
         />
         {m.components.length > 0 && (
@@ -73,23 +74,47 @@ function Details({ machine: m }: { machine: Machine }) {
             ))}
           </ul>
         )}
-      </Card>
+        {m.staff && !revoked && !awaiting && <Suspend machine={m} />}
+      </Section>
 
-      {m.staff && !revoked && (
-        <Card title="Staff">
-          <div className="space-y-5">
+      {!revoked && (
+        <Section title="Profile">
+          {m.staff ? (
             <ProfileForm key={m.profile} machine={m} />
-            {m.state.key !== 'awaiting' && <Suspend machine={m} />}
-          </div>
-        </Card>
+          ) : (
+            <div className="space-y-2 text-sm">
+              <Facts rows={[['Profile', m.profile || 'none']]} />
+              {m.profile_description && <p className="text-muted">{m.profile_description}</p>}
+              <p className="text-muted">Staff choose the profile.</p>
+            </div>
+          )}
+        </Section>
       )}
 
-      <Card title="Machine details">
+      {m.settings.length > 0 && (
+        <Section title="Settings" hint={m.staff ? `${count(m.settings.length, 'setting')}, ${own} set for this machine` : editable > 0 ? `${editable} you can change` : 'set by staff'}>
+          <p className="mb-2 text-sm text-muted">
+            The values that {m.release || 'the release'} leaves open. A value set for this machine comes before the profile&apos;s and the release&apos;s.
+          </p>
+          <SettingsForm
+            settings={m.settings}
+            pending={save.isPending}
+            error={save.error}
+            onSave={(c, done) => save.mutate(c, { onSuccess: done })}
+            onTest={(name, value) => api.testSetting(m.id, name, value)}
+          />
+        </Section>
+      )}
+
+      <Section
+        title="Machine details"
+        open={false}
+        hint={[m.machine.hostname, m.machine.cpus > 0 && count(m.machine.cpus, 'CPU'), m.machine.memory_mb > 0 && memory(m.machine.memory_mb)].filter(Boolean).join(', ')}
+      >
         <MachineFactsList
           machine={m.machine}
           more={[
             ['Owner', <PersonName key="owner" person={m.owner_person} fallback={m.owner} />],
-            ['Last contact', <Ago key="seen" at={m.seen_at} />],
             ['Network address', m.source_ip],
             ['Added', dateTime(m.created_at)],
             ['Revoked', dateTime(m.revoked_at)],
@@ -98,16 +123,10 @@ function Details({ machine: m }: { machine: Machine }) {
           ]}
         />
         {!revoked && <Rename key={m.label} machine={m} />}
-      </Card>
-
-      {m.host_settings && (
-        <Card title="Settings on the machine">
-          <HostSettings settings={m.host_settings} />
-        </Card>
-      )}
+      </Section>
 
       {m.rendered.length > 0 && (
-        <Card title="Software running">
+        <Section title="Software running" open={false} hint={[count(m.rendered.length, 'container'), m.isolation && 'isolated networks'].filter(Boolean).join(', ')}>
           <div className="mb-3">
             <SignedElsewhere />
           </div>
@@ -129,7 +148,7 @@ function Details({ machine: m }: { machine: Machine }) {
                 {c.files.map((f) => (
                   <figure key={f.path}>
                     <figcaption className="text-muted">{f.path}</figcaption>
-                    <pre className="overflow-x-auto rounded-sm bg-sunk p-3 font-mono text-xs" tabIndex={0}>
+                    <pre className="max-h-96 overflow-auto rounded-sm bg-sunk p-3 font-mono text-xs" tabIndex={0}>
                       {f.text}
                     </pre>
                   </figure>
@@ -157,11 +176,18 @@ function Details({ machine: m }: { machine: Machine }) {
               </div>
             </details>
           )}
-        </Card>
+        </Section>
+      )}
+
+      {m.host_settings && (
+        <Section title="Local configuration" open={!!m.host_settings.allow_lacks} hint={count(m.host_settings.origins.length, 'setting')}>
+          <p className="mb-3 text-sm text-muted">Set on the machine itself, by whoever runs it. This service cannot change them.</p>
+          <HostSettings settings={m.host_settings} />
+        </Section>
       )}
 
       {m.pool_tokens.length > 0 && (
-        <Card title="Pool tokens">
+        <Section title="Pool tokens" open={false} hint={count(m.pool_tokens.length, 'token')}>
           <p className="mb-2 text-sm text-muted">
             The machine joins the pool as {m.pool_tokens[0].subject} with these tokens. They stay valid until they expire, even if the machine is
             revoked, unless the pool blocks them.
@@ -173,25 +199,25 @@ function Details({ machine: m }: { machine: Machine }) {
               </li>
             ))}
           </ul>
-        </Card>
+        </Section>
       )}
 
-      {m.state.key !== 'awaiting' && (
-        <Card title="Logs">
+      {!awaiting && (
+        <Section title="Logs" open={asked('log')} hint={m.logs.map((l) => l.name).join(', ')}>
           <LogViewer machine={m} />
-        </Card>
+        </Section>
       )}
 
-      <Card title="Change history">
+      <Section title="Change history" open={asked('change')} hint={count(m.events.length, 'change')}>
         <Changes machine={m} />
-      </Card>
+      </Section>
 
-      <Card title="Audit log">
+      <Section title="Audit log" open={asked('audit')}>
         <p className="mb-3 text-sm text-muted">
           Entries marked <em>From the machine</em> are reported by the machine.
         </p>
-        <AuditLog machine={m.id} prefix="audit" />
-      </Card>
+        <AuditLog machine={m.id} prefix="audit" scroll />
+      </Section>
 
       {!revoked && <Revoke machine={m} />}
     </>
@@ -226,15 +252,18 @@ function Rename({ machine: m }: { machine: Machine }) {
 function Suspend({ machine: m }: { machine: Machine }) {
   const change = useChange((suspended: boolean) => api.suspend(m.id, suspended));
   return (
-    <div className="space-y-2">
-      <p className="text-sm">
+    <div className="mt-4 space-y-2 border-t border-line pt-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" className="btn" disabled={change.isPending} onClick={() => change.mutate(!m.suspended)}>
+          {m.suspended ? 'Resume' : 'Suspend'}
+        </button>
+        <StaffOnly />
+      </div>
+      <p className="text-sm text-muted">
         {m.suspended
           ? 'Suspended. The machine keeps its settings and its access.'
           : 'A suspended machine finishes its current work, then stops. It keeps its settings and its access to this service and the pool. To remove access, revoke it.'}
       </p>
-      <button type="button" className="btn" disabled={change.isPending} onClick={() => change.mutate(!m.suspended)}>
-        {m.suspended ? 'Resume' : 'Suspend'}
-      </button>
       <ErrorText error={change.error} />
     </div>
   );
@@ -246,7 +275,7 @@ function Revoke({ machine: m }: { machine: Machine }) {
   const awaiting = m.state.key === 'awaiting';
   const verb = awaiting ? 'Withdraw' : 'Revoke';
   return (
-    <Card title="Remove the machine">
+    <Section title="Remove the machine">
       <p className="mb-3 text-sm">
         {awaiting
           ? 'Withdraw the machine if you no longer want it to join. It cannot rejoin with the same key.'
@@ -267,7 +296,7 @@ function Revoke({ machine: m }: { machine: Machine }) {
           <p>This cannot be undone. To add the machine again, set it up with a new key.</p>
         </ConfirmDialog>
       )}
-    </Card>
+    </Section>
   );
 }
 
@@ -286,6 +315,7 @@ function Changes({ machine: m }: { machine: Machine }) {
       rows={m.events.map((e, key) => ({ ...e, key }))}
       rowKey={(e) => String(e.key)}
       small={10}
+      scroll
       view={view}
       columns={events}
       words={(e) => [e.text]}

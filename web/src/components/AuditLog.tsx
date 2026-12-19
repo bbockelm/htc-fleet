@@ -82,7 +82,7 @@ const what: Column<AuditEntry> = { key: 'event', head: 'What', sort: bySort, cel
 
 // AuditLog shows what the service recorded and what machines say about
 // themselves: of one machine, or of all.
-export function AuditLog({ machine, prefix = '' }: { machine?: string; prefix?: string }) {
+export function AuditLog({ machine, prefix = '', scroll }: { machine?: string; prefix?: string; scroll?: boolean }) {
   const view = useView(prefix);
   const query = auditQuery(view);
   const log = useAudit(machine, query);
@@ -129,7 +129,7 @@ export function AuditLog({ machine, prefix = '' }: { machine?: string; prefix?: 
             {p.entries.length === 0 ? (
               <Nothing filtered={active.length > 0} />
             ) : (
-              <Table label="Audit log" columns={columns} rows={p.entries} rowKey={(e) => e.id} view={view} fallback="-at" />
+              <Table label="Audit log" columns={columns} rows={p.entries} rowKey={(e) => e.id} view={view} fallback="-at" scroll={scroll} />
             )}
             <Pager page={p.page} pages={Math.ceil(p.total / p.size)} onPage={(n) => view.set({ page: String(n) })} />
           </>
