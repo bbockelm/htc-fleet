@@ -14,8 +14,7 @@
 // VPN's tunnel; and nothing outside opens a connection into the bridge. Over
 // IPv6, other networks of the site, and a NAT64 prefix of its own, are
 // refused only if Block has them. A packet leaves only when the route it
-// takes leads to one of the host's gateways (an IPv4 gateway, or an IPv6 one
-// through the interface it is on). Each way a route goes is judged by its
+// takes leads to one of the host's gateways through the interface it is on. Each way a route goes is judged by its
 // interface: a gateway reached through a zone's bridge, a point-to-point
 // interface or one the host does not list does not count, nor, for IPv4,
 // does its address through any interface, nor does a far end. A network that

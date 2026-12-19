@@ -14,7 +14,7 @@ table inet htc_zygote {
 	}
 
 	set gateways {
-		type ipv4_addr
+		type ifname . ipv4_addr
 	}
 
 	set gateways6 {
@@ -29,9 +29,9 @@ table inet htc_zygote {
 		ct status dnat reject with icmpx admin-prohibited
 		ip daddr @blocked reject with icmp admin-prohibited
 		ip6 daddr @blocked6 reject with icmpv6 admin-prohibited
-		ip daddr @gateways reject with icmp admin-prohibited
+		oifname . ip daddr @gateways reject with icmp admin-prohibited
 		oifname . ip6 daddr @gateways6 reject with icmpv6 admin-prohibited
-		rt ip nexthop @gateways accept
+		oifname . rt ip nexthop @gateways accept
 		oifname . rt ip6 nexthop @gateways6 accept
 		reject with icmpx admin-prohibited
 	}

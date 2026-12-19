@@ -830,6 +830,7 @@ func vpnTunnel(t *testing.T, w *world, kp *keeper, reload func(*testing.T, strin
 		w.try(from+" to the reserved range through the tunnel, allowed", true, from, "240.0.0.9", 80)
 	}
 	reload(t, "nothing allowed", func(c *config) { c.allow = nil })
+	spreadOverTheTunnel(t, w, reload)
 	var pool []netip.Addr
 	reload(t, "the pool and another host through the tunnel", func(c *config) {
 		pool = c.pool
@@ -847,6 +848,30 @@ func vpnTunnel(t *testing.T, w *world, kp *keeper, reload func(*testing.T, strin
 	w.try("execution point to the host's other ports", false, "ep", "10.88.0.6", 9618)
 	w.try("job to the host", false, "job", "10.88.0.6", 80)
 	reload(t, "no host, and the pool as it was", func(c *config) { c.host, c.open, c.pool = nil, nil, pool })
+}
+
+// spreadOverTheTunnel: a network that a multipath route spreads over the LAN
+// and the tunnel, inside a private range, and then the default route spread
+// the same way. The rules refuse each outright, but for what is allowed.
+func spreadOverTheTunnel(t *testing.T, w *world, reload func(*testing.T, string, func(*config))) {
+	w.ip("host", "route", "replace", "10.88.0.0/16", "nexthop", "via", "203.0.113.254", "dev", "lan0", "nexthop", "dev", "vpn0")
+	reload(t, "a private network over the LAN and the tunnel, one address allowed", func(c *config) {
+		c.allow = []netip.Prefix{netip.MustParsePrefix("10.88.0.6/32")}
+	})
+	w.try("job to the allowed address over the LAN and the tunnel", true, "job", "10.88.0.6", 80)
+	w.try("job to another address over the LAN and the tunnel", false, "job", "10.88.0.5", 80)
+	w.ip("host", "route", "replace", "10.88.0.0/16", "dev", "vpn0")
+
+	w.ip("host", "route", "replace", "default", "nexthop", "via", "203.0.113.254", "dev", "lan0", "nexthop", "dev", "vpn0")
+	reload(t, "the default route over the LAN and the tunnel", func(c *config) { c.allow = nil })
+	w.try("job to the internet over the LAN and the tunnel", false, "job", "192.0.2.80", 80)
+	reload(t, "the default route over the LAN and the tunnel, the internet allowed", func(c *config) {
+		c.allow = []netip.Prefix{netip.MustParsePrefix("192.0.2.80/32")}
+	})
+	w.try("job to the allowed internet over the LAN and the tunnel", true, "job", "192.0.2.80", 80)
+	w.ip("host", "route", "replace", "default", "via", "203.0.113.254")
+	reload(t, "the default route through the LAN again", func(c *config) { c.allow = nil })
+	w.try("job to the internet through the LAN again", true, "job", "192.0.2.80", 80)
 }
 
 // broadcastAndMulticast: the host forwards directed broadcast and one
@@ -1096,8 +1121,8 @@ func tamper(t *testing.T, w *world, c *nftables.Conn, kp *keeper, host int) {
 	kp.loaded(t, "after a rule was removed", anyStatus)
 	w.try("job to a neighbour on the LAN, after a rule was removed", false, "job", "203.0.113.50", 80)
 
-	gateways := &nftables.Set{Table: tbl, Name: setGateways, KeyType: nftables.TypeIPAddr}
-	if err := c.SetAddElements(gateways, []nftables.SetElement{{Key: []byte{203, 0, 113, 50}}}); err != nil {
+	gateways := &nftables.Set{Table: tbl, Name: setGateways, KeyType: ifIPv4}
+	if err := c.SetAddElements(gateways, []nftables.SetElement{{Key: append(ifname("lan0"), 203, 0, 113, 50)}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Flush(); err != nil {

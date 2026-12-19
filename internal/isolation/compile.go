@@ -86,6 +86,7 @@ type Rules struct {
 	Blocked      []netip.Prefix
 	Blocked6     []netip.Prefix
 	Gateways     []netip.Addr
+	Gateways4    []Gateway // Gateways with their interfaces, as the set holds them
 	Gateways6    []Gateway
 	PointToPoint []string
 	// Dropped says which addresses of a Reach.Host were left out, and why.
@@ -93,8 +94,8 @@ type Rules struct {
 }
 
 // Set is a named set. An address set holds Elements: ranges if it is an
-// interval set, single addresses (From == To) if not. A set of type IfIPv6
-// holds Gateways.
+// interval set, single addresses (From == To) if not. A set of type IfIPv4
+// or IfIPv6 holds Gateways.
 type Set struct {
 	Name     string
 	Type     SetType
@@ -111,6 +112,7 @@ const (
 	IPv4   SetType = iota // ipv4_addr
 	IPv6                  // ipv6_addr
 	IfIPv6                // ifname . ipv6_addr
+	IfIPv4                // ifname . ipv4_addr
 )
 
 // Range is an inclusive range of addresses of one family.
@@ -135,10 +137,11 @@ type Rule struct {
 	// ND is an ICMPv6 type, NDSolicit or NDAdvert, with ip6 hoplimit 255.
 	ND         uint8
 	DAddr      string // ip daddr @set
+	IfDAddr    string // oifname . ip daddr @set
 	DAddr6     string // ip6 daddr @set
 	IfDAddr6   string // oifname . ip6 daddr @set
 	Port       Port   // tcp/udp dport, if Proto is set
-	Nexthop    string // rt ip nexthop @set
+	IfNexthop  string // oifname . rt ip nexthop @set
 	IfNexthop6 string // oifname . rt ip6 nexthop @set
 	Verdict    Verdict
 }
@@ -203,7 +206,9 @@ func Compile(spec *Spec) (*Rules, error) {
 			bridges[b] = true
 		}
 	}
-	r := &Rules{Gateways: uniqueAddrs(addrsOf(offBridges(spec.Network.Gateways, bridges))),
+	gateways4 := uniqueGateways4(offBridges(spec.Network.Gateways, bridges))
+	gateways4 = slices.DeleteFunc(gateways4, func(g Gateway) bool { return g.Interface == "" || len(g.Interface) >= ifnamsiz })
+	r := &Rules{Gateways: uniqueAddrs(addrsOf(gateways4)), Gateways4: gateways4,
 		Gateways6:    uniqueGateways(offBridges(spec.Network.Gateways6, bridges)),
 		PointToPoint: slices.Clone(spec.Network.PointToPoint)}
 	refused4, refused6 := splitAddrs(spec.Network.Refused)
@@ -218,7 +223,7 @@ func Compile(spec *Spec) (*Rules, error) {
 	r.Sets = []Set{
 		{Name: setBlocked, Interval: true, Elements: merge(slices.Concat(Baseline, block4, multipath4))},
 		{Name: setBlocked6, Type: IPv6, Interval: true, Elements: merge(slices.Concat(Baseline6, block6, multipath6))},
-		{Name: setGateways, Elements: points(r.Gateways)},
+		{Name: setGateways, Type: IfIPv4, Gateways: r.Gateways4},
 		{Name: setGateways6, Type: IfIPv6, Gateways: r.Gateways6},
 	}
 	refused := append(slices.Clone(r.Blocked), r.Blocked6...)
@@ -279,7 +284,7 @@ func Compile(spec *Spec) (*Rules, error) {
 		Rule{DAddr: setBlocked, Verdict: Verdict{Kind: RejectAdmin4}},
 		Rule{DAddr6: setBlocked6, Verdict: Verdict{Kind: RejectAdmin6}},
 		// The gateways themselves, which the routes lead to directly
-		Rule{DAddr: setGateways, Verdict: Verdict{Kind: RejectAdmin4}},
+		Rule{IfDAddr: setGateways, Verdict: Verdict{Kind: RejectAdmin4}},
 		Rule{IfDAddr6: setGateways6, Verdict: Verdict{Kind: RejectAdmin6}})
 	for _, p := range spec.BlockPorts {
 		if err := checkPort(p); err != nil {
@@ -289,7 +294,7 @@ func Compile(spec *Spec) (*Rules, error) {
 	}
 	zone.Rules = append(zone.Rules,
 		// Out through a gateway, or not at all
-		Rule{Nexthop: setGateways, Verdict: Verdict{Kind: Accept}},
+		Rule{IfNexthop: setGateways, Verdict: Verdict{Kind: Accept}},
 		Rule{IfNexthop6: setGateways6, Verdict: Verdict{Kind: Accept}},
 		Rule{Verdict: Verdict{Kind: RejectAdmin}})
 
@@ -561,8 +566,8 @@ func uniqueAddrs6(in []netip.Addr) []netip.Addr {
 	return slices.Compact(out)
 }
 
-// offBridges leaves out the gateways reached through the bridges and, as the
-// IPv4 set has no interfaces, the IPv4 gateways with the address of one.
+// offBridges leaves out the gateways reached through the bridges and the
+// IPv4 gateways with the address of one, through any interface.
 func offBridges(gateways []Gateway, bridges map[string]bool) []Gateway {
 	on := map[netip.Addr]bool{}
 	for _, g := range gateways {

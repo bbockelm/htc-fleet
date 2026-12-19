@@ -127,10 +127,10 @@ func TestOrder(t *testing.T) {
 		`iifname "htc-ep0" jump reach_ep`,
 		"ip daddr @blocked reject with icmp admin-prohibited",
 		"ip6 daddr @blocked6 reject with icmpv6 admin-prohibited",
-		"ip daddr @gateways reject with icmp admin-prohibited",
+		"oifname . ip daddr @gateways reject with icmp admin-prohibited",
 		"oifname . ip6 daddr @gateways6 reject with icmpv6 admin-prohibited",
 		"tcp dport 25 reject",
-		"rt ip nexthop @gateways accept",
+		"oifname . rt ip nexthop @gateways accept",
 		"oifname . rt ip6 nexthop @gateways6 accept",
 		"reject with icmpx admin-prohibited",
 	}
@@ -358,7 +358,7 @@ func TestGatewaysOnBridges(t *testing.T) {
 		t.Errorf("Gateways %v, Gateways6 %v", r.Gateways, r.Gateways6)
 	}
 	for _, s := range r.Sets {
-		if s.Name == setGateways && !slices.Equal(s.Elements, points(want.Gateways)) ||
+		if s.Name == setGateways && !slices.Equal(s.Gateways, want.Gateways4) ||
 			s.Name == setGateways6 && !slices.Equal(s.Gateways, want6) {
 			t.Errorf("set %s: %v %v", s.Name, s.Elements, s.Gateways)
 		}
