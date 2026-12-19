@@ -96,6 +96,9 @@ class Passes(unittest.TestCase):
         self.assertTrue(self.guard.apply())
         self.mocks["load"].assert_not_called()
         self.assertTrue(self.reported())
+        copy = os.path.join(os.path.dirname(self.report), "firewall", "guard")
+        with open(self.report, encoding="utf-8") as one, open(copy, encoding="utf-8") as other:
+            self.assertEqual(one.read(), other.read(), "the cache's copy")
 
     def test_rules_that_changed_are_loaded_again_before_the_report(self):
         self.mocks["listed"].return_value = "changed by something else"
@@ -111,9 +114,14 @@ class Passes(unittest.TestCase):
         self.assertFalse(os.path.exists(self.report))
 
     def test_an_unexpected_error_withdraws_the_report_and_is_survived(self):
+        copy = os.path.join(os.path.dirname(self.report), "firewall", "guard")
+        os.makedirs(os.path.dirname(copy))
+        with open(copy, "w", encoding="utf-8") as f:
+            f.write("Time = 1\n")
         self.mocks["routes"].side_effect = TypeError("unexpected")
         self.assertFalse(self.guard.apply())
         self.assertFalse(os.path.exists(self.report))
+        self.assertFalse(os.path.exists(copy), "the cache's copy")
         self.assertIsNone(self.guard.state)
 
 

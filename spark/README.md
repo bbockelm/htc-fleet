@@ -123,6 +123,7 @@ through a CCB cannot use the machine.
 |---|---|
 | `/run/htc-ep` | What `guard` and `watch` report to `ep` |
 | `/var/lib/htc-ep/execute` | Jobs' sandboxes |
+| `/run/htc-ep/firewall` | A copy of the guard's report, for `cache` |
 | `/run/htc-ep/cache` | The Pelican cache's socket, for jobs, and its size and use |
 | Docker volume `htc-ep-pelican` | The objects that the Pelican cache has. Uninstalling htc-zygote removes it. |
 | Docker networks `htc-ep` and `chtc-jobs` (`chtc-vpn` with the VPN) | Bridges `htc-ep0` and `chtc-jobs0` |

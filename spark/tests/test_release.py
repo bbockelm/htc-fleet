@@ -86,6 +86,7 @@ class Release(unittest.TestCase):
             self.assertEqual((cache["network"], cache["after"]), ("htc-ep", ["guard"]))
             self.assertEqual(set(cache) & {"cap_add", "devices", "host_pid", "gpus", "docker_socket", "token_file"}, set())
             self.assertEqual([m["source"] for m in cache["mounts"] if m["type"] == "bind" and not m.get("read_only")], ["/run/htc-ep/cache"])
+            self.assertEqual([m["source"] for m in cache["mounts"] if m.get("read_only")], ["/run/htc-ep/firewall"], "only the guard's report")
             self.assertFalse([n for n, c in parts.items() if "cache" in c.get("after", [])], "nothing waits for it")
             self.assertEqual([n for n, c in parts.items() if any(m["type"] == "volume" for m in c.get("mounts", []))], ["cache"])
             size = release["variables"]["HTC_EP_PELICAN_CACHE_SIZE"]
