@@ -146,8 +146,17 @@ func TestPasswordACL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// FA is 0x1f01ff and FR 0x120089.
-	want := regexp.MustCompile(`^D:P\(A;;(FA|0x1f01ff);;;SY\)\(A;;(FR|0x120089);;;BA\)$`)
+	control, _, err := sd.Control()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if control&windows.SE_DACL_PROTECTED == 0 {
+		t.Errorf("the directory's rights reach the file: %s", sd)
+	}
+	// What follows the flags, which Windows may add to (AI): the system may
+	// do everything, the administrators read, nobody else anything. FA is
+	// 0x1f01ff and FR 0x120089.
+	want := regexp.MustCompile(`^D:[A-Z]*\(A;;(FA|0x1f01ff);;;SY\)\(A;;(FR|0x120089);;;BA\)$`)
 	if got := sd.String(); !want.MatchString(got) {
 		t.Errorf("ACL = %s", got)
 	}

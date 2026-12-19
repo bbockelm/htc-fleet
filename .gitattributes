@@ -1,0 +1,7 @@
+# The same line endings on every machine: scripts, unit files and settings
+# are built into programs and images as they are checked out.
+* text=auto eol=lf
+*.deb binary
+*.rpm binary
+*.png binary
+*.ico binary
