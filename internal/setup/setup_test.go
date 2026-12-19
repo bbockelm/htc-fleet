@@ -171,6 +171,18 @@ func TestInstallWithoutAPackage(t *testing.T) {
 	}
 }
 
+// The agent starts the process that keeps the isolation, with CAP_NET_ADMIN.
+// A stop is for the agent alone, which needs that process until everything has
+// stopped; what is left once the agent has ended goes before the next start.
+func TestUnitSuitsTheIsolationProcess(t *testing.T) {
+	unit := localFiles(false)[filepath.Join(localUnits, serviceUnit)]
+	for _, line := range []string{"\nKillMode=mixed\n", "\nCapabilityBoundingSet=CAP_MAC_ADMIN CAP_NET_ADMIN\n"} {
+		if !strings.Contains(unit, line) {
+			t.Errorf("no %q", strings.TrimSpace(line))
+		}
+	}
+}
+
 // After every stop, systemd runs stop-jobs, which counts an end without a
 // clean exit; an older program, without the command, does not fail the unit,
 // and an update on trial is not run.

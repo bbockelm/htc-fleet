@@ -24,7 +24,14 @@ import (
 	"github.com/bbockelm/htc-fleet/release"
 )
 
+// beforeTests, if set, runs before the tests, as when this program is to be
+// another.
+var beforeTests func()
+
 func TestMain(m *testing.M) {
+	if beforeTests != nil {
+		beforeTests()
+	}
 	trustedUID = uint32(os.Getuid()) //nolint:gosec // never negative here
 	syncFile = func(*os.File) error { return nil }
 	auditFlush = 5 * time.Minute
@@ -43,10 +50,12 @@ type world struct {
 	host    *fakeHost
 	fleet   *fleettest.Server
 	signer  *mldsa.PrivateKey
-	offline bool // the service cannot be reached
-	hangs   bool // the service never answers to the audit trail and logs
+	uptime  func() time.Duration // for the isolation's report, if set
+	offline bool                 // the service cannot be reached
+	hangs   bool                 // the service never answers to the audit trail and logs
 	boot    time.Time
 	boots   int      // counts reboots
+	starts  int      // counts systemd's invocations: every start but a reload's
 	program *Program // nil if it may not update itself
 	// prove makes start prove a new version before it runs it, as the
 	// program does.
@@ -59,6 +68,7 @@ type world struct {
 	session *session
 	gone    chan struct{} // closed when the agent has ended
 	stop    func()
+	leave   func() // ends the agent as a reload does
 }
 
 // RoundTrip makes the world the network between host and service.
@@ -98,8 +108,17 @@ func (w *world) setOffline(yes bool) {
 }
 
 // inWorld runs a test in a world whose service knows the host already. The
-// agent is not started.
+// agent is not started. Worlds share nothing, so the test runs beside others:
+// one that changes what they share, as a variable of the package or the
+// environment, uses inWorldAlone.
 func inWorld(t *testing.T, f func(*testing.T, *world)) {
+	t.Helper()
+	t.Parallel()
+	inWorldAlone(t, f)
+}
+
+// inWorldAlone is inWorld for a test that no other may run beside.
+func inWorldAlone(t *testing.T, f func(*testing.T, *world)) {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -138,21 +157,45 @@ func inWorld(t *testing.T, f func(*testing.T, *world)) {
 // Docker, or not if that is zero.
 func (w *world) start(crashAt int) {
 	w.t.Helper()
+	w.starts++
+	w.startAgain(crashAt)
+}
+
+// reload ends the agent and starts it again in the same process, as systemd's
+// reload does.
+func (w *world) reload() {
+	w.t.Helper()
+	w.leave()
+	<-w.gone
+	w.stop()
+	w.startAgain(0)
+}
+
+func (w *world) bootID() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return strconv.Itoa(w.boots)
+}
+
+func (w *world) invocation() string { return "invocation " + strconv.Itoa(w.starts) }
+
+func (w *world) startAgain(crashAt int) {
+	w.t.Helper()
 	ctx, cancel := context.WithCancel(w.t.Context())
 	leave := make(chan struct{})
-	s := &session{fakeDocker: w.docker, dead: make(chan struct{}), crashAt: crashAt, crash: func() { close(leave) }}
+	var left []byte // the file of runs, as a crash leaves it
+	s := &session{fakeDocker: w.docker, dead: make(chan struct{}), crashAt: crashAt, crash: func() {
+		left, _ = os.ReadFile(runsFile(w.cfg.stateDir))
+		close(leave)
+	}}
 	var d dockerAPI = s
 	if w.mac != nil {
 		d = newProcessHost(filepath.Join(w.cfg.stateDir, "launchd"), filepath.Join(w.cfg.runDir, "logs"), w.mac)
 	}
 	a, unlock, err := New(w.cfg, Options{
 		Docker: d, Transport: w, Program: w.program, Clock: func() time.Duration { return time.Since(w.boot) },
-		isolation: w.host.use,
-		boot: func() string {
-			w.mu.Lock()
-			defer w.mu.Unlock()
-			return strconv.Itoa(w.boots)
-		},
+		isolationLaunch: w.host.launch,
+		boot:            w.bootID, invocation: w.invocation,
 		makePlan: func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform string) (*plan, error) {
 			w.mu.Lock()
 			n := w.panics["plan"]
@@ -180,6 +223,9 @@ func (w *world) start(crashAt int) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
+	if w.uptime != nil {
+		a.engine.iso.uptime = w.uptime
+	}
 	if w.prove {
 		if !a.OnTrial() {
 			w.t.Fatal("not on trial")
@@ -191,13 +237,15 @@ func (w *world) start(crashAt int) {
 	gone := make(chan struct{})
 	go func() {
 		a.Run(ctx, leave)
-		if ctx.Err() != nil { // as systemd stops it, not a crash
-			a.Ended()
+		if s.isDead() && left != nil { // it did not live to change them
+			if err := os.WriteFile(runsFile(w.cfg.stateDir), left, 0o600); err != nil {
+				w.t.Error(err)
+			}
 		}
 		unlock()
 		close(gone)
 	}()
-	w.agent, w.session, w.gone, w.stop = a, s, gone, cancel
+	w.agent, w.session, w.gone, w.stop, w.leave = a, s, gone, cancel, func() { close(leave) }
 }
 
 // worldLog keeps what the agent logs, as well as showing it.

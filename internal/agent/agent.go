@@ -23,6 +23,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/internal/isolation"
 	"github.com/bbockelm/htc-fleet/internal/panics"
@@ -67,12 +68,19 @@ type Options struct {
 	// Program allows updates of the running program; nil forbids them.
 	Program *Program
 
-	// isolation replaces what the isolator uses of the host, for tests.
-	isolation func(*isolator)
+	// IsolationCommand is the program, its name and its arguments, that
+	// keeps the isolation, as htc-zygote isolate; nil: a goroutine of this
+	// process keeps it.
+	IsolationCommand []string
+
+	// isolationLaunch replaces how the isolation is started, for tests.
+	isolationLaunch isolatechild.Launch
 	// hasGPU replaces the look for the host's GPUs, for tests.
 	hasGPU func() bool
 	// boot replaces bootID, for tests.
 	boot func() string
+	// invocation replaces systemd's ID of this run of the unit, for tests.
+	invocation func() string
 	// makePlan replaces makePlan, for tests.
 	makePlan func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform string) (*plan, error)
 }
@@ -97,8 +105,12 @@ func New(cfg *Config, opts Options) (*Agent, func(), error) {
 	if opts.boot == nil {
 		opts.boot = func() string { return bootID(cfg.runDir) }
 	}
+	if opts.invocation == nil {
+		opts.invocation = func() string { return os.Getenv("INVOCATION_ID") }
+	}
 	early := cmp.Or(opts.Log, slog.Default())
-	hold, stoppedBy := heldBack(cfg, opts.Docker, opts.boot(), opts.Program.onTrial(), early.Warn)
+	hold, stoppedBy := heldBack(cfg, opts.Docker, runMark{Boot: opts.boot(), Since: time.Now(),
+		Trial: opts.Program.onTrial(), Invocation: opts.invocation()}, early.Warn)
 	a, err := open(cfg, opts)
 	if err != nil {
 		unlock()
@@ -186,8 +198,12 @@ func (a *Agent) build(opts Options) error {
 	}
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.stateDir, "apparmor"))
 	a.engine.publish = a.publish
-	if opts.isolation != nil {
-		opts.isolation(a.engine.iso)
+	a.engine.iso.uptime = opts.Clock
+	switch {
+	case opts.isolationLaunch != nil:
+		a.engine.iso.sup.Launch = opts.isolationLaunch
+	case len(opts.IsolationCommand) > 0:
+		a.engine.iso.sup.Launch = isolatechild.Command(opts.IsolationCommand[0], opts.IsolationCommand[1:]...)
 	}
 	if opts.hasGPU != nil {
 		a.engine.hasGPU = opts.hasGPU
@@ -212,7 +228,7 @@ func (a *Agent) tell(hold *held, s *stopped) {
 			"components", strings.Join(s.Components, ","), "error", s.Error)
 		a.trail.record(auditJobsStopped, audit.AppEvent{Subject: "agent", Reason: s.Why, Error: s.Error,
 			Details: map[string]any{"Components": s.Components, "At": s.At}})
-		if err := changeRuns(a.cfg.stateDir, func(r *runs) { r.Stopped = nil }); err != nil {
+		if err := changeRuns(a.cfg, func(r *runs) { r.Stopped = nil }); err != nil {
 			a.log.Error("could not note that the stop was reported", "error", err)
 		}
 	}
@@ -223,21 +239,28 @@ func (a *Agent) tell(hold *held, s *stopped) {
 	}
 }
 
-// lock keeps two agents from using one state directory.
+// lock keeps two agents from using one state directory. Opened for reading, it
+// also works while the disk is read-only.
 func lock(dir string) (func(), error) {
-	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // our own directory
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDONLY, 0o600) //nolint:gosec // our own directory
 	if err != nil {
 		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a small number
 		return nil, errors.Join(ErrRunning, f.Close())
 	}
-	return func() { _ = f.Close() }, nil
+	return func() {
+		// Closing it would not do while a process that is just being started
+		// still has it open.
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) //nolint:gosec // a small number
+		_ = f.Close()
+	}, nil
 }
 
 // Run works until ctx ends and then stops all components. If leave is closed, or
 // this program has been replaced, it returns at once, and the components go on
-// until an agent runs again.
+// until an agent runs again. Whichever it is, this run did not crash. The lock
+// must be held until it returns.
 func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	a.trail.started(a.engine.program.Sum)
 	side, cancel := context.WithCancel(ctx)
@@ -269,6 +292,7 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	<-sent
 	cancel()
 	wg.Wait()
+	a.ended()
 }
 
 // keepUp runs a part of the agent that goes on until ctx ends. If it panics,

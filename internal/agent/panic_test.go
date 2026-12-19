@@ -5,17 +5,18 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
 	"github.com/bbockelm/htc-fleet/internal/isolation"
 	"github.com/bbockelm/htc-fleet/internal/panics"
 )
@@ -164,6 +165,68 @@ func TestPanicInIsolation(t *testing.T) {
 	})
 }
 
+// panickyNews panics between the passes while it is told to.
+type panickyNews struct{ panics atomic.Bool }
+
+func (n *panickyNews) Changes() <-chan struct{} {
+	if n.panics.Load() {
+		panic("the news panics")
+	}
+	return nil
+}
+func (*panickyNews) Err() error { return nil }
+func (*panickyNews) Close()     {}
+
+// A panic that ends the Keeper withdraws the report and is the problem, until
+// a Keeper runs again.
+func TestPanicOfTheKeeper(t *testing.T) {
+	inWorld(t, func(_ *testing.T, w *world) {
+		news := &panickyNews{}
+		w.host.news = news
+		w.want(isolatedSample("1"))
+		w.start(0)
+		report := filepath.Join(w.cfg.runDir, "host", "isolation")
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && fileExists(report) })
+		news.panics.Store(true)
+		w.until("the report withdrawn", 3*time.Minute, func() bool {
+			return !fileExists(report) && strings.Contains(w.fleet.Status().IsolationProblem, "the isolation keeper panicked")
+		})
+		news.panics.Store(false)
+		w.until("the report back", 3*time.Minute, func() bool { return fileExists(report) && w.fleet.Status().IsolationProblem == "" })
+		w.recovered("the isolation keeper", true)
+	})
+}
+
+// One in what the agent does with the word of the process that keeps the
+// isolation ends the process, whose failure it is, and a new one takes over.
+func TestPanicFollowingTheIsolation(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		var panicking atomic.Bool
+		w.uptime = func() time.Duration {
+			if panicking.Load() {
+				panic("there is no clock")
+			}
+			return time.Since(w.boot)
+		}
+		w.want(isolatedSample("1"))
+		w.start(0)
+		report := filepath.Join(w.cfg.runDir, "host", "isolation")
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && fileExists(report) })
+		panicking.Store(true)
+		w.until("the report withdrawn", 3*time.Minute, func() bool {
+			return !fileExists(report) && strings.Contains(w.fleet.Status().IsolationProblem, "could not be followed: following the isolation's process panicked")
+		})
+		w.docker.mu.Lock()
+		if !w.runs("ep", "1") || w.host.rules == nil || w.host.removes != nil {
+			t.Errorf("ep runs %t, rules %v, deletions %v", w.runs("ep", "1"), w.host.rules, w.host.removes)
+		}
+		w.docker.mu.Unlock()
+		panicking.Store(false)
+		w.until("the report back", 3*time.Minute, func() bool { return fileExists(report) && w.fleet.Status().IsolationProblem == "" })
+		w.recovered("following the isolation's process", true)
+	})
+}
+
 // A new release whose isolation panics fails after its trial.
 func TestPanicInIsolationFailsTheTrial(t *testing.T) {
 	inWorld(t, func(_ *testing.T, w *world) {
@@ -220,18 +283,11 @@ func TestPanicDeletingTheTable(t *testing.T) {
 }
 
 // The goroutines of the isolation that run the Keeper start again after a
-// panic, which withdraws the report.
+// panic, which withdraws the report and counts as a pass that failed.
 func TestIsolatorAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		dir := t.TempDir()
-		i := newIsolator(&shared{run: dir, state: dir}, slog.New(slog.DiscardHandler), func() {})
-		if err := os.MkdirAll(filepath.Join(dir, "host"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(i.report, []byte("Time = 1\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		i.ready = "key"
+		i := newIsolator(slog.New(slog.DiscardHandler), func() {})
+		i.want, i.ready, i.passes, i.shown = &isolated{}, "key", 3, &isolatechild.Report{}
 		runs := 0
 		i.again(t.Context(), "a part", func(context.Context) error {
 			runs++
@@ -240,8 +296,9 @@ func TestIsolatorAgain(t *testing.T) {
 			}
 			return nil
 		}, i.broke)
-		if runs != 2 || fileExists(i.report) || i.ready != "" || !strings.Contains(i.problem, "a part panicked: once") {
-			t.Errorf("%d runs, ready %q, problem %q", runs, i.ready, i.problem)
+		st := i.status()
+		if runs != 2 || st.Report != nil || !st.Withdrawn || st.Ready != "" || st.Passes != 4 || !strings.Contains(st.Problem, "a part panicked: once") {
+			t.Errorf("%d runs, status %+v", runs, st)
 		}
 	})
 }
