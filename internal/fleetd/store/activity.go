@@ -171,16 +171,17 @@ func (s *Store) takeActivity(ctx context.Context, id, stream string, first int64
 	var next int64
 	a := &adder{host: id, pending: map[int64]*sums{}}
 	err := s.tx(ctx, func(t *sql.Tx) error {
-		a.t = t
-		if err := mustBeActive(ctx, t, id); err != nil {
-			return err
-		}
+		a.q = &intakeTx{t: t, kept: s.intake}
 		var cores, gpus, created int64
-		var gpu string
-		if err := t.QueryRowContext(ctx, `SELECT owner, created_at, CASE WHEN json_valid(machine) THEN CAST(COALESCE(json_extract(machine, '$.cpus'), 0) AS INTEGER) ELSE 0 END,
-			CASE WHEN json_valid(machine) THEN CAST(COALESCE(json_extract(machine, '$.gpus'), 0) AS INTEGER) ELSE 0 END,
-			CASE WHEN json_valid(machine) THEN CAST(COALESCE(json_extract(machine, '$.gpu'), '') AS TEXT) ELSE '' END
-			FROM hosts WHERE id = ?`, id).Scan(&a.owner, &created, &cores, &gpus, &gpu); err != nil {
+		var state, gpu string
+		err := a.q.row(ctx, sqlIntakeHost, id).Scan(&state, &a.owner, &created, &cores, &gpus, &gpu)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err == nil {
+			err = activeState(state)
+		}
+		if err != nil {
 			return err
 		}
 		if cores <= 0 {
@@ -191,7 +192,7 @@ func (s *Store) takeActivity(ctx context.Context, id, stream string, first int64
 		}
 		a.caps = hourCaps(min(cores, maxCores), min(max(gpus, 0), maxGPUs))
 		next = first
-		err := t.QueryRowContext(ctx, `SELECT next FROM activity_streams WHERE host_id = ? AND stream = ?`, id, stream).Scan(&next)
+		err = a.q.row(ctx, sqlStreamNext, id, stream).Scan(&next)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -206,7 +207,7 @@ func (s *Store) takeActivity(ctx context.Context, id, stream string, first int64
 		// is kept, or from before what the limit removed. Hours are kept
 		// from the first whole hour that pruning keeps.
 		var covered int64
-		err = t.QueryRowContext(ctx, `SELECT covered_to FROM activity_usage WHERE host_id = ?`, id).Scan(&covered)
+		err = a.q.row(ctx, sqlCovered, id).Scan(&covered)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -241,15 +242,13 @@ func (s *Store) takeActivity(ctx context.Context, id, stream string, first int64
 			return err
 		}
 		next = first + done
-		if _, err := t.ExecContext(ctx, `INSERT INTO activity_streams (host_id, stream, next, used_at) VALUES (?,?,?,?)
-			ON CONFLICT (host_id, stream) DO UPDATE SET next = excluded.next, used_at = excluded.used_at`, id, stream, next, millis(now)); err != nil {
+		if err := a.q.exec(ctx, sqlSetStream, id, stream, next, millis(now)); err != nil {
 			return err
 		}
-		if _, err := t.ExecContext(ctx, `DELETE FROM activity_streams WHERE host_id = ?1 AND stream NOT IN
-			(SELECT stream FROM activity_streams WHERE host_id = ?1 ORDER BY used_at DESC, stream = ?2 DESC LIMIT ?3)`, id, stream, maxStreams); err != nil {
+		if err := a.q.exec(ctx, sqlDropStreams, id, stream, maxStreams); err != nil {
 			return err
 		}
-		return limitActivity(ctx, t, id, added, lim.PerHost/intervalBytes)
+		return a.limit(ctx, added, lim.PerHost/intervalBytes)
 	})
 	return next, a.work, err
 }
@@ -264,7 +263,7 @@ func maxTime(a, b time.Time) time.Time {
 // adder adds what records say to a host's tables. What they add to each
 // hour waits in pending until flush, which writes each hour and day once.
 type adder struct {
-	t       *sql.Tx
+	q       *intakeTx
 	host    string
 	owner   string
 	caps    counts
@@ -287,9 +286,10 @@ func (r *stored) live() *stored {
 	return r
 }
 
-// readStored reads intervals of the host.
-func (a *adder) readStored(ctx context.Context, query string, args ...any) ([]*stored, error) {
-	rows, err := a.t.QueryContext(ctx, query, args...)
+// readStored reads at most limit intervals of the host that overlap or
+// touch [start, end), and the one before.
+func (a *adder) readStored(ctx context.Context, start, end int64, limit int) ([]*stored, error) {
+	rows, err := a.q.stmt(ctx, sqlAround).QueryContext(ctx, a.host, start, end, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +322,7 @@ func (a *adder) interval(ctx context.Context, iv api.ActivityInterval, from, to 
 	if start >= end {
 		return 0, nil
 	}
-	near, err := a.readStored(ctx, intervalsAround, a.host, start, end, scanLimit+1)
+	near, err := a.readStored(ctx, start, end, scanLimit+1)
 	if err != nil || len(near) > scanLimit {
 		return 0, err
 	}
@@ -345,31 +345,30 @@ func (a *adder) interval(ctx context.Context, iv api.ActivityInterval, from, to 
 		}
 		switch {
 		case prev != nil && next != nil:
-			if err := a.exec(ctx, `DELETE FROM activity_intervals WHERE host_id = ? AND start_ms = ?`, a.host, next.start); err != nil {
+			if err := a.exec(ctx, sqlDropInterval, a.host, next.start); err != nil {
 				return 0, err
 			}
-			if err := a.exec(ctx, `UPDATE activity_intervals SET end_ms = ? WHERE host_id = ? AND start_ms = ?`, next.end, a.host, prev.start); err != nil {
+			if err := a.exec(ctx, sqlSetEnd, next.end, a.host, prev.start); err != nil {
 				return 0, err
 			}
 			prev.end, next.into = next.end, prev
 			byEnd[prev.end] = prev
 			added--
 		case prev != nil:
-			if err := a.exec(ctx, `UPDATE activity_intervals SET end_ms = ? WHERE host_id = ? AND start_ms = ?`, p[1], a.host, prev.start); err != nil {
+			if err := a.exec(ctx, sqlSetEnd, p[1], a.host, prev.start); err != nil {
 				return 0, err
 			}
 			prev.end = p[1]
 			byEnd[prev.end] = prev
 		case next != nil:
-			if err := a.exec(ctx, `UPDATE activity_intervals SET start_ms = ? WHERE host_id = ? AND start_ms = ?`, p[0], a.host, next.start); err != nil {
+			if err := a.exec(ctx, sqlSetStart, p[0], a.host, next.start); err != nil {
 				return 0, err
 			}
 			next.start = p[0]
 		case p[1]-p[0] < minPiece:
 			continue
 		default:
-			if err := a.exec(ctx, `INSERT INTO activity_intervals (host_id, start_ms, end_ms, state, why) VALUES (?,?,?,?,?)`,
-				a.host, p[0], p[1], iv.State, iv.Why); err != nil {
+			if err := a.exec(ctx, sqlAddInterval, a.host, p[0], p[1], iv.State, iv.Why); err != nil {
 				return 0, err
 			}
 			r := &stored{start: p[0], end: p[1], state: iv.State, why: iv.Why}
@@ -382,10 +381,9 @@ func (a *adder) interval(ctx context.Context, iv api.ActivityInterval, from, to 
 }
 
 // exec writes, and counts the work.
-func (a *adder) exec(ctx context.Context, query string, args ...any) error {
+func (a *adder) exec(ctx context.Context, q intakeQuery, args ...any) error {
 	a.work++
-	_, err := a.t.ExecContext(ctx, query, args...)
-	return err
+	return a.q.exec(ctx, q, args...)
 }
 
 // uncovered returns the parts of [start, end) outside the intervals taken,
@@ -431,14 +429,13 @@ func (a *adder) hour(ctx context.Context, h *api.ActivityHour, source string) er
 	at, got := millis(h.Start), countsOf(h)
 	var had counts
 	a.work += 2
-	err := a.t.QueryRowContext(ctx, `SELECT `+castColumns(countColumns)+` FROM activity_sources WHERE host_id = ? AND hour_ms = ? AND source = ?`,
-		a.host, at, source).Scan(had.dest()...)
+	err := a.q.row(ctx, sqlSource, a.host, at, source).Scan(had.dest()...)
 	known := err == nil
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		var n int
 		a.work += api.MaxActivitySources
-		if err := a.t.QueryRowContext(ctx, `SELECT COUNT(*) FROM activity_sources WHERE host_id = ? AND hour_ms = ?`, a.host, at).Scan(&n); err != nil {
+		if err := a.q.row(ctx, sqlSources, a.host, at).Scan(&n); err != nil {
 			return err
 		}
 		if n >= api.MaxActivitySources {
@@ -461,10 +458,7 @@ func (a *adder) hour(ctx context.Context, h *api.ActivityHour, source string) er
 	for _, n := range keep {
 		args = append(args, n)
 	}
-	//nolint:gosec // columns of this package
-	if _, err := a.t.ExecContext(ctx, `INSERT INTO activity_sources (host_id, hour_ms, source, `+strings.Join(countColumns, ", ")+`)
-		VALUES (?,?,?`+strings.Repeat(",?", nCounts)+`) ON CONFLICT (host_id, hour_ms, source) DO UPDATE SET `+setColumns(countColumns),
-		args...); err != nil {
+	if err := a.q.exec(ctx, sqlSetSource, args...); err != nil {
 		return err
 	}
 	p := a.at(at)
@@ -479,7 +473,7 @@ func (a *adder) hour(ctx context.Context, h *api.ActivityHour, source string) er
 func (a *adder) flush(ctx context.Context) error {
 	days := map[int64]*sums{}
 	for _, h := range slices.Sorted(maps.Keys(a.pending)) {
-		added, err := a.addTo(ctx, "activity_hourly", "hour_ms", h, a.pending[h], hourMS, a.caps, false)
+		added, err := a.addTo(ctx, sqlHour, sqlSetHour, h, a.pending[h], hourMS, a.caps)
 		if err != nil {
 			return err
 		}
@@ -498,21 +492,19 @@ func (a *adder) flush(ctx context.Context) error {
 		caps[k] = 24 * n
 	}
 	for _, d := range slices.Sorted(maps.Keys(days)) {
-		if _, err := a.addTo(ctx, "activity_daily", "day_ms", d, days[d], dayMS, caps, true); err != nil {
+		if _, err := a.addTo(ctx, sqlDay, sqlSetDay, d, days[d], dayMS, caps, a.owner); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// addTo adds add to the row of table whose key is at, no more than fits:
-// room milliseconds of states in all, and caps of each count. It returns
-// what it added. With owner, the row is the owner's.
-func (a *adder) addTo(ctx context.Context, table, key string, at int64, add *sums, room int64, caps counts, owner bool) (sums, error) {
+// addTo adds add to the row that begins at at, which read reads and write
+// writes, no more than fits: room milliseconds of states in all, and caps of
+// each count. It returns what it added. write takes more after the values.
+func (a *adder) addTo(ctx context.Context, read, write intakeQuery, at int64, add *sums, room int64, caps counts, more ...any) (sums, error) {
 	var had sums
-	//nolint:gosec // tables and columns of this package
-	err := a.t.QueryRowContext(ctx, `SELECT `+castColumns(sumColumns)+` FROM `+table+` WHERE host_id = ? AND `+key+` = ?`,
-		a.host, at).Scan(had.dest()...)
+	err := a.q.row(ctx, read, a.host, at).Scan(had.dest()...)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return sums{}, err
 	}
@@ -523,19 +515,11 @@ func (a *adder) addTo(ctx context.Context, table, key string, at int64, add *sum
 	if added == (sums{}) {
 		return added, nil
 	}
-	columns := sumColumns
 	args := []any{a.host, at}
 	for i := range had {
 		args = append(args, had[i]+added[i])
 	}
-	if owner {
-		columns = append(slices.Clone(sumColumns), "owner")
-		args = append(args, a.owner)
-	}
-	//nolint:gosec // tables and columns of this package
-	_, err = a.t.ExecContext(ctx, `INSERT INTO `+table+` (host_id, `+key+`, `+strings.Join(columns, ", ")+`) VALUES (?,?`+
-		strings.Repeat(",?", len(columns))+`) ON CONFLICT (host_id, `+key+`) DO UPDATE SET `+setColumns(columns), args...)
-	return added, err
+	return added, a.q.exec(ctx, write, append(args, more...)...)
 }
 
 // fit returns how much of add fits on top of had, which is not negative:
@@ -601,25 +585,22 @@ func (s *sums) dest() []any {
 	return out
 }
 
-// limitActivity counts the intervals added for a host, and removes its oldest
-// if it has more than it may. The time they covered is not taken again.
-func limitActivity(ctx context.Context, t *sql.Tx, id string, added, most int64) error {
-	if _, err := t.ExecContext(ctx, `INSERT INTO activity_usage (host_id, intervals) VALUES (?,?)
-		ON CONFLICT (host_id) DO UPDATE SET intervals = intervals + excluded.intervals`, id, added); err != nil {
+// limit counts the intervals added for the host, and removes its oldest if it
+// has more than most. The time they covered is not taken again.
+func (a *adder) limit(ctx context.Context, added, most int64) error {
+	if err := a.q.exec(ctx, sqlAddUsage, a.host, added); err != nil {
 		return err
 	}
 	var n int64
-	if err := t.QueryRowContext(ctx, `SELECT intervals FROM activity_usage WHERE host_id = ?`, id).Scan(&n); err != nil || n <= most {
+	if err := a.q.row(ctx, sqlUsage, a.host).Scan(&n); err != nil || n <= most {
 		return err
 	}
 	over := n - most + most/20
 	var upTo sql.NullInt64
-	if err := t.QueryRowContext(ctx, `SELECT MAX(end_ms) FROM (SELECT end_ms FROM activity_intervals WHERE host_id = ? ORDER BY start_ms LIMIT ?)`,
-		id, over).Scan(&upTo); err != nil {
+	if err := a.q.row(ctx, sqlOldestEnd, a.host, over).Scan(&upTo); err != nil {
 		return err
 	}
-	res, err := t.ExecContext(ctx, `DELETE FROM activity_intervals WHERE host_id = ?1 AND start_ms IN
-		(SELECT start_ms FROM activity_intervals WHERE host_id = ?1 ORDER BY start_ms LIMIT ?2)`, id, over)
+	res, err := a.q.stmt(ctx, sqlDropOldest).ExecContext(ctx, a.host, over)
 	if err != nil {
 		return err
 	}
@@ -627,9 +608,7 @@ func limitActivity(ctx context.Context, t *sql.Tx, id string, added, most int64)
 	if err != nil {
 		return err
 	}
-	_, err = t.ExecContext(ctx, `UPDATE activity_usage SET intervals = MAX(intervals - ?, 0), covered_to = MAX(covered_to, ?) WHERE host_id = ?`,
-		gone, upTo.Int64, id)
-	return err
+	return a.q.exec(ctx, sqlCover, gone, upTo.Int64, a.host)
 }
 
 // pruneActivity removes intervals and hours from before a moment. The days

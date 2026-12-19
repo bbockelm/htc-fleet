@@ -41,6 +41,7 @@ type Store struct {
 	Settings KeySettings
 
 	maxContacts int
+	intake      *intakeStatements
 }
 
 // Times are milliseconds since the epoch; 0 is no time.
@@ -531,7 +532,11 @@ func Open(path string, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
-	return &Store{db: db, read: read, now: now, audited: make(chan struct{}, 1), maxContacts: maxContacts}, nil
+	intake, err := prepareIntake(context.Background(), db)
+	if err != nil {
+		return nil, errors.Join(err, read.Close(), db.Close())
+	}
+	return &Store{db: db, read: read, now: now, audited: make(chan struct{}, 1), maxContacts: maxContacts, intake: intake}, nil
 }
 
 // connect opens path. txlock is how a transaction begins, if not the
