@@ -130,7 +130,17 @@ await_vpn() {
     [[ -z $said ]] || say "the VPN is ready"
 }
 
-cache_unfilled() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import htc_ep; print(htc_ep.cache_unfilled())' "$lib" || echo 0; }
+# The startd counts the Pelican cache's disk if the cache runs when it starts; it gets a
+# minute to start.
+await_cache() {
+    local size left=60
+    size=$(condor_config_val HTC_EP_PELICAN_CACHE_SIZE 2>/dev/null)
+    [[ ${size:-0} =~ ^[1-9] ]] || return 0
+    until grep -qE '^SizeMb = [1-9]' /run/htc-ep/cache/status 2>/dev/null || ((left-- <= 0)); do
+        [[ -z $stopping ]] || return 0
+        sleep 1 & wait $!
+    done
+}
 
 # The startd is the last to start.
 pause=20
@@ -142,7 +152,7 @@ until await_vpn && "$lib/self-test" > "$run/detected.new"; do
     pause=$((pause < 150 ? pause * 2 : 300))
 done
 if [[ -z $stopping ]]; then
-    echo "PelicanCacheUnfilled = $(cache_unfilled)" >> "$run/detected.new"
+    await_cache
     echo "ReadyDaemons = , STARTD" >> "$run/detected.new" && mv "$run/detected.new" "$run/detected.conf"
     if [[ -n $master ]]; then kill -HUP $master; else start; fi
 fi

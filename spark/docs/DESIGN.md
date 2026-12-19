@@ -217,7 +217,12 @@ in `cache` starts Pelican again when it ends, as it does when the federation
 cannot be reached at the start, and does not itself end.
 
 **Disk.** The cache gets its size, or half of what is free above `RESERVED_DISK` if
-that is less. What it has yet to fill when `ep` starts is not offered to jobs.
+that is less. The startd measures free space once, when it starts, and keeps
+back what the cache may still take then, as `cache-reserve` reports it each
+time HTCondor's configuration is read. As the cache fills, free space falls by
+as much as that does, so the startd offers the same. It keeps back nothing when
+the cache is not running, or keeps its objects on another file system than the
+sandboxes. `ep` waits up to a minute for the cache before it starts the startd.
 Pelican evicts the least recently used objects at 89% of the size. The size is
 not a hard limit for Pelican, so the program also looks: when the cache is over
 it, or the free space comes within 2 GB of `RESERVED_DISK`, it deletes

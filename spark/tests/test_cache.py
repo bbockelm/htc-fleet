@@ -7,6 +7,8 @@ import os
 import re
 import socket
 import socketserver
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -170,18 +172,33 @@ class Disk(unittest.TestCase):
 
     def test_what_is_not_offered_to_jobs(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(cs, "CACHE_SOCKET", d + "/pelican.sock"), \
-                mock.patch.object(cs.os, "statvfs", return_value=mock.Mock(f_bavail=9000, f_frsize=MB)):
-            def unfilled(**config):
-                with mock.patch.object(cs, "config", return_value=config):
-                    return cs.cache_unfilled()
-            self.assertEqual(unfilled(RESERVED_DISK="1000 + 0"), 0)
-            self.assertEqual(unfilled(RESERVED_DISK="1000 + 0", HTC_EP_PELICAN_CACHE_SIZE="0"), 0)
-            self.assertEqual(unfilled(RESERVED_DISK="1000 + 0", HTC_EP_PELICAN_CACHE_SIZE="500"), 500)
-            self.assertEqual(unfilled(RESERVED_DISK="1000 + 0", HTC_EP_PELICAN_CACHE_SIZE="90000"), 4000)
-            with open(d + "/status", "w", encoding="utf-8") as f:
-                f.write("Time = 1\nSizeMb = 500\nUsedMb = 120\nReady = True\n")
-            self.assertEqual(unfilled(RESERVED_DISK="1000 + 0", HTC_EP_PELICAN_CACHE_SIZE="500"), 380)
-            self.assertEqual(unfilled(HTC_EP_PELICAN_CACHE_SIZE="500"), 0)
+                mock.patch.object(cs, "EXECUTE", d), mock.patch.object(cs, "uptime", return_value=100.0):
+            here = os.stat(d).st_dev
+
+            def unfilled(status):
+                if status is not None:
+                    with open(d + "/status", "w", encoding="utf-8") as f:
+                        f.write(status)
+                return cs.cache_unfilled()
+            self.assertEqual(unfilled(None), 0, "no cache")
+            self.assertEqual(unfilled(f"Time = 99\nSizeMb = 500\nUsedMb = 120\nReady = True\nDevice = {here}\n"), 380)
+            self.assertEqual(unfilled(f"Time = 99\nSizeMb = 0\nUsedMb = 120\nReady = False\nDevice = {here}\n"), 0, "Pelican does not run")
+            self.assertEqual(unfilled(f"Time = 20\nSizeMb = 500\nUsedMb = 120\nReady = True\nDevice = {here}\n"), 0, "the cache does not run")
+            self.assertEqual(unfilled(f"Time = 99\nSizeMb = 500\nUsedMb = 120\nReady = True\nDevice = {here + 1}\n"), 0, "another disk")
+            self.assertEqual(unfilled(f"Time = 99\nSizeMb = 500\nUsedMb = 120\nReady = True\n"), 0)
+
+            # The startd offers what is free when it starts, less RESERVED_DISK and this:
+            # the same whether the cache is empty, half full or full.
+            free_empty, reserved = 300 * 1024, 100 * 1024
+            for used in (0, 50 * 1024, 100 * 1024):
+                status = f"Time = 99\nSizeMb = {100 * 1024}\nUsedMb = {used}\nReady = True\nDevice = {here}\n"
+                self.assertEqual(free_empty - used - reserved - unfilled(status), 100 * 1024, used)
+
+    def test_the_reservation_as_configuration(self):
+        with mock.patch.object(cs, "CACHE_SOCKET", "/nonexistent/pelican.sock"):
+            done = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(cs.__file__), "cache-reserve")],
+                                  capture_output=True, text=True, check=False)
+        self.assertEqual((done.returncode, done.stdout), (0, "PelicanCacheUnfilled = 0\n"))
 
     def test_the_settings(self):
         self.assertEqual(cache.settings("SIZE=5\nRESERVED_DISK=7\n"), (5, 7))
@@ -256,7 +273,7 @@ class Supervisor(unittest.TestCase):
                          ("2048MB", "https://osg-htc.org", "127.0.0.1"))
 
     def test_more_than_its_size_is_deleted(self):
-        with mock.patch.object(cache, "used_mb", side_effect=[0, 3000, 0, 0]):
+        with mock.patch.object(cache, "used_mb", side_effect=[0, 0, 3000, 0, 0]):
             self.run_until(1)
         self.assertEqual(os.listdir(self.data), [])
         self.assertIn("more than its 2048 MB; deleting", self.out.getvalue())

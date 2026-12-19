@@ -148,19 +148,20 @@ def cache_room(size, reserved, free, used):
 
 
 def cache_unfilled():
-    """The MB that the cache may still take, which jobs are not offered."""
-    found = config()
+    """The MB that the Pelican cache may still take from the disk where jobs' sandboxes are:
+    what the startd keeps for it, as well as RESERVED_DISK. As the cache fills, free space
+    falls by as much as this does, so what the startd offers stays the same. Nothing while
+    the cache is not running, and nothing if it keeps its objects on another file system."""
+    status = read(os.path.dirname(CACHE_SOCKET) + "/status")
+    if not fresh(status):
+        return 0
+    found = dict(re.findall(r"^(SizeMb|UsedMb|Device) = (\d+)$", status, re.M))
     try:
-        size = int(found.get("HTC_EP_PELICAN_CACHE_SIZE", "0"))
-        reserved = sum(int(part) for part in found["RESERVED_DISK"].split("+"))   # see 90-release.conf
-    except (KeyError, ValueError):
+        if int(found["Device"]) != os.stat(EXECUTE).st_dev:
+            return 0
+        return max(0, int(found["SizeMb"]) - int(found["UsedMb"]))
+    except (KeyError, ValueError, OSError):
         return 0
-    if size <= 0:
-        return 0
-    status = re.search(r"^UsedMb = (\d+)$", read(os.path.dirname(CACHE_SOCKET) + "/status") or "", re.M)
-    used = int(status.group(1)) if status else 0
-    stat = os.statvfs("/")   # where Docker keeps its volumes as well
-    return max(0, cache_room(size, reserved, stat.f_bavail * stat.f_frsize // 2**20, used) - used)
 
 
 def vpn_waiting():

@@ -332,6 +332,7 @@ class Cache:
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         threading.Thread(target=forward, args=(self.child.stdout,), daemon=True).start()
         self.door.room.size = room * 2**20
+        report(room, used_mb(DATA), False)
         self.answered = time.monotonic()
 
     def stop(self):
@@ -423,8 +424,10 @@ def forward(stream):
 
 
 def report(size, used, ready):
+    """What the cache may take and has, for the reservation on the startd's disk. SizeMb is 0
+    while Pelican does not run. Device says which file system the objects are on."""
     with open(STATUS + ".new", "w", encoding="utf-8") as f:
-        f.write(f"Time = {cs.uptime()}\nSizeMb = {size}\nUsedMb = {used}\nReady = {ready}\n")
+        f.write(f"Time = {cs.uptime()}\nSizeMb = {size}\nUsedMb = {used}\nReady = {ready}\nDevice = {os.stat(DATA).st_dev}\n")
     os.replace(STATUS + ".new", STATUS)
 
 
@@ -440,11 +443,11 @@ def clear():
 
 def main():
     found = settings(cs.read(CONF))
-    if not found or found[0] <= 0:
+    if not found or found[0] <= 0 or not shutil.which("pelican-server"):
         clear()
         for number in (signal.SIGTERM, signal.SIGINT):
             signal.signal(number, lambda *_: sys.exit(0))
-        say("off" if found else "off: this machine is not configured")
+        say("off: this machine is not configured" if not found else "off" if found[0] <= 0 else "off: this image has no pelican-server")
         while True:
             signal.pause()
     cache = Cache(*found)
