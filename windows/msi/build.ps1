@@ -16,13 +16,15 @@ $found = [regex]::Match($Version, '^v?(\d+)\.(\d+)\.(\d+)')
 if (-not $found.Success) { throw "the version $Version does not start with three numbers" }
 $msiVersion = '{0}.{1}.{2}' -f $found.Groups[1].Value, $found.Groups[2].Value, $found.Groups[3].Value
 
+New-Item -ItemType Directory -Force $Out | Out-Null
+$BinDir = (Resolve-Path $BinDir).Path
+$Out = (Resolve-Path $Out).Path
 Copy-Item -Force (Join-Path $here '..\..\LICENSE') (Join-Path $BinDir 'LICENSE.txt')
 
 # Signing goes here, once there is a certificate: htc-wsl.exe before it goes
 # into the MSI, then the MSI.
 #   signtool sign /fd SHA256 /tr <timestamp URL> /td SHA256 ... "$BinDir\htc-wsl.exe"
 
-New-Item -ItemType Directory -Force $Out | Out-Null
 $msi = Join-Path $Out "htc-fleet-wsl-$Version-x64.msi"
 wix build -arch x64 -d "Version=$msiVersion" -d "BinDir=$BinDir" -o $msi (Join-Path $here 'htc-fleet-wsl.wxs')
 if ($LASTEXITCODE -ne 0) { throw "wix build failed with $LASTEXITCODE" }

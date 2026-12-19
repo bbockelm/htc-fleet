@@ -92,21 +92,29 @@ jobs:
           $env:WSL_UTF8 = '1'
           wsl.exe --version
           wsl.exe --status
-          Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform, Microsoft-Windows-Subsystem-Linux |
-            Format-Table FeatureName, State
+          foreach ($name in 'VirtualMachinePlatform', 'Microsoft-Windows-Subsystem-Linux') {
+            $f = Get-WindowsOptionalFeature -Online -FeatureName $name
+            "$($f.FeatureName): $($f.State)"
+          }
+          # wsl --status fails when there is no distribution.
+          exit 0
       - name: Build the MSI
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
           windows/msi/build.ps1 -Version 0.0.1
       - name: Serve the MSI and install.ps1 from this machine
         shell: pwsh
         run: |
           $msi = 'bin/windows/htc-fleet-wsl-0.0.1-x64.msi'
           $sum = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
-          go run ./windows/tools/render-installer -service https://fleet.invalid -keys keys/ci.pub `
+          Get-Content keys/ci.pub, keys/offline.pub | Set-Content -Encoding ascii bin/windows/release-keys
+          go run ./windows/tools/render-installer -service https://fleet.invalid -keys bin/windows/release-keys `
             -msi http://127.0.0.1:8765/htc-fleet-wsl-0.0.1-x64.msi -sha256 $sum -loopback-msi |
             Set-Content -Encoding utf8 bin/windows/install.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path bin/windows/install.ps1), [ref]$null, [ref]$errors) | Out-Null
           if ($errors) { $errors; exit 1 }
@@ -114,14 +122,18 @@ jobs:
           Start-Sleep -Seconds 3
       - name: irm .../install.ps1 | iex
         shell: powershell
-        run: irm http://127.0.0.1:8765/install.ps1 | iex
+        run: |
+          irm http://127.0.0.1:8765/install.ps1 | iex
+          # It throws when it fails; what htc-wsl last returned is not its result.
+          exit 0
       - name: Check what was installed
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $htcWsl = "$env:ProgramFiles\htc-fleet\htc-wsl.exe"
           (Get-Service htc-wsl).Status
-          Get-LocalUser htc-fleet | Format-List Name, Enabled
+          net user htc-fleet
+          if ($LASTEXITCODE -ne 0) { throw 'there is no htc-fleet' }
           $status = & $htcWsl status
           $status
           if (($status -join "`n") -notmatch 'Distribution: running') { throw 'the distribution is not running' }
@@ -129,6 +141,7 @@ jobs:
           Get-Content "$env:ProgramData\htc-fleet\config.d\00-install.conf"
           $log = Get-Content "$env:ProgramData\htc-fleet\log\htc-wsl.log" -Raw
           if ($log -notmatch 'the owner is') { throw 'the owner was never decided' }
+          exit 0
       - name: Restart the service; the distribution carries on
         shell: pwsh
         run: |
@@ -137,6 +150,7 @@ jobs:
           do { Start-Sleep 5; $s = & "$env:ProgramFiles\htc-fleet\htc-wsl.exe" status 2>&1 } until (($s -join "`n") -match 'Distribution: running' -or (Get-Date) -gt $deadline)
           $s
           if (($s -join "`n") -notmatch 'Distribution: running') { throw 'the distribution did not come back' }
+          exit 0
       - name: Keep the log
         if: always()
         shell: pwsh
@@ -144,14 +158,22 @@ jobs:
       - name: Uninstall
         shell: pwsh
         run: |
-          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', 'bin\windows\htc-fleet-wsl-0.0.1-x64.msi', '/qn', '/l*v', "$env:RUNNER_TEMP\uninstall.log"
+          $msi = (Resolve-Path 'bin\windows\htc-fleet-wsl-0.0.1-x64.msi').Path
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', "`"$msi`"", '/qn', '/l*v', "`"$env:RUNNER_TEMP\uninstall.log`""
           if ($p.ExitCode -ne 0) { throw "msiexec /x: $($p.ExitCode)" }
-          if (Get-LocalUser htc-fleet -ErrorAction SilentlyContinue) { throw 'htc-fleet is still there' }
+          net user htc-fleet 2>&1 | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw 'htc-fleet is still there' }
           if (Test-Path "$env:ProgramData\htc-fleet") { throw 'C:\ProgramData\htc-fleet is still there' }
           if (Get-Service htc-wsl -ErrorAction SilentlyContinue) { throw 'the service is still there' }
+          exit 0
       - name: Logs
         if: always()
         shell: pwsh
         run: |
           Get-Content "$env:RUNNER_TEMP\htc-wsl.log" -ErrorAction SilentlyContinue | Select-Object -Last 200
-          Get-ChildItem $env:TEMP -Filter 'htc-fleet-install.log' -ErrorAction SilentlyContinue | Get-Content | Select-String -Pattern 'error|failed|return value 3' | Select-Object -Last 50
+          foreach ($log in "$([IO.Path]::GetTempPath())htc-fleet-install.log", "$env:RUNNER_TEMP\uninstall.log") {
+            if (-not (Test-Path $log)) { "no $log"; continue }
+            "== $log"
+            Get-Content $log | Select-String -Context 10, 2 -Pattern 'return value 3' | Select-Object -First 5
+            Get-Content $log | Select-String -Pattern 'error|failed' | Select-Object -Last 50
+          }

@@ -18,9 +18,24 @@
     $minBuild = 22621
     $minWsl = [version]'2.0.9'
     $taskName = 'htc-fleet install'
+    $wslExe = "$env:SystemRoot\System32\wsl.exe"
+    $env:WSL_UTF8 = '1'
 
     function Say([string]$text) { Write-Host $text }
     function Fail([string]$text) { throw "htc-fleet: $text" }
+
+    # Run a program and return the lines it prints, its errors among them.
+    # Windows PowerShell would otherwise stop at the first line of an error.
+    function Invoke-Program([string]$program, [string[]]$arguments) {
+        $ErrorActionPreference = 'Continue'
+        & $program @arguments 2>&1 | ForEach-Object { "$_" }
+    }
+
+    # Whether a person can answer here.
+    function Test-Console {
+        try { [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected }
+        catch { $false }
+    }
 
     function Test-Admin {
         $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -37,8 +52,7 @@
     }
 
     function Get-WslVersion {
-        $env:WSL_UTF8 = '1'
-        $out = & "$env:SystemRoot\System32\wsl.exe" --version 2>$null
+        $out = Invoke-Program $wslExe '--version'
         if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
         $found = [regex]::Match(($out -join "`n"), '(\d+\.\d+\.\d+)')
         if (-not $found.Success) { return $null }
@@ -65,12 +79,12 @@
     $wsl = Get-WslVersion
     if (-not $wsl) {
         Say "Installing WSL."
-        & "$env:SystemRoot\System32\wsl.exe" --install --no-distribution
+        & $wslExe --install --no-distribution
         if ($LASTEXITCODE -ne 0) { Fail "wsl --install failed with $LASTEXITCODE" }
         if (Test-RestartPending) {
             Register-AfterRestart
             Say "Windows must restart to finish installing WSL. This carries on after you sign in again."
-            if ([Environment]::UserInteractive -and (Read-Host "Restart now? [y/N]") -match '^[yY]') {
+            if ((Test-Console) -and (Read-Host "Restart now? [y/N]") -match '^[yY]') {
                 Restart-Computer -Force
             }
             return
@@ -80,7 +94,7 @@
     }
     if ($wsl -lt $minWsl) {
         Say "Updating WSL from $wsl."
-        & "$env:SystemRoot\System32\wsl.exe" --update
+        & $wslExe --update
         if ($LASTEXITCODE -ne 0) { Fail "wsl --update failed with $LASTEXITCODE" }
     }
 
@@ -106,13 +120,13 @@
     $deadline = (Get-Date).AddMinutes(10)
     do {
         Start-Sleep -Seconds 5
-        $status = & $htcWsl status 2>&1
+        $status = Invoke-Program $htcWsl 'status'
     } until (($status -join "`n") -match 'Distribution: running' -or (Get-Date) -gt $deadline)
     if (($status -join "`n") -notmatch 'Distribution: running') {
         Say ($status -join "`n")
         Fail "the distribution did not start; see C:\ProgramData\htc-fleet\log\htc-wsl.log"
     }
-    if ([Environment]::UserInteractive) {
+    if (Test-Console) {
         & $htcWsl enroll
         if ($LASTEXITCODE -ne 0) { Say "To connect this PC later: htc-wsl enroll" }
     } else {

@@ -427,6 +427,8 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
           windows/msi/build.ps1 -Version $env:VERSION -Out windows-msi
       - name: Sign (not yet)
         shell: pwsh
