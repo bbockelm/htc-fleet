@@ -13,8 +13,15 @@ import (
 // activityStep is how long a pretend machine stays in one state.
 const activityStep = 10 * time.Minute
 
-// activityHistory is how far back the pretend machines' activity goes.
-const activityHistory = 8 * 24 * time.Hour
+// activityHistory is how far back the pretend machines' activity goes, for
+// the first fullHistory machines; for the others, recentHistory. Made-up
+// days of thousands of machines would keep the demo from starting for
+// minutes.
+const (
+	activityHistory = 8 * 24 * time.Hour
+	recentHistory   = 2 * time.Hour
+	fullHistory     = 20
+)
 
 // roll is a number in [0, 1) that is the same for the same machine and time.
 func roll(seed string, at time.Time, salt string) float64 {
@@ -98,8 +105,10 @@ func minTime(a, b time.Time) time.Time {
 }
 
 // pretendActive adds made-up activity to the active machines that are in
-// touch, from where each left off, or from activityHistory ago, until now.
-func pretendActive(ctx context.Context, db *store.Store, now time.Time) error {
+// touch, from where each left off, or else from activityHistory ago for the
+// first fullHistory of them and recentHistory ago for the rest, until now.
+// With most, it stops after the first most machines.
+func pretendActive(ctx context.Context, db *store.Store, now time.Time, most int) error {
 	hosts, err := db.Hosts(ctx)
 	if err != nil {
 		return err
@@ -109,11 +118,20 @@ func pretendActive(ctx context.Context, db *store.Store, now time.Time) error {
 		return err
 	}
 	lim := store.ActivityLimits{Keep: 90 * 24 * time.Hour, PerHost: 10 << 20}
+	inTouch := 0
 	for _, h := range hosts {
 		if h.State != store.StateActive || h.Status == nil || now.Sub(h.SeenAt) > 30*time.Minute {
 			continue
 		}
-		from := maxTime(now.Add(-activityHistory), h.CreatedAt)
+		if most > 0 && inTouch == most {
+			break
+		}
+		history := recentHistory
+		if inTouch < fullHistory {
+			history = activityHistory
+		}
+		inTouch++
+		from := maxTime(now.Add(-history), h.CreatedAt)
 		if iv, ok := last[h.ID]; ok {
 			from = iv.End
 		}
