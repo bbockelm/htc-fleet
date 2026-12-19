@@ -514,6 +514,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	r.status = api.Status{
 		Generation: s.Applied, Refused: d.refused, RolledBack: d.rolledBack, OwnerPaused: s.Paused,
 		SelfUpdate: e.program.mode, UpdateError: e.program.err, SendsLogs: e.cfg.sendsLogs(), ReleaseFormats: release.Formats,
+		ReleaseFeatures: release.Features,
 	}
 	if e.program.err != "" {
 		r.status.UpdateDigest = e.program.about

@@ -47,13 +47,18 @@ type assignment struct {
 	// reported that it reads; Formats are those it reported.
 	Unreadable bool
 	Formats    []int
+	// Lacks are the features of the release that the host did not report that
+	// it knows.
+	Lacks []string
 }
 
 // fits reports whether the profile, the release and the values go together.
 func (a *assignment) fits() bool { return !a.ProfileGone && len(a.Problems) == 0 }
 
 // ok reports whether the assignment can be sent to the host.
-func (a *assignment) ok() bool { return a.fits() && !a.Unreadable && len(a.Refusals) == 0 }
+func (a *assignment) ok() bool {
+	return a.fits() && !a.Unreadable && len(a.Lacks) == 0 && len(a.Refusals) == 0
+}
 
 // why says what is wrong, in one sentence.
 func (a *assignment) why() string {
@@ -71,7 +76,7 @@ func (a *assignment) why() string {
 }
 
 // refusal says why the host refuses the release, called what: it cannot read
-// it, or its settings do not allow it.
+// it, is too old for it, or its settings do not allow it.
 func (a *assignment) refusal(what string) string {
 	if a.Unreadable {
 		formats := make([]string, len(a.Formats))
@@ -80,6 +85,9 @@ func (a *assignment) refusal(what string) string {
 		}
 		return fmt.Sprintf("its htc-zygote reads release format %s only, and %s is format %d",
 			strings.Join(formats, " and "), what, a.Release.Format)
+	}
+	if len(a.Lacks) > 0 {
+		return "its htc-zygote is too old for " + what
 	}
 	if len(a.Refusals) == 0 {
 		return ""
@@ -95,9 +103,14 @@ func formats(st *api.Status) []int {
 	return st.ReleaseFormats
 }
 
+// lacks returns the features that r uses and a host did not report.
+func lacks(r *release.Release, st *api.Status) []string {
+	return slices.DeleteFunc(r.Needs(), func(f string) bool { return st != nil && slices.Contains(st.ReleaseFeatures, f) })
+}
+
 // assign applies a profile to a host's values, and checks the release against
-// what the host last reported, if it did: the release formats it reads, and
-// its settings.
+// what the host last reported, if it did: the release formats it reads, the
+// features it knows, and its settings.
 func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value, st *api.Status) *assignment {
 	a := &assignment{Values: map[string]string{}}
 	if profile == "" {
@@ -143,6 +156,7 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 	if len(a.Problems) == 0 {
 		a.Formats = formats(st)
 		a.Unreadable = !slices.Contains(a.Formats, a.Release.Format)
+		a.Lacks = lacks(a.Release.Release, st)
 		var settings *api.Settings
 		if st != nil {
 			settings = st.Settings
