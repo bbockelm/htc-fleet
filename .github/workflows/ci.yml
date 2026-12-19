@@ -227,6 +227,8 @@ jobs:
         working-directory: spark
       - run: tests/firewall.sh
         working-directory: spark
+      - run: tests/cache.sh
+        working-directory: spark
       - name: htc-zygote's isolation rules in the kernel
         run: |
           command -v nft >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q nftables; }

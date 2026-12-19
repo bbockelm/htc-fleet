@@ -175,6 +175,9 @@ def down(release):
     image = release["components"][0]["image"]
     for component in reversed(release["components"]):
         stop(component, kill=True)
+        for mount in component.get("mounts") or []:
+            if mount["type"] == "volume":
+                docker("volume", "rm", mount["source"], check=False)
     for network in release.get("networks") or []:
         if docker("network", "ls", "-q", "--filter", f"name=^{network['name']}$", "--filter", "label=spark-agent"):
             docker("network", "rm", network["name"], check=False)

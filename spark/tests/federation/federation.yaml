@@ -1,0 +1,14 @@
+# A Pelican federation in one container: a director, a registry and an origin with a public
+# and a protected namespace. Test only.
+Federation: {DiscoveryUrl: "https://fed.test:8444"}
+TLSSkipVerify: true
+Server: {WebHost: 0.0.0.0, WebPort: 8444, Hostname: fed.test, ExternalWebUrl: "https://fed.test:8444", EnableUI: false}
+Registry: {RequireCacheApproval: false, RequireOriginApproval: false, DbLocation: /data/registry.sqlite}
+Monitoring: {DataLocation: /data/monitoring, EnablePrometheus: false}
+Shoveler: {Enable: false}
+OIDC: {ClientID: unused, ClientSecretFile: /data/oidc}
+Origin:
+  StorageType: posixv2
+  Exports:
+    - {FederationPrefix: /public, StoragePrefix: /data/public, Capabilities: [PublicReads, DirectReads, Listings]}
+    - {FederationPrefix: /protected, StoragePrefix: /data/protected, Capabilities: [Reads, DirectReads, Listings]}

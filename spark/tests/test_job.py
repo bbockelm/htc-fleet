@@ -2,6 +2,7 @@
 import contextlib
 import io
 import re
+import tempfile
 import unittest
 from unittest import mock
 
@@ -125,6 +126,15 @@ class Wrapper(unittest.TestCase):
         self.assertIn("--env=A=--privileged", options)
         self.assertFalse([o for o in options if "NVIDIA" in o or "seccomp" in o])
         self.assertTrue(all(o.startswith("-") for o in options[2:] if o != "no-new-privileges"))
+
+    def test_the_cache_if_there_is_one(self):
+        self.assertFalse([o for o in self.create(STARTER + ["alpine"]) if "cache" in o.lower()])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cs, "CACHE_SOCKET", d + "/pelican.sock"):
+            with open(d + "/pelican.sock", "w", encoding="utf-8"):
+                pass
+            options = self.create(STARTER + ["-e", "HTC_EP_PELICAN_CACHE=x", "alpine"])
+        self.assertIn(f"--mount=type=bind,source={d},target={d},readonly", options)
+        self.assertEqual([o for o in options if "PELICAN" in o][-1], f"--env=HTC_EP_PELICAN_CACHE=unix://{d}/pelican.sock,+")
 
     def test_only_apptainer_gets_the_looser_profiles(self):
         files = {cs.LOCAL + "/cgroup-parent": "x", "/proc/self/attr/apparmor/current": "htc-ep (enforce)\n"}

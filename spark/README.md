@@ -10,6 +10,7 @@ a Docker container of its own.
 | `guard` | Keeps jobs and HTCondor off the machine and its local networks. Nothing else starts before it. |
 | `watch` | Sees whether the owner is using the machine, and how much memory is free |
 | `vpn` | Carries jobs' traffic through a broker (`chtc-spark-vpn` only) |
+| `cache` | Keeps public objects of the [OSDF](https://osg-htc.org/services/osdf) that jobs download, if it is given disk space |
 | `ep` | HTCondor's execution point |
 
 All of them run one image, `htc-ep`. Two releases are made from it: `chtc-spark`, and
@@ -73,6 +74,7 @@ lists them.
 | `DrainRetirement` | 14280 | Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on; at most 14280 |
 | `RESERVED_MEMORY` | 24576 | Memory, in MB, that jobs are never offered |
 | `RESERVED_DISK` | 102400 | Free disk space, in MB, below which no job runs |
+| `HTC_EP_PELICAN_CACHE_SIZE` | 0 | Disk space, in MB, for a cache of public OSDF objects, such as models; 0: no cache. It gets half of the space that is free above `RESERVED_DISK` if that is less, and at least 1024. |
 | `StartFreeMemory` | 32768 | Free memory, in MB, needed before a job starts |
 | `EvictFreeMemory` | 16384 | Free memory, in MB, below which the job is asked to leave |
 | `HurryFreeMemory` | 10240 | Free memory, in MB, below which the startd kills the job |
@@ -99,6 +101,8 @@ network lists reach the firewall at once.
 |---|---|
 | `/run/htc-ep` | What `guard` and `watch` report to `ep` |
 | `/var/lib/htc-ep/execute` | Jobs' sandboxes |
+| `/run/htc-ep/cache` | The Pelican cache's socket, for jobs, and its size and use |
+| Docker volume `htc-ep-pelican` | The objects that the Pelican cache has. Uninstalling htc-zygote removes it. |
 | Docker networks `htc-ep` and `chtc-jobs` (`chtc-vpn` with the VPN) | Bridges `htc-ep0` and `chtc-jobs0` |
 | nftables table `inet htc_ep` | The firewall. It stays when `guard` stops. Jobs reach only what is behind one of the machine's gateways, other than those through a point-to-point interface, so a network or VPN the machine joins is out of their reach at once. |
 | AppArmor profiles `htc-ep` and `htc-ep-watch` | |
@@ -145,6 +149,19 @@ jobs also need `requirements = (Arch == "aarch64")` and software built for
 ARM, and the GPU shares the machine's memory, so `request_memory` should cover
 CPU and GPU memory together.
 
+With `HTC_EP_PELICAN_CACHE_SIZE` set, HTCondor downloads `osdf://` and
+`pelican://osg-htc.org/` URLs in `transfer_input_files` through the machine's
+cache. A job whose program runs a Pelican client itself can use it as well:
+
+```sh
+PELICAN_CLIENT_PREFERREDCACHES=$HTC_EP_PELICAN_CACHE pelican object get osdf:///PATH FILE
+```
+
+`HTC_EP_PELICAN_CACHE` is set only where there is a cache, and it is for objects
+of the OSDF only: for another federation's object the cache gives the OSDF's of
+the same path. Objects that need a token, and those larger than a quarter of the
+cache, are downloaded without it. The machine's owner can read what is cached.
+
 Plain, `docker` and `container` universe jobs work, the last with `docker://`
 and `.sif` images. These do not work: images in private registries, images in
 registries on private networks, `container_service_names`,
@@ -154,10 +171,12 @@ pre- and post-commands.
 ## Build and release
 
 ```sh
-. ./ccb.env
+. ./ccb.env; . ./pelican.env
 docker buildx build --platform linux/arm64,linux/amd64 --push -t ghcr.io/OWNER/htc-ep:1.2 \
     --build-arg CCB_VERSION=$CCB_VERSION \
-    --build-arg CCB_SHA256_ARM64=$CCB_SHA256_ARM64 --build-arg CCB_SHA256_AMD64=$CCB_SHA256_AMD64 .
+    --build-arg CCB_SHA256_ARM64=$CCB_SHA256_ARM64 --build-arg CCB_SHA256_AMD64=$CCB_SHA256_AMD64 \
+    --build-arg PELICAN_VERSION=$PELICAN_VERSION \
+    --build-arg PELICAN_SHA256_ARM64=$PELICAN_SHA256_ARM64 --build-arg PELICAN_SHA256_AMD64=$PELICAN_SHA256_AMD64 .
 tools/release       --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark
 tools/release --vpn --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark-vpn
 htc-release check out/chtc-spark
@@ -165,7 +184,9 @@ htc-release check out/chtc-spark
 
 The `CCB_` arguments name a [golang-ccb](https://github.com/bbockelm/golang-ccb)
 release and the SHA-256 of its `linux` archives, from [`ccb.env`](ccb.env). Without them the image builds
-but has no VPN, and only `chtc-spark` can be used. `tools/release` writes a
+but has no VPN, and only `chtc-spark` can be used. The `PELICAN_` arguments do the
+same for `pelican-server`, from [`pelican.env`](pelican.env); without them there is
+no cache. `tools/release` writes a
 finished directory; nothing in it is edited by hand.
 
 The broker at the far end of the VPN is an `htc-ccb` with `CCB_CARRIER_LISTEN`,
@@ -190,10 +211,12 @@ tools/release-diff LAST-SIGNED-RELEASE out/chtc-spark    # or "none" for the fir
 | `python3 -m unittest discover tests` | Python 3 | 1 s |
 | `shellcheck tests/*.sh files/ep` | shellcheck | 1 s |
 | `tests/firewall.sh` | Docker | 20 s |
+| `tests/cache.sh` | Docker | 2 min |
 | `tests/e2e.sh` | Docker, Go 1.27, Python 3 | 20 min |
 
 `tests/firewall.sh` runs the real guard and sends traffic through its rules
-while the machine's networks, routes and rules change. `tests/e2e.sh` builds
+while the machine's networks, routes and rules change. `tests/cache.sh` runs the
+cache against a small Pelican federation in a container. `tests/e2e.sh` builds
 the image, starts the components from rendered releases as htc-zygote does, and
 runs jobs in a throwaway pool, with the GPU and the owner simulated. It takes
 over the names the release uses, so it must not run on a machine that runs the

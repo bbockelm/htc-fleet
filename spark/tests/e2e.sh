@@ -35,7 +35,7 @@ cleanup() {
               rmdir /host/run/htc-zygote/host /host/run/htc-zygote /host/run/systemd/sessions /host/run/systemd 2>/dev/null
               rmdir /host/sys/fs/cgroup/htc.slice/htc-jobs.slice /host/sys/fs/cgroup/htc.slice 2>/dev/null; true" || true
     fi
-    docker rm -f -v spark-cm spark-lan spark-desktop spark-registry spark-images spark-published spark-service >/dev/null 2>&1 || true
+    docker rm -f -v spark-federation spark-cm spark-lan spark-desktop spark-registry spark-images spark-published spark-service >/dev/null 2>&1 || true
     docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(chtc-job/|htcondor\.org/submituser_at_25\.1\.2\.3/|spark-test-|localhost:5099/)' |
         xargs docker rmi -f >/dev/null 2>&1 || true
     if [[ -n $image ]]; then docker rmi "$image" "${with_vpn:-$image}" >/dev/null 2>&1 || true; fi
@@ -137,9 +137,12 @@ render() { # more -set options; the whole configuration of this test
 
 step "Images, a registry and a release"
 (cd "$zygote" && go build -o "$work/htc-release" ./cmd/htc-release)
-docker build -q -t spark-test-image "$top" >/dev/null
+# shellcheck source=/dev/null
+. "$top/pelican.env"
+docker build -q -t spark-test-image --build-arg PELICAN_VERSION="$PELICAN_VERSION" --build-arg PELICAN_SHA256_ARM64="$PELICAN_SHA256_ARM64" \
+    --build-arg PELICAN_SHA256_AMD64="$PELICAN_SHA256_AMD64" "$top" >/dev/null
 docker build -q -t spark-test-desktop -f "$here/world/Dockerfile.desktop" "$here/world" >/dev/null
-docker rm -f -v spark-ep spark-watch spark-vpn spark-guard spark-cm spark-lan spark-desktop spark-registry spark-images \
+docker rm -f -v spark-federation spark-ep spark-cache spark-watch spark-vpn spark-guard spark-cm spark-lan spark-desktop spark-registry spark-images \
     spark-published spark-service >/dev/null 2>&1 || true
 docker network rm htc-ep chtc-jobs chtc-vpn >/dev/null 2>&1 || true
 docker run -d --name spark-registry -p 127.0.0.1:5099:5000 registry:2 >/dev/null
@@ -420,7 +423,7 @@ logged() { # component, pattern
     die "spark-$1 did not write a line like: $2"
 }
 private() { # nothing of a job's, and not the token
-    for name in guard watch vpn ep; do docker logs "spark-$name" 2>/dev/null || true; done > "$work/logs" 2>&1
+    for name in guard watch vpn cache ep; do docker logs "spark-$name" 2>/dev/null || true; done > "$work/logs" 2>&1
     grep -nE 'MARK-|reach internet' "$work/logs" && die "something of a job's was written"
     tr -d '\n' < "$work/token" | tail -c 30 > "$work/token-end"
     grep -nFf "$work/token-end" "$work/logs" && die "the token was written"
@@ -585,6 +588,57 @@ next=$(submit next "executable = /bin/true
 transfer_executable = false
 $runs")
 finish "$next" "on the new execution point"
+
+step "The Pelican cache"
+logged cache '^cache: off$'
+docker run -d --name spark-federation --network container:spark-cm -v "$here/federation:/federation:ro" "$image" /federation/start $cm >/dev/null
+from_federation() { docker exec spark-cm curl -skfL "https://$cm:8444/public/hello"; }
+wait_for "a federation" 60 from_federation
+offered() { on_cm condor_status -constraint PartitionableSlot -af 'int(TotalDisk / 1024)'; }
+before=$(offered)
+render -set HTC_EP_PELICAN_CACHE_SIZE=4096 "$work/release"
+agent stop "$rendered" ep; agent stop "$rendered" cache; up
+wait_for "the cache" 120 docker exec spark-cache grep -qx 'Ready = True' /run/htc-ep/cache/status
+wait_for "the slot in the pool" 120 slots 'PartitionableSlot && JobsMayStart'
+less=$((before - $(offered)))
+if ((less < 3500 || less > 6000)); then die "the machine offers $less MB less than without the cache of 4096 MB"; fi
+ok "the machine offers $less MB less"
+cat > "$work/cached.sh" <<'CACHED'
+#!/bin/sh
+cat hello
+sock=${HTC_EP_PELICAN_CACHE#unix://}; sock=${sock%,+}
+if [ -S "$sock" ]; then echo "socket: yes"; fi
+if : > "${sock%/*}/mine" 2>/dev/null; then echo "LEAK the socket's directory"; fi
+if command -v curl >/dev/null; then echo "from the socket: $(curl -s -m 20 --unix-socket "$sock" http://x/public/hello)"; fi
+CACHED
+as_user sh -c 'cat > cached.sh; chmod 755 cached.sh' < "$work/cached.sh"
+cached="executable = cached.sh
+transfer_input_files = pelican://$cm:8444/public/hello
+$runs"
+h=$(submit cached "$cached")
+i=$(submit cachedocker "universe = docker
+docker_image = $cm:5000/alpine:3.22
+$cached")
+j=$(submit cachedsif "universe = container
+container_image = alpine.sif
+$cached")
+finish "$h" "with an object"; finish "$i" "with an object, Docker"; finish "$j" "with an object, .sif"
+for out in cached cachedocker cachedsif; do
+    said $out hello; said $out "socket: yes"
+    output $out | has LEAK && die "job $out can write next to the socket"
+done
+said cached "from the socket: hello"
+docker exec spark-cache curl -sf -o /dev/null -H 'Cache-Control: only-if-cached' --unix-socket /run/htc-ep/cache/pelican.sock http://x/public/hello ||
+    die "the cache does not have the object"
+ok "the object is in the cache"
+docker kill spark-cache >/dev/null
+k=$(submit uncached "executable = /bin/cat
+transfer_executable = false
+arguments = hello
+transfer_input_files = pelican://$cm:8444/public/hello
+$runs")
+finish "$k" "without the cache"; said uncached hello
+docker rm -f spark-federation >/dev/null
 
 step "HTC_EP_JOB_NETWORK = none"
 render -set HTC_EP_JOB_NETWORK=none "$work/release"

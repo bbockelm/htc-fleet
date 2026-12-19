@@ -128,6 +128,8 @@ await_vpn() {
     [[ -z $said ]] || say "the VPN is ready"
 }
 
+cache_unfilled() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import htc_ep; print(htc_ep.cache_unfilled())' "$lib" || echo 0; }
+
 # The startd is the last to start.
 pause=20
 until await_vpn && "$lib/self-test" > "$run/detected.new"; do
@@ -138,6 +140,7 @@ until await_vpn && "$lib/self-test" > "$run/detected.new"; do
     pause=$((pause < 150 ? pause * 2 : 300))
 done
 if [[ -z $stopping ]]; then
+    echo "PelicanCacheUnfilled = $(cache_unfilled)" >> "$run/detected.new"
     echo "ReadyDaemons = , STARTD" >> "$run/detected.new" && mv "$run/detected.new" "$run/detected.conf"
     if [[ -n $master ]]; then kill -HUP $master; else start; fi
 fi
