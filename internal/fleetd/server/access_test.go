@@ -77,6 +77,7 @@ var rules = map[string]access{
 	"GET /web/v1/fleet":                       staffOnly,
 	"GET /web/v1/fleet/activity":              staffOnly,
 	"POST /web/v1/fleet/activity":             staffOnly,
+	"POST /web/v1/fleet/activity/days":        staffOnly,
 	"GET /web/v1/approvals":                   staffOnly,
 	"POST /web/v1/approvals/{id}":             staffOnly,
 	"POST /web/v1/keys/check":                 staffOnly,

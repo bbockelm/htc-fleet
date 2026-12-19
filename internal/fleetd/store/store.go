@@ -290,7 +290,8 @@ CREATE TABLE IF NOT EXISTS trail (
 CREATE INDEX IF NOT EXISTS trail_at ON trail(at, id);
 CREATE INDEX IF NOT EXISTS trail_host ON trail(host_id, at, id);
 CREATE INDEX IF NOT EXISTS trail_received ON trail(received_at);
-CREATE INDEX IF NOT EXISTS trail_event ON trail(event);
+CREATE INDEX IF NOT EXISTS trail_event_at ON trail(event, at);
+DROP INDEX IF EXISTS trail_event;
 CREATE INDEX IF NOT EXISTS trail_host_event ON trail(host_id, event);
 CREATE TRIGGER IF NOT EXISTS trail_no_update BEFORE UPDATE ON trail
 	BEGIN SELECT RAISE(ABORT, 'audit trails are append-only'); END;
@@ -384,6 +385,8 @@ CREATE TABLE IF NOT EXISTS activity_daily (
 );
 CREATE INDEX IF NOT EXISTS activity_daily_at ON activity_daily(day_ms);
 CREATE INDEX IF NOT EXISTS activity_daily_owner ON activity_daily(owner, day_ms);
+-- Holds all that the leaderboard sums.
+CREATE INDEX IF NOT EXISTS activity_daily_sums ON activity_daily(host_id, day_ms, working_ms, ready_ms, cpu_core_s, gpu_s);
 CREATE INDEX IF NOT EXISTS audit_host ON audit(host_id, id);
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at, id);
 CREATE INDEX IF NOT EXISTS audit_event ON audit(event, id);

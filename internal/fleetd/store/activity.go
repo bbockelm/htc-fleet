@@ -664,10 +664,8 @@ func (a *ActivityTotals) Add(b *ActivityTotals) {
 	a.BytesOut = satAdd(a.BytesOut, b.BytesOut)
 }
 
-// ActivityHour is what a machine did in an hour, or a day; or what machines
-// did in one, or what one did in a period.
+// ActivityHour is what machines did in an hour, or a day.
 type ActivityHour struct {
-	Host  string
 	Start time.Time
 	ActivityTotals
 }
@@ -704,17 +702,11 @@ func (s *Store) Intervals(ctx context.Context, id string, from, to time.Time) ([
 }
 
 // ActivitySums returns what hosts did from from to to: in each hour, or in
-// each day with days, summed over the hosts; or with byHost, what each host
-// did in all that time. With no hosts, all of them. A count that cannot be
-// read is none, and one too large is the largest there is.
-func (s *Store) ActivitySums(ctx context.Context, hosts []string, from, to time.Time, days, byHost bool) ([]ActivityHour, error) {
+// each day with days, summed over the hosts. With no hosts, all of them.
+func (s *Store) ActivitySums(ctx context.Context, hosts []string, from, to time.Time, days bool) ([]ActivityHour, error) {
 	table, at := "activity_hourly", "hour_ms"
 	if days {
 		table, at = "activity_daily", "day_ms"
-	}
-	key := at
-	if byHost {
-		key = "host_id"
 	}
 	where, args := at+` >= ? AND `+at+` < ?`, []any{millis(from), millis(to)}
 	switch len(hosts) {
@@ -730,43 +722,20 @@ func (s *Store) ActivitySums(ctx context.Context, hosts []string, from, to time.
 		where += ` AND host_id IN (SELECT value FROM json_each(?))`
 		args = append(args, string(ids))
 	}
-	totals := make([]string, len(sumColumns))
-	for i, c := range sumColumns {
-		totals[i] = "TOTAL(" + c + ")"
-	}
 	//nolint:gosec // tables and columns of this package
-	rows, err := s.read.QueryContext(ctx, `SELECT `+key+`, `+strings.Join(totals, ", ")+` FROM `+table+` WHERE `+where+`
-		GROUP BY `+key+` ORDER BY `+key, args...)
+	rows, err := s.read.QueryContext(ctx, `SELECT `+at+`, `+totalColumns()+` FROM `+table+` WHERE `+where+`
+		GROUP BY `+at+` ORDER BY `+at, args...)
 	if err != nil {
 		return nil, err
 	}
 	var out []ActivityHour
 	for rows.Next() {
-		var h ActivityHour
 		var start int64
-		var f [nStates + nCounts]float64
-		dest := []any{&start}
-		if byHost {
-			dest[0] = &h.Host
-		}
-		for i := range f {
-			dest = append(dest, &f[i])
-		}
-		if err := rows.Scan(dest...); err != nil {
+		t, err := scanTotals(rows, &start)
+		if err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
-		if !byHost {
-			h.Start = fromMillis(start)
-		}
-		h.States = map[string]time.Duration{}
-		for i, state := range api.ActivityStates {
-			if ms := toCount(f[i]); ms > 0 {
-				h.States[state] = time.Duration(min(ms, math.MaxInt64/int64(time.Millisecond))) * time.Millisecond
-			}
-		}
-		h.CPUCoreSeconds, h.GPUSeconds, h.JobsDone = toCount(f[nStates]), toCount(f[nStates+1]), toCount(f[nStates+2])
-		h.JobsCut, h.BytesIn, h.BytesOut = toCount(f[nStates+3]), toCount(f[nStates+4]), toCount(f[nStates+5])
-		out = append(out, h)
+		out = append(out, ActivityHour{Start: fromMillis(start), ActivityTotals: *t})
 	}
 	return out, errors.Join(rows.Err(), rows.Close())
 }
@@ -807,6 +776,7 @@ func (s *Store) ActivityNow(ctx context.Context, since time.Time) (map[string]Ac
 type Marker struct {
 	At     time.Time
 	Event  string
+	Target string
 	Detail string
 }
 
@@ -824,7 +794,7 @@ func (s *Store) Markers(ctx context.Context, id string, from, to time.Time) ([]M
 		args = append(args, e)
 	}
 	//nolint:gosec // a ? for each event
-	rows, err := s.read.QueryContext(ctx, `SELECT at, event, detail FROM trail INDEXED BY trail_host WHERE host_id = ? AND at >= ? AND at < ?
+	rows, err := s.read.QueryContext(ctx, `SELECT at, event, target, detail FROM trail INDEXED BY trail_host WHERE host_id = ? AND at >= ? AND at < ?
 		AND event IN (?`+strings.Repeat(",?", len(MarkerEvents)-1)+`) ORDER BY at, id`, args...)
 	if err != nil {
 		return nil, err
@@ -833,7 +803,45 @@ func (s *Store) Markers(ctx context.Context, id string, from, to time.Time) ([]M
 	for rows.Next() {
 		var m Marker
 		var at int64
-		if err := rows.Scan(&at, &m.Event, &m.Detail); err != nil {
+		if err := rows.Scan(&at, &m.Event, &m.Target, &m.Detail); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		m.At = fromMillis(at)
+		out = append(out, m)
+	}
+	return out, errors.Join(rows.Err(), rows.Close())
+}
+
+// FleetMarker is an event in the trails of several machines about the same
+// time.
+type FleetMarker struct {
+	At     time.Time // of the first
+	Event  string
+	Target string
+	Detail string // of the first
+	Hosts  int
+}
+
+// FleetMarkers returns how many of hosts, or with none of all of them, have
+// each of events in their trail in [from, to), by its target and by each
+// stretch of time every long.
+func (s *Store) FleetMarkers(ctx context.Context, hosts, events []string, from, to time.Time, every time.Duration) ([]FleetMarker, error) {
+	only, args := "", []any{toJSON(events), millis(from), millis(to), int64(every / time.Millisecond)}
+	if len(hosts) > 0 {
+		only, args = ` AND t.host_id IN (SELECT value FROM json_each(?5))`, append(args, toJSON(hosts))
+	}
+	//nolint:gosec // constant text
+	rows, err := s.read.QueryContext(ctx, `SELECT MIN(t.at), t.event, t.target, t.detail, COUNT(DISTINCT t.host_id)
+		FROM json_each(?1) e CROSS JOIN trail t INDEXED BY trail_event_at ON t.event = e.value AND t.at >= ?2 AND t.at < ?3`+only+`
+		GROUP BY t.event, t.target, t.at / ?4 ORDER BY 1, 2, 3`, args...)
+	if err != nil {
+		return nil, err
+	}
+	var out []FleetMarker
+	for rows.Next() {
+		var m FleetMarker
+		var at int64
+		if err := rows.Scan(&at, &m.Event, &m.Target, &m.Detail, &m.Hosts); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 		m.At = fromMillis(at)

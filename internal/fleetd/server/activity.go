@@ -1,11 +1,13 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -32,6 +34,11 @@ const (
 	nowWithin = 5 * time.Minute
 	// maxFleetHosts is how many machines a fleet request may name.
 	maxFleetHosts = 10_000
+	// maxDayHosts is how many machines a request for their days may name.
+	maxDayHosts = 200
+	// markEvery is the time in which the same event on several machines is
+	// one mark.
+	markEvery = 3 * time.Hour
 )
 
 // periods are the lengths of time that the pages show.
@@ -129,17 +136,50 @@ type webBucket struct {
 	webTotals
 }
 
-// webMarker is something from a machine's audit trail on its timeline.
+// webMarker is something from a machine's audit trail on its timeline, or
+// from those of several machines.
 type webMarker struct {
 	At     time.Time `json:"at"`
-	Kind   string    `json:"kind"` // update, rollback, agent, agent_rollback, drain, pause or resume
-	Detail string    `json:"detail,omitempty"`
+	Kind   string    `json:"kind"`             // update, rollback, agent, agent_rollback, drain, pause or resume
+	Name   string    `json:"name,omitempty"`   // the release and its version, the version of the agent, or the component
+	Reason string    `json:"reason,omitempty"` // why
+	Hosts  int       `json:"hosts,omitempty"`  // how many machines
 }
 
 var markerKinds = map[string]string{
 	"zygote.release.proven": "update", "zygote.release.rolled_back": "rollback",
 	"zygote.update.proven": "agent", "zygote.update.rolled_back": "agent_rollback",
 	"zygote.component.draining": "drain", "zygote.owner.paused": "pause", "zygote.owner.resumed": "resume",
+}
+
+// fleetMarkers are the events that the chart of several machines shows.
+var fleetMarkers = []string{"zygote.release.proven", "zygote.release.rolled_back", "zygote.component.draining"}
+
+// detailKeys are what the trail notes with these events besides the reason.
+var detailKeys = []string{"Name", "Version", "Epoch", "ReleaseDigest", "Container", "Image", "LimitSeconds"}
+
+// marker turns an event into a mark. releases are the names of releases.
+func marker(releases map[string]store.ReleaseName, event, target, detail string) webMarker {
+	m := webMarker{Kind: markerKinds[event]}
+	noted, why := map[string]string{}, []string{}
+	for _, part := range strings.Split(detail, "; ") {
+		if k, v, ok := strings.Cut(part, ": "); ok && slices.Contains(detailKeys, k) {
+			noted[k] = v
+		} else if part != "" {
+			why = append(why, part)
+		}
+	}
+	switch m.Kind {
+	case "update", "rollback":
+		r := releases[target]
+		m.Name = strings.TrimSpace(cmp.Or(noted["Name"], r.Name) + " " + cmp.Or(noted["Version"], r.Version))
+	case "agent":
+		m.Name = noted["Version"]
+	case "drain":
+		m.Name = target
+	}
+	m.Name, m.Reason = cleanText(m.Name, 200), cleanText(strings.Join(why, "; "), maxMessage)
+	return m
 }
 
 // webNow is what a machine does at the moment.
@@ -295,14 +335,22 @@ func (s *Server) webMachineActivity(w http.ResponseWriter, r *http.Request, q *r
 	ivs, err := s.store.Intervals(ctx, h.ID, win.from, win.to)
 	var hours, days []store.ActivityHour
 	var markers []store.Marker
+	var releases map[string]store.ReleaseName
+	var change *webChange
 	if err == nil {
-		hours, err = s.store.ActivitySums(ctx, []string{h.ID}, from.Truncate(time.Hour), to, false, false)
+		hours, err = s.store.ActivitySums(ctx, []string{h.ID}, from.Truncate(time.Hour), to, false)
 	}
 	if err == nil {
-		days, err = s.store.ActivitySums(ctx, []string{h.ID}, from.Truncate(24*time.Hour), to, true, false)
+		days, err = s.store.ActivitySums(ctx, []string{h.ID}, from.Truncate(24*time.Hour), to, true)
 	}
 	if err == nil {
 		markers, err = s.store.Markers(ctx, h.ID, from, to)
+	}
+	if err == nil && len(markers) > 0 {
+		releases, err = s.store.ReleaseNames(ctx)
+	}
+	if err == nil {
+		change, err = s.changeOf(ctx, h, to.Sub(from), to)
 	}
 	if err != nil {
 		s.webFail(w, r, err)
@@ -322,8 +370,9 @@ func (s *Server) webMachineActivity(w http.ResponseWriter, r *http.Request, q *r
 		Days    []webBucket `json:"days"`
 		Markers []webMarker `json:"markers"`
 		Totals  webTotals   `json:"totals"`
+		Change  *webChange  `json:"change,omitempty"`
 	}{From: from, To: to, GPUs: h.Machine.GPU != "", Spans: spans(ivs, win), Hours: buckets, Days: []webBucket{}, Markers: []webMarker{},
-		Totals: totals(&all, off, true)}
+		Totals: totals(&all, off, true), Change: change}
 	out.Now = webNow{State: stateOff}
 	if n := len(out.Spans); n > 0 && h.State == store.StateActive {
 		last := out.Spans[n-1]
@@ -342,9 +391,50 @@ func (s *Server) webMachineActivity(w http.ResponseWriter, r *http.Request, q *r
 		out.Totals.wholeDays(&whole, dayFrom, today)
 	}
 	for _, m := range markers {
-		out.Markers = append(out.Markers, webMarker{At: m.At, Kind: markerKinds[m.Event], Detail: cleanText(m.Detail, maxMessage)})
+		mark := marker(releases, m.Event, m.Target, m.Detail)
+		mark.At = m.At
+		out.Markers = append(out.Markers, mark)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// webChange is how much more or less a machine did than in the period before,
+// as a fraction of that. Nil where it did nothing before.
+type webChange struct {
+	Working *float64 `json:"working,omitempty"`
+	GPU     *float64 `json:"gpu,omitempty"`
+}
+
+// changeOf compares the last whole hours of h, as many as are in long, with
+// as many before. It returns nil if h was not in the fleet for all of them.
+func (s *Server) changeOf(ctx context.Context, h *store.Host, long time.Duration, now time.Time) (*webChange, error) {
+	to := now.Truncate(time.Hour)
+	mid := to.Add(-long)
+	from := mid.Add(-long)
+	if h.CreatedAt.After(from) || h.State != store.StateActive {
+		return nil, nil //nolint:nilnil // there is none
+	}
+	get := func(from, to time.Time) (*store.ActivityTotals, error) {
+		sums, err := s.store.HostSums(ctx, []string{h.ID}, from, to)
+		return cmp.Or(sums[h.ID], &store.ActivityTotals{}), err
+	}
+	before, err := get(from, mid)
+	if err != nil {
+		return nil, err
+	}
+	after, err := get(mid, to)
+	if err != nil {
+		return nil, err
+	}
+	fraction := func(a, b float64) *float64 {
+		if a <= 0 {
+			return nil
+		}
+		f := b/a - 1
+		return &f
+	}
+	return &webChange{Working: fraction(float64(before.States[api.ActivityWorking]), float64(after.States[api.ActivityWorking])),
+		GPU: fraction(float64(before.GPUSeconds), float64(after.GPUSeconds))}, nil
 }
 
 // webActivityMachine is one machine in a list of what machines did.
@@ -357,11 +447,13 @@ type webActivityMachine struct {
 	GPUs     bool      `json:"gpus"`
 	Now      webNow    `json:"now"`
 	Totals   webTotals `json:"totals"`
+	// Days are there if the request asks for them.
+	Days []webBucket `json:"days,omitempty"`
 }
 
-// activityOf sums what hosts did in the period, by the hour and by machine.
-// Staff read bytes by the hour; others, of whole days.
-func (s *Server) activityOf(ctx context.Context, q *request, hosts []*store.Host, from, to time.Time) ([]webBucket, []webActivityMachine, error) {
+// inPeriod returns the hosts that were in the fleet at some time from from
+// on, and when each was.
+func inPeriod(hosts []*store.Host, from, to time.Time) ([]string, map[string]window) {
 	ids := make([]string, 0, len(hosts))
 	windows := map[string]window{}
 	for _, h := range hosts {
@@ -370,18 +462,71 @@ func (s *Server) activityOf(ctx context.Context, q *request, hosts []*store.Host
 			windows[h.ID] = hostWindow(h, from, to)
 		}
 	}
-	var hours, perHost, perHostDays []store.ActivityHour
+	return ids, windows
+}
+
+// bucketsOf sums what hosts did in each hour of the period.
+func (s *Server) bucketsOf(ctx context.Context, q *request, hosts []*store.Host, from, to time.Time) ([]webBucket, error) {
+	ids, windows := inPeriod(hosts, from, to)
+	var hours []store.ActivityHour
+	if len(ids) > 0 {
+		var err error
+		if hours, err = s.store.ActivitySums(ctx, ids, from.Truncate(time.Hour), to, false); err != nil {
+			return nil, err
+		}
+	}
+	buckets, _, _ := hourly(hours, windows, from, to, q.staff)
+	return buckets, nil
+}
+
+// daysOf is what each of hosts did on each day of the period, where clocks
+// are east ahead of UTC. It has no bytes.
+func (s *Server) daysOf(ctx context.Context, hosts []*store.Host, from, to time.Time, east time.Duration) (map[string][]webBucket, error) {
+	ids, windows := inPeriod(hosts, from, to)
+	got, err := s.store.HostDays(ctx, ids, from.Truncate(time.Hour), to, east)
+	if err != nil {
+		return nil, err
+	}
+	first := from.Add(east).Truncate(24 * time.Hour).Add(-east)
+	out := map[string][]webBucket{}
+	for _, id := range ids {
+		did := map[int64]*store.ActivityTotals{}
+		for i := range got[id] {
+			did[got[id][i].Start.UnixMilli()] = &got[id][i].ActivityTotals
+		}
+		days := []webBucket{}
+		for at := first; at.Before(to); at = at.Add(24 * time.Hour) {
+			t := cmp.Or(did[at.UnixMilli()], &store.ActivityTotals{})
+			days = append(days, webBucket{Start: at, webTotals: totals(t, windows[id].overlap(at, at.Add(24*time.Hour)), false)})
+		}
+		out[id] = days
+	}
+	return out, nil
+}
+
+// clockOffset reads how far ahead of UTC a page's clock is, in minutes, or
+// answers the request and returns false.
+func clockOffset(w http.ResponseWriter, minutes int) (time.Duration, bool) {
+	if minutes < -15*60 || minutes > 15*60 {
+		webError(w, http.StatusBadRequest, "bad_offset", "The offset is a number of minutes ahead of UTC.")
+		return 0, false
+	}
+	return time.Duration(minutes) * time.Minute, true
+}
+
+// activityOf sums what each of hosts did in the period. Staff read all bytes;
+// others, those of whole days.
+func (s *Server) activityOf(ctx context.Context, q *request, hosts []*store.Host, from, to time.Time) ([]webActivityMachine, error) {
+	ids, windows := inPeriod(hosts, from, to)
+	var did, didByDay map[string]*store.ActivityTotals
 	var last map[string]store.ActivityInterval
 	var who people
 	var err error
 	dayFrom, today := byDays(from, to)
 	if len(ids) > 0 {
-		hours, err = s.store.ActivitySums(ctx, ids, from.Truncate(time.Hour), to, false, false)
-		if err == nil {
-			perHost, err = s.store.ActivitySums(ctx, ids, from.Truncate(time.Hour), to, false, true)
-		}
+		did, err = s.store.HostSums(ctx, ids, from.Truncate(time.Hour), to)
 		if err == nil && !q.staff {
-			perHostDays, err = s.store.ActivitySums(ctx, ids, dayFrom, today, true, true)
+			didByDay, err = s.store.HostSums(ctx, ids, dayFrom, today)
 		}
 	}
 	if err == nil {
@@ -391,67 +536,69 @@ func (s *Server) activityOf(ctx context.Context, q *request, hosts []*store.Host
 		who, err = s.people(ctx, owners(hosts)...)
 	}
 	if err != nil {
-		return nil, nil, err
-	}
-	buckets, _, _ := hourly(hours, windows, from, to, q.staff)
-	byHost, byHostDays := map[string]*store.ActivityTotals{}, map[string]*store.ActivityTotals{}
-	for i := range perHost {
-		byHost[perHost[i].Host] = &perHost[i].ActivityTotals
-	}
-	for i := range perHostDays {
-		byHostDays[perHostDays[i].Host] = &perHostDays[i].ActivityTotals
+		return nil, err
 	}
 	machines := []webActivityMachine{}
+	none := &store.ActivityTotals{}
 	for _, h := range hosts {
 		win, ok := windows[h.ID]
 		if !ok {
 			continue
 		}
-		t := byHost[h.ID]
-		if t == nil {
-			t = &store.ActivityTotals{}
-		}
 		m := webActivityMachine{ID: h.ID, Label: h.Label, Owner: display(h.OwnerName, h.Owner),
 			OwnerWho: who.show(q, h.Owner, h.OwnerName), Product: h.Machine.Product, GPUs: h.Machine.GPU != "", Now: nowOf(last, h),
-			Totals: totals(t, win.overlap(win.from, win.to), true)}
+			Totals: totals(cmp.Or(did[h.ID], none), win.overlap(win.from, win.to), true)}
 		if !q.staff {
-			d := byHostDays[h.ID]
-			if d == nil {
-				d = &store.ActivityTotals{}
-			}
-			m.Totals.wholeDays(d, dayFrom, today)
+			m.Totals.wholeDays(cmp.Or(didByDay[h.ID], none), dayFrom, today)
 		}
 		machines = append(machines, m)
 	}
-	return buckets, machines, nil
+	return machines, nil
 }
 
 // webMyActivity is what the person's machines did in the last 7 days, or 24
-// hours.
+// hours, and on each day.
 func (s *Server) webMyActivity(w http.ResponseWriter, r *http.Request, q *request) {
 	to := time.Now()
 	from, ok := period(w, r.URL.Query().Get("period"), to)
 	if !ok {
 		return
 	}
+	minutes, err := strconv.Atoi(cmp.Or(r.URL.Query().Get("offset"), "0"))
+	if err != nil {
+		minutes = -1 << 20 // refused below
+	}
+	east, ok := clockOffset(w, minutes)
+	if !ok {
+		return
+	}
 	hosts, err := s.store.HostsOwnedBy(r.Context(), q.session.Principal)
 	var machines []webActivityMachine
+	var days map[string][]webBucket
 	if err == nil {
-		_, machines, err = s.activityOf(r.Context(), q, hosts, from, to)
+		machines, err = s.activityOf(r.Context(), q, hosts, from, to)
+	}
+	if err == nil {
+		days, err = s.daysOf(r.Context(), hosts, from, to, east)
 	}
 	if err != nil {
 		s.webFail(w, r, err)
 		return
 	}
+	for i := range machines {
+		machines[i].Days = days[machines[i].ID]
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "machines": machines})
 }
 
-// webFleetActivity is what machines did, summed by the hour, and each
-// machine's totals: of the machines named, or of all.
+// webFleetActivity is what machines did, summed by the hour, with what their
+// trails say, and each machine's totals: of the machines named, or of all.
 func (s *Server) webFleetActivity(w http.ResponseWriter, r *http.Request, q *request) {
 	var ask struct {
 		Period string   `json:"period"`
 		Hosts  []string `json:"hosts"`
+		// Summed leaves out each machine's totals.
+		Summed bool `json:"summed"`
 	}
 	if r.Method == http.MethodPost {
 		if !readJSON(w, r, 1<<20, &ask) {
@@ -460,31 +607,109 @@ func (s *Server) webFleetActivity(w http.ResponseWriter, r *http.Request, q *req
 	} else {
 		ask.Period, ask.Hosts = r.URL.Query().Get("period"), r.URL.Query()["host"]
 	}
-	if len(ask.Hosts) > maxFleetHosts {
-		webError(w, http.StatusBadRequest, "too_many", "Ask for at most "+strconv.Itoa(maxFleetHosts)+" machines.")
-		return
-	}
 	to := time.Now()
 	from, ok := period(w, ask.Period, to)
 	if !ok {
 		return
 	}
-	hosts, err := s.store.Hosts(r.Context())
+	hosts, ok := s.hostsNamed(w, r, ask.Hosts, maxFleetHosts)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	markers := []webMarker{}
+	machines := []webActivityMachine{}
+	buckets, err := s.bucketsOf(ctx, q, hosts, from, to)
+	if err == nil {
+		markers, err = s.marksOf(ctx, ask.Hosts, from, to)
+	}
+	if err == nil && !ask.Summed {
+		machines, err = s.activityOf(ctx, q, hosts, from, to)
+	}
 	if err != nil {
 		s.webFail(w, r, err)
 		return
 	}
-	if len(ask.Hosts) > 0 {
+	writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "buckets": buckets, "markers": markers, "machines": machines})
+}
+
+// marksOf counts the machines with each event in every markEvery.
+func (s *Server) marksOf(ctx context.Context, hosts []string, from, to time.Time) ([]webMarker, error) {
+	got, err := s.store.FleetMarkers(ctx, hosts, fleetMarkers, from, to, markEvery)
+	var releases map[string]store.ReleaseName
+	if err == nil && len(got) > 0 {
+		releases, err = s.store.ReleaseNames(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := []webMarker{}
+	drains := map[time.Time]int{} // the mark of each stretch, in out
+	for _, g := range got {
+		m := marker(releases, g.Event, g.Target, g.Detail)
+		// The reason and the component are those of one machine.
+		m.At, m.Hosts, m.Reason = g.At, g.Hosts, ""
+		if m.Kind == "drain" {
+			m.Name = ""
+			if i, ok := drains[g.At.Truncate(markEvery)]; ok {
+				out[i].Hosts = max(out[i].Hosts, g.Hosts)
+				continue
+			}
+			drains[g.At.Truncate(markEvery)] = len(out)
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// hostsNamed returns the hosts with ids, or all of them for none. It answers
+// the request and returns false if there are more than limit.
+func (s *Server) hostsNamed(w http.ResponseWriter, r *http.Request, ids []string, limit int) ([]*store.Host, bool) {
+	if len(ids) > limit {
+		webError(w, http.StatusBadRequest, "too_many", "Ask for at most "+strconv.Itoa(limit)+" machines.")
+		return nil, false
+	}
+	hosts, err := s.store.Hosts(r.Context())
+	if err != nil {
+		s.webFail(w, r, err)
+		return nil, false
+	}
+	if len(ids) > 0 {
 		want := map[string]bool{}
-		for _, id := range ask.Hosts {
+		for _, id := range ids {
 			want[id] = true
 		}
 		hosts = slices.DeleteFunc(hosts, func(h *store.Host) bool { return !want[h.ID] })
 	}
-	buckets, machines, err := s.activityOf(r.Context(), q, hosts, from, to)
+	return hosts, true
+}
+
+// webFleetDays is what each of some machines did on each of the last 7 days.
+func (s *Server) webFleetDays(w http.ResponseWriter, r *http.Request, _ *request) {
+	var ask struct {
+		Hosts  []string `json:"hosts"`
+		Offset int      `json:"offset"`
+	}
+	if !readJSON(w, r, 1<<20, &ask) {
+		return
+	}
+	east, ok := clockOffset(w, ask.Offset)
+	if !ok {
+		return
+	}
+	if len(ask.Hosts) == 0 {
+		webError(w, http.StatusBadRequest, "no_machines", "Name the machines.")
+		return
+	}
+	hosts, ok := s.hostsNamed(w, r, ask.Hosts, maxDayHosts)
+	if !ok {
+		return
+	}
+	to := time.Now()
+	days, err := s.daysOf(r.Context(), hosts, to.Add(-periods["7d"]), to, east)
 	if err != nil {
 		s.webFail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "buckets": buckets, "machines": machines})
+	writeJSON(w, http.StatusOK, map[string]any{"days": days})
 }
