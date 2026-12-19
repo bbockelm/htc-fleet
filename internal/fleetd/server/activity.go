@@ -15,6 +15,12 @@ import (
 
 const (
 	activityPerMinute, activityBurst = 1 << 20, 4 << 20
+	// activityRecordCost is what each record of a batch is charged on top
+	// of the bytes of the body, which compress well: the work is by record.
+	activityRecordCost = 256
+	// activityLate is how long before today the hours a machine sends may
+	// be of: what owners read of a day changes only for two days.
+	activityLate = 48 * time.Hour
 
 	// stateOff is the state of a time that no record of the machine covers.
 	stateOff = "off"
@@ -39,6 +45,7 @@ func (s *Server) apiActivity(w http.ResponseWriter, r *http.Request, q *request)
 	if !ok {
 		return
 	}
+	s.activityIntake.share.take(q.host.ID, len(b.Records)*activityRecordCost)
 	switch {
 	case b.StreamID == "" || len(b.StreamID) > 128 || cleanText(b.StreamID, 128) != b.StreamID:
 		apiError(w, http.StatusBadRequest, errInvalidRequest, "stream_id is not usable")
@@ -73,7 +80,7 @@ func (s *Server) activityLimits() store.ActivityLimits {
 	if a.PerMachineMB <= 0 {
 		a.PerMachineMB = 10
 	}
-	return store.ActivityLimits{Keep: a.Keep.D(), PerHost: int64(a.PerMachineMB) << 20}
+	return store.ActivityLimits{Keep: a.Keep.D(), PerHost: int64(a.PerMachineMB) << 20, Late: activityLate}
 }
 
 // webSpan is a time in one state.

@@ -152,6 +152,7 @@ type Machine struct {
 	CPUs     int    `json:"cpus"`
 	MemoryMB int    `json:"memory_mb"`
 	GPU      string `json:"gpu,omitempty"`
+	GPUs     int    `json:"gpus,omitempty"` // how many; an older host sends none
 	Zygote   string `json:"zygote_version"`
 }
 
@@ -321,7 +322,8 @@ var ActivityStates = []string{ActivityWorking, ActivityPaused, ActivityProblem, 
 
 // ActivityBatch is a run of records of what a machine did. Records are
 // numbered from 1 within a stream, as log lines are. A batch holds at most
-// MaxActivityRecords records.
+// MaxActivityRecords records. The service may take only the first part of a
+// batch that is much work; the Ack says where to go on.
 type ActivityBatch struct {
 	StreamID string           `json:"stream_id"`
 	First    int64            `json:"first"`
@@ -338,9 +340,10 @@ type ActivityRecord struct {
 }
 
 // ActivityInterval is a time in one state, at most MaxActivityInterval long.
-// Intervals do not overlap; one that starts where one before ended in the
-// same state and why continues it. Time that an interval kept before covers
-// is not taken again, nor is time after the service's clock.
+// Intervals do not overlap; intervals of the same state and why that meet
+// become one. Time that an interval kept before covers is not taken again,
+// nor time before the host joined. A time shorter than 10 seconds that meets
+// no interval of its state is left out.
 type ActivityInterval struct {
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`
@@ -360,7 +363,8 @@ const MaxActivityInterval = 24 * time.Hour
 // The counts of different sources add up. A host that restarts and keeps
 // its totals goes on with the same source; one that lost them takes a new
 // one. The service keeps at most MaxActivitySources sources for an hour and
-// leaves out the records of more.
+// leaves out the records of more, and of hours before the host joined or of
+// days that ended more than two days ago.
 type ActivityHour struct {
 	Start          time.Time `json:"start"`  // a whole hour
 	Source         string    `json:"source"` // at most 64 bytes

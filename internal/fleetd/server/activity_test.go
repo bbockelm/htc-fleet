@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
 )
 
 type machineActivity struct {
@@ -207,4 +208,28 @@ func testActivityBytesByDay(t *testing.T) {
 	if len(list.Machines) != 1 || *list.Machines[0].Totals.BytesIn != 7000 {
 		t.Errorf("tomorrow: machines %+v", list.Machines)
 	}
+}
+
+// A batch is charged by its records, which compress to almost nothing.
+func TestActivityCharged(t *testing.T) { synctest.Test(t, testActivityCharged) }
+
+func testActivityCharged(t *testing.T) {
+	f := newFleet(t)
+	h := f.joined(f.owner(), "one")
+	at := time.Now().Truncate(time.Hour)
+	b := api.ActivityBatch{StreamID: "s", First: 1, Records: make([]api.ActivityRecord, api.MaxActivityRecords)}
+	for i := range b.Records {
+		b.Records[i].Hour = &api.ActivityHour{Start: at} // no source: refused, and charged
+	}
+	for i := range 9 {
+		_, err := h.SendActivity(t.Context(), b)
+		if e, ok := err.(*testhost.Error); ok && e.Status == http.StatusTooManyRequests { //nolint:errorlint // the client returns it unwrapped
+			if i < 4 {
+				t.Errorf("slowed after %d batches", i)
+			}
+			return
+		}
+		wantCode(t, err, 400, errInvalidRequest)
+	}
+	t.Error("never slowed")
 }

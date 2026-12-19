@@ -229,7 +229,7 @@ func (x *timed) sumsOf(hosts []string, from, to time.Time, days bool) ActivityTo
 func TestActivityOverflow(t *testing.T) {
 	x := openTimed(t)
 	id, four := x.host("a"), x.host("b")
-	if _, err := x.db.ExecContext(t.Context(), `UPDATE hosts SET machine = '{"cpus":4}' WHERE id = ?`, four); err != nil {
+	if _, err := x.db.ExecContext(t.Context(), `UPDATE hosts SET machine = '{"cpus":4,"gpus":2}' WHERE id = ?`, four); err != nil {
 		t.Fatal(err)
 	}
 	t0 := x.at
@@ -249,11 +249,11 @@ func TestActivityOverflow(t *testing.T) {
 		}
 	}
 	for _, c := range []struct {
-		host  string
-		cores int64
-	}{{id, defaultCores}, {four, 4}} {
+		host        string
+		cores, gpus int64
+	}{{id, defaultCores, 0}, {four, 4, 2}} {
 		hour := x.sumsOf([]string{c.host}, t0, t0.Add(time.Hour), false)
-		if want := hourCaps(c.cores); hour.CPUCoreSeconds != want[0] || hour.GPUSeconds != want[1] || hour.JobsDone != want[2] ||
+		if want := hourCaps(c.cores, c.gpus); hour.CPUCoreSeconds != want[0] || hour.GPUSeconds != want[1] || hour.JobsDone != want[2] ||
 			hour.JobsCut != want[3] || hour.BytesIn != want[4] || hour.BytesOut != want[5] {
 			t.Errorf("%d cores: an hour is %+v, want %v", c.cores, hour, want)
 		}
@@ -439,19 +439,229 @@ func TestActivityDayOwner(t *testing.T) {
 	}
 }
 
-// Time after the service's clock is not taken.
-func TestActivityNotAhead(t *testing.T) {
+// A machine whose clock is a little ahead keeps its time, and what it sends
+// next goes on from there.
+func TestActivityAhead(t *testing.T) {
 	x := openTimed(t)
 	id := x.host("a")
 	t0 := x.at
 	x.at = t0.Add(time.Hour)
 	x.take(id, "s", 1, span(t0.Add(50*time.Minute), 13, "working", ""))
-	if got := x.show(id, t0, t0.Add(2*time.Hour)); got != "working 50-60" {
+	if got := x.show(id, t0, t0.Add(2*time.Hour)); got != "working 50-63" {
 		t.Errorf("got %s", got)
 	}
 	x.at = t0.Add(2 * time.Hour)
-	x.take(id, "s", 2, span(t0.Add(60*time.Minute), 30, "ready", ""))
-	if got := x.show(id, t0, x.at); got != "working 50-60, ready 60-90" {
+	x.take(id, "s", 2, span(t0.Add(63*time.Minute), 27, "working", ""), span(t0.Add(90*time.Minute), 30, "ready", ""))
+	if got := x.show(id, t0, x.at); got != "working 50-90, ready 90-120" {
 		t.Errorf("then %s", got)
+	}
+}
+
+// fill stores n intervals a millisecond long, step apart, as no intake would.
+func (x *timed) fill(id string, n int, from time.Time, step time.Duration) {
+	x.t.Helper()
+	tx, err := x.db.BeginTx(x.t.Context(), nil)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	for i := range n {
+		s := millis(from.Add(time.Duration(i) * step))
+		if _, err := tx.ExecContext(x.t.Context(), `INSERT INTO activity_intervals (host_id, start_ms, end_ms, state, why) VALUES (?,?,?,?,?)`, id, s, s+1, "ready", ""); err != nil {
+			x.t.Fatal(err)
+		}
+	}
+	if _, err := tx.ExecContext(x.t.Context(), `INSERT INTO activity_usage (host_id, intervals) VALUES (?,?)`, id, n); err != nil {
+		x.t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+func (x *timed) rows(id string) int {
+	x.t.Helper()
+	var n int
+	if err := x.read.QueryRowContext(x.t.Context(), `SELECT COUNT(*) FROM activity_intervals WHERE host_id = ?`, id).Scan(&n); err != nil {
+		x.t.Fatal(err)
+	}
+	return n
+}
+
+// The intervals near a time are read by the key, not by scanning a host's
+// history.
+func TestActivityIntervalPlan(t *testing.T) {
+	x := openTimed(t)
+	rows, err := x.read.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+intervalsAround, "a", 1, 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan []string
+	for rows.Next() {
+		var a, b, c int
+		var d string
+		if err := rows.Scan(&a, &b, &c, &d); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, d)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(plan, "\n")
+	if strings.Contains(all, "SCAN activity_intervals") || strings.Count(all, "SEARCH activity_intervals USING") != 2 ||
+		!strings.Contains(all, "(host_id=? AND start_ms<?)") || !strings.Contains(all, "(host_id=? AND start_ms>? AND start_ms<?)") {
+		t.Errorf("plan:\n%s", all)
+	}
+}
+
+// Work on a batch is bounded by rows, however long the history and however
+// the records are cut: a batch stops when it has done enough, and the host
+// sends the rest again.
+func TestActivityWork(t *testing.T) {
+	x := openTimed(t)
+	honest, heavy, frag := x.host("a"), x.host("b"), x.host("c")
+	t0 := x.at
+	x.fill(honest, 80_000, t0, 30*time.Second)
+	x.fill(heavy, 80_000, t0, time.Second)
+	x.at = t0.Add(80_000*30*time.Second + 24*time.Hour)
+
+	var recs []api.ActivityRecord
+	base := x.at.Add(-20 * time.Hour)
+	for i := range api.MaxActivityRecords {
+		recs = append(recs, span(base.Add(time.Duration(i)*30*time.Second), 0, []string{"working", "ready"}[i%2], ""))
+		recs[i].Interval.End = recs[i].Interval.Start.Add(15 * time.Second)
+	}
+	next, work, err := x.takeActivity(t.Context(), honest, "s", 1, recs, lim, keep)
+	if err != nil || next != int64(len(recs))+1 || work > 6*len(recs) {
+		t.Errorf("honest: next %d, work %d, %v", next, work, err)
+	}
+
+	// The time of these holds more intervals than any intake keeps.
+	recs = recs[:0]
+	for range api.MaxActivityRecords {
+		recs = append(recs, api.ActivityRecord{Interval: &api.ActivityInterval{Start: t0, End: t0.Add(24 * time.Hour), State: "ready"}})
+	}
+	next, work, err = x.takeActivity(t.Context(), heavy, "s", 1, recs, lim, keep)
+	if err != nil || next < 2 || next > int64(len(recs)) || work > batchWork+scanLimit+10 {
+		t.Errorf("heavy: next %d, work %d, %v", next, work, err)
+	}
+	if n := x.rows(heavy); n != 80_000 {
+		t.Errorf("heavy: %d rows", n)
+	}
+
+	// Time cut into pieces too short keeps few rows.
+	recs = recs[:0]
+	for i := range api.MaxActivityRecords {
+		at := t0.Add(time.Duration(i) * 3 * time.Second)
+		recs = append(recs, api.ActivityRecord{Interval: &api.ActivityInterval{Start: at, End: at.Add(3 * time.Second),
+			State: api.ActivityStates[i%len(api.ActivityStates)]}})
+	}
+	x.take(frag, "s", 1, recs...)
+	if n := x.rows(frag); n > 0 {
+		t.Errorf("fragments: %d rows", n)
+	}
+}
+
+// Intervals of a state that meet become one, whichever came first.
+func TestActivityJoin(t *testing.T) {
+	x := openTimed(t)
+	id := x.host("a")
+	t0 := x.at
+	x.at = t0.Add(2 * time.Hour)
+	x.take(id, "s", 1, span(t0, 10, "ready", ""), span(t0.Add(20*time.Minute), 10, "ready", ""), span(t0.Add(40*time.Minute), 10, "ready", ""))
+	x.take(id, "t", 1, span(t0.Add(10*time.Minute), 10, "ready", ""), span(t0.Add(30*time.Minute), 10, "owner", ""),
+		span(t0.Add(50*time.Minute), 10, "owner", ""), span(t0.Add(70*time.Minute), 5, "owner", ""), span(t0.Add(60*time.Minute), 10, "owner", ""))
+	if got := x.show(id, t0, x.at); got != "ready 0-30, owner 30-40, ready 40-50, owner 50-75" {
+		t.Errorf("got %s", got)
+	}
+	var n int64
+	if err := x.read.QueryRowContext(t.Context(), `SELECT intervals FROM activity_usage WHERE host_id = ?`, id).Scan(&n); err != nil || n != 4 || x.rows(id) != 4 {
+		t.Errorf("usage %d, rows %d, %v", n, x.rows(id), err)
+	}
+	// A piece too short of its own joins a neighbor of its state.
+	x.take(id, "u", 1, api.ActivityRecord{Interval: &api.ActivityInterval{Start: t0.Add(75 * time.Minute), End: t0.Add(75*time.Minute + 5*time.Second), State: "owner"}})
+	if got := x.show(id, t0, x.at); !strings.HasSuffix(got, "owner 50-75") || x.rows(id) != 4 {
+		t.Errorf("then %s", got)
+	}
+}
+
+// Nothing counts from before the machine joined.
+func TestActivityBeforeJoining(t *testing.T) {
+	x := openTimed(t)
+	created := x.at
+	id := x.host("a")
+	x.at = created.Add(2 * time.Hour)
+	old := created.Add(-30 * 24 * time.Hour)
+	x.take(id, "s", 1,
+		api.ActivityRecord{Interval: &api.ActivityInterval{Start: old, End: old.Add(24 * time.Hour), State: "working"}},
+		api.ActivityRecord{Interval: &api.ActivityInterval{Start: created.Add(-time.Hour), End: created.Add(time.Hour), State: "ready"}},
+		hourRec(old, "z", counts{3600}), hourRec(created.Add(-time.Hour), "z", counts{3600}), hourRec(created, "z", counts{60}))
+	if got := x.show(id, old, x.at); got != fmt.Sprintf("ready %d-%d", 30*24*60, 30*24*60+60) {
+		t.Errorf("intervals %s", got)
+	}
+	if day := x.sumsOf(nil, old, x.at, true); day.CPUCoreSeconds != 60 || day.States["working"] != 0 || day.States["ready"] != time.Hour {
+		t.Errorf("days %+v", day)
+	}
+}
+
+// An hour of a day long over is not taken: what owners have read of whole
+// days stays.
+func TestActivityLate(t *testing.T) {
+	x := openTimed(t)
+	id := x.host("a")
+	t0 := x.at
+	x.at = t0.Add(4*24*time.Hour + time.Hour)
+	late := lim
+	late.Late = 48 * time.Hour
+	if _, err := x.TakeActivity(t.Context(), id, "s", 1, []api.ActivityRecord{hourRec(t0.Add(24*time.Hour), "a", counts{1}),
+		hourRec(t0.Add(2*24*time.Hour), "a", counts{10}), hourRec(t0.Add(4*24*time.Hour), "a", counts{100})}, late, keep); err != nil {
+		t.Fatal(err)
+	}
+	if got := x.sumsOf(nil, t0, x.at, true); got.CPUCoreSeconds != 110 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// An hour that pruning removed is not taken again.
+func TestActivityPruneBoundary(t *testing.T) {
+	x := openTimed(t)
+	id := x.host("a")
+	l := ActivityLimits{Keep: 48 * time.Hour, PerHost: 10 << 20}
+	h0 := x.at.Add(2 * time.Hour)
+	x.at = h0.Add(30 * time.Minute)
+	rec := hourRec(h0, "s", counts{1000})
+	if _, err := x.TakeActivity(t.Context(), id, "a", 1, []api.ActivityRecord{rec}, l, keep); err != nil {
+		t.Fatal(err)
+	}
+	for _, after := range []time.Duration{20 * time.Minute, 90 * time.Minute} {
+		x.at = h0.Add(l.Keep + after)
+		if err := x.Prune(t.Context(), Lifetimes{Activity: l.Keep, SessionIdle: time.Hour, Session: time.Hour, Approval: time.Hour,
+			RoutineAudit: time.Hour, Trail: time.Hour, People: time.Hour, Login: time.Hour}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := x.TakeActivity(t.Context(), id, fmt.Sprint(after), 1, []api.ActivityRecord{rec}, l, keep); err != nil {
+			t.Fatal(err)
+		}
+		if day := x.sumsOf(nil, h0.Truncate(24*time.Hour), x.at, true); day.CPUCoreSeconds != 1000 {
+			t.Errorf("%s after: the day has %d", after, day.CPUCoreSeconds)
+		}
+	}
+}
+
+// GPU time is held to the GPUs a machine reports.
+func TestActivityGPUs(t *testing.T) {
+	x := openTimed(t)
+	t0 := x.at
+	for machine, want := range map[string]int64{`{}`: 0, `{"gpu":"Test GPU"}`: 3600, `{"gpu":"Test GPU","gpus":4}`: 4 * 3600, `{"gpus":500}`: maxGPUs * 3600} {
+		x.at = t0
+		id := x.host(machine)
+		x.at = t0.Add(2 * time.Hour)
+		if _, err := x.db.ExecContext(t.Context(), `UPDATE hosts SET machine = ? WHERE id = ?`, machine, id); err != nil {
+			t.Fatal(err)
+		}
+		x.take(id, "s", 1, hourRec(t0, "a", counts{0, maxGPUs * 3600}))
+		if got := x.sumsOf([]string{id}, t0, x.at, false); got.GPUSeconds != want {
+			t.Errorf("%s: %d, want %d", machine, got.GPUSeconds, want)
+		}
 	}
 }

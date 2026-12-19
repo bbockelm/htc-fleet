@@ -548,13 +548,18 @@ kept off for the owner) and `ready`. A time that no machine's record covers is
 `off`.
 
 A batch holds at most 2000 records, and an interval is at most a day long.
-Time that the service already has, or that is after its clock, is not taken
-again. A machine counts an hour by source, such as one run of its sampler, and
-sends each source's totals for the hour so far; the service keeps the largest
-of each, so a record sent twice counts once. An hour adds up to no more than a
-machine can do: an hour of states, 3600 core-seconds for each processor core
-it reports (at most 4096, or 1024 if it reports none), 64 GPUs, 100,000 jobs
-and 100 Gbit/s each way.
+A batch that is much work is taken in part, and the machine sends the rest
+again; each record counts against the machine's share as 256 bytes. Time that
+the service already has, from before the machine joined, or more than 5
+minutes after the service's clock is not taken. Intervals of one state that
+meet become one; a time shorter than 10 seconds that meets none of its state
+is left out. A machine counts an hour by source, such as one run of its
+sampler, and sends each source's totals for the hour so far; the service keeps
+the largest of each, so a record sent twice counts once. Hours of days that
+ended more than two days ago are not taken. An hour adds up to no more than
+the machine says it can do: an hour of states, 3600 core-seconds for each
+processor core it reports (at most 512, or 8 if it reports none), 3600
+GPU-seconds for each GPU (at most 64), 100,000 jobs and 100 Gbit/s each way.
 
 The service keeps the states and the hours for `FLEETD_ACTIVITY_KEEP`, and
 totals by the day for good, also once a machine is removed. A day's totals
