@@ -37,12 +37,27 @@ const (
 
 	// releaseKeysPath serves the release keys, one per line.
 	releaseKeysPath = "/release-keys"
+
+	// repoRetryEvery is how often the service tries again to take the
+	// repository that another process holds.
+	repoRetryEvery = 30 * time.Second
 )
 
 // repoTools replaces the programs that write the indexes, in tests.
 type repoTools struct {
 	createRepo, ftpArchive func(context.Context, string) error
 	check                  func(path, format string) error
+	// retry replaces the ticker of waitForRepository, which reports on
+	// tried whether each try took the repository.
+	retry <-chan time.Time
+	tried chan<- bool
+}
+
+// repoBuilder is what builds the repository once the service holds it.
+type repoBuilder struct {
+	r       *pkgrepo.Repo
+	key     *pkgrepo.Key
+	armored []byte // the release keys, one after the other
 }
 
 // repository is the apt and dnf repository that the service serves.
@@ -69,8 +84,9 @@ func (s *Server) serviceHost() string {
 // openRepository copies the packages that the service offers into the
 // repository, and writes its indexes. Without packages or the programs that
 // write the indexes, there is no repository; that, and what goes wrong with
-// the repository, is logged and leaves the plain downloads. Only the
-// repository's key keeps the service from starting.
+// the repository, is logged and leaves the plain downloads. If another
+// process holds the repository, waitForRepository builds it once that one
+// lets go. Only the repository's key keeps the service from starting.
 func (s *Server) openRepository(ctx context.Context) error {
 	pkgs := s.packages()
 	if len(pkgs) == 0 {
@@ -114,11 +130,61 @@ func (s *Server) openRepository(ctx context.Context) error {
 	if s.tools != nil {
 		r.Check = s.tools.check
 	}
+	b := &repoBuilder{r: r, key: key, armored: armored}
+	if !s.buildRepository(ctx, b) {
+		s.log.Warn("another process uses the repository of htc-zygote; until it ends, machines are offered the downloads",
+			"dir", r.Dir, "retry_every", repoRetryEvery.String())
+		s.repoWaiting = b
+	}
+	return nil
+}
+
+// waitForRepository tries again and again to take the repository that
+// another process held when the service started, and builds it once it can,
+// until ctx ends.
+func (s *Server) waitForRepository(ctx context.Context) {
+	b := s.repoWaiting
+	if b == nil {
+		return
+	}
+	var tick <-chan time.Time
+	var tried chan<- bool
+	if s.tools != nil && s.tools.retry != nil {
+		tick, tried = s.tools.retry, s.tools.tried
+	} else {
+		t := time.NewTicker(repoRetryEvery)
+		defer t.Stop()
+		tick = t.C
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick:
+		}
+		done := s.buildRepository(ctx, b)
+		if tried != nil {
+			tried <- done
+		}
+		if done {
+			return
+		}
+	}
+}
+
+// buildRepository builds the repository and offers it, if it can take it.
+// It reports false only if another process holds it.
+func (s *Server) buildRepository(ctx context.Context, b *repoBuilder) bool {
+	r, key := b.r, b.key
 	unlock, err := r.Lock()
+	if errors.Is(err, pkgrepo.ErrLocked) {
+		return false
+	}
 	if err != nil {
 		s.log.Error("there is no repository of htc-zygote; machines are offered the downloads", "dir", r.Dir, "err", err)
-		return nil
+		return true
 	}
+	pkgs := s.packages()
 	sources := make([]pkgrepo.Source, 0, len(pkgs))
 	for _, p := range pkgs {
 		sources = append(sources, pkgrepo.Source{Name: p.Name, SHA256: p.SHA256, Open: func() (io.ReadCloser, error) { return p.Open() }})
@@ -129,32 +195,34 @@ func (s *Server) openRepository(ctx context.Context) error {
 	}
 	if x == nil {
 		_ = unlock() // a file that is only read
-		return nil
+		return true
 	}
 	root, err := os.OpenRoot(x.Dir)
 	if err != nil {
 		s.log.Error("the repository of htc-zygote", "dir", x.Dir, "err", err)
 		_ = unlock() // a file that is only read
-		return nil
+		return true
 	}
 	host := s.serviceHost()
 	repo := &repository{index: x, root: root, key: key.Public(), sources: pkgrepo.AptSources(s.cfg.PublicURL, host, key.Public()),
 		repoFile: pkgrepo.DNFRepo(s.cfg.PublicURL, host, x.GPGCheck), unlock: unlock}
 	if x.GPGCheck {
-		repo.releaseKeys = armored
+		repo.releaseKeys = b.armored
 	}
-	s.pkgRepo = repo
+	s.pkgRepo.Store(repo)
 	s.log.Info("machines are offered a repository of htc-zygote", "dir", r.Dir, "packages", x.Packages, "apt", x.Deb, "dnf", x.RPM,
 		"gpgcheck", x.GPGCheck, "key", key.Fingerprint())
-	return nil
+	return true
 }
 
-// closeRepository releases the repository's directory.
+// closeRepository releases the repository's directory. waitForRepository
+// has returned.
 func (s *Server) closeRepository() error {
-	if s.pkgRepo == nil {
+	repo := s.pkgRepo.Swap(nil)
+	if repo == nil {
 		return nil
 	}
-	return errors.Join(s.pkgRepo.root.Close(), s.pkgRepo.unlock())
+	return errors.Join(repo.root.Close(), repo.unlock())
 }
 
 // repositoryKey reads the repository's key, or makes it.
@@ -267,7 +335,7 @@ func (s *Server) repoFile(w http.ResponseWriter, r *http.Request, _ *request) {
 	if !s.downloadAllowed(w, r) {
 		return
 	}
-	repo := s.pkgRepo
+	repo := s.pkgRepo.Load()
 	if repo == nil {
 		http.Error(w, noRepository, http.StatusNotFound)
 		return
@@ -301,7 +369,7 @@ func (s *Server) repoContent(w http.ResponseWriter, r *http.Request, _ *request)
 	if !s.downloadAllowed(w, r) {
 		return
 	}
-	repo := s.pkgRepo
+	repo := s.pkgRepo.Load()
 	if repo == nil {
 		http.Error(w, noRepository, http.StatusNotFound)
 		return
@@ -347,7 +415,7 @@ func (s *Server) repoContent(w http.ResponseWriter, r *http.Request, _ *request)
 // packages that the service offers now: by format, the address of the file
 // that sets it up on a machine.
 func (s *Server) repositoryOffers(pkgs []*builds.Package) map[string]string {
-	repo := s.pkgRepo
+	repo := s.pkgRepo.Load()
 	if repo == nil {
 		return nil
 	}

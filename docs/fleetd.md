@@ -777,8 +777,9 @@ the service's clock is ahead of a machine's, apt on that machine refuses
 
 The indexes are written in a new directory, `repo/index-*`, and
 `repo/current` names the one in use. While the service runs it holds a lock
-on `repo/.lock`; another service that finds it locked has no repository, says
-so in its log, and offers the downloads. The container has `createrepo_c` and
+on `repo/.lock`. A second service on the same data directory offers the
+downloads, and no repository, until the first exits; it tries the lock every
+30 seconds. The container has `createrepo_c` and
 `apt-ftparchive`. Without either, the log says so once and there is no
 repository of that format; the page offers the downloads.
 

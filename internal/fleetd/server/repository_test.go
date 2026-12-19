@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/clearsign"
@@ -314,21 +315,23 @@ func TestRepositoryKeyLost(t *testing.T) {
 }
 
 // While another process uses the repository, there is none, and that index
-// is left alone.
+// is left alone; once the other lets go, the service takes the repository
+// and offers it.
 func TestRepositoryInUse(t *testing.T) {
-	var held *pkgrepo.Repo
 	var index string
+	var unlock func() error
+	retry, tried := make(chan time.Time), make(chan bool)
 	f, _, logs := packageFleet(t, withRepository, func(f *fleet) {
-		held = &pkgrepo.Repo{Dir: filepath.Join(f.cfg.DataDir, repoDir)}
+		f.opts.tools.retry, f.opts.tools.tried = retry, tried
+		held := &pkgrepo.Repo{Dir: filepath.Join(f.cfg.DataDir, repoDir)}
 		if err := os.MkdirAll(filepath.Join(held.Dir, "index-other", "rpm"), 0o750); err != nil {
 			t.Fatal(err)
 		}
 		index = filepath.Join(held.Dir, "index-other")
-		unlock, err := held.Lock()
-		if err != nil {
+		var err error
+		if unlock, err = held.Lock(); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = unlock() })
 	})
 	if resp, body := fetch(t, f, "GET", "/repo/htc-fleet.repo", ""); resp.StatusCode != 404 || !strings.Contains(body, "no repository") {
 		t.Errorf("the repo file: %d %q", resp.StatusCode, body)
@@ -336,13 +339,35 @@ func TestRepositoryInUse(t *testing.T) {
 	if !strings.Contains(logs.String(), "another process uses the repository") {
 		t.Errorf("log:\n%s", logs)
 	}
-	if _, err := os.Stat(index); err != nil {
-		t.Errorf("the other's index: %v", err)
-	}
 	var s webSessionInfo
 	f.owner().get("/session", &s)
 	if s.Repository != nil || len(s.Packages) != 4 {
 		t.Errorf("session: %+v", s)
+	}
+	// Still held.
+	retry <- time.Now()
+	if <-tried {
+		t.Fatal("took a repository that another holds")
+	}
+	if _, err := os.Stat(index); err != nil {
+		t.Errorf("the other's index: %v", err)
+	}
+	if err := unlock(); err != nil {
+		t.Fatal(err)
+	}
+	retry <- time.Now()
+	if !<-tried {
+		t.Fatal("did not take the repository")
+	}
+	if repo := get200(t, f, "/repo/htc-fleet.repo"); !strings.Contains(repo, "repo_gpgcheck=1\n") {
+		t.Errorf("the repo file:\n%s", repo)
+	}
+	f.owner().get("/session", &s)
+	if len(s.Repository) != 2 {
+		t.Errorf("session: %+v", s.Repository)
+	}
+	if _, err := os.Stat(index); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the other's index is left: %v", err)
 	}
 }
 

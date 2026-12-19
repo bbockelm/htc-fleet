@@ -108,7 +108,8 @@ type Server struct {
 	enroll     enrollmentLimits
 	sendAds    sendAds // if not nil, replaces the advertiser's sending
 
-	pkgRepo            *repository // nil if there is none
+	pkgRepo            atomic.Pointer[repository] // nil if there is none
+	repoWaiting        *repoBuilder               // if another process holds the repository
 	tools              *repoTools
 	releasePackageKeys []keys.PackageKey
 	repoKeyBits        int
@@ -358,6 +359,7 @@ func (s *Server) Run(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { s.follow(background) })
 	wg.Go(func() { s.followUpdates(background) })
+	wg.Go(func() { s.waitForRepository(background) })
 	wg.Go(func() { s.prune(background) })
 	wg.Go(func() { s.journal.follow(background) })
 	if readers != nil {
