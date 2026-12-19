@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,7 +101,7 @@ func TestSettingsCheck(t *testing.T) {
 	w.write("", "ZYGOTE_WSL_DISK_GB = 10\n")
 	w.write("50-site.conf", "ZYGOTE_WSL_DISK_GB = 20\n")
 	var checked []string
-	w.p.Check = func(path string, dir bool) error {
+	w.p.Check = func(path string, _ bool) error {
 		checked = append(checked, filepath.Base(path))
 		if filepath.Base(path) == "50-site.conf" {
 			return errors.New("Users may write to it")
@@ -120,7 +121,7 @@ func TestWSLConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := WSLConfig(s, 16384)
+	text := VMConfig(s, 16384)
 	for _, want := range []string{"[wsl2]\nmemory=8192MB\nswap=0MB\ndefaultVhdSize=64GB\nvmIdleTimeout=60000\nnetworkingMode=nat\n",
 		"[general]\ninstanceIdleTimeout=-1\n", "[experimental]\nautoMemoryReclaim=dropCache\n", "Do not edit"} {
 		if !strings.Contains(text, want) {
@@ -131,11 +132,11 @@ func TestWSLConfig(t *testing.T) {
 		t.Error(text)
 	}
 	s.Processors, s.MemoryMB = 4, 2048
-	if text := WSLConfig(s, 16384); !strings.Contains(text, "memory=2048MB\nprocessors=4\n") {
+	if text := VMConfig(s, 16384); !strings.Contains(text, "memory=2048MB\nprocessors=4\n") {
 		t.Error(text)
 	}
 	for _, want := range []string{"systemd=true", "[automount]\nenabled=false", "[interop]\nenabled=false", "default=root"} {
-		if !strings.Contains(WSLConf(), want) {
+		if !strings.Contains(DistroConf(), want) {
 			t.Error(want)
 		}
 	}
@@ -157,7 +158,7 @@ func TestZygoteFiles(t *testing.T) {
 		!strings.HasSuffix(got[0][1], "\nFLEETD_URL = https://fleet.example.org\n") {
 		t.Fatalf("%q", got)
 	}
-	r := FilesReport(WSLConf(), got)
+	r := FilesReport(DistroConf(), got)
 	var b strings.Builder
 	if err := r.Encode(&b); err != nil {
 		t.Fatal(err)
@@ -167,7 +168,7 @@ func TestZygoteFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	conf, files2, err := ParseFiles(back)
-	if err != nil || conf != WSLConf() || len(files2) != 2 || files2[1] != got[1] {
+	if err != nil || conf != DistroConf() || len(files2) != 2 || files2[1] != got[1] {
 		t.Errorf("%v %q", err, files2)
 	}
 	bad := NewReport(KindFiles).Set("WslConf", "").Set("Zygote0Name", "../../passwd").Set("Zygote0Text", "")
@@ -194,7 +195,7 @@ func TestReports(t *testing.T) {
 	if r, err = d.Decode(); err != nil || r.Kind != KindLog {
 		t.Fatalf("%v %v", err, r)
 	}
-	if _, err = d.Decode(); err != io.EOF {
+	if _, err = d.Decode(); !errors.Is(err, io.EOF) {
 		t.Error(err)
 	}
 	for _, text := range []string{"X = 1\n-\n", "Kind = state\nbad line\n-\n", "Kind = state\nX = 1\n", "-\n",
@@ -280,7 +281,7 @@ func TestHostFrom(t *testing.T) {
 		t.Errorf("got\n%swant\n%s", r, want)
 	}
 	// A VPN that takes all traffic, with a better metric.
-	vpn := append(routes, Route{Prefix: p("0.0.0.0/0"), NextHop: a("10.255.0.1"), Metric: 5, Up: true})
+	vpn := append(slices.Clone(routes), Route{Prefix: p("0.0.0.0/0"), NextHop: a("10.255.0.1"), Metric: 5, Up: true})
 	if HostFrom(vpn, nil, "nat").DefaultRouteOK {
 		t.Error("a VPN's default route is OK")
 	}

@@ -2,6 +2,7 @@ package link
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func (s *syncBuffer) reports(t *testing.T) []*wsl.Report {
 	var out []*wsl.Report
 	for {
 		r, err := d.Decode()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return out
 		}
 		if err != nil {
@@ -90,7 +91,7 @@ func (w *world) serve(reports ...*wsl.Report) {
 
 func read(t *testing.T, path string) string {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // a test's file
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,8 +169,8 @@ func TestFiles(t *testing.T) {
 		}
 	}
 	files := [][2]string{{"20-windows-00-htc-fleet.conf", "FLEETD_URL = https://fleet.example.org\n"}}
-	w.serve(wsl.FilesReport(wsl.WSLConf(), files))
-	if read(t, w.l.P.WSLConf) != wsl.WSLConf() || read(t, filepath.Join(w.l.P.ZygoteDir, files[0][0])) != files[0][1] {
+	w.serve(wsl.FilesReport(wsl.DistroConf(), files))
+	if read(t, w.l.P.WSLConf) != wsl.DistroConf() || read(t, filepath.Join(w.l.P.ZygoteDir, files[0][0])) != files[0][1] {
 		t.Error("files not written")
 	}
 	if _, err := os.Stat(filepath.Join(w.l.P.ZygoteDir, "20-windows-10-old.conf")); !os.IsNotExist(err) {
@@ -184,7 +185,7 @@ func TestFiles(t *testing.T) {
 	// The same files again change nothing, and wsl.conf is not current until
 	// the distribution starts with it.
 	w.ran = nil
-	w.serve(wsl.FilesReport(wsl.WSLConf(), files))
+	w.serve(wsl.FilesReport(wsl.DistroConf(), files))
 	if len(w.ran) != 0 {
 		t.Errorf("%q", w.ran)
 	}

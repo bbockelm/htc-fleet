@@ -95,7 +95,12 @@ type Service struct {
 	nextID    int
 	waiters   map[string]*waiter
 	distress  time.Time
+	sent      chan struct{} // closed when a round of reports has gone out
+	backlog   []string      // log lines from while the link was down
 }
+
+// maxBacklog is how many log lines wait for the link.
+const maxBacklog = 200
 
 // waiter is a command that waits for the link's results.
 type waiter struct {
@@ -125,7 +130,7 @@ func (c *linkConn) send(r *wsl.Report) error {
 // New makes the service.
 func New(p Platform, logger *log.Logger) *Service {
 	return &Service{P: p, Log: logger, Timing: DefaultTiming, poke: make(chan struct{}, 1),
-		waiters: map[string]*waiter{}}
+		waiters: map[string]*waiter{}, sent: make(chan struct{})}
 }
 
 // Poke has the service send the owner's and the host's reports now, for
@@ -143,9 +148,35 @@ func (s *Service) logf(format string, args ...any) {
 	s.Log.Print(line)
 	s.mu.Lock()
 	c := s.conn
+	if c == nil {
+		s.backlog = append(s.backlog, time.Now().UTC().Format(time.RFC3339)+" "+line)
+		if len(s.backlog) > maxBacklog {
+			s.backlog = s.backlog[len(s.backlog)-maxBacklog:]
+		}
+	}
 	s.mu.Unlock()
 	if c != nil {
 		_ = c.send(wsl.NewReport(wsl.KindLog).Set("Line", line))
+	}
+}
+
+// WaitReported waits for two rounds of reports to go out after it is
+// called, at most d: after Poke, the owner's report then holds what
+// changed before.
+func (s *Service) WaitReported(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	for range 2 {
+		s.mu.Lock()
+		ch := s.sent
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-t.C:
+			return
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 
@@ -167,7 +198,7 @@ func (s *Service) Run(ctx context.Context) {
 			s.downSince = time.Now()
 		}
 		s.mu.Unlock()
-		s.Log.Printf("link: %v", err)
+		s.logf("link: %v", err)
 		s.P.KeepAwake(false)
 		if time.Since(started) >= s.Timing.Steady {
 			wait = s.Timing.Backoff
@@ -223,7 +254,7 @@ func (s *Service) load(ctx context.Context) (*wsl.Settings, *wsl.Report, error) 
 	s.settings = settings
 	s.vmStale = s.vmStale || vmStale
 	s.mu.Unlock()
-	return settings, wsl.FilesReport(wsl.WSLConf(), zygote), nil
+	return settings, wsl.FilesReport(wsl.DistroConf(), zygote), nil
 }
 
 // runLink runs the link once, until it ends.
@@ -259,6 +290,15 @@ func (s *Service) runLink(ctx context.Context) error {
 	if err := sendAll(s.P.Machine().Report(), files); err != nil {
 		return s.end(conn, cancel, readErr, err)
 	}
+	s.mu.Lock()
+	backlog := s.backlog
+	s.backlog = nil
+	s.mu.Unlock()
+	for _, line := range backlog {
+		if err := c.send(wsl.NewReport(wsl.KindLog).Set("Line", "while the distribution was down: "+line)); err != nil {
+			return s.end(conn, cancel, readErr, err)
+		}
+	}
 	lastFiles := files.Text()
 	report := time.NewTicker(s.Timing.Report)
 	defer report.Stop()
@@ -268,6 +308,10 @@ func (s *Service) runLink(ctx context.Context) error {
 		if err := sendAll(s.reports(settings)...); err != nil {
 			return s.end(conn, cancel, readErr, err)
 		}
+		s.mu.Lock()
+		close(s.sent)
+		s.sent = make(chan struct{})
+		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return s.end(conn, cancel, readErr, nil)

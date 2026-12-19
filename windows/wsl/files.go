@@ -19,8 +19,8 @@ const LinkProgram = "/usr/lib/htc-wsl/htc-wsl-link"
 // generated starts each file that htc-wsl writes.
 const generated = "# Written by htc-wsl from its settings each time it starts the distribution. Do not edit.\n"
 
-// WSLConf is the distribution's /etc/wsl.conf. Nothing in it is a setting.
-func WSLConf() string {
+// DistroConf is the distribution's /etc/wsl.conf. Nothing in it is a setting.
+func DistroConf() string {
 	return generated + `[boot]
 systemd=true
 [automount]
@@ -36,9 +36,9 @@ default=root
 `
 }
 
-// WSLConfig is .wslconfig in htc-fleet's profile. totalMB is the PC's
+// VMConfig is .wslconfig in htc-fleet's profile. totalMB is the PC's
 // memory, for the default of half of it.
-func WSLConfig(s *Settings, totalMB int) string {
+func VMConfig(s *Settings, totalMB int) string {
 	memory := s.MemoryMB
 	if memory == 0 {
 		memory = max(totalMB/2, 1024)

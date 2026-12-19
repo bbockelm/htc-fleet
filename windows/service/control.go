@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -108,6 +110,19 @@ func (s *Service) control(ctx context.Context, name string, c Client, line func(
 		for _, l := range s.status() {
 			line(l)
 		}
+		if settings != nil {
+			line("Settings:")
+			for l := range strings.SplitSeq(strings.TrimSpace(settings.Text()), "\n") {
+				line("  " + l)
+			}
+		}
+	case "enroll":
+		url := ""
+		if settings != nil {
+			url = settings.URL
+		}
+		inner := line
+		line = func(l string) { inner(OnlyFleetd(l, url)) }
 	}
 	if name != "status" {
 		s.logf("%s asked to %s", who(c), name)
@@ -154,4 +169,18 @@ func (s *Service) status() []string {
 		out = append(out, "Restart: waiting for jobs to finish, for new settings")
 	}
 	return out
+}
+
+var urlRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
+
+// OnlyFleetd hides, in what "htc-zygote enroll" prints, any address that is
+// not under FLEETD_URL.
+func OnlyFleetd(line, fleetd string) string {
+	prefix := strings.TrimRight(fleetd, "/")
+	return urlRE.ReplaceAllStringFunc(line, func(u string) string {
+		if prefix != "" && (u == prefix || strings.HasPrefix(u, prefix+"/") || strings.HasPrefix(u, prefix+"?")) {
+			return u
+		}
+		return "(an address not under FLEETD_URL)"
+	})
 }

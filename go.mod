@@ -23,6 +23,7 @@ require (
 	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.45.0
 	golang.org/x/time v0.16.0
+	golang.zx2c4.com/wireguard/windows v1.1.1
 	modernc.org/sqlite v1.64.0
 )
 

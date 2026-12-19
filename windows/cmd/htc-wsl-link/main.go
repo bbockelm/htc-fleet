@@ -19,14 +19,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "htc-wsl-link: run as root")
 		os.Exit(2)
 	}
+	if err := serve(); err != nil {
+		fmt.Fprintln(os.Stderr, "htc-wsl-link:", err)
+		os.Exit(1)
+	}
+}
+
+func serve() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	l := link.New(link.DefaultPaths, os.Stdout)
 	if err := l.RememberBoot(); err != nil {
 		fmt.Fprintln(os.Stderr, "htc-wsl-link:", err)
 	}
-	if err := l.Serve(ctx, os.Stdin, 5*time.Second); err != nil {
-		fmt.Fprintln(os.Stderr, "htc-wsl-link:", err)
-		os.Exit(1)
-	}
+	return l.Serve(ctx, os.Stdin, 5*time.Second)
 }

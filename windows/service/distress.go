@@ -67,7 +67,7 @@ func ReportingKey(path string) (*mldsa.PrivateKey, error) {
 // DistressReport is what the service tells fleetd when the distribution
 // stays down: a report of kind distress, then a report of kind signature
 // whose Signature is over the first report's bytes.
-func DistressReport(key *mldsa.PrivateKey, m wsl.Machine, problem string, now time.Time) ([]byte, error) {
+func DistressReport(key *mldsa.PrivateKey, m wsl.Machine, problem string, logs []string, now time.Time) ([]byte, error) {
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
@@ -76,6 +76,9 @@ func DistressReport(key *mldsa.PrivateKey, m wsl.Machine, problem string, now ti
 		Set("Time", now.UTC().Format(time.RFC3339)).Set("Nonce", hex.EncodeToString(nonce)).
 		Set("Hostname", m.Hostname).Set("Serial", m.Serial).Set("Model", m.Model).
 		Set("WindowsBuild", m.WindowsBuild).Set("Problem", problem)
+	for _, l := range logs {
+		r.Set("Log", l)
+	}
 	var b bytes.Buffer
 	if err := r.Encode(&b); err != nil {
 		return nil, err
@@ -133,6 +136,7 @@ func VerifyDistress(body []byte) (*wsl.Report, error) {
 type Distresser struct {
 	Key     *mldsa.PrivateKey
 	Machine func() wsl.Machine
+	Logs    func() []string // the end of the log, sent along
 	Client  *http.Client
 }
 
@@ -141,7 +145,11 @@ func (d *Distresser) Send(ctx context.Context, s *wsl.Settings, problem string) 
 	if s.URL == "" {
 		return errors.New("FLEETD_URL is not set")
 	}
-	body, err := DistressReport(d.Key, d.Machine(), problem, time.Now())
+	var logs []string
+	if d.Logs != nil {
+		logs = d.Logs()
+	}
+	body, err := DistressReport(d.Key, d.Machine(), problem, logs, time.Now())
 	if err != nil {
 		return err
 	}

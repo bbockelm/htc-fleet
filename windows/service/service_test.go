@@ -68,7 +68,7 @@ func newFake(t *testing.T, conf string) *fake {
 	}
 	write(t, f.places.Conf, conf)
 	write(t, f.lp.Uptime, "100.0 50.0\n")
-	write(t, f.lp.WSLConf, wsl.WSLConf())
+	write(t, f.lp.WSLConf, wsl.DistroConf())
 	return f
 }
 
@@ -462,7 +462,8 @@ func TestServiceCommandWhenDown(t *testing.T) {
 	})
 	f.get(func() { _ = f.current.Close() })
 	select {
-	case <-done:
+	case err := <-done:
+		t.Logf("the command ended: %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("the command was not answered")
 	}
@@ -512,7 +513,7 @@ func TestDistressReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := DistressReport(key, wsl.Machine{Hostname: "PC-1", Serial: "S1"}, "it broke", time.Unix(1e9, 0))
+	body, err := DistressReport(key, wsl.Machine{Hostname: "PC-1", Serial: "S1"}, "it broke", []string{"line 1", "line 2"}, time.Unix(1e9, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,5 +551,23 @@ func TestDistressReport(t *testing.T) {
 	again, err := ReportingKey(path)
 	if err != nil || !again.PublicKey().Equal(key.PublicKey()) {
 		t.Fatalf("the key changed: %v", err)
+	}
+}
+
+func TestOnlyFleetd(t *testing.T) {
+	const f = "https://fleet.example.org"
+	for in, want := range map[string]string{
+		"Open https://fleet.example.org/device?code=AB12 and enter AB12": "Open https://fleet.example.org/device?code=AB12 and enter AB12",
+		"Open https://fleet.example.org.evil.test/device":                "Open (an address not under FLEETD_URL)",
+		"Open http://fleet.example.org/device":                           "Open (an address not under FLEETD_URL)",
+		"Code: AB12":                                                     "Code: AB12",
+		"see https://fleet.example.org":                                  "see https://fleet.example.org",
+	} {
+		if got := OnlyFleetd(in, f+"/"); got != want {
+			t.Errorf("OnlyFleetd(%q) = %q", in, got)
+		}
+	}
+	if got := OnlyFleetd("https://fleet.example.org/x", ""); got != "(an address not under FLEETD_URL)" {
+		t.Errorf("with no FLEETD_URL: %q", got)
 	}
 }

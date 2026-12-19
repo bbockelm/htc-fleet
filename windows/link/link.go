@@ -197,7 +197,7 @@ func (l *Link) files(ctx context.Context, r *wsl.Report) error {
 	}
 	if changed {
 		if code, err := l.Run(ctx, reloadZygote, func(string) {}); err != nil || code != 0 {
-			return fmt.Errorf("htc-zygote did not read its new settings: exit %d, %v", code, err)
+			return fmt.Errorf("htc-zygote did not read its new settings: exit %d, %w", code, err)
 		}
 	}
 	l.sendState()
