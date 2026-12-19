@@ -255,6 +255,16 @@ test('settings take durations, sizes and networks, and staff test the central ma
   await page.getByRole('button', { name: 'Remove 10.1.0.0/16' }).click();
   await page.getByRole('button', { name: 'Save' }).click();
   await lab.said('applied', (d) => d.values?.HTC_EP_ALLOWED_NETWORKS === '');
+
+  // An owner may only give the same as the default or less.
+  const own = page.getByLabel('StartIdleTime', { exact: true });
+  await expect(own).toHaveAccessibleDescription(/Default: 15m. You may choose 15m or longer./);
+  await own.fill('5m');
+  await expect(own).toHaveAccessibleDescription(/The default is 15m. You can only choose a value that gives the same or less: 15m or longer./);
+  await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await own.fill('1h');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await lab.said('applied', (d) => d.values?.StartIdleTime === '3600');
 });
 
 test('staff find machines in the fleet', async ({ page, demo }) => {

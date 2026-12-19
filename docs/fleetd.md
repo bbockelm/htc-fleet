@@ -614,6 +614,29 @@ A machine's value comes from the machine itself if it has one, then from its
 profile, then from the release. Staff may set any variable of a machine; its
 owner only those in `SETTABLE_ATTRS_OWNER`.
 
+In a release of format 2, the profile's value of some knobs (or the release's
+default, if the profile sets none) is a limit: an owner may only choose a value
+that gives the fleet the same or less. Staff may choose any value.
+
+| Knob | An owner may choose |
+|---|---|
+| `StartIdleTime`, `RESERVED_MEMORY`, `RESERVED_DISK`, `StartFreeMemory`, `EvictFreeMemory`, `HurryFreeMemory`, `KillFreeMemory` | the limit or higher |
+| `DrainRetirement` | the limit or lower |
+| `HTC_EP_JOB_NETWORK` | the limit or before it in `none`, `vpn`, `nat` |
+| `HTC_EP_ALLOWED_NETWORKS` | networks within the limit's |
+| `HTC_EP_BLOCKED_NETWORKS` | the limit's networks, and any others |
+| `START` | `$(START) && (conditions)`: the limit with more conditions |
+
+A knob in the table that the release declares with another type may only
+have the limit's value. One with no value from the profile or the release
+only staff may set. Other variables in `SETTABLE_ATTRS_OWNER`, such as
+`CONDOR_HOST`, `CCB_OUTBOUND_NEXT_HOP` and `DEFAULT_CONTAINER_IMAGE`, have no
+limit. A value beyond the limit is not saved. When a new profile or commit makes an
+owner's saved value give more than the limit, the owner's value is kept but the
+limit's is in effect; for `HTC_EP_ALLOWED_NETWORKS` the machine gets the
+networks that both allow, and for `HTC_EP_BLOCKED_NETWORKS` those that either
+blocks, unless the release refuses that value; then the limit's is in effect. htc-fleetd logs each such value, and the machine's page shows both.
+
 A machine's page shows each variable under Settings, with its value and where
 it comes from. In a release of format 2 some knobs have fields of their own:
 `StartIdleTime` and `DrainRetirement` take durations such as `90s`, `15m` or

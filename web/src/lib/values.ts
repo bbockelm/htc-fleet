@@ -104,7 +104,7 @@ export function networkProblem(item: string, v4only = false): string {
   const v4 = ipv4(addr);
   const v6 = !v4 && ipv6(addr);
   const max = v4 ? 32 : 128;
-  const ok = (v4 || v6) && more === undefined && (bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= max));
+  const ok = (v4 || v6) && more === undefined && (bits === undefined || (/^(0|[1-9]\d{0,2})$/.test(bits) && Number(bits) <= max));
   if (ok && v6 && v4only) return 'This setting takes IPv4 networks only.';
   if (ok) return '';
   return v4only
