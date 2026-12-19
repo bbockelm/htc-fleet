@@ -165,3 +165,11 @@ func TestOtherParameterSetsAreRefused(t *testing.T) {
 		t.Error("signed with ML-DSA-44")
 	}
 }
+
+func TestReportOfAContainer(t *testing.T) {
+	r := sample()
+	r.Components[0].Report = []string{"report", "now"}
+	if err := r.Validate(); err != nil {
+		t.Errorf("report: %v", err)
+	}
+}

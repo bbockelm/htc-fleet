@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/docker"
@@ -109,16 +110,56 @@ func (l launchctl) Job(ctx context.Context, label string) (launchdJob, error) {
 	return parsePrint(out), nil
 }
 
+// Run runs a command as Exec does in a container: it keeps the first
+// docker.MaxExecOutput bytes of the output, and when ctx ends it kills the
+// command and what it started, and stops waiting for what keeps the output
+// open.
 func (launchctl) Run(ctx context.Context, _ string, cmd, env []string) (int, string, error) {
 	c := exec.CommandContext(ctx, cmd[0], cmd[1:]...) //nolint:gosec // a program that the policy allows
 	c.Env, c.Dir = env, "/"
-	out, err := c.CombinedOutput()
+	kill := func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
+	out := &docker.Limited{Left: docker.MaxExecOutput, Cut: docker.CutsOutput(ctx)}
+	w := &cutter{Limited: out, kill: kill}
+	c.Stdout, c.Stderr = w, w
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Cancel = kill
+	c.WaitDelay = runWaitDelay
+	err := c.Run()
+	if c.Process != nil {
+		_ = kill() // what it left running in the background
+	}
+	if w.cut {
+		return 0, out.String(), docker.ErrLongOutput
+	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-		return exit.ExitCode(), string(out), nil
+		return exit.ExitCode(), out.String(), nil
 	}
-	return 0, string(out), err
+	return 0, out.String(), err
 }
+
+// cutter kills a command whose output passed what is kept, if that ends it.
+type cutter struct {
+	*docker.Limited
+	kill func() error
+	mu   sync.Mutex
+	cut  bool
+}
+
+func (c *cutter) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n, err := c.Limited.Write(p)
+	if err != nil && !c.cut {
+		c.cut = true
+		_ = c.kill()
+	}
+	return n, err
+}
+
+// runWaitDelay is how long Run waits for the output to close once the
+// command ended or was killed.
+var runWaitDelay = 5 * time.Second
 
 // parsePrint reads what launchctl print says about a job: the lines one tab
 // in, such as "pid = 123" or "last exit code = 78: EX_CONFIG". A value that it
@@ -502,6 +543,9 @@ func (p *processHost) Remove(ctx context.Context, id string) error {
 	p.mu.Unlock()
 	return os.Remove(p.file(j.Label, ".json"))
 }
+
+// killsExecs says that a command that Exec runs ends when its context does.
+func (p *processHost) killsExecs() bool { return true }
 
 // Exec runs a command on the host as root, with the environment of hookEnv.
 func (p *processHost) Exec(ctx context.Context, id string, cmd []string) (int, string, error) {

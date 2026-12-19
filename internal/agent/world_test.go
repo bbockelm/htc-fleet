@@ -45,6 +45,9 @@ type world struct {
 	hangs   bool // the service never answers to the audit trail and logs
 	boot    time.Time
 	program *Program // nil if it may not update itself
+	// prove makes start prove a new version before it runs it, as the
+	// program does.
+	prove bool
 
 	mu      sync.Mutex
 	agent   *Agent
@@ -147,6 +150,14 @@ func (w *world) start(crashAt int) {
 	})
 	if err != nil {
 		w.t.Fatal(err)
+	}
+	if w.prove {
+		if !a.OnTrial() {
+			w.t.Fatal("not on trial")
+		}
+		if err := a.Prove(ctx); err != nil {
+			w.t.Fatal(err)
+		}
 	}
 	gone := make(chan struct{})
 	go func() {

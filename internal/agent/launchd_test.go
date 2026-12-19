@@ -3,12 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -420,5 +422,45 @@ func TestOverlaps(t *testing.T) {
 		if got := overlaps(c.a, c.b); got != c.want {
 			t.Errorf("overlaps(%v, %v) = %v", c.a, c.b, got)
 		}
+	}
+}
+
+// Run keeps the beginning of the output, and neither a command that runs on
+// nor one that leaves a child holding its output keeps it waiting.
+func TestLaunchctlRun(t *testing.T) {
+	defer func(d time.Duration) { runWaitDelay = d }(runWaitDelay)
+	runWaitDelay = 100 * time.Millisecond
+	var l launchctl
+	code, out, err := l.Run(t.Context(), "", []string{"sh", "-c", "head -c 10000 /dev/zero | tr '\\0' x; exit 3"}, nil)
+	if err != nil || code != 3 || len(out) != docker.MaxExecOutput {
+		t.Errorf("%d, %d bytes, %v", code, len(out), err)
+	}
+	start := time.Now()
+	code, out, err = l.Run(t.Context(), "", []string{"sh", "-c", "sleep 60 & echo $!"}, nil)
+	if code != 0 || time.Since(start) > 10*time.Second {
+		t.Errorf("a child holding the output: %d, %q, %v after %v", code, out, err, time.Since(start))
+	}
+	// What it left running is gone.
+	child, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		t.Fatalf("%q: %v", out, err)
+	}
+	for end := time.Now().Add(5 * time.Second); syscall.Kill(child, 0) == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Errorf("process %d still runs", child)
+			break
+		}
+	}
+	// With CutOutput, output past the most that is kept ends the command.
+	start = time.Now()
+	_, out, err = l.Run(docker.CutOutput(t.Context()), "", []string{"sh", "-c", "trap '' PIPE; yes"}, nil)
+	if !errors.Is(err, docker.ErrLongOutput) || len(out) != docker.MaxExecOutput || time.Since(start) > 10*time.Second {
+		t.Errorf("endless output: %d bytes, %v after %v", len(out), err, time.Since(start))
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	start = time.Now()
+	if _, _, err := l.Run(ctx, "", []string{"sh", "-c", "sleep 60 & sleep 60"}, nil); err == nil || time.Since(start) > 10*time.Second {
+		t.Errorf("one that runs on: %v after %v", err, time.Since(start))
 	}
 }
