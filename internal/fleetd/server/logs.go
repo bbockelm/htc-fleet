@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/logstore"
@@ -60,6 +61,34 @@ func logQuery(w http.ResponseWriter, r *http.Request) (logstore.Query, bool) {
 	return q, true
 }
 
+// jobOwner is each form in which HTCondor's logs name the user whose job it
+// is, with what the machine's owner sees in its place. Staff see the lines as
+// they came.
+var jobOwner = []struct {
+	re   *regexp.Regexp
+	with string
+}{
+	{regexp.MustCompile(`(Remote owner is ).*`), "${1}" + someUser},
+	{regexp.MustCompile(`\(owner: '.*?'\)`), "(owner: '" + someUser + "')"},
+	{regexp.MustCompile(`htcondor\.org/[^/\s'"]+/`), "htcondor.org/a-user/"},
+	{regexp.MustCompile(`(?i)(\b\w*(?:user|owner)\s*(?:=\?=|==|=)\s*)(?:"(?:[^"\\]|\\.)*"?|'[^']*'?|[^\s,;)\]]+)`), `${1}"` + someUser + `"`},
+}
+
+const someUser = "a user"
+
+// shownTo says how a viewer sees the lines of a machine's logs.
+func shownTo(q *request) func(string) string {
+	if q.staff {
+		return nil
+	}
+	return func(text string) string {
+		for _, o := range jobOwner {
+			text = o.re.ReplaceAllString(text, o.with)
+		}
+		return text
+	}
+}
+
 // readLogs reads a page, after waiting for others that read.
 func (s *Server) readLogs(ctx context.Context, id string, q logstore.Query) (*logstore.Page, error) {
 	select {
@@ -78,6 +107,7 @@ func (s *Server) webLogs(w http.ResponseWriter, r *http.Request, q *request) {
 	if !ok {
 		return
 	}
+	query.Shown = shownTo(q)
 	var wait <-chan time.Time
 	if query.After != "" && r.URL.Query().Get("wait") != "" {
 		wait = time.After(logWait)
@@ -129,6 +159,7 @@ func (s *Server) webLogDownload(w http.ResponseWriter, r *http.Request, q *reque
 	if !ok {
 		return
 	}
+	query.Shown = shownTo(q)
 	attach(w, "text/plain; charset=utf-8", q.host.ID+"-"+query.Source+"-"+time.Now().UTC().Format("20060102-150405")+".log")
 	if err := s.logs.Write(w, q.host.ID, query, func() error { return s.moreTime(w) }); err != nil {
 		s.cutOff(r, err)

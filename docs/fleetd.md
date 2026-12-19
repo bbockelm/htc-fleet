@@ -526,6 +526,13 @@ Machines send the logs of `htc-zygote` and of the components they run, but not t
 output of jobs. The machine's owner can turn that off on the machine. Staff and
 the owner can read, search, follow and download them on the machine's page.
 
+The owner does not see who ran a job on the machine. Where HTCondor's lines
+name the job's user in a known form, the owner sees `a user` instead, also in
+searches, downloads and the API: the startd's `Remote owner is` and
+`(owner: '...')`, attributes and `key=value` pairs whose names end in `User` or
+`Owner`, and HTCondor's per-user image tag `htcondor.org/<user>/`. Paths, URLs,
+image names and other text are shown as sent. Staff see every line as sent.
+
 They are kept as files in `logs/` in `FLEETD_DATA_DIR`. Lines are cut at 8 KiB, and
 control characters are removed. Where a machine dropped lines, the log says how
 many. A machine that sends too much is told to wait.

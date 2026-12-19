@@ -419,13 +419,12 @@ logged() { # component, pattern
     done
     die "spark-$1 did not write a line like: $2"
 }
-private() { # nothing of a job's, not who submitted it, and not the token
+private() { # nothing of a job's, and not the token
     for name in guard watch vpn ep; do docker logs "spark-$name" 2>/dev/null || true; done > "$work/logs" 2>&1
     grep -nE 'MARK-|reach internet' "$work/logs" && die "something of a job's was written"
-    grep -n submituser "$work/logs" && die "the user who submitted a job was named"
     tr -d '\n' < "$work/token" | tail -c 30 > "$work/token-end"
     grep -nFf "$work/token-end" "$work/logs" && die "the token was written"
-    ok "nothing of the jobs', no user and no token in $(wc -l < "$work/logs" | tr -d ' ') lines"
+    ok "nothing of the jobs' and no token in $(wc -l < "$work/logs" | tr -d ' ') lines"
 }
 as_user sh -c 'echo MARK-file > marked.txt'
 marks='transfer_input_files = marked.txt

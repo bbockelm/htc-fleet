@@ -2,8 +2,7 @@
 """Copy HTCondor's logs to standard output, with the daemon's name on each line.
 
 The daemons write files and never wait for this. What a job was given or wrote is left
-out: the starter's log has whole commands, with the job's arguments and environment. So
-is who submitted a job, since the machine's owner can read these lines.
+out: the starter's log has whole commands, with the job's arguments and environment.
 """
 
 import glob
@@ -24,19 +23,12 @@ LONGEST = 600
 STAMP = re.compile(r"\d\d/\d\d/\d\d \d\d:\d\d:\d\d ")
 NOISE = re.compile(r"STARTD_CRON job OWNER started|FILETRANSFER: (protocol|no test url|.* output:$)"
                    r"|checking for job environment vars")
-ANNOTATED = "htcondor.org/"  # HTCondor's tag on each image of a job, which names the user
 CUT = [
     (re.compile(re.escape(cs.LIB) + r"/docker\b.*"), "docker ..."),
     (re.compile(r"(?i)\b(arguments|args|environment|env)\b.*"), r"\1 ..."),
     (re.compile(r"://[^/\s'\"]*@"), "://...@"),
     (re.compile(r"(://[^\s'\"?]*)\?[^\s'\"]*"), r"\1?..."),
     (re.compile(r"eyJ[\w.-]{20,}"), "(token)"),
-    # Who submitted the job: the startd names the claim's user, HTCondor tags each image
-    # with the user, and the submitter's paths are in a failed transfer's message.
-    (re.compile(r"(Remote owner is ).*"), r"\1..."),
-    (re.compile(r"\(owner: '[^']*'\)"), "(owner: '...')"),
-    (re.compile(re.escape(ANNOTATED) + r"[^/\s'\"]+/"), ANNOTATED + ".../"),
-    (re.compile(r"/home/[^/\s'\"]+"), "/home/..."),
     (re.compile(r"[^\x20-\x7e]"), "?"),
 ]
 

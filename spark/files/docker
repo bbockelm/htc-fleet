@@ -179,14 +179,6 @@ def result(state):
             + (", out of memory" if state["OOMKilled"] else ""))
 
 
-def unannotated(image):
-    """An image's name without HTCondor's tag, which names the user: who submitted a job is
-    not logged."""
-    if image.startswith(ANNOTATED):
-        return image[len(ANNOTATED):].partition("/")[2]
-    return image
-
-
 def log_results(containers):
     """Log how each container ended, before it is removed."""
     for container in containers:
@@ -194,7 +186,7 @@ def log_results(containers):
             state, image = json.loads(subprocess.run(
                 [DOCKER, "container", "inspect", "-f", "[{{json .State}}, {{json .Config.Image}}]", container],
                 capture_output=True, text=True, timeout=10, check=True).stdout)
-            cs.log("ContainerLog", f"{job_of(container)}: {result(state)}; image {unannotated(image)}")
+            cs.log("ContainerLog", f"{job_of(container)}: {result(state)}; image {image}")
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             pass  # it is gone already
 
