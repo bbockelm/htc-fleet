@@ -20,8 +20,8 @@ async function look(page: Page, name: string) {
 }
 
 test('a view of the fleet is in the address and survives a reload', async ({ page, demo }) => {
-  await signIn(page, demo, 'stan', '/fleet');
-  const status = page.getByRole('status');
+  await signIn(page, demo, 'stan', '/fleet?view=software');
+  const status = page.getByRole('region', { name: 'Machines', exact: true }).getByRole('status');
   await expect(status).toHaveText('2,000 total');
   await expect(names(page)).toHaveCount(50);
 
@@ -29,7 +29,7 @@ test('a view of the fleet is in the address and survives a reload', async ({ pag
   await header(page, 'htc-zygote').getByRole('button').click();
   await expect(header(page, 'htc-zygote')).toHaveAttribute('aria-sort', 'descending');
   await expect(page.getByRole('row').nth(1)).toContainText('v1.10.0-rc1');
-  await page.getByLabel('State').selectOption('running');
+  await page.getByLabel('State', { exact: true }).selectOption('running');
   await page.getByLabel('Profile').selectOption('next');
   await page.getByLabel('Find').fill('physics');
   await expect(status).toHaveText('0 of 2,000');
@@ -59,7 +59,7 @@ test('a view of the fleet is in the address and survives a reload', async ({ pag
 
 test('a phone sorts with a list', async ({ page, demo }) => {
   await page.setViewportSize({ width: 360, height: 740 });
-  await signIn(page, demo, 'stan', '/fleet');
+  await signIn(page, demo, 'stan', '/fleet?view=software');
   await expect(header(page, 'Machine')).toBeHidden();
   await page.getByLabel('Sort by').selectOption({ label: 'Last contact, oldest first' });
   await expect(page).toHaveURL(/sort=seen/);
@@ -148,4 +148,81 @@ test('a machine whose owner turned the logs off says so', async ({ page, demo })
   await page.getByRole('button', { name: /^Audit log/ }).click();
   const audit = page.getByRole('region', { name: 'Audit log' }).first();
   await expect(audit.getByText('From the machine', { exact: true }).nth(1)).toBeVisible();
+});
+
+// both checks a page in light and dark, and keeps pictures of the whole of it.
+async function both(page: Page, name: string) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    const { violations } = await new AxeBuilder({ page }).analyze();
+    expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' ')}`), `${name} ${colorScheme}`).toEqual([]);
+    if (shots) await page.screenshot({ path: path.join(shots, `${name}-${colorScheme}.png`), fullPage: true });
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+}
+
+test('an owner sees what the machines did, on their list and on a machine', async ({ page, demo }) => {
+  await signIn(page, demo, 'olive');
+  const summary = page.getByRole('region', { name: 'What your machines did' });
+  await expect(summary.getByText('Running jobs')).toBeVisible();
+  const table = page.getByRole('table', { name: 'Machines' });
+  const reported = table.locator('tbody tr').filter({ has: page.getByRole('img') });
+  await expect(reported.first()).toBeVisible();
+  await both(page, 'contribution-mine');
+
+  await reported.first().getByRole('link').first().click();
+  const lane = page.getByRole('slider', { name: /^Status of / });
+  await expect(lane).toBeVisible();
+  await lane.focus();
+  const last = await lane.getAttribute('aria-valuetext');
+  await page.keyboard.press('Home');
+  await expect(lane).not.toHaveAttribute('aria-valuetext', last!);
+  const periods = page.getByRole('group', { name: 'Period' }).first();
+  await periods.getByRole('button', { name: '24 h' }).click();
+  await expect(page).toHaveURL(/period=24h/);
+  await both(page, 'contribution-machine-24h');
+  await periods.getByRole('button', { name: '7 day' }).click();
+  await expect(page.getByText('What this machine has done')).toBeVisible();
+  await both(page, 'contribution-machine');
+
+  await page.goto(demo.url + '/leaderboard');
+  await expect(page.getByRole('table').getByText(/^You/).first()).toBeVisible();
+  await both(page, 'leaderboard-people');
+  for (const unit of ['Teams', 'Institutions']) {
+    await page.getByRole('button', { name: unit }).click();
+    await expect(page).toHaveURL(new RegExp(`unit=${unit.toLowerCase()}`));
+    await expect(page.getByText('How to read:')).toBeVisible();
+    await both(page, `leaderboard-${unit.toLowerCase()}`);
+  }
+});
+
+test('staff chart the hours of the machines they select', async ({ page, demo }) => {
+  await signIn(page, demo, 'stan');
+  const asked = Date.now();
+  await page.goto(demo.url + '/fleet');
+  const chosen = page.getByText(/^[\d,]+ of 2,000 machines selected$/);
+  await expect(chosen).toHaveText('2,000 of 2,000 machines selected');
+  const bars = page.getByRole('slider', { name: /^How the 2,000 selected machines spent each hour/ });
+  await expect(bars).toBeVisible();
+  test.info().annotations.push({ type: 'fleet page with 2000 machines', description: `${Date.now() - asked} ms to the chart` });
+  const table = page.getByRole('table', { name: 'Machines in the fleet' });
+  await expect(table.getByRole('img').first()).toBeVisible();
+  await both(page, 'contribution-fleet');
+  await table.locator('tbody tr').first().getByRole('link').first().click();
+  await expect(page.getByRole('slider', { name: /^Status of / })).toBeVisible();
+  await both(page, 'contribution-machine-staff');
+  await page.goBack();
+
+  await page.getByRole('button', { name: 'Select none' }).click();
+  await expect(page.getByText('No machines selected. Choose some in the table below.')).toBeVisible();
+  await table.getByRole('checkbox').nth(0).check();
+  await table.getByRole('checkbox').nth(1).check();
+  await expect(chosen).toHaveText('2 of 2,000 machines selected');
+  await expect(page.getByRole('slider', { name: /^How the 2 selected machines/ })).toBeVisible();
+  await page.getByLabel('Find').fill('library');
+  await page.getByRole('button', { name: /^Select only these/ }).click();
+  await expect(chosen).toHaveText(/^[1-9][\d,]* of 2,000 machines selected$/);
+  await both(page, 'contribution-fleet-some');
+  await page.getByRole('button', { name: 'Select all', exact: true }).click();
+  await expect(chosen).toHaveText('2,000 of 2,000 machines selected');
 });
