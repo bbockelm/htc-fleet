@@ -118,6 +118,8 @@ logs, the firewall's and the VPN's messages, and a line for each of these: the
 owner comes or goes, jobs may start, must wait or must leave and why, a job's
 container ends, an image is downloaded. These name jobs, their owners, their
 executables and images, and give the machine's addresses and its idle time.
+The service shows the machine's owner `a user` where HTCondor names a job's
+user in a known form; staff see the lines as sent.
 
 Jobs' arguments, environments, files and output are left out, as are the token
 and the query part of URLs.

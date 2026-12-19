@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleetclient"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/logstore"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
@@ -456,5 +457,79 @@ func TestLogLimitsAreConfigured(t *testing.T) {
 	}
 	if m := olive.machine(h.Token.HostID); m.Logs[0].Bytes > 1<<20 || m.Logs[0].Bytes < 1<<19 {
 		t.Errorf("%d bytes are kept", m.Logs[0].Bytes)
+	}
+}
+
+// The machine's owner does not see who ran a job there; staff do.
+func TestLogsNameNoJobOwner(t *testing.T) {
+	f := newFleet(t)
+	olive, stan := f.owner(), f.staff()
+	h := f.joined(olive, "one")
+	lines := map[string]string{
+		"slot1_1: Remote owner is alice@chtc.wisc.edu":                                              "slot1_1: Remote owner is a user",
+		"slot1_1: Finished releasing claim <1.2.3.4:9618>#1#1#... (owner: 'o'brien@chtc.wisc.edu')": "slot1_1: Finished releasing claim <1.2.3.4:9618>#1#1#... (owner: 'a user')",
+		"Unable to docker rmi htcondor.org/alice_at_chtc.wisc.edu/chtc-job/alpine-3":                "Unable to docker rmi htcondor.org/a-user/chtc-job/alpine-3",
+		`Owner = "alice"`: `Owner = "a user"`,
+		`time=2026-12-19T10:00:00Z level=INFO msg="job started" job=27.0 user=alice@chtc.wisc.edu slot=1`: `time=2026-12-19T10:00:00Z level=INFO msg="job started" job=27.0 user="a user" slot=1`,
+		`RemoteUser = "alice \"al\" smith@chtc.wisc.edu"; AcctGroupUser='alice'`:                          `RemoteUser = "a user"; AcctGroupUser="a user"`,
+		"requirements: (TARGET.Owner == \"alice\")":                                                       "requirements: (TARGET.Owner == \"a user\")",
+		"OwnerIdleSeconds = 70 from /home/alice/x":                                                        "OwnerIdleSeconds = 70 from /home/alice/x",
+	}
+	l := testhost.NewLog("startd")
+	var sent []string
+	for line := range lines {
+		sent = append(sent, line)
+		l.Add(time.Now(), line)
+	}
+	if err := l.Push(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	q := url.Values{"source": {"startd"}}
+	for _, p := range []*browser{olive, stan} {
+		got := p.logs(h, q)
+		if len(got.Lines) != len(sent) {
+			t.Fatalf("%+v", got)
+		}
+		for i, line := range got.Lines {
+			want := lines[sent[i]]
+			if p == stan {
+				want = sent[i]
+			}
+			if line.Text != want {
+				t.Errorf("staff %v: %q, not %q", p == stan, line.Text, want)
+			}
+		}
+	}
+	if p := olive.logs(h, url.Values{"source": {"startd"}, "q": {"brien"}}); len(p.Lines) != 0 {
+		t.Errorf("the owner's search found %+v", p.Lines)
+	}
+	if p := stan.logs(h, url.Values{"source": {"startd"}, "q": {"brien"}}); len(p.Lines) != 1 {
+		t.Errorf("staff's search found %+v", p.Lines)
+	}
+	for _, p := range []*browser{olive, stan} {
+		status, text := p.request("GET", webPrefix+"/machines/"+h.Token.HostID+"/logs/download?source=startd", nil)
+		if named := strings.Contains(text, "o'brien") || strings.Contains(text, "alice@"); status != 200 || named != (p == stan) {
+			t.Errorf("staff %v: %d %q", p == stan, status, text)
+		}
+	}
+	// And so through the API, for tools
+	for _, p := range []*browser{olive, stan} {
+		r := f.reader(p)
+		got, err := r.Logs(t.Context(), h.Token.HostID, fleetclient.LogQuery{Source: "startd"})
+		if err != nil || len(got.Lines) != len(sent) {
+			t.Fatalf("%v %+v", err, got)
+		}
+		var text strings.Builder
+		if err := r.Download(t.Context(), h.Token.HostID, fleetclient.LogQuery{Source: "startd"}, &text); err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range got.Lines {
+			if want := map[bool]string{false: lines[sent[i]], true: sent[i]}[p == stan]; line.Text != want {
+				t.Errorf("staff %v through the API: %q, not %q", p == stan, line.Text, want)
+			}
+		}
+		if named := strings.Contains(text.String(), "o'brien"); named != (p == stan) {
+			t.Errorf("staff %v, the API's download: %q", p == stan, text.String())
+		}
 	}
 }

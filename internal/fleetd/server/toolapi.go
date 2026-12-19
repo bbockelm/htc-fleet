@@ -105,6 +105,7 @@ func (s *Server) apiMachineLogs(w http.ResponseWriter, r *http.Request, q *reque
 	if !ok {
 		return
 	}
+	query.Shown = shownTo(q)
 	p, err := s.readLogs(r.Context(), q.host.ID, query)
 	if errors.Is(err, logstore.ErrQuery) {
 		apiError(w, http.StatusBadRequest, errInvalidRequest, "before or after is not a position that a page gave")
@@ -127,6 +128,7 @@ func (s *Server) apiMachineLogDownload(w http.ResponseWriter, r *http.Request, q
 	if !ok {
 		return
 	}
+	query.Shown = shownTo(q)
 	attach(w, "text/plain; charset=utf-8", q.host.ID+"-"+query.Source+"-"+time.Now().UTC().Format("20060102-150405")+".log")
 	if err := s.logs.Write(w, q.host.ID, query, func() error { return s.moreTime(w) }); err != nil {
 		s.cutOff(r, err)
