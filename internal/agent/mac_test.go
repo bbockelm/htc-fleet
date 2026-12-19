@@ -213,15 +213,22 @@ func TestMacRemoval(t *testing.T) {
 		r := m.release("1")
 		r.Components = r.Components[:1]
 		g := m.want(r)
-		m.until("guard alone", 10*time.Minute, func() bool { return m.mac.jobs[LaunchdPrefix+"condor"] == nil && m.settled(g) })
-		for _, p := range []string{m.path("var/pool.d"), m.path("var/tokens.d"),
-			filepath.Join(m.cfg.stateDir, "launchd", LaunchdPrefix+"condor.plist"),
-			filepath.Join(m.cfg.stateDir, "launchd", LaunchdPrefix+"condor.json"),
-			filepath.Join(m.cfg.runDir, "logs", LaunchdPrefix+"condor.log")} {
-			if _, err := os.Lstat(p); !os.IsNotExist(err) {
-				t.Errorf("%s is still there: %v", p, err)
+		left := func() (paths []string) {
+			for _, p := range []string{m.path("var/pool.d"), m.path("var/tokens.d"),
+				filepath.Join(m.cfg.stateDir, "launchd", LaunchdPrefix+"condor.plist"),
+				filepath.Join(m.cfg.stateDir, "launchd", LaunchdPrefix+"condor.json"),
+				filepath.Join(m.cfg.runDir, "logs", LaunchdPrefix+"condor.log")} {
+				if _, err := os.Lstat(p); !os.IsNotExist(err) {
+					paths = append(paths, p)
+				}
 			}
+			return paths
 		}
+		// The files go once the process has gone, which may be after the
+		// release is in effect.
+		m.until("guard alone, and condor's files gone", 10*time.Minute, func() bool {
+			return m.mac.jobs[LaunchdPrefix+"condor"] == nil && m.settled(g) && len(left()) == 0
+		})
 		// The agent stops what is left when it ends.
 		m.end()
 		m.docker.mu.Lock()
