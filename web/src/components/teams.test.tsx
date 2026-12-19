@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamPage } from '@/app/teams/[id]/TeamPage';
-import { api, type Board, type Session, type Team, type TeamDetail } from '@/lib/api';
+import { api, type Board, type PeopleBoard, type Session, type Team, type TeamDetail } from '@/lib/api';
 import { splitGroups } from './Institutions';
 import { Leaderboard } from './Leaderboard';
 import { MachineTeamChoice } from './MachineTeam';
@@ -109,40 +109,77 @@ describe('MachineTeamChoice', () => {
 });
 
 describe('Leaderboard', () => {
-  const pending: Board = {
+  const lent = { machines: 2, products: ['DGX Spark'], gpus: true, offered_hours: 70 };
+  const teamBoard: Board = {
     unit: 'teams',
     period: '7d',
     by: 'gpu',
-    totals: 'pending',
     entries: [
-      { id: 'c', title: 'Biostat ML', institution: uw, machines: 9, rank: null, gpu_hours: null, core_hours: null, hours: null },
-      { id: 'a', title: 'Chen Lab', institution: uw, machines: 5, rank: null, gpu_hours: null, core_hours: null, hours: null },
+      { id: 'c', title: 'Biostat ML', institution: uw, mine: false, visible: true, rank: 2, gpu_hours: 10, core_hours: 100, hours: 50, ...lent },
+      { id: 'a', title: 'Chen Lab', institution: uw, mine: true, visible: true, rank: 1, gpu_hours: 20.25, core_hours: 50, hours: 60, ...lent },
+      { id: 'h', title: 'Hidden', mine: false, visible: false, rank: null, gpu_hours: 0, core_hours: 5, hours: 1, ...lent, gpus: false },
     ],
   };
-  it('lists by name, without ranks, until hours are counted', async () => {
-    vi.spyOn(api, 'board').mockResolvedValue(pending);
+  const people: PeopleBoard = {
+    period: '7d',
+    by: 'gpu',
+    you: { shown: false, name: 'Olive Ortiz', hidden: false, machines: 1 },
+    entries: [
+      { rank: 1, you: false, name: 'Chen Lab GPU crew', gpu_hours: 40, core_hours: 400, hours: 90, ...lent },
+      { rank: 2, you: true, gpu_hours: 0, core_hours: 300, hours: 80, ...lent, gpus: false, products: ['Workstation'] },
+      { rank: 3, you: false, gpu_hours: 2, core_hours: 30, hours: 10, ...lent },
+    ],
+  };
+  const session = (staff: boolean) => vi.spyOn(api, 'session').mockResolvedValue({ signed_in: true, name: 'Olive', staff, may_enroll: true, provider: 'idp', version: 'v1' });
+  const rows = () => screen.getAllByRole('row').slice(1);
+  it('ranks people, without saying who they are', async () => {
+    session(false);
+    vi.spyOn(api, 'peopleBoard').mockResolvedValue(people);
     show(<Leaderboard />);
-    expect(await screen.findByText(/Hours are not counted yet/)).toBeInTheDocument();
-    expect(screen.queryByRole('columnheader', { name: /Rank/ })).toBeNull();
-    expect(screen.queryByLabelText('Rank by')).toBeNull();
+    await screen.findByText('Chen Lab GPU crew');
+    expect(rows().map((r) => within(r).getAllByRole('cell')[1].textContent?.replace(/^Contributor/, ''))).toEqual(['Chen Lab GPU crew', 'You(shown to others as “A contributor”)', 'A contributor']);
+    // A person whose machines have no GPU has no GPU-hours, not 0 of them.
+    expect(within(rows()[1]).getByText('no GPU')).toBeInTheDocument();
+    expect(rows()[1]).toHaveClass('bg-busy-bg');
+    expect(screen.queryByRole('button', { name: /^Hide/ })).toBeNull();
   });
-  it('ranks, and switches to institutions', async () => {
+  it('saves how the person appears', async () => {
+    session(false);
+    vi.spyOn(api, 'peopleBoard').mockResolvedValue(people);
+    const set = vi.spyOn(api, 'setBoardName').mockResolvedValue({});
+    show(<Leaderboard />);
+    const name = await screen.findByLabelText('Name to show');
+    expect(name).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('Show my name on the leaderboard'));
+    fireEvent.change(name, { target: { value: ' Olive O. ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(set).toHaveBeenCalledWith(true, 'Olive O.'));
+  });
+  it('lets staff hide a person', async () => {
+    session(true);
+    const staffView = { ...people, entries: people.entries.map((e, i) => ({ ...e, you: false, person: { principal: `p${i}`, name: `Person ${i}` } })) };
+    vi.spyOn(api, 'peopleBoard').mockResolvedValue(staffView);
+    const hide = vi.spyOn(api, 'hideOnBoard').mockResolvedValue({});
+    show(<Leaderboard />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Hide Chen Lab GPU crew' }));
+    await waitFor(() => expect(hide).toHaveBeenCalledWith('p0', true));
+    expect(screen.getByText('· Person 2 (identifier p2)')).toBeInTheDocument();
+  });
+  it('ranks teams, and switches to institutions', async () => {
+    session(false);
+    act(() => window.history.replaceState(null, '', '/leaderboard?unit=teams'));
     const board = vi.spyOn(api, 'board').mockImplementation(async (unit) =>
       unit === 'teams'
-        ? {
-            ...pending,
-            totals: 'ready',
-            entries: [
-              { ...pending.entries[0], rank: 2, gpu_hours: 10, core_hours: 100, hours: 50 },
-              { ...pending.entries[1], rank: 1, gpu_hours: 20.25, core_hours: 50, hours: 60 },
-            ],
-          }
-        : { ...pending, unit: 'institutions', totals: 'ready', entries: [{ id: 'uw', title: 'UW–Madison', teams: 2, machines: 14, rank: 1, gpu_hours: 30, core_hours: 150, hours: 110 }] },
+        ? teamBoard
+        : { ...teamBoard, unit: 'institutions', entries: [{ id: 'uw', title: 'UW–Madison', teams: 2, mine: true, visible: true, rank: 1, gpu_hours: 30, core_hours: 150, hours: 110, ...lent }] },
     );
     show(<Leaderboard />);
     await screen.findByLabelText('Rank by');
-    expect(screen.getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('link')[0].textContent)).toEqual(['Chen Lab', 'Biostat ML']);
-    expect(screen.getByText('20.3')).toBeInTheDocument();
+    expect(rows().map((r) => within(r).getAllByRole('link')[0].textContent)).toEqual(['Chen Lab', 'Biostat ML', 'Hidden']);
+    expect(within(rows()[0]).getByText('(your team)')).toBeInTheDocument();
+    expect(within(rows()[2]).getByText('Not yet visible')).toBeInTheDocument();
+    expect(within(rows()[0]).getAllByRole('cell')[4]).toHaveTextContent('20');
+    expect(within(rows()[2]).getByText('no GPU')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Rank by'), { target: { value: 'cpu' } });
     await waitFor(() => expect(board).toHaveBeenLastCalledWith('teams', '7d', 'cpu'));
     fireEvent.click(screen.getByRole('button', { name: 'Institutions' }));
