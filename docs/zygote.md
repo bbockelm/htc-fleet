@@ -426,7 +426,10 @@ start it while a file in `pool.d` holds anything but blank lines, comments,
 `COLLECTOR_HOST` and `AllowedJobs`.
 
 The package `htc-mac-VERSION.pkg` installs htc-zygote, its LaunchDaemon, the
-release keys, `htc-mac` and HTCondor, and writes `10-mac.conf`. Then:
+release keys, `htc-mac` and HTCondor, and writes `10-mac.conf`. Its
+`postinstall` fails unless `/opt/htc-zygote/htc-zygote` and each directory
+above it belong to root, are writable by root alone, have no access control
+list and are not links. Then:
 
 ```
 sudo htc-zygote install -service URL -release-keys /opt/htc-zygote/release-keys
