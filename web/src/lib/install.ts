@@ -1,8 +1,11 @@
-import type { ZygotePackage } from './api';
+import type { MacPackage, ZygotePackage } from './api';
 
 // packagedProgram is where the package puts htc-zygote. The installer's
 // program may come first in root's PATH.
 export const packagedProgram = '/usr/sbin/htc-zygote';
+
+// macProgram is where the Mac package puts htc-zygote.
+export const macProgram = '/opt/htc-zygote/htc-zygote';
 
 // archNames are what people call each architecture.
 export const archNames: Record<string, string> = { amd64: 'x86_64 (Intel or AMD)', arm64: 'ARM (aarch64)' };
@@ -20,13 +23,13 @@ export function quote(word: string): string {
 
 // connectSteps connect the package's program to the service, with the release
 // keys that the service trusts, and show the machine's code.
-function connectSteps(service: string): Step[] {
+function connectSteps(service: string, program = packagedProgram, enroll = 'htc-zygote'): Step[] {
   return [
     {
       what: 'Connect it to this service and start it:',
-      command: `curl -fsS ${quote(`${service}/release-keys`)} | sudo ${packagedProgram} install -service ${quote(service)} -release-keys -`,
+      command: `curl -fsS ${quote(`${service}/release-keys`)} | sudo ${program} install -service ${quote(service)} -release-keys -`,
     },
-    { what: "Show the machine's code:", command: 'sudo htc-zygote enroll' },
+    { what: "Show the machine's code:", command: `sudo ${enroll} enroll` },
   ];
 }
 
@@ -53,5 +56,18 @@ export function packageSteps(service: string, pkg: ZygotePackage): Step[] {
     },
     { what: 'Install it:', command: install },
     ...connectSteps(service),
+  ];
+}
+
+// macSteps download the Mac package, install it and connect it.
+export function macSteps(service: string, mac: MacPackage): Step[] {
+  const file = quote(mac.name);
+  return [
+    {
+      what: 'Download the package, and check that it arrived intact:',
+      command: `curl -fLO ${quote(mac.url)}\necho ${quote(`${mac.sha256}  ${mac.name}`)} | shasum -a 256 -c`,
+    },
+    { what: 'Install it:', command: `sudo installer -pkg ${file} -target /` },
+    ...connectSteps(service, macProgram, macProgram),
   ];
 }

@@ -316,7 +316,7 @@ func (e *engine) quiet(d *decision, v *view) bool {
 		return false
 	}
 	for about, w := range e.busy {
-		if about != "token" && w.what != "examine" {
+		if about != "token" && w.what != "examine" && w.what != "report" {
 			return false
 		}
 	}
@@ -342,7 +342,8 @@ func (a *Agent) OnTrial() bool { return a.engine.program.trial != nil }
 func (a *Agent) Replaced() bool { return a.engine.replaced }
 
 // Prove ends the trial of this program once it has reached Docker and the
-// service. It touches nothing else. If it fails, the caller exits.
+// service. It touches nothing else. If it fails, the caller exits. It must
+// return before Run starts, which reads the trial.
 func (a *Agent) Prove(ctx context.Context) error {
 	p := a.engine.program
 	a.log.Info("trying out this version", "version", p.trial.Version)

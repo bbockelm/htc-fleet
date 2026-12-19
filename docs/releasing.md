@@ -26,6 +26,7 @@
 | `htc-zygote` RPM and deb | For hosts that a package manager looks after; the RPMs are signed |
 | `chtc-spark-VERSION.json`, `chtc-spark-vpn-VERSION.json` | Signed releases for a fleet's configuration repository |
 | `htc-mac-VERSION.pkg` | For arm64 Macs: `htc-zygote`, `htc-mac` and HTCondor, signed and notarized; with its checksum |
+| `htc-mac-VERSION-arm64-unsigned.pkg` | The same, not signed, in place of it until signing is set up |
 | `SHA256SUMS` | Checksums |
 | `ghcr.io/bbockelm/htc-fleetd` | The web service as a container, with `htc-zygote` and its RPM and deb packages for hosts in `/usr/share/htc-fleet/zygote` |
 | `ghcr.io/bbockelm/htc-ep` | The execution point that the Spark releases run |
@@ -61,7 +62,11 @@ directory. `mac-stage` builds `htc-mac` and `htc-zygote`, and the review
 shows their SHA-256 digests. The signing job runs in `release-signing` too. It
 checks out the release's commit, takes the two programs from `mac-stage` after
 checking them against those digests, downloads HTCondor again, and stages and
-signs with `macmini/package` of that commit. One step makes the keychain and
+signs with `macmini/package` of that commit. It runs only when the repository
+variable `MACOS_SIGNING` is `true`. Until then the release gets the package
+that `mac-stage` made, unsigned, as `htc-mac-VERSION-arm64-unsigned.pkg`, and
+the install page of `htc-fleetd` shows it to staff alone. With signing set up,
+the release gets the signed package and not the unsigned one. One step makes the keychain and
 the notarytool key file from the secrets; the step that runs `make-pkg` gets
 only the identities' names, the key file and its IDs. If the Mac package fails,
 the rest is attached to the release and the publishing job fails. The secrets:

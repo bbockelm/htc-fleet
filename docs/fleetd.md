@@ -896,7 +896,8 @@ repository of that format; the page offers the downloads.
 The Add a machine page shows the commands that add the repository, install the
 version that the service has, and connect the machine; without a repository,
 the commands that download a package, check it against its sum, and install
-it.
+it. For Macs it links to the package attached to the service's GitHub release;
+an unsigned one only staff see. See [macOS](zygote.md#macos).
 
 ## Development
 

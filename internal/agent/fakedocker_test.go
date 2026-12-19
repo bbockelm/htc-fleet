@@ -42,8 +42,14 @@ type fakeDocker struct {
 	spoke      chan struct{} // closed when a container writes or ends
 	down       bool
 	execs      []string // "component: command"
-	log        []string // every change, in order
-	problems   []string
+	// reportOut is what the report command prints, if it is set. Otherwise
+	// it prints the cores of running jobs and how many reports there were.
+	reportOut string
+	reports   int
+	// reportHangs, if set, holds each report until it is closed.
+	reportHangs chan struct{}
+	log         []string // every change, in order
+	problems    []string
 }
 
 type fakeContainer struct {
@@ -361,7 +367,8 @@ func (s *session) Remove(_ context.Context, id string) error {
 }
 
 func (s *session) Exec(_ context.Context, id string, cmd []string) (code int, out string, err error) {
-	return code, out, s.change(func() error {
+	var hang chan struct{}
+	err = s.change(func() error {
 		c := s.containers[id]
 		if c == nil || !c.Running() {
 			return &docker.Error{Status: http.StatusConflict, Message: "not running"}
@@ -378,6 +385,13 @@ func (s *session) Exec(_ context.Context, id string, cmd []string) (code int, ou
 			if s.stuck[c.Image] || s.jobs() > 0 {
 				code = 1
 			}
+		case "report":
+			s.reports++
+			s.did("report %s", name)
+			out, hang = s.reportOut, s.reportHangs
+			if out == "" {
+				out = fmt.Sprintf("CpusBusy = %d\nJobsDone = %d\n", s.jobs(), s.reports)
+			}
 		case "reload":
 			if s.noReload {
 				code, out = 1, "it did not work\n"
@@ -385,6 +399,10 @@ func (s *session) Exec(_ context.Context, id string, cmd []string) (code int, ou
 		}
 		return nil
 	})
+	if hang != nil {
+		<-hang
+	}
+	return code, out, err
 }
 
 func (s *session) Logs(_ context.Context, _ string, _ int, _ bool, w io.Writer) error {

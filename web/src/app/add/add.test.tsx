@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { api, type Session, type ZygotePackage } from '@/lib/api';
-import { packageSteps, quote, repositorySteps } from '@/lib/install';
+import { api, type MacPackage, type Session, type ZygotePackage } from '@/lib/api';
+import { macSteps, packageSteps, quote, repositorySteps } from '@/lib/install';
 import AddMachine from './page';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -26,6 +26,10 @@ const packages = [
 const keys = ['ml-dsa-87:AAAA+/b=', 'ml-dsa-87:BBBB'];
 const base: Session = { signed_in: true, name: 'Olive', staff: false, may_enroll: true, provider: 'idp', version: 'v1', service, release_keys: keys };
 const script = `curl -fsSL ${service}/install.sh | sh`;
+const releases = 'https://github.com/o/r/releases/download/v1.2.3';
+const mac = (name: string, signed: boolean): MacPackage => ({ name, version: 'v1.2.3', sha256: sum('e'), url: `${releases}/${name}`, signed });
+const signedMac = mac('htc-mac-v1.2.3.pkg', true);
+const unsignedMac = mac('htc-mac-v1.2.3-arm64-unsigned.pkg', false);
 
 // show renders the page and waits until it has the session: before, it says
 // what it says without one.
@@ -119,6 +123,44 @@ describe('the Add a machine page', () => {
     expect(screen.queryByText(/apt install/)).not.toBeInTheDocument();
   });
 
+  it('offers the Mac package', async () => {
+    await show({ ...base, install: script, arches: ['amd64'], packages, mac: signedMac });
+    fireEvent.click(await screen.findByRole('radio', { name: 'macOS (.pkg)' }));
+    expect(screen.getByText(/htc-zygote v1.2.3, with HTCondor, for Apple silicon. Requires macOS 26 or later./)).toBeInTheDocument();
+    expect(commands()).toEqual([
+      `curl -fLO ${releases}/htc-mac-v1.2.3.pkg\necho '${sum('e')}  htc-mac-v1.2.3.pkg' | shasum -a 256 -c`,
+      'sudo installer -pkg htc-mac-v1.2.3.pkg -target /',
+      `curl -fsS ${service}/release-keys | sudo /opt/htc-zygote/htc-zygote install -service ${service} -release-keys -`,
+      'sudo /opt/htc-zygote/htc-zygote enroll',
+    ]);
+    expect(screen.queryByText(/unsigned/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Staff only')).not.toBeInTheDocument();
+  });
+
+  it('marks an unsigned Mac package as one for testing', async () => {
+    await show({ ...base, staff: true, mac: unsignedMac });
+    // The only way to install leaves nothing to choose.
+    expect(await screen.findByText('Unsigned, for testing')).toBeInTheDocument();
+    expect(screen.queryAllByRole('radio')).toEqual([]);
+    expect(screen.getByText('Staff only')).toBeInTheDocument();
+    expect(screen.getByText('xattr -d com.apple.quarantine htc-mac-v1.2.3-arm64-unsigned.pkg')).toBeInTheDocument();
+    expect(commands()[1]).toBe('sudo installer -pkg htc-mac-v1.2.3-arm64-unsigned.pkg -target /');
+  });
+
+  it('names an unsigned Mac package so among the others', async () => {
+    await show({ ...base, staff: true, install: script, arches: ['amd64'], mac: unsignedMac });
+    expect(await screen.findByRole('radio', { name: 'macOS (.pkg, unsigned)' })).not.toBeChecked();
+    expect(screen.queryByText('Unsigned, for testing')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: 'macOS (.pkg, unsigned)' }));
+    expect(screen.getByText('Unsigned, for testing')).toBeInTheDocument();
+  });
+
+  it('offers no Mac package without the keys that the service trusts', async () => {
+    await show({ ...base, release_keys: [], install: script, mac: signedMac });
+    expect(await screen.findByText(script)).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: /macOS/ })).not.toBeInTheDocument();
+  });
+
   it('says what to do without an installer or packages', async () => {
     await show(base);
     expect(await screen.findByText(/Install the htc-zygote package on the machine/)).toBeInTheDocument();
@@ -138,5 +180,9 @@ describe('packageSteps', () => {
     const repo = repositorySteps("https://a.example.org/$(x)", "https://a.example.org/$(x)/repo/htc-fleet.sources", { ...packages[0], version: "1.2.3-1'x" });
     expect(repo[0].command).toBe(`sudo curl -fsSLo /etc/apt/sources.list.d/htc-fleet.sources 'https://a.example.org/$(x)/repo/htc-fleet.sources'`);
     expect(repo[1].command).toBe(`sudo apt update && sudo apt install 'htc-zygote=1.2.3-1'\\''x'`);
+    const m = macSteps("https://a.example.org/$(x)", { ...signedMac, name: 'a b.pkg', url: 'https://a.example.org/a b.pkg' });
+    expect(m[0].command).toBe(`curl -fLO 'https://a.example.org/a b.pkg'\necho '${sum('e')}  a b.pkg' | shasum -a 256 -c`);
+    expect(m[1].command).toBe(`sudo installer -pkg 'a b.pkg' -target /`);
+    expect(m[3].command).toBe('sudo /opt/htc-zygote/htc-zygote enroll');
   });
 });

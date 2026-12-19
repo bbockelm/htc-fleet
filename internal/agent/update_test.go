@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -107,14 +108,11 @@ func TestUpdate(t *testing.T) {
 		if w.program.Sum != sum(goodProgram+"v2") {
 			t.Fatal("the new version is not in place")
 		}
+		w.prove = true
 		w.start(0)
-		if !w.agent.OnTrial() {
-			t.Fatal("not on trial")
-		}
-		// start does not wait for the proof as the real program does, which
-		// does no harm here.
-		if err := w.agent.Prove(t.Context()); err != nil {
-			t.Fatal(err)
+		w.prove = false
+		if w.agent.OnTrial() {
+			t.Fatal("still on trial")
 		}
 		w.until("a report", time.Minute, func() bool { st := w.fleet.Status(); return st.SelfUpdate == api.SelfUpdateOn && st.UpdateError == "" })
 		time.Sleep(time.Hour)
@@ -338,4 +336,25 @@ func TestStateFromTheFuture(t *testing.T) {
 	if s := st.get(); s.HostID != "h" || !s.Paused || s.MaxEpoch != 3 {
 		t.Errorf("%+v", s)
 	}
+}
+
+// A report that hangs does not hold the update of this program back.
+func TestUpdateWhileAReportHangs(t *testing.T) {
+	inWorld(t, func(_ *testing.T, w *world) {
+		w.installed()
+		g := w.want(reporting())
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.activity(StateReady)
+		hang := make(chan struct{})
+		defer close(hang)
+		w.docker.mu.Lock()
+		w.docker.reportHangs = hang
+		w.docker.mu.Unlock()
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		w.fleet.Offer(buildName, []byte(goodProgram+"v2"))
+		w.fleet.Want(api.Desired{Release: w.signed(reporting()), Update: w.update("v2", goodProgram+"v2", 5)})
+		w.replaced(5 * time.Minute)
+	})
 }
