@@ -155,6 +155,7 @@ async function both(page: Page, name: string) {
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
     await page.waitForLoadState('networkidle');
+    await page.evaluate(() => window.scrollTo(0, 0));
     const { violations } = await new AxeBuilder({ page }).analyze();
     expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' ')}`), `${name} ${colorScheme}`).toEqual([]);
     if (shots) await page.screenshot({ path: path.join(shots, `${name}-${colorScheme}.png`), fullPage: true });
@@ -223,9 +224,18 @@ test('staff chart the hours of the machines they select', async ({ page, demo })
   await both(page, 'contribution-machine-staff');
   await page.goBack();
 
-  // The machines that did the most are those with days of activity.
+  // Only the machines with days of activity.
+  const fleet = await (await page.request.get(demo.url + '/web/v1/fleet/activity?period=7d')).json();
+  const known = (m: { totals: { states: Record<string, number> } }) =>
+    Object.entries(m.totals.states).reduce((n, [state, seconds]) => n + (state === 'off' ? 0 : seconds), 0);
+  const full: string[] = fleet.machines.filter((m: { totals: { states: Record<string, number> } }) => known(m) > 100 * 3600).map((m: { label: string }) => m.label);
+  expect(full).toHaveLength(20);
   await page.getByRole('button', { name: 'Select none' }).click();
-  for (let i = 0; i < 20; i++) await table.getByRole('checkbox').nth(i).check();
+  for (const label of full) {
+    await page.getByLabel('Find').fill(label);
+    await table.getByRole('checkbox', { name: `Show ${label} in the chart`, exact: true }).check();
+  }
+  await page.getByLabel('Find').fill('');
   await expect(chosen).toHaveText('20 of 2,000 machines selected');
   await expect(page.getByRole('slider', { name: /^How the 20 selected machines/ })).toBeVisible();
   await both(page, 'contribution-fleet-20');

@@ -177,7 +177,7 @@ func pretendMarks(ctx context.Context, db *store.Store, dir string, h *store.Hos
 			continue
 		}
 		marks = append(marks,
-			mark{at, "zygote.component.draining", "ep", "release sample 1.1; running jobs may finish", map[string]any{"LimitSeconds": 600}},
+			mark{at, "zygote.component.draining", "ep", "release sample 1.1", map[string]any{"LimitSeconds": 600}},
 			mark{at.Add(20 * time.Minute), "zygote.release.proven", "sha256:demo", "", map[string]any{"Name": "sample", "Version": "1.1", "Epoch": 1}})
 		if roll(h.ID, at, "agent") < 0.3 {
 			marks = append(marks, mark{at.Add(time.Hour), "zygote.update.proven", "sha256:agent", "", map[string]any{"Version": "1.1.0"}})

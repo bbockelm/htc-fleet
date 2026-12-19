@@ -45,6 +45,15 @@ const fills: Record<Exclude<ActivityState, 'off'>, string> = {
 const markTones = { problem: 'fill-st-problem text-st-problem', muted: 'fill-muted text-muted', updating: 'fill-st-updating text-st-updating' };
 const markTone = (k: MarkKind) => markTones[markColor(k)];
 
+// MarkGlyph is a mark's sign, in its colour, as above the timeline.
+export function MarkGlyph({ kind }: { kind: MarkKind }) {
+  return (
+    <span aria-hidden="true" className={`mr-1.5 inline-block w-4 text-center ${markTone(kind)}`}>
+      {markGlyphs[kind]}
+    </span>
+  );
+}
+
 export function Swatch({ state }: { state: ActivityState }) {
   return <span aria-hidden="true" className={`swatch ${backgrounds[state]}`} />;
 }

@@ -6,7 +6,7 @@ import { api, type ActivityBucket, type ActivityMark, type ActivityPeriod, type 
 import { count, number } from '@/lib/format';
 import type { Column } from '@/lib/table';
 import { useView } from '@/lib/useView';
-import { HowTo, Legend, Segmented, Tile, Tiles, Timeline } from './charts';
+import { HowTo, Legend, MarkGlyph, Segmented, Tile, Tiles, Timeline } from './charts';
 import { DataTable } from './DataTable';
 import { Loaded, Section } from './ui';
 
@@ -182,9 +182,7 @@ const events: Column<ActivityMark>[] = [
     sort: (e) => markNames[e.kind],
     cell: (e) => (
       <span className="md:whitespace-nowrap">
-        <span aria-hidden="true" className="mr-1.5 inline-block w-4 text-center text-muted">
-          {markGlyphs[e.kind]}
-        </span>
+        <MarkGlyph kind={e.kind} />
         {markNames[e.kind]}
       </span>
     ),
