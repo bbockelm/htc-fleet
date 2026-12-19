@@ -56,6 +56,8 @@ var knobGiving = map[string]giving{
 	"HURRYFREEMEMORY": {way: wayAtLeast},
 	"KILLFREEMEMORY":  {way: wayAtLeast},
 
+	"HTC_EP_PELICAN_CACHE_SIZE": {way: wayAtMost}, // 0: no cache
+
 	"HTC_EP_ALLOWED_NETWORKS": {way: waySubset},
 	"HTC_EP_BLOCKED_NETWORKS": {way: waySuperset},
 	// none: nothing; vpn: what the broker's exit allows, from its address;

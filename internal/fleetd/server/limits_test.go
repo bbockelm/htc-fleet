@@ -186,14 +186,15 @@ func TestAddsConditions(t *testing.T) {
 func limitRelease() *release.Release {
 	r := knobRelease()
 	r.Variables = map[string]release.Variable{
-		"START":                   {Type: release.TypeExpr, Default: ptr("$(START)")},
-		"CONDOR_HOST":             {Type: "string", Default: ptr("cm.example.org")},
-		"StartIdleTime":           {Type: "int", Default: ptr("900"), Min: ptr(int64(60))},
-		"DrainRetirement":         {Type: "int", Default: ptr("14280")},
-		"RESERVED_MEMORY":         {Type: "int", Default: ptr("24576")},
-		"HTC_EP_JOB_NETWORK":      {Type: "enum", Enum: []string{"nat", "vpn", "none"}, Default: ptr("nat")},
-		"HTC_EP_ALLOWED_NETWORKS": {Type: "string", Default: ptr("")},
-		"HTC_EP_BLOCKED_NETWORKS": {Type: "string", Default: ptr("")},
+		"START":                     {Type: release.TypeExpr, Default: ptr("$(START)")},
+		"CONDOR_HOST":               {Type: "string", Default: ptr("cm.example.org")},
+		"StartIdleTime":             {Type: "int", Default: ptr("900"), Min: ptr(int64(60))},
+		"DrainRetirement":           {Type: "int", Default: ptr("14280")},
+		"RESERVED_MEMORY":           {Type: "int", Default: ptr("24576")},
+		"HTC_EP_PELICAN_CACHE_SIZE": {Type: "int", Default: ptr("0")},
+		"HTC_EP_JOB_NETWORK":        {Type: "enum", Enum: []string{"nat", "vpn", "none"}, Default: ptr("nat")},
+		"HTC_EP_ALLOWED_NETWORKS":   {Type: "string", Default: ptr("")},
+		"HTC_EP_BLOCKED_NETWORKS":   {Type: "string", Default: ptr("")},
 	}
 	return r
 }
@@ -221,7 +222,7 @@ func limitFleet(t *testing.T) (f *fleet, logs *lockedBuffer, olive, stan *browse
 	f.commit(map[string]any{
 		"releases/k1.json":      limitRelease(),
 		"profiles/default.json": nil,
-		"profiles/default.conf": limitProfile + "StartIdleTime = 2 * $(MINUTE)\nDrainRetirement = 3600\nHTC_EP_JOB_NETWORK = vpn\n" +
+		"profiles/default.conf": limitProfile + "StartIdleTime = 2 * $(MINUTE)\nDrainRetirement = 3600\nHTC_EP_JOB_NETWORK = vpn\nHTC_EP_PELICAN_CACHE_SIZE = 204800\n" +
 			"HTC_EP_ALLOWED_NETWORKS = 10.0.0.0/8,2001:db8::/32\nHTC_EP_BLOCKED_NETWORKS = 192.168.0.0/16\n",
 		"profiles/tight.conf": limitProfile + "StartIdleTime = 1 * $(HOUR)\n",
 	})
@@ -237,7 +238,7 @@ func limitFleet(t *testing.T) (f *fleet, logs *lockedBuffer, olive, stan *browse
 func setLimited(t *testing.T, f *fleet, olive, stan *browser, h, other *testhost.Host) map[string]string {
 	t.Helper()
 	id := h.Token.HostID
-	mine := map[string]any{"StartIdleTime": "600", "DrainRetirement": "1800", "RESERVED_MEMORY": "32768", "HTC_EP_JOB_NETWORK": "none",
+	mine := map[string]any{"StartIdleTime": "600", "DrainRetirement": "1800", "RESERVED_MEMORY": "32768", "HTC_EP_JOB_NETWORK": "none", "HTC_EP_PELICAN_CACHE_SIZE": "102400",
 		"HTC_EP_ALLOWED_NETWORKS": "10.1.0.0/16,2001:db8:1::/48", "HTC_EP_BLOCKED_NETWORKS": "192.168.0.0/16,172.16.0.0/12",
 		"CONDOR_HOST": "cm2.example.org"}
 	olive.set(200, id, mine)
@@ -265,13 +266,14 @@ func TestOwnerGivesLess(t *testing.T) {
 	for name, c := range map[string]struct {
 		value, says string
 	}{
-		"StartIdleTime":           {"1 * $(MINUTE)", "The profile's value is 2m. You can only choose a value that gives the same or less: 2m or longer."},
-		"DrainRetirement":         {"7200", "1h or shorter"},
-		"RESERVED_MEMORY":         {"1024", "The default is 24 GB."},
-		"HTC_EP_JOB_NETWORK":      {"nat", "vpn or none"},
-		"HTC_EP_ALLOWED_NETWORKS": {"10.0.0.0/8,192.168.1.0/24", "192.168.1.0/24 is not within it."},
-		"htc_ep_allowed_networks": {"8.0.0.0/6", "8.0.0.0/6 is not within it."},
-		"HTC_EP_BLOCKED_NETWORKS": {"192.168.0.0/17", "192.168.0.0/16 is missing."},
+		"StartIdleTime":             {"1 * $(MINUTE)", "The profile's value is 2m. You can only choose a value that gives the same or less: 2m or longer."},
+		"DrainRetirement":           {"7200", "1h or shorter"},
+		"RESERVED_MEMORY":           {"1024", "The default is 24 GB."},
+		"HTC_EP_PELICAN_CACHE_SIZE": {"204801", "200 GB or less"},
+		"HTC_EP_JOB_NETWORK":        {"nat", "vpn or none"},
+		"HTC_EP_ALLOWED_NETWORKS":   {"10.0.0.0/8,192.168.1.0/24", "192.168.1.0/24 is not within it."},
+		"htc_ep_allowed_networks":   {"8.0.0.0/6", "8.0.0.0/6 is not within it."},
+		"HTC_EP_BLOCKED_NETWORKS":   {"192.168.0.0/17", "192.168.0.0/16 is missing."},
 	} {
 		body := olive.expect(422, "POST", "/machines/"+id+"/values", map[string]any{"changes": map[string]any{name: c.value}}, nil)
 		if !strings.Contains(body, c.says) || !strings.Contains(body, "Not saved. You can only choose values that give the same as the profile or less.") {
@@ -328,7 +330,7 @@ func TestOwnerValueLimitedByProfile(t *testing.T) {
 		t.Errorf("the owner's value was not kept: %+v", v)
 	}
 	m := olive.machine(id)
-	for name, eff := range map[string]string{"StartIdleTime": "900", "DrainRetirement": "600", "RESERVED_MEMORY": "65536",
+	for name, eff := range map[string]string{"StartIdleTime": "900", "DrainRetirement": "600", "RESERVED_MEMORY": "65536", "HTC_EP_PELICAN_CACHE_SIZE": "0",
 		"HTC_EP_ALLOWED_NETWORKS": "10.1.2.0/24", "HTC_EP_BLOCKED_NETWORKS": "192.168.0.0/16,172.16.0.0/12,10.0.0.0/8"} {
 		if s := setting(m, name); s.Effective == nil || *s.Effective != eff || s.Own == nil || *s.Own != want[name] {
 			t.Errorf("%s: effective %v, own %v", name, s.Effective, s.Own)
@@ -340,7 +342,7 @@ func TestOwnerValueLimitedByProfile(t *testing.T) {
 		}
 	}
 	text := logs.String()
-	for _, name := range []string{"StartIdleTime", "DrainRetirement", "RESERVED_MEMORY", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS"} {
+	for _, name := range []string{"StartIdleTime", "DrainRetirement", "RESERVED_MEMORY", "HTC_EP_PELICAN_CACHE_SIZE", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS"} {
 		if !strings.Contains(text, "the more conservative value is in effect") || !strings.Contains(text, "variable="+name+" ") {
 			t.Errorf("no log line for %s:\n%s", name, text)
 		}
