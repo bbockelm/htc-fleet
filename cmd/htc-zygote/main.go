@@ -25,6 +25,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/agent"
+	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/internal/setup"
 	"github.com/bbockelm/htc-fleet/release"
@@ -90,6 +91,12 @@ func run(args []string) error {
 	case "version":
 		fmt.Println(strings.TrimSpace(version.Version + " " + version.Commit))
 		return nil
+	case "isolate":
+		// Not listed: the process that keeps the isolation, which the agent
+		// starts. Standard output is the agent's; nothing else may write to it.
+		out := os.Stdout
+		os.Stdout = os.Stderr
+		return agent.RunIsolation(ctx, os.Stdin, out)
 	case "package-files":
 		if fs.NArg() != 1 {
 			return errors.New("want a directory")
@@ -214,16 +221,27 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	if err != nil {
 		return err
 	}
+	var isolate []string
+	if runtime.GOOS == "linux" && running == "/proc/self/exe" {
+		// This very program, even after an update replaced the file.
+		isolate = []string{running, "htc-zygote", "isolate"}
+	}
 	a, unlock, err := agent.New(cfg, agent.Options{Program: &agent.Program{
 		Path: self, Sum: sum, Notice: setup.Stale(),
 		Mode: func(ctx context.Context) string { return setup.SelfUpdate(ctx, cfg) },
-	}})
+	}, IsolationCommand: isolate})
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	for _, w := range cfg.Warnings() {
 		a.Log().Warn(w)
+	}
+	if isolate != nil {
+		// Only the process that keeps the isolation uses CAP_NET_ADMIN.
+		if err := isolatechild.SetAside(); err != nil {
+			a.Log().Warn("could not set CAP_NET_ADMIN aside for the process that keeps the isolation", "error", err)
+		}
 	}
 	if a.OnTrial() {
 		// Until this is done a signal ends the program and nothing else.

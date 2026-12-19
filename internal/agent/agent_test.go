@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -427,6 +429,7 @@ func TestFailedDownloadDrainsNothing(t *testing.T) {
 // The agent crashes at every point of an upgrade, before and after each change
 // it makes. The outcome is the same, and the invariants in fakeDocker hold.
 func TestCrashDuringUpgrade(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		setup func(*world, *release.Release)
@@ -435,50 +438,74 @@ func TestCrashDuringUpgrade(t *testing.T) {
 		{"good", func(*world, *release.Release) {}, "2"},
 		{"bad", func(w *world, _ *release.Release) { w.docker.dies[image("ep-2")] = 5 * time.Second }, "1"},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			crashed := true
-			points := 0
-			for at := 1; crashed; at++ {
-				inWorld(t, func(t *testing.T, w *world) {
-					running(w)
-					w.job()
-					w.kill()
-					r := sample("2")
-					r.Components[0].Image = image("vpn-2")
-					c.setup(w, r)
-					g := w.want(r)
-					w.start(at)
-					done := func() bool {
-						if c.ends == "1" {
-							return w.runs("ep", "1") && w.runs("vpn", "1") && w.fleet.Status().RolledBack
-						}
-						return w.runs("ep", "2") && w.runs("vpn", "2") && w.settled(g)
+		// upgrade makes the upgrade with a crash at a point, or without one if
+		// that is zero or after the end. It returns how many points there were,
+		// and whether it crashed.
+		upgrade := func(t *testing.T, at int) (points int, crashed bool) {
+			inWorldAlone(t, func(t *testing.T, w *world) {
+				running(w)
+				w.job()
+				w.kill()
+				r := sample("2")
+				r.Components[0].Image = image("vpn-2")
+				c.setup(w, r)
+				g := w.want(r)
+				w.start(at)
+				done := func() bool {
+					if c.ends == "1" {
+						return w.runs("ep", "1") && w.runs("vpn", "1") && w.fleet.Status().RolledBack
 					}
-					go func() {
-						time.Sleep(10 * time.Minute)
-						w.finishJobs()
-					}()
-					w.until("an end or a crash", 4*time.Hour, func() bool { return w.session.isDead() || done() })
-					if crashed = w.session.isDead(); crashed {
-						points++
-						<-w.gone
-						w.stop()
-						w.start(0)
-						w.until("an end", 4*time.Hour, done)
-					}
-					w.docker.mu.Lock()
-					defer w.docker.mu.Unlock()
-					if len(w.docker.containers) != 2 || w.docker.jobs() != 0 {
-						t.Errorf("crash at %d left %d containers", at, len(w.docker.containers))
-					}
-				})
-				if t.Failed() {
-					t.Fatalf("crash point %d", at)
+					return w.runs("ep", "2") && w.runs("vpn", "2") && w.settled(g)
 				}
+				go func() {
+					time.Sleep(10 * time.Minute)
+					w.finishJobs()
+				}()
+				w.until("an end or a crash", 4*time.Hour, func() bool {
+					points = w.session.calls
+					return w.session.isDead() || done()
+				})
+				if crashed = w.session.isDead(); crashed {
+					<-w.gone
+					w.stop()
+					w.start(0)
+					w.until("an end", 4*time.Hour, done)
+				}
+				w.docker.mu.Lock()
+				defer w.docker.mu.Unlock()
+				if len(w.docker.containers) != 2 || w.docker.jobs() != 0 {
+					t.Errorf("crash at %d left %d containers", at, len(w.docker.containers))
+				}
+			})
+			return points, crashed
+		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			points, _ := upgrade(t, 0)
+			if t.Failed() {
+				return
 			}
-			t.Logf("%d crash points", points)
-			if points < 20 {
-				t.Errorf("only %d crash points", points)
+			var crashes atomic.Int32
+			t.Run("at", func(t *testing.T) {
+				for at := 1; at <= points; at++ {
+					t.Run(strconv.Itoa(at), func(t *testing.T) {
+						t.Parallel()
+						if _, crashed := upgrade(t, at); crashed {
+							crashes.Add(1)
+						}
+					})
+				}
+			})
+			// The run without a crash may have had fewer points than others.
+			for at := points + 1; !t.Failed(); at++ {
+				if _, crashed := upgrade(t, at); !crashed {
+					break
+				}
+				crashes.Add(1)
+			}
+			t.Logf("%d crash points", crashes.Load())
+			if crashes.Load() < 20 {
+				t.Errorf("only %d crash points", crashes.Load())
 			}
 		})
 	}

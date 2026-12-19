@@ -303,6 +303,19 @@ line, each with the hash of the one before. Older files are compressed.
 - A new release whose isolation is not in place for 2 minutes, while
   something is wrong, fails, and the previous one returns; on a machine that
   cannot isolate at all, at once. Without a previous release, it waits.
+- On Linux, a process of its own, `htc-zygote isolate`, keeps the rules. It
+  runs the same program file as the agent, with `CAP_NET_ADMIN` alone, no new
+  privileges, a nice value of 10, a 256 MiB data limit and 256 files; the agent
+  keeps `CAP_NET_ADMIN` out of its own effective set. The agent starts the
+  process again when it exits, sends nothing for 30 seconds, sends something
+  that is not a message, or, while a release is isolated, makes no pass for 1
+  minute, or before the first pass neither a pass nor a lookup for 5 minutes;
+  it waits 1 second at first, doubling to 1 minute, and from 1 second again
+  after a process that ran for 2 minutes. Until a new process has made a pass,
+  the isolation is not in place, `isolation_problem` says why, the report is
+  withdrawn, and the rules in the kernel stay. When the agent stops, starts
+  again or is replaced, the process ends with it and the rules stay; the next
+  agent starts its own.
 - While the rules are in place, `/run/htc-zygote/host/isolation` holds
   `Time` (seconds since boot, as `/proc/uptime`), `BlockedNets` and
   `Gateways` (IPv4), and `BlockedNets6` and `Gateways6` (IPv6, each gateway
@@ -362,6 +375,7 @@ the owner resumes. The release's epoch counts only once it is good.
 | Agent crashes 3 times in 10 minutes, in one boot | The components that run jobs and the jobs' containers stop: on Linux at once, through `htc-zygote stop-jobs`, which systemd runs after each crash; on a Mac at the next start. They start again once the agent has run 5 minutes and the isolation is in place. An update on trial does not count, nor does a stop, a reload, an update or a refusal of the settings |
 | The program itself cannot run, so neither can `stop-jobs` | Containers go on, and the rules in the kernel stay as they are |
 | A part of the agent panics | That part fails as it would on an error and starts again; the panic and its stack go to the service at most every 5 minutes |
+| Isolation process fails | The rules stay; it starts again; nothing isolated starts meanwhile |
 | Component exits | Its jobs are removed; it starts again after 5 seconds, then 10, up to 5 minutes |
 | Image cannot be downloaded | The running release goes on; nothing is drained |
 | Machine removed from the service | Everything stops at once |
@@ -536,4 +550,6 @@ platform: a Mac that is offered a release for Linux refuses it, and says so.
 ```
 go test -race ./...                              # any machine
 go test -tags e2e -timeout 60m -v ./e2e          # needs Docker
+CGO_ENABLED=0 go test -c -tags kernel -o agent.test ./internal/agent
+sudo ./agent.test -test.run Kernel               # the isolation process, as root
 ```

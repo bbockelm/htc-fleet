@@ -236,7 +236,7 @@ func TestAuditFull(t *testing.T) {
 	size := auditFileSize
 	auditFileSize = 8 << 10
 	defer func() { auditFileSize = size }()
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorldAlone(t, func(t *testing.T, w *world) {
 		running(w)
 		time.Sleep(10 * time.Minute)
 		w.setOffline(true)
