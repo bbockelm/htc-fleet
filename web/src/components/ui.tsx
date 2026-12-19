@@ -27,13 +27,14 @@ export function Card({ title, children, id }: { title?: string; children: React.
   );
 }
 
-// Section is a card whose heading opens and closes it. A closed one does not
-// render what it holds. hint says, in the heading, what is inside.
 // Shown says whether what is inside a Section is in view. What polls stops
 // while its section is closed.
 const Shown = createContext(true);
 export const useShown = () => useContext(Shown);
 
+// Section is a card whose heading opens and closes it. What it holds is made
+// when it is first opened and hidden while it is closed. hint says, in the
+// heading, what is inside.
 export function Section({ title, hint, open: initial = true, children }: { title: string; hint?: string; open?: boolean; children: React.ReactNode }) {
   const [open, setOpen] = useState(initial);
   // What is inside is made on the first opening, and kept after: closing a
