@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -12,6 +13,12 @@ import (
 	"testing"
 	"time"
 )
+
+// sipStatus is what csrutil says about System Integrity Protection.
+func sipStatus(t *testing.T) string {
+	out, _ := exec.CommandContext(t.Context(), "csrutil", "status").CombinedOutput()
+	return strings.TrimSpace(string(out))
+}
 
 // A job's environment reaches the wrapper before the wrapper confines itself.
 func TestJobCannotLoadCodeIntoTheWrapper(t *testing.T) {
@@ -26,15 +33,32 @@ __attribute__((constructor)) static void f(void) { open(getenv("TRACE"), O_CREAT
 	}
 	command(t, "clang", "-dynamiclib", "-o", lib, src)
 	env := []string{"DYLD_INSERT_LIBRARIES=" + lib, "TRACE=" + trace}
+	program := filepath.Join(b.dir, "bin", "htc-mac")
 
-	if out, err := b.run(env, b.probe); err == nil {
-		t.Fatal("the probe without arguments should fail:", out)
+	if err := checkWrapper(program); err != nil {
+		// On this Mac the hardened runtime does not keep DYLD_ variables out,
+		// so the Mac must take no jobs.
+		t.Logf("%s; %v", sipStatus(t), err)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		g := exec.CommandContext(ctx, program, "guard") //nolint:gosec // the test's own build
+		g.Env = bare()
+		if out, err := g.CombinedOutput(); err == nil || !strings.Contains(string(out), "DYLD_") {
+			t.Errorf("the guard did not refuse to start: %v: %s", err, out)
+		}
+	} else {
+		if out, err := b.run(env, b.probe); err == nil {
+			t.Fatal("the probe without arguments should fail:", out)
+		}
+		if _, err := os.Stat(trace); err == nil {
+			t.Error("the job's library ran outside the sandbox")
+		}
 	}
-	if _, err := os.Stat(trace); err == nil {
-		t.Error("the job's library ran outside the sandbox")
+	// Without the hardened runtime it does, so the checks above mean something.
+	command(t, "codesign", "-f", "-s", "-", program)
+	if checkWrapper(program) == nil {
+		t.Error("the guard's check passes a wrapper without the hardened runtime")
 	}
-	// Without the hardened runtime it does, so the check above means something.
-	command(t, "codesign", "-f", "-s", "-", filepath.Join(b.dir, "bin", "htc-mac"))
 	_, _ = b.run(env, b.probe)
 	if _, err := os.Stat(trace); err != nil {
 		t.Error("the library never ran, so this test proves nothing")
@@ -93,6 +117,10 @@ func TestGuardEndsWhatTheJobLeaves(t *testing.T) {
 	seconds("1000")
 	b := newBench(t, config{GuardSocket: filepath.Join(short, "s"), OwnerFile: filepath.Join(short, "owner"), IdleSeconds: 100, LeaveSeconds: 1, SimulateIdle: idle})
 	program := filepath.Join(b.dir, "bin", "htc-mac")
+	if err := checkWrapper(program); err != nil {
+		// TestJobCannotLoadCodeIntoTheWrapper checks that the guard refuses to start.
+		t.Skipf("the guard refuses to start on this Mac (%s): %v", sipStatus(t), err)
+	}
 	g := exec.Command(program, "guard")
 	g.Stderr, g.Env = os.Stderr, bare()
 	if err := g.Start(); err != nil {
@@ -144,6 +172,26 @@ func TestGuardEndsWhatTheJobLeaves(t *testing.T) {
 	wait("the end of the job", func() bool { return !running() })
 	if out, err := b.run(nil, "/bin/echo", "started"); err == nil || strings.Contains(out, "started") {
 		t.Error("a job started while the owner was there")
+	}
+
+	// A wrapper put in place after the guard started is checked before each job.
+	if err := ask(filepath.Join(short, "s"), "clean "+b.job); err != nil {
+		t.Fatal("clean:", err)
+	}
+	data, err := os.ReadFile(program) //nolint:gosec // the test's own
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := program + ".new"
+	if err := os.WriteFile(plain, data, 0o755); err != nil { //nolint:gosec // a program
+		t.Fatal(err)
+	}
+	command(t, "codesign", "-f", "-s", "-", plain)
+	if err := os.Rename(plain, program); err != nil {
+		t.Fatal(err)
+	}
+	if err := ask(filepath.Join(short, "s"), "clean "+b.job); err == nil || !strings.Contains(err.Error(), "DYLD_") {
+		t.Error("the guard prepared a job for a wrapper without the hardened runtime:", err)
 	}
 }
 

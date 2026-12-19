@@ -40,6 +40,28 @@ type Policy struct {
 	NetworkDrivers []string `json:"network_drivers,omitempty"`
 	// Isolation is what a release must do about isolated networks.
 	Isolation Isolation `json:"isolation,omitzero"`
+	// Programs are the programs of the host that a process may run, or run
+	// as its reload, drain or idle command, spelled exactly but for /etc,
+	// /tmp and /var, which are as good as /private/etc, /private/tmp and
+	// /private/var.
+	Programs []string `json:"programs,omitempty"`
+	// ConfigDirs are the directories of the host that a process may own
+	// whole: its config_dir, and the directory of its token_file.
+	ConfigDirs []string `json:"config_dirs,omitempty"`
+	// Environment names the variables of the environment that a process may
+	// set. Some, such as PATH and those that start with DYLD_, it may never
+	// set.
+	Environment []string `json:"environment,omitempty"`
+	// Users are the accounts, besides root, that a process may run as.
+	Users []string `json:"users,omitempty"`
+	// CondorSettings are the names of HTCondor's configuration that a
+	// process's files may set, in any case. A process's files hold nothing
+	// but such settings, comments and blank lines.
+	CondorSettings []string `json:"condor_settings,omitempty"`
+	// CondorExpressions are more such names, whose values HTCondor's
+	// configuration puts in parentheses within an expression. Each value
+	// must be one ClassAd expression that stays one there, with no $.
+	CondorExpressions []string `json:"condor_expressions,omitempty"`
 }
 
 // Bind is a host path that containers may see, with everything below it.
@@ -74,6 +96,9 @@ func (p *Policy) Validate() error {
 		if !filepath.IsAbs(b.Path) || filepath.Clean(b.Path) != b.Path {
 			return fmt.Errorf("allow.binds has %q, which is not a clean absolute path", b.Path)
 		}
+	}
+	if err := p.validateProcesses(); err != nil {
+		return err
 	}
 	return p.Isolation.validate()
 }
@@ -111,6 +136,9 @@ func (p *Policy) Refusals(r *release.Release, source func(release.Mount) error) 
 }
 
 func (p *Policy) checkComponent(c *release.Component, source func(release.Mount) error) (errs []error) {
+	if c.IsProcess() {
+		return p.checkProcess(c)
+	}
 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	if repo := Repository(c.Image); !p.AllowsImage(repo) {
 		bad("image %s is not allowed", repo)

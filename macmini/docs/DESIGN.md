@@ -8,8 +8,9 @@ Only programs built for macOS on arm64 can run. Linux, Apptainer and CUDA jobs c
 
 | Process | Account | Started by | Does |
 |---|---|---|---|
-| `htc-mac guard` | root | LaunchDaemon | watches the owner and the job, kills, cleans up between jobs |
-| `condor_master`, `condor_startd` | root and `_htcondor` | LaunchDaemon | one static slot, reached through CCB |
+| `htc-zygote` | root | LaunchDaemon | enrolls the Mac with the fleet service, and runs its release |
+| `htc-mac guard` | root | htc-zygote, as a launchd job | watches the owner and the job, kills, cleans up between jobs |
+| `condor_master`, `condor_startd` | root and `_htcondor` | htc-zygote, as a launchd job | one static slot, reached through CCB |
 | the job | `_htcjob1` | `condor_starter` | runs in the sandbox |
 
 `_htcondor` and `_htcjob1` are hidden accounts without a password or a shell. Each has a group of its own and is not in `staff`, whose members can read parts of each other's home directories.
@@ -33,11 +34,11 @@ A Jamf policy can set them with a script:
 ```
 cd /opt/htc-mac/etc
 plutil -replace allowed_users -json '["alice@example.edu", "bob@example.edu"]' htc-mac.json
-launchctl kickstart -k system/edu.wisc.chtc.htc-mac.guard
+launchctl kickstart -k system/edu.wisc.chtc.htc-fleet.guard
 /opt/htc-mac/libexec/reload-condor
 ```
 
-Restarting the guard ends a running job. A new version of the package keeps the file. A misspelled setting or a malformed user stops both daemons from starting.
+Restarting the guard ends a running job, and htc-zygote reports it as an exit of the guard. A new version of the package keeps the file. A misspelled setting or a malformed user stops the guard and HTCondor from starting.
 
 ## How a job is isolated
 
@@ -51,7 +52,7 @@ The profile, `sandbox/job.sb`, denies everything it does not name:
 - **Devices:** two IOKit clients, both for the GPU.
 - **Network:** none unless `proxy` is set, not even to the Mac itself. Unix sockets work inside the job's directory. One local port can be opened for the job's own server.
 
-The wrapper is signed with the hardened runtime, so a job's `DYLD_` variables have no effect on it.
+The wrapper is signed with the hardened runtime, so a job's `DYLD_` variables have no effect on it. The guard checks this when it starts and before each job, by running the wrapper with `DYLD_` variables. Where they reach it, as when System Integrity Protection is off, the guard does not start or refuses the job, and the Mac takes no jobs.
 
 Three things HTCondor offers to jobs run outside the wrapper, and are off: user-supplied transfer plugins, pre and post commands, and `condor_ssh_to_job`. Chirp is off too. HTCondor itself transfers files by URL, outside the sandbox, as `_htcjob1`.
 
@@ -154,20 +155,33 @@ Packet filter rules by account are a second layer, and also cover HTCondor's own
 
 ## Installing with Jamf
 
-`package/build` makes one package: the programs, HTCondor, two LaunchDaemons, and scripts that create the accounts, the volume and the configuration. It contains no secret. The package must be signed and notarized. `package/background.mobileconfig` keeps users from switching the daemons off. `package/remove` takes everything away again, and Jamf can run it as a policy.
+`make mac-pkg HTCONDOR=DIR` (through `package/build`) makes one package: `htc-mac`, HTCondor, htc-zygote and its LaunchDaemon, and scripts that create the accounts, the volume and the configuration. It contains no secret. The package must be signed and notarized; `package/make-pkg` does both when it is given the identities and the notarytool key. `package/background.mobileconfig` keeps users from switching the daemons off. `package/remove` takes everything away again, and Jamf can run it as a policy.
 
-Updates are new versions of the package. HTCondor and `htc-mac` do not update themselves on these Macs.
+The guard and HTCondor are the two process components of a release for `darwin/arm64` that the fleet service assigns:
+
+```
+{"name": "guard", "kind": "process", "program": "/opt/htc-mac/bin/htc-mac", "command": ["guard"]},
+{"name": "condor", "kind": "process", "program": "/opt/htc-mac/libexec/start-condor", "after": ["guard"],
+ "config_dir": "/private/var/htc-mac/pool.d",
+ "files": [{"path": "pool.conf", "template": "COLLECTOR_HOST = {{collector}}\n", "reload": true}],
+ "token_file": "/private/var/htc-mac/tokens.d/pool",
+ "reload": ["/opt/htc-mac/libexec/reload-condor"]}
+```
+
+The package's `postinstall` allows exactly these programs and directories, and the settings `COLLECTOR_HOST` and `AllowedJobs`, which must be one expression, in `pool.conf`, in `/etc/htc-zygote/config.d/10-mac.conf`. `docs/zygote.md` describes how htc-zygote runs them.
+
+Updates are new versions of the package. HTCondor, `htc-mac` and htc-zygote do not update themselves on these Macs.
 
 ### Enrolling a lab
 
 1. After installation each Mac makes its own ML-DSA-87 key. The private key never leaves the Mac.
-2. A Jamf extension attribute reports the key's thumbprint to Jamf with the inventory.
+2. A Jamf extension attribute reports the key's thumbprint, the `Thumbprint:` line of `htc-zygote key`, to Jamf with the inventory.
 3. A member of staff signs in to the fleet service and names the Jamf group "Lab 120". The service reads the group's thumbprints through the Jamf API, with an OAuth client that can only read computers.
 4. Each Mac starts the usual device flow. The service approves a request whose key is on the list and leaves all others waiting for a person. To get a token, the Mac must sign with that key.
 
 A stranger who has the package has a key that is not in Jamf, and waits. Without access to the Jamf API, staff upload the group's inventory export instead.
 
-[CONTRACT.md](CONTRACT.md) has the changes to the fleet service's interface that this needs.
+[CONTRACT.md](CONTRACT.md) has what the fleet service and htc-zygote still lack for this.
 
 ## Measurements
 
@@ -195,6 +209,8 @@ The sandbox made no difference that could be told from noise.
 
 ## Not yet run
 
-The prototype ran without administrator rights: one account, a personal pool, a simulated owner and simulated logins. These have not run: the package's scripts, the two accounts, cleaning up as root, Metal with nobody logged in, sleep, FileVault, packet filter rules, the proxy, MLX, and enrollment.
+The prototype ran without administrator rights: one account, a personal pool, a simulated owner and simulated logins. htc-zygote's tests run the guard and HTCondor as process components against a simulated launchd: start order, crashes, rollback, drain and replace, reloads, removal and the policy's refusals. They run `launchctl` against the real launchd in the user's own domain, and lint each plist that htc-zygote writes with `plutil`. The package is built unsigned.
+
+These have not run: the package's scripts, htc-zygote in the system domain as root, a component under another account, the two accounts, cleaning up as root, Metal with nobody logged in, sleep, FileVault, packet filter rules, the proxy, MLX, signing and notarizing, and enrollment.
 
 `demo/run` repeats the demonstration. `go test ./macmini/...` runs the hostile job.

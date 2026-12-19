@@ -24,6 +24,9 @@ import (
 func main() {
 	command := filepath.Base(os.Args[0])
 	args := os.Args[1:]
+	if len(args) == 1 && args[0] == dyldCheck {
+		reportDyld()
+	}
 	switch command {
 	case "job-wrapper":
 	case "prepare-job":

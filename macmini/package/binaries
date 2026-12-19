@@ -1,0 +1,30 @@
+#!/bin/bash
+# Builds the package's programs, htc-mac and htc-zygote for arm64, into DIR,
+# which must not exist.
+#
+#   package/binaries VERSION DIR
+#
+# COMMIT, if set, goes into htc-zygote's version.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+version=$1
+mkdir "$2"
+out=$(cd "$2" && pwd)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/htc-mac.XXXXXX")
+trap 'rm -r "${tmp:?}"' EXIT
+
+# Nobody's own settings for Go take part, apart from where its caches are.
+modcache=$(go env GOMODCACHE)
+cache=$(go env GOCACHE)
+build() { # DIR CGO OUTPUT PACKAGE [FLAGS...]
+    local dir=$1 cgo=$2 output=$3 package=$4
+    shift 4
+    (cd "$dir" && env -i PATH="$PATH" HOME="$tmp/home" TMPDIR="$tmp" GOMODCACHE="$modcache" GOCACHE="$cache" \
+        GOOS=darwin GOARCH=arm64 CGO_ENABLED="$cgo" go build -buildvcs=false -trimpath "$@" -o "$output" "$package")
+}
+build "$here/.." 1 "$out/htc-mac" ./cmd/htc-mac -ldflags=-s
+module=github.com/bbockelm/htc-fleet
+build "$repo" 0 "$out/htc-zygote" ./cmd/htc-zygote \
+    -ldflags="-s -w -X $module/version.Version=$version -X $module/version.Commit=${COMMIT:-}"

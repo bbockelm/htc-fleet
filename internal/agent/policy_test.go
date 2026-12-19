@@ -114,7 +114,7 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Service != "https://fleet.test" || c.StateDir() != "/var/lib/htc-zygote" || c.RunDir() != "/run/htc-zygote" ||
+	if c.Service != "https://fleet.test" || c.StateDir() != defaultStateDir || c.RunDir() != defaultRunDir ||
 		c.containerPrefix != "htc-" || !c.Allow.DockerSocket || !c.sendsLogs() || c.LogBufferMB != 64 || len(c.Warnings()) != 1 {
 		t.Errorf("%+v", c)
 	}
@@ -296,8 +296,8 @@ func TestRemovedPathSettings(t *testing.T) {
 	if err := saveInstalled(filepath.Join(t.TempDir(), "x.json"), w.kept, "https://fleet.test", []string{w.mine}); err != nil {
 		t.Fatal(err)
 	}
-	for _, setting := range []string{`"docker_socket_path": "/run/docker.sock"`, `"state_dir": "/var/lib/htc-zygote/"`,
-		`"run_dir": "/run/htc-zygote"`, `"container_prefix": "htc-"`} {
+	for _, setting := range []string{`"docker_socket_path": "/run/docker.sock"`, `"state_dir": "` + defaultStateDir + `/"`,
+		`"run_dir": "` + defaultRunDir + `"`, `"container_prefix": "htc-"`} {
 		w.write("{" + setting + "}")
 		c, err := w.load()
 		if err != nil {
@@ -308,7 +308,7 @@ func TestRemovedPathSettings(t *testing.T) {
 		if ws := c.Warnings(); len(ws) != 2 || !strings.HasPrefix(ws[0], name+" in ") || !strings.Contains(ws[0], "no longer a setting") {
 			t.Errorf("%s: %q", setting, ws)
 		}
-		if c.StateDir() != "/var/lib/htc-zygote" || c.RunDir() != "/run/htc-zygote" || c.containerPrefix != "htc-" {
+		if c.StateDir() != defaultStateDir || c.RunDir() != defaultRunDir || c.containerPrefix != "htc-" {
 			t.Errorf("%s: %+v", setting, c)
 		}
 	}

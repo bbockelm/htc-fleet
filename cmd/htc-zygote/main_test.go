@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -129,5 +132,37 @@ func TestDescribeAwaiting(t *testing.T) {
 				t.Errorf("the service's problem is shown: %v", problem)
 			}
 		})
+	}
+}
+
+// On a Mac the agent does not run from a file that others can change.
+func TestCheckSelf(t *testing.T) {
+	mine := filepath.Join(t.TempDir(), "htc-zygote")
+	if err := os.WriteFile(mine, []byte("x"), 0o700); err != nil { //nolint:gosec // a program
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(mine, link); err != nil {
+		t.Fatal(err)
+	}
+	var asked string
+	refuse := func(path string) error { asked = path; return errors.New("others can change it") }
+	if err := checkSelf("linux", mine, refuse); err != nil {
+		t.Errorf("linux: %v", err)
+	}
+	if err := checkSelf("darwin", link, refuse); err == nil || !strings.Contains(err.Error(), "others can change it") {
+		t.Errorf("darwin: %v", err)
+	}
+	if want, _ := filepath.EvalSymlinks(mine); asked != want {
+		t.Errorf("checked %q, not %q", asked, want)
+	}
+	if err := checkSelf("darwin", mine, func(string) error { return nil }); err != nil {
+		t.Errorf("root's: %v", err)
+	}
+	// Against the machine: a file of the test's own is not root's.
+	if runtime.GOOS == "darwin" && os.Geteuid() != 0 {
+		if err := checkSelf("darwin", mine, agent.CheckOwnedByRoot); err == nil {
+			t.Error("a program of the user's own was accepted")
+		}
 	}
 }

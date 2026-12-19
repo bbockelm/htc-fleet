@@ -36,7 +36,20 @@ func describeMachine() api.Machine {
 			break
 		}
 	}
+	m.Platform = runtime.GOOS + "/" + runtime.GOARCH
+	describePlatform(&m)
 	return m
+}
+
+// ioregSerial finds the serial number in what ioreg says about
+// IOPlatformExpertDevice.
+func ioregSerial(out string) string {
+	for line := range strings.Lines(out) {
+		if _, value, ok := strings.Cut(line, `"IOPlatformSerialNumber" = `); ok {
+			return strings.Trim(strings.TrimSpace(value), `"`)
+		}
+	}
+	return ""
 }
 
 func firstLine(path string) string { return field(path, "") }

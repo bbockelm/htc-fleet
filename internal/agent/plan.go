@@ -39,6 +39,8 @@ type meta struct {
 	DrainLimit  int               `json:"drain_limit,omitempty"`
 	StopTimeout int               `json:"stop_timeout,omitempty"`
 	JobLabel    string            `json:"job_label,omitempty"`
+	// Dirs are the directories of the host that a process owns.
+	Dirs []string `json:"dirs,omitempty"`
 }
 
 func (m *meta) stopTimeout() time.Duration {
@@ -86,10 +88,14 @@ func hash(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// makePlan verifies a desired state and works out what it means.
-func makePlan(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int) (*plan, error) {
+// makePlan verifies a desired state for a machine of the platform, and works
+// out what it means.
+func makePlan(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform string) (*plan, error) {
 	signed, err := release.Open(d.Release, keys)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkPlatform(signed, platform); err != nil {
 		return nil, err
 	}
 	if signed.Epoch < maxEpoch {
@@ -179,7 +185,11 @@ func (p *plan) hashAll() error {
 				DrainLimit: c.DrainLimitSeconds, StopTimeout: c.StopTimeoutSeconds, JobLabel: c.JobLabel,
 			},
 		}
-		p.images = addOnce(p.images, pinned(c.Image))
+		if c.IsProcess() {
+			p.parts[c.Name].meta.Dirs = c.HostDirs()
+		} else {
+			p.images = addOnce(p.images, pinned(c.Image))
+		}
 		p.token = p.token || c.TokenFile != ""
 	}
 	for _, n := range r.Networks {

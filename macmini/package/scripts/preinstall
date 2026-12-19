@@ -1,6 +1,13 @@
 #!/bin/bash
-# Stops what an earlier version left running.
+# Stops the LaunchDaemons of versions before htc-zygote started the guard and
+# HTCondor.
 for name in condor guard; do
     launchctl bootout "system/edu.wisc.chtc.htc-mac.$name" 2> /dev/null
 done
+
+# The program's directories that are already there must be root's alone.
+# shellcheck disable=SC1091 # root_only and zygote
+. "$(dirname "$0")/root-only"
+# shellcheck disable=SC2154 # root-only sets zygote
+root_only "$zygote" existing || { unsafe; exit 1; }
 exit 0

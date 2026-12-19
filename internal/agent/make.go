@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,26 +137,11 @@ func (m *maker) start(ctx context.Context, old *box) (id string, err error) {
 			return "", err
 		}
 	}
-	if err := m.pull(ctx, pinned(c.Image)); err != nil {
-		return "", err
-	}
-	mounts, err := m.mounts(ctx)
+	cfg, err := m.prepare(ctx)
 	if err != nil {
 		return "", err
 	}
-	profile := ""
-	if c.AppArmor != "" && m.info.AppArmor() {
-		if profile, err = m.loadProfile(ctx, c.Name, c.AppArmor); err != nil {
-			return "", err
-		}
-		if err := m.store.update(func(s *State) { s.Profiles = addOnce(s.Profiles, profile) }); err != nil {
-			return "", err
-		}
-	}
-	if err := m.writeFiles(false); err != nil {
-		return "", err
-	}
-	id, err = m.docker.Create(ctx, m.cfg.containerPrefix+c.Name, m.config(mounts, profile))
+	id, err = m.docker.Create(ctx, m.cfg.containerPrefix+c.Name, cfg)
 	if docker.IsConflict(err) {
 		return "", fmt.Errorf("another container in Docker is named %s, and was not made by htc-zygote", m.cfg.containerPrefix+c.Name)
 	}
@@ -173,6 +159,50 @@ func (m *maker) start(ctx context.Context, old *box) (id string, err error) {
 		return "", errors.Join(err, m.docker.Remove(context.WithoutCancel(ctx), id))
 	}
 	return id, nil
+}
+
+// prepare gets everything ready for the create request, and returns it.
+func (m *maker) prepare(ctx context.Context) (*docker.ContainerConfig, error) {
+	c := m.part.c
+	if c.IsProcess() {
+		return m.processConfig(), m.writeFiles(false)
+	}
+	if err := m.pull(ctx, pinned(c.Image)); err != nil {
+		return nil, err
+	}
+	mounts, err := m.mounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	profile := ""
+	if c.AppArmor != "" && m.info.AppArmor() {
+		if profile, err = m.loadProfile(ctx, c.Name, c.AppArmor); err != nil {
+			return nil, err
+		}
+		if err := m.store.update(func(s *State) { s.Profiles = addOnce(s.Profiles, profile) }); err != nil {
+			return nil, err
+		}
+	}
+	if err := m.writeFiles(false); err != nil {
+		return nil, err
+	}
+	return m.config(mounts, profile), nil
+}
+
+// processConfig is the create request of a process: Cmd is the program and
+// its arguments.
+func (m *maker) processConfig() *docker.ContainerConfig {
+	c := m.part.c
+	meta, _ := json.Marshal(m.part.meta)
+	cfg := &docker.ContainerConfig{
+		User: c.User, Cmd: append([]string{c.Program}, c.Command...),
+		Labels: map[string]string{labelComponent: c.Name, labelSpec: m.part.hash, labelMeta: string(meta)},
+	}
+	for name, value := range c.Env {
+		cfg.Env = append(cfg.Env, name+"="+value)
+	}
+	slices.Sort(cfg.Env)
+	return cfg
 }
 
 // mounts checks and prepares what the component mounts.
@@ -225,15 +255,24 @@ func (m *maker) mounts(ctx context.Context) ([]docker.Mount, error) {
 }
 
 // writeFiles writes the rendered files and the token, each by rename. With
-// reload set, only those that may change under a running container.
+// reload set, only those that may change under a running container. A process
+// has them in its own directories of the host.
 func (m *maker) writeFiles(reload bool) error {
 	c := m.part.c
 	dir := m.files.component(c.Name)
 	if err := makeDir(dir, 0o700); err != nil {
 		return err
 	}
-	if len(c.Files) > 0 {
-		config := filepath.Join(dir, "config")
+	config, tokenDir, tmp := filepath.Join(dir, "config"), filepath.Join(dir, "token"), dir
+	if c.IsProcess() {
+		config, tokenDir, tmp = c.ConfigDir, path.Dir(c.TokenFile), ""
+	}
+	switch {
+	case c.IsProcess() && c.ConfigDir != "":
+		if err := hostDir(config, 0o755, !reload); err != nil {
+			return err
+		}
+	case len(c.Files) > 0 && !c.IsProcess():
 		if !reload {
 			// The container before this one is gone, so nobody looks.
 			if err := os.RemoveAll(config); err != nil {
@@ -243,6 +282,8 @@ func (m *maker) writeFiles(reload bool) error {
 		if err := makeDir(config, 0o755); err != nil {
 			return err
 		}
+	}
+	if len(c.Files) > 0 {
 		for _, f := range c.Files {
 			if reload && !f.Reload {
 				continue
@@ -258,7 +299,7 @@ func (m *maker) writeFiles(reload bool) error {
 					return err
 				}
 			}
-			if err := writeFile(dir, filepath.Join(config, f.Path), []byte(f.Template), mode); err != nil {
+			if err := writeFile(cmp.Or(tmp, config), filepath.Join(config, f.Path), []byte(f.Template), mode); err != nil {
 				return err
 			}
 		}
@@ -266,14 +307,28 @@ func (m *maker) writeFiles(reload bool) error {
 	if c.TokenFile == "" {
 		return nil
 	}
-	tokenDir := filepath.Join(dir, "token")
-	if err := makeDir(tokenDir, 0o755); err != nil {
+	uid, gid := -1, -1 // the token is root's
+	if c.IsProcess() {
+		// The directory stays root's. A process that runs as an account
+		// reads its token, which belongs to that account, through it.
+		mode := fs.FileMode(0o700)
+		if c.User != "" {
+			mode = 0o711
+			var err error
+			if uid, gid, err = accountIDs(c.User); err != nil {
+				return err
+			}
+		}
+		if err := hostDir(tokenDir, mode, !reload); err != nil {
+			return err
+		}
+	} else if err := makeDir(tokenDir, 0o755); err != nil {
 		return err
 	}
 	if m.token == "" {
 		return nil
 	}
-	return writeFile(dir, filepath.Join(tokenDir, path.Base(c.TokenFile)), []byte(m.token+"\n"), 0o600)
+	return writeOwned(cmp.Or(tmp, tokenDir), filepath.Join(tokenDir, path.Base(c.TokenFile)), []byte(m.token+"\n"), 0o600, uid, gid)
 }
 
 // config is the create request.

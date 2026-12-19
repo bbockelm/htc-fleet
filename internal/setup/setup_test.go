@@ -84,7 +84,7 @@ func TestInstallFromThePackage(t *testing.T) {
 func TestInstallFromThePackageReplacesTheInstallers(t *testing.T) {
 	f := newHost(t, PackagedBinary, PackagedBinary, packagedUnit)
 	f.installedLocally(t)
-	for path := range localFiles() {
+	for path := range localFiles(false) {
 		if !f.exists(path) {
 			t.Fatalf("the installer left no %s", path)
 		}
@@ -101,7 +101,7 @@ func TestInstallFromThePackageReplacesTheInstallers(t *testing.T) {
 		t.Errorf("systemctl %v, want %v", f.calls, want)
 	}
 	gone := []string{localDir, localCommand}
-	for path := range localFiles() {
+	for path := range localFiles(false) {
 		gone = append(gone, path)
 	}
 	for _, path := range gone {

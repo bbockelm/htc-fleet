@@ -25,7 +25,12 @@ func DefaultPolicy() (*Policy, error) { return defaultPolicy() }
 
 // checkPolicy reports everything in a rendered release that p does not allow
 // on this machine.
-func checkPolicy(p *Policy, r *release.Release) error { return p.Check(r, checkBindSource) }
+func checkPolicy(p *Policy, r *release.Release) error {
+	if err := p.Check(r, checkBindSource); err != nil {
+		return err
+	}
+	return checkProcessPaths(r)
+}
 
 // checkBind checks one bind mount against p and this machine.
 func checkBind(p *Policy, m release.Mount) error { return p.CheckBind(m, checkBindSource) }

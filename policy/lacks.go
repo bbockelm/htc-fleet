@@ -59,7 +59,18 @@ func (p *Policy) Lacks(base *Policy) []string {
 		out = append(out, "isolation without required")
 	}
 	add("isolation.open_nets", missing(base.Isolation.OpenNets, func(n string) bool { return slices.Contains(p.Isolation.OpenNets, n) }))
+	add("programs", missing(base.Programs, func(n string) bool { return slices.Contains(p.Programs, n) }))
+	add("config_dirs", missing(base.ConfigDirs, func(n string) bool { return slices.Contains(p.ConfigDirs, n) }))
+	add("environment", missing(base.Environment, func(n string) bool { return slices.Contains(p.Environment, n) }))
+	add("users", missing(base.Users, func(n string) bool { return slices.Contains(p.Users, n) }))
+	add("condor_settings", missing(base.CondorSettings, func(n string) bool { return containsFold(p.CondorSettings, n) }))
+	add("condor_expressions", missing(base.CondorExpressions, func(n string) bool { return containsFold(p.CondorExpressions, n) }))
 	return out
+}
+
+// containsFold reports whether list holds name, in any case.
+func containsFold(list []string, name string) bool {
+	return slices.ContainsFunc(list, func(a string) bool { return strings.EqualFold(a, name) })
 }
 
 // missing are the items for which has is false.

@@ -3,49 +3,12 @@
 #
 #   package/build HTCONDOR VERSION OUT.pkg
 #
-# HTCONDOR is a release directory built for arm64 macOS. To make a package that
-# Macs accept from an MDM, set
-#   APP_ID   the name of a "Developer ID Application" certificate
-#   PKG_ID   the name of a "Developer ID Installer" certificate
-#   NOTARY   the name of a notarytool profile in the keychain
-# Without them the result can only be looked at.
+# HTCONDOR is a release directory built for arm64 macOS. make-pkg says which
+# settings sign and notarize the package; without them it is unsigned.
 set -euo pipefail
-[ $# = 3 ] || { sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# = 3 ] || { sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
-condor=$(cd "$1" && pwd) version=$2 out=$3
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/htc-mac.XXXXXX")
 trap 'rm -r "${tmp:?}"' EXIT
-root=$tmp/root
-opt=$root/opt/htc-mac
-
-mkdir -p "$opt"/{bin,etc/condor,libexec,condor} "$root/Library/LaunchDaemons"
-# Nobody's own settings for Go take part.
-(cd "$here/.." && env -i PATH="$PATH" HOME="$tmp/home" TMPDIR="$tmp" GOARCH=arm64 CGO_ENABLED=1 \
-    go build -buildvcs=false -trimpath -ldflags=-s -o "$opt/bin/htc-mac" ./cmd/htc-mac)
-ln -s htc-mac "$opt/bin/job-wrapper"
-ln -s htc-mac "$opt/bin/prepare-job"
-cp "$here/../condor/"*.conf "$opt/etc/condor/"
-cp "$here/condor_config" "$opt/etc/"
-cp "$here/start-condor" "$here/reload-condor" "$here/remove" "$opt/libexec/"
-cp "$here/"*.plist "$root/Library/LaunchDaemons/"
-for d in bin sbin lib libexec; do cp -R "$condor/$d" "$opt/condor/"; done
-
-# The hardened runtime keeps a job's DYLD_ variables out of the wrapper.
-# HTCondor gets it only with a certificate: without one, macOS would not let it
-# load its own libraries.
-sign() {
-    codesign --force "$@" 2> "$tmp/err" || { cat "$tmp/err"; exit 1; }
-}
-find "$opt/condor" -type f -print0 | while IFS= read -r -d '' f; do
-    case $(file -b "$f") in
-        *Mach-O*) sign ${APP_ID:+--options runtime --timestamp} --sign "${APP_ID:--}" "$f" ;;
-    esac
-done
-sign --options runtime ${APP_ID:+--timestamp} --sign "${APP_ID:--}" "$opt/bin/htc-mac"
-
-pkgbuild --root "$root" --scripts "$here/scripts" --identifier edu.wisc.chtc.htc-mac \
-    --version "$version" --ownership recommended --min-os-version 26.0 ${PKG_ID:+--sign "$PKG_ID"} "$out"
-if [ -n "${NOTARY:-}" ]; then
-    xcrun notarytool submit "$out" --keychain-profile "$NOTARY" --wait
-    xcrun stapler staple "$out"
-fi
+"$here/stage" "$1" "$2" "$tmp/stage"
+"$tmp/stage/make-pkg" "$3"

@@ -18,10 +18,23 @@ var trustedUID uint32
 // syncFile makes a write last through a power cut. Tests do without.
 var syncFile = (*os.File).Sync
 
+// lchown gives a file to an account. Tests, which cannot, keep the owner in
+// ownerOf.
+var lchown = os.Lchown
+
+// ownerOf is the user that owns a file.
+var ownerOf = func(st *syscall.Stat_t) uint32 { return st.Uid }
+
 // writeFile replaces path in one step. The temporary file is made in tmpDir,
 // which must be on the same filesystem, so that nobody watching path's own
 // directory ever sees it.
-func writeFile(tmpDir, path string, data []byte, mode fs.FileMode) (err error) {
+func writeFile(tmpDir, path string, data []byte, mode fs.FileMode) error {
+	return writeOwned(tmpDir, path, data, mode, -1, -1)
+}
+
+// writeOwned is writeFile of a file that belongs to uid and gid, unless they
+// are -1.
+func writeOwned(tmpDir, path string, data []byte, mode fs.FileMode, uid, gid int) (err error) {
 	f, err := os.CreateTemp(tmpDir, ".new-")
 	if err != nil {
 		return err
@@ -34,6 +47,11 @@ func writeFile(tmpDir, path string, data []byte, mode fs.FileMode) (err error) {
 	}()
 	if _, err = f.Write(data); err != nil {
 		return err
+	}
+	if uid >= 0 {
+		if err = lchown(f.Name(), uid, gid); err != nil {
+			return err
+		}
 	}
 	if err = errors.Join(f.Chmod(mode), syncFile(f)); err != nil {
 		return err
@@ -88,11 +106,17 @@ func makeDir(path string, mode fs.FileMode) error {
 
 // checkOwnedByRoot reports an error unless only root can change what path
 // leads to: no part of it is a symbolic link, and every directory above it
-// belongs to root and is writable by root alone. If whole is set, the same
-// goes for what path names.
+// belongs to root and is writable by root alone, by its mode and by any access
+// control list. If whole is set, the same goes for what path names. The links
+// in systemLinks are followed.
 func checkOwnedByRoot(path string, whole bool) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return fmt.Errorf("%s is not a clean absolute path", path)
+	}
+	for _, link := range systemLinks {
+		if path == link || strings.HasPrefix(path, link+"/") {
+			path = "/private" + path
+		}
 	}
 	at := "/"
 	rest := strings.Split(strings.TrimPrefix(path, "/"), "/")
@@ -111,11 +135,14 @@ func checkOwnedByRoot(path string, whole bool) error {
 			break
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st.Uid != 0 && st.Uid != trustedUID {
+		if !ok || ownerOf(st) != 0 && ownerOf(st) != trustedUID {
 			return fmt.Errorf("%s does not belong to root", at)
 		}
 		if info.Mode().Perm()&0o022 != 0 {
 			return fmt.Errorf("%s can be changed by users other than root", at)
+		}
+		if err := checkACL(at); err != nil {
+			return err
 		}
 	}
 	return nil

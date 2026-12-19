@@ -36,7 +36,10 @@ func TestPolicyConfRoundTrip(t *testing.T) {
 	}
 	custom := &Policy{Images: []string{"ghcr.io/example/", "docker.io/library/busybox"}, GPUs: true, Capabilities: []string{"SETUID"},
 		Binds: []Bind{{Path: "/a"}, {Path: "/b", Writable: true}}, NetworkDrivers: []string{"macvlan"},
-		Isolation: IsolationPolicy{Required: true, OpenNets: []string{"10.1.2.0/24"}}}
+		Isolation: IsolationPolicy{Required: true, OpenNets: []string{"10.1.2.0/24"}},
+		Programs:  []string{"/opt/x/bin/x", "/opt/x/libexec/y"}, ConfigDirs: []string{"/private/var/x/pool.d"},
+		Environment: []string{"HTC_MAC_DEBUG", "LANG"}, Users: []string{"_htcondor", "_www"},
+		CondorSettings: []string{"COLLECTOR_HOST"}, CondorExpressions: []string{"AllowedJobs"}}
 	for _, p := range []*Policy{def, custom, {Images: []string{}}} {
 		kv := map[string]string{}
 		for _, x := range policyConf(p) {

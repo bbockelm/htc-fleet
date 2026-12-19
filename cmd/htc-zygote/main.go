@@ -15,6 +15,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,7 +42,7 @@ const usage = `Usage: sudo htc-zygote COMMAND
   policy                   Show what this machine allows
   remove                   Stop everything and delete all that was installed
 
-Used by the installer, packages and systemd:
+Used by the installer, packages, systemd and launchd:
   install -service URL -release-keys FILE    Set up and start the agent. FILE has a
                                              key on each line; "-" is standard input
   package-files DIR                          Write the files a package needs
@@ -48,6 +50,9 @@ Used by the installer, packages and systemd:
   run                                        Be the agent
   version
 `
+
+// runner is what runs the components.
+var runner = map[bool]string{false: "Docker", true: "launchd"}[runtime.GOOS == "darwin"]
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -113,7 +118,7 @@ func run(args []string) error {
 		}
 	}
 	cfg, err := settingsFor(args[0], func() (*agent.Config, error) { return agent.LoadConfig(f.config) }, func(err error) error {
-		return agent.RefuseConfig(ctx, agent.DefaultPaths(), docker.New(agent.DockerSocket), err)
+		return agent.RefuseConfig(ctx, agent.DefaultPaths(), agent.NewRuntime(agent.DefaultPaths()), err)
 	})
 	if err != nil {
 		return err
@@ -155,10 +160,29 @@ type flags struct {
 	json, follow, yes, keepSettings bool
 }
 
+// checkSelf refuses, on a Mac, a program that anybody but root could change:
+// launchd runs it as root.
+func checkSelf(goos, self string, rootOnly func(string) error) error {
+	if goos != "darwin" {
+		return nil
+	}
+	path, err := filepath.EvalSymlinks(self)
+	if err == nil {
+		err = rootOnly(path)
+	}
+	if err != nil {
+		return fmt.Errorf("refusing to run %s, which only root may be able to change: %w", self, err)
+	}
+	return nil
+}
+
 func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
 	// Found before the program on disk is replaced.
 	self, err := os.Executable()
 	if err != nil {
+		return err
+	}
+	if err := checkSelf(runtime.GOOS, self, agent.CheckOwnedByRoot); err != nil {
 		return err
 	}
 	ctx, stop := context.WithCancel(ctx)
@@ -257,8 +281,10 @@ func install(ctx context.Context, f flags) error {
 			return fmt.Errorf("want -service and -release-keys: %w", err)
 		}
 	}
-	if _, err := docker.New(agent.DockerSocket).Info(ctx); err != nil {
-		return fmt.Errorf("%w. Install Docker 25 or later, or start it, and try again", err)
+	if runtime.GOOS != "darwin" {
+		if _, err := docker.New(agent.DockerSocket).Info(ctx); err != nil {
+			return fmt.Errorf("%w. Install Docker 25 or later, or start it, and try again", err)
+		}
 	}
 	return setup.Install(ctx, f.service, keys)
 }
@@ -394,7 +420,7 @@ func describe(w io.Writer, o *agent.Overview) {
 		say("Running %s.", o.Release)
 	}
 	if o.DockerProblem != "" {
-		say("Docker cannot be used: %s", o.DockerProblem)
+		say("%s cannot be used: %s", runner, o.DockerProblem)
 	}
 	if o.Status.RolledBack {
 		say("A newer release did not work here, so the previous one runs. To try it again: sudo htc-zygote resume")
@@ -579,17 +605,23 @@ func policy(_ context.Context, cfg *agent.Config, _ flags, _ []string) error {
 	return nil
 }
 
-func logs(ctx context.Context, _ *agent.Config, f flags, args []string) error {
+func logs(ctx context.Context, cfg *agent.Config, f flags, args []string) error {
 	if len(args) == 0 {
-		argv := []string{"--unit", "htc-zygote", "--lines", "200", "--no-pager"}
+		name, argv := "journalctl", []string{"--unit", "htc-zygote", "--lines", "200", "--no-pager"}
 		if f.follow {
 			argv = append(argv, "--follow")
 		}
-		cmd := exec.CommandContext(ctx, "journalctl", argv...) //nolint:gosec // fixed arguments
+		if runtime.GOOS == "darwin" {
+			name, argv = "/usr/bin/tail", []string{"-n", "200", setup.DaemonLog}
+			if f.follow {
+				argv = append([]string{"-F"}, argv...)
+			}
+		}
+		cmd := exec.CommandContext(ctx, name, argv...) //nolint:gosec // fixed arguments
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		return cmd.Run()
 	}
-	d := docker.New(agent.DockerSocket)
+	d := agent.NewRuntime(cfg)
 	names, id, err := agent.FindComponent(ctx, d, args[0])
 	if err != nil {
 		return err
@@ -622,7 +654,7 @@ func remove(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
 		return err
 	}
 	defer unlock()
-	if err := agent.StopAll(ctx, cfg, docker.New(agent.DockerSocket), true); err != nil {
+	if err := agent.StopAll(ctx, cfg, agent.NewRuntime(cfg), true); err != nil {
 		return fmt.Errorf("some things are left, so the settings were kept; try again once this is solved: %w", err)
 	}
 	if f.keepSettings {

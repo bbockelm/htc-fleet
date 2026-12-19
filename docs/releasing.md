@@ -25,6 +25,7 @@
 | `htc-fleetd` RPM and deb | The same, with `htc-zygote` for hosts in `/usr/share/htc-fleet/zygote` |
 | `htc-zygote` RPM and deb | For hosts that a package manager looks after; the RPMs are signed |
 | `chtc-spark-VERSION.json`, `chtc-spark-vpn-VERSION.json` | Signed releases for a fleet's configuration repository |
+| `htc-mac-VERSION.pkg` | For arm64 Macs: `htc-zygote`, `htc-mac` and HTCondor, signed and notarized; with its checksum |
 | `SHA256SUMS` | Checksums |
 | `ghcr.io/bbockelm/htc-fleetd` | The web service as a container, with `htc-zygote` and its RPM and deb packages for hosts in `/usr/share/htc-fleet/zygote` |
 | `ghcr.io/bbockelm/htc-ep` | The execution point that the Spark releases run |
@@ -53,6 +54,27 @@ the subkey in `PACKAGE_SIGNING_KEY` and its fingerprint in the `sign` job of
 file the first time an RPM is signed with it. dnf on Rocky 9 does not import a
 new subkey of a primary key that the machine has already imported.
 
+The Mac package is built only when the repository variables
+`HTCONDOR_MACOS_URL` and `HTCONDOR_MACOS_SHA256` name a tarball of HTCondor
+built for arm64 macOS, with `bin`, `lib`, `libexec` and `sbin` in one top
+directory. `mac-stage` builds `htc-mac` and `htc-zygote`, and the review
+shows their SHA-256 digests. The signing job runs in `release-signing` too. It
+checks out the release's commit, takes the two programs from `mac-stage` after
+checking them against those digests, downloads HTCondor again, and stages and
+signs with `macmini/package` of that commit. One step makes the keychain and
+the notarytool key file from the secrets; the step that runs `make-pkg` gets
+only the identities' names, the key file and its IDs. If the Mac package fails,
+the rest is attached to the release and the publishing job fails. The secrets:
+
+| Secret | |
+|---|---|
+| `MACOS_APPLICATION_P12` | The Developer ID Application certificate and its key, as a base64 .p12 |
+| `MACOS_INSTALLER_P12` | The Developer ID Installer certificate and its key, as a base64 .p12 |
+| `MACOS_P12_PASSWORD` | The password of both .p12 files |
+| `NOTARY_KEY` | An App Store Connect API key for notarytool, the content of its .p8 file |
+| `NOTARY_KEY_ID` | Its key ID |
+| `NOTARY_ISSUER` | Its issuer ID |
+
 ## Building by hand
 
 ```
@@ -67,3 +89,7 @@ make stage-packages                            # bin/zygote/packages, for the co
 `zygote-packages` makes the `htc-zygote` packages for both architectures;
 `stage-packages` wants them all. `dev-update` signs with a key made on the
 spot, which no host trusts, and leaves the RPMs unsigned.
+
+On a Mac, `make mac-pkg HTCONDOR=DIR` makes an unsigned `htc-mac-VERSION.pkg` in
+`dist/packages` from an HTCondor release directory for arm64 macOS. With the
+settings that `macmini/package/make-pkg` lists, it signs and notarizes it.

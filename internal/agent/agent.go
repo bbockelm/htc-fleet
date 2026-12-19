@@ -96,7 +96,7 @@ func New(cfg *Config, opts Options) (*Agent, func(), error) {
 
 func open(cfg *Config, opts Options) (*Agent, error) {
 	if opts.Docker == nil {
-		opts.Docker = docker.New(DockerSocket)
+		opts.Docker = NewRuntime(cfg)
 	}
 	if opts.Clock == nil {
 		opts.Clock = sinceBoot
@@ -683,7 +683,15 @@ func stopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool, kernel t
 		if c.Running() {
 			errs = append(errs, d.Stop(ctx, c.ID, promptStop))
 		}
-		err := d.Remove(ctx, c.ID)
+		b := &box{Container: c}
+		_ = json.Unmarshal([]byte(c.Labels[labelMeta]), &b.meta)
+		ignored, err := releaseDirs(ctx, d, b, cfg.Allow)
+		for _, dir := range ignored {
+			slog.Warn("not deleting a directory that this machine's settings do not let a process own",
+				"component", c.Labels[labelComponent], "dir", dir)
+		}
+		errs = append(errs, err)
+		err = d.Remove(ctx, c.ID)
 		if err == nil { // or the next agent would think that somebody else did it
 			err = os.RemoveAll((&shared{state: cfg.stateDir}).component(c.Labels[labelComponent]))
 		}
@@ -779,7 +787,7 @@ func PauseStopped(ctx context.Context, cfg *Config, who string) error {
 		t.owner(true, who)
 		t.close()
 	}
-	return StopAll(ctx, cfg, docker.New(DockerSocket), false)
+	return StopAll(ctx, cfg, NewRuntime(cfg), false)
 }
 
 // WaitForLock waits until no agent is running, and keeps it so.

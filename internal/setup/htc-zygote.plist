@@ -3,22 +3,25 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>edu.wisc.chtc.htc-mac.condor</string>
+	<string>edu.wisc.chtc.htc-zygote</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/opt/htc-mac/libexec/start-condor</string>
+		<string>@BINARY@</string>
+		<string>run</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
 	<key>ThrottleInterval</key>
-	<integer>10</integer>
+	<integer>5</integer>
 	<key>ExitTimeOut</key>
-	<integer>20</integer>
+	<integer>75</integer>
+	<key>Umask</key>
+	<integer>63</integer>
 	<key>StandardOutPath</key>
-	<string>/private/var/log/htc-mac.condor.log</string>
+	<string>/private/var/log/htc-zygote.log</string>
 	<key>StandardErrorPath</key>
-	<string>/private/var/log/htc-mac.condor.log</string>
+	<string>/private/var/log/htc-zygote.log</string>
 </dict>
 </plist>

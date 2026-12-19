@@ -25,7 +25,15 @@ import (
 // it must be able to kill the job and delete its files whatever state
 // HTCondor is in; in a pool without root it runs as the same user.
 func runGuard(c *config) error {
-	g := &keeper{c: c, limits: guard.Limits{MemoryBytes: uint64(c.MemoryMB) << 20, Leave: time.Duration(c.LeaveSeconds) * time.Second}}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	// The wrapper is this program. A Mac where it is not protected takes no jobs.
+	if err := checkWrapper(self); err != nil {
+		return err
+	}
+	g := &keeper{c: c, self: self, limits: guard.Limits{MemoryBytes: uint64(c.MemoryMB) << 20, Leave: time.Duration(c.LeaveSeconds) * time.Second}}
 	if c.JobUser != "" {
 		u, err := user.Lookup(c.JobUser)
 		if err != nil {
@@ -72,6 +80,7 @@ func runGuard(c *config) error {
 
 type keeper struct {
 	c      *config
+	self   string // this program, which is also the job wrapper
 	limits guard.Limits
 
 	mu        sync.Mutex
@@ -211,6 +220,10 @@ func (g *keeper) start(pid int) error {
 
 func (g *keeper) clean(caller int, dir string) error {
 	if _, err := guard.TopOf(g.c.Execute, dir); err != nil {
+		return err
+	}
+	// The program may have been replaced since the guard started.
+	if err := checkWrapper(g.self); err != nil {
 		return err
 	}
 	if g.family.UID == 0 {

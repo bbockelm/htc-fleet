@@ -1,0 +1,51 @@
+#!/bin/bash
+# Succeeds if DIR holds nothing that HTCondor, which reads it as root, should
+# not read: as htc-zygote checks them, only regular files with blank lines,
+# comments and the settings that 10-mac.conf allows.
+#
+#   check-pool DIR
+set -u
+[ $# = 1 ] || { sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 2; }
+dir=$1
+
+# COLLECTOR_HOST may hold no " or \. START has ($(AllowedJobs)) in it, and
+# the old ClassAds of HTCondor's configuration read it, so each value of
+# AllowedJobs must be one expression there: no $, \, // or /* anywhere, no
+# unfinished string, parentheses outside strings that balance and never close
+# more than they opened, and outside strings no word that HTCondor's ClassAd
+# lexer reserves (true, false, undefined, error, is, isnt) after a dot.
+values() {
+    LC_ALL=C awk '
+    { v = $0; sub(/^[^=]*=/, "", v) }
+    tolower($0) ~ /^[[:blank:]]*collector_host[[:blank:]]*=/ && v ~ /["\\]/ { bad = 1 }
+    tolower($0) ~ /^[[:blank:]]*allowedjobs[[:blank:]]*=/ {
+        if (v ~ /[$\\]/ || index(v, "//") || index(v, "/*")) { bad = 1; next }
+        depth = 0; q = ""; empty = 1; o = ""
+        for (i = 1; i <= length(v); i++) {
+            c = substr(v, i, 1)
+            if (q != "") { if (c == q) q = ""; o = o " "; continue }
+            if (c !~ /[[:blank:]]/) empty = 0
+            if (c == "\"" || c == "\047") { q = c; o = o " "; continue }
+            o = o c
+            if (c == "(") depth++
+            else if (c == ")" && --depth < 0) { bad = 1; break }
+        }
+        if (q != "" || depth != 0 || empty) bad = 1
+        if (tolower(o) ~ /\.[[:blank:]]*(true|false|undefined|error|is|isnt)([^a-z0-9_]|$)/) bad = 1
+        if (o ~ /\.[[:blank:]]*[A-Za-z_][A-Za-z0-9_]*[[:blank:]]*\(/) bad = 1
+    }
+    END { exit bad }' "$1"
+}
+
+[ -z "$(find "$dir" ! -type f ! -type d)" ] || { echo "$dir holds what is not a regular file"; exit 1; }
+while IFS= read -r -d '' f; do
+    if LC_ALL=C grep -aEqvi -e '^[[:blank:]]*(#.*)?$' \
+            -e '^[[:blank:]]*(COLLECTOR_HOST|AllowedJobs)[[:blank:]]*=' "$f" ||
+        LC_ALL=C grep -aEq '\\[[:blank:]]*$' "$f" ||
+        tr -d '\t' < "$f" | LC_ALL=C grep -aq '[[:cntrl:]]' ||
+        ! values "$f"; then
+        echo "$f holds more than the pool's settings"
+        exit 1
+    fi
+done < <(find "$dir" -type f -print0)
+exit 0

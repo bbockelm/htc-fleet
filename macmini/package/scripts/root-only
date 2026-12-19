@@ -1,0 +1,27 @@
+# Sourced by preinstall and postinstall. launchd runs htc-zygote as root, from
+# a path that only root may change: the program and each directory above it
+# belong to root, are writable by root alone, have no access control list,
+# and are not links.
+zygote=/opt/htc-zygote/htc-zygote
+
+# root_only PATH succeeds if only root can change PATH and every directory
+# above it. With a second argument, a path that does not exist yet passes.
+root_only() {
+    local p=$1 owner mode
+    while :; do
+        if [ ! -e "$p" ] && [ ! -L "$p" ] && [ $# -gt 1 ]; then
+            p=$(dirname "$p")
+            continue
+        fi
+        [ ! -L "$p" ] || return 1
+        read -r owner mode < <(stat -f '%u %Lp' "$p") || return 1
+        [ "$owner" = 0 ] && (( (8#$mode & 8#022) == 0 )) || return 1
+        [ "$(ls -led "$p" | wc -l)" -eq 1 ] || return 1
+        [ "$p" != / ] || return 0
+        p=$(dirname "$p")
+    done
+}
+
+unsafe() {
+    echo "$zygote, or a directory above it, can be changed by users other than root" >&2
+}

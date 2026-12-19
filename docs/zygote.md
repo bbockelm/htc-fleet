@@ -10,7 +10,8 @@ the service assigns, as far as the owner allows.
 curl -fsSL https://fleet.example.org/install.sh | sh
 ```
 
-This needs Linux with systemd and Docker 25 or later. It shows an address and a
+This needs Linux with systemd and Docker 25 or later; for a Mac, see
+[macOS](#macos). It shows an address and a
 code: open the address on any device, sign in, and check that the code and the
 machine are yours. If staff have to approve machines that you add, it says so
 and waits for them; it starts by itself once they do, also if you close it.
@@ -122,6 +123,12 @@ ZYGOTE_SEND_LOGS = False
 | `ZYGOTE_ALLOWED_NETWORK_DRIVERS` | none | Network drivers besides `bridge` and those a component provides |
 | `ZYGOTE_REQUIRE_ISOLATION` | `False` | Refuse a release whose networks are not isolated |
 | `ZYGOTE_ALLOWED_OPEN_NETWORKS` | none | IPv4 and IPv6 networks that an isolated network may be opened to |
+| `ZYGOTE_ALLOWED_PROGRAMS` | none | Programs of the machine that a process may run; see [macOS](#macos) |
+| `ZYGOTE_ALLOWED_CONFIG_DIRS` | none | Directories of the machine that a process may own |
+| `ZYGOTE_ALLOWED_ENVIRONMENT` | none | Names of the environment that a process may set |
+| `ZYGOTE_ALLOWED_USERS` | none | Accounts besides root that a process may run as |
+| `ZYGOTE_ALLOWED_CONDOR_SETTINGS` | none | Names of HTCondor's configuration that a process's files may set |
+| `ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS` | none | Names that a process's files may set to one ClassAd expression |
 | `ZYGOTE_SELF_UPDATE` | `True` | Take updates of htc-zygote from the service |
 | `ZYGOTE_SEND_LOGS` | `True` | Send logs to the service |
 | `ZYGOTE_LOG_BUFFER_MB` | `64` | Logs kept until the service has them, 4 to 65536 |
@@ -348,7 +355,130 @@ from the service's repository.
 | `/etc/systemd/system/htc-zygote.service`, `htc.slice` | Units |
 
 A package has `/usr/sbin/htc-zygote` and the units in `/usr/lib/systemd/system`
-instead of the last three. `htc-zygote package-files DIR` writes the units.
+instead of the last three. `htc-zygote package-files DIR` writes the units, or
+on a Mac the LaunchDaemon.
+
+## macOS
+
+On an Apple-silicon Mac, htc-zygote runs releases whose `platform` is
+`darwin/arm64`, and refuses others. Such a release holds only components of
+`kind` `process`, and neither networks nor `isolation`. Docker is not used.
+
+A process component runs a `program` that is already installed, given by its
+absolute path, with `command` as its arguments, as `user` (root if empty). It
+has `after`, `env`, `files` in `config_dir`, `token_file`, `reload`, `drain`,
+`idle`, `drain_limit_seconds` and `stop_timeout_seconds` as a container has.
+The first word of `reload`, `drain` and `idle` is an absolute path.
+
+- Each component is the launchd job `edu.wisc.chtc.htc-fleet.COMPONENT` in the
+  system domain. Its plist is in `/private/var/db/htc-zygote/launchd`, not in
+  `/Library/LaunchDaemons`: it keeps running when htc-zygote restarts, and
+  does not start by itself after a reboot. `KeepAlive` is on, `ExitTimeOut` is
+  `stop_timeout_seconds`, and the environment is `env` and nothing else.
+- Components start in the order of `after`. A component runs while launchd
+  reports a process for it. launchd starts one that exits again, and
+  htc-zygote counts the exit as it counts a container's.
+- htc-zygote stops a component with `launchctl bootout`, and kills it after
+  `stop_timeout_seconds`.
+- `config_dir` and the directory of `token_file` belong to the component.
+  htc-zygote makes them, keeps only the release's files in them, and deletes
+  them when the component goes away. No two components of a release may share
+  them. Both belong to root. The directory of `token_file` has mode `0700`,
+  or `0711` for a component with `user`, whose account owns the token, mode
+  `0600`.
+- `reload`, `drain` and `idle` run on the host as root, with `env` and
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
+- Output goes to `/private/var/run/htc-zygote/logs/edu.wisc.chtc.htc-fleet.COMPONENT.log`,
+  which is cut short past 10 MB. `htc-zygote logs COMPONENT` shows it, and the
+  service gets it as it gets a container's.
+
+Six settings of the policy are for processes, all empty by default. The
+package writes them to `/etc/htc-zygote/config.d/10-mac.conf` on every install
+and upgrade; a later file, such as `50-site.conf`, overrides them:
+
+```
+ZYGOTE_ALLOWED_PROGRAMS = /opt/htc-mac/bin/htc-mac, /opt/htc-mac/libexec/start-condor, \
+    /opt/htc-mac/libexec/reload-condor
+ZYGOTE_ALLOWED_CONFIG_DIRS = /private/var/htc-mac/pool.d, /private/var/htc-mac/tokens.d
+ZYGOTE_ALLOWED_ENVIRONMENT =
+ZYGOTE_ALLOWED_USERS =
+ZYGOTE_ALLOWED_CONDOR_SETTINGS = COLLECTOR_HOST
+ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS = AllowedJobs
+```
+
+- `ZYGOTE_ALLOWED_PROGRAMS` must hold each `program` and the first word of
+  each `reload`, `drain` and `idle`, spelled exactly. None may lie in a
+  directory of `ZYGOTE_ALLOWED_CONFIG_DIRS` or of the release, in any case of
+  its letters.
+- `ZYGOTE_ALLOWED_CONFIG_DIRS` must hold each `config_dir` and the directory of
+  each `token_file`.
+- `ZYGOTE_ALLOWED_ENVIRONMENT` must hold each name in `env`. A process may
+  never set `PATH`, `IFS`, `ENV`, `BASH_ENV`, `HOME`, `TMPDIR`, `SHELL` and
+  other variables of the shells, `PERLLIB`, `CLASSPATH`, `CONDOR_CONFIG`,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, the proxy variables such as `HTTPS_PROXY`,
+  or a name that starts with `DYLD_`, `LD_`, `PYTHON`, `PERL5`, `PERL_`,
+  `RUBY`, `NODE_`, `LUA_`, `BASH_FUNC_`, `MALLOC`, `GIT_` or `_CONDOR_`, in
+  any case, whatever this setting says.
+- `ZYGOTE_ALLOWED_USERS` must hold each `user`, `root` included. A process
+  without `user` runs as root.
+- `/etc`, `/tmp` and `/var` are the same as `/private/etc`, `/private/tmp`
+  and `/private/var` in all of these. Paths of processes and of these
+  settings are printable ASCII.
+- A process's `files` are HTCondor configuration, checked with the values
+  filled in. Each line is blank, a comment, or `NAME = value` with a name of
+  `ZYGOTE_ALLOWED_CONDOR_SETTINGS` or `ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS`, in
+  any case, and no subsystem or local name before it. `include`, `use`, `if`, `@=`, `+=` and other statements
+  are refused, as are a line that ends in `\` and a control character other
+  than tab. Macros in a value, such as `$(NAME)` and `$ENV()`, run nothing.
+- The value of a name of `ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS` is one ClassAd
+  expression, read as new and as old ClassAds, that stays one in
+  parentheses. It holds no `$` or `\`, and no `//` or `/*`, even in a string.
+  Outside strings, no `true`, `false`, `undefined`, `error`, `is` or `isnt`,
+  in any case, follows a `.`.
+  `AllowedJobs = True) || (True` is refused, and
+  `AllowedJobs = TARGET.Owner == "a)"` is not.
+- The value of a name of `ZYGOTE_ALLOWED_CONDOR_SETTINGS` holds no `"` or `\`.
+- A process's `files` are not executable.
+- Each program, and every directory above it or above a config directory,
+  must belong to root and be writable by root alone, and have no access
+  control entry that lets another user write to it or delete from it.
+
+HTCondor on a Mac reads `pool.d/pool.conf` as root. The policy check refuses
+a release whose `pool.d` file holds anything but the settings above before
+htc-zygote writes it; `start-condor` and `reload-condor` check `pool.d` again.
+
+The package `htc-mac-VERSION.pkg` installs htc-zygote, its LaunchDaemon, the
+release keys, `htc-mac` and HTCondor, and writes `10-mac.conf`. Its
+`preinstall` and `postinstall` fail unless `/opt/htc-zygote/htc-zygote` and
+each directory above it that exists belong to root, are writable by root
+alone, have no access control list and are not links. When `postinstall`
+fails, it removes the LaunchDaemon. Then:
+
+```
+sudo htc-zygote install -service URL -release-keys /opt/htc-zygote/release-keys
+```
+
+`install` bootstraps the LaunchDaemon `edu.wisc.chtc.htc-zygote`, or makes a
+running agent start the program on disk again. A new version of the package
+does the same once `install` has run. `self_update` is always `package`.
+`sudo launchctl kickstart -k system/edu.wisc.chtc.htc-zygote` restarts the
+agent and its components; `remove` stops both for good, and keeps the
+package's `10-mac.conf`.
+
+| On a Mac | |
+|---|---|
+| `/etc/htc-zygote/htc-zygote.conf`, `config.d/` | Settings, as on Linux; `config.d/10-mac.conf` is the package's |
+| `/private/var/db/htc-zygote/` | As `/var/lib/htc-zygote/`, and the components' launchd jobs in `launchd/` |
+| `/private/var/run/htc-zygote/` | Control socket, and the components' output in `logs/` |
+| `/opt/htc-zygote/htc-zygote` | Program |
+| `/opt/htc-zygote/release-keys` | The package's release keys |
+| `/usr/local/bin/htc-zygote` | Link to the program |
+| `/Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist` | LaunchDaemon |
+| `/private/var/log/htc-zygote.log` | The agent's log, which `htc-zygote logs` shows |
+
+With its status, htc-zygote tells the service the machine's platform, and on a
+Mac its model and serial number. The service does not yet choose releases by
+platform: a Mac that is offered a release for Linux refuses it, and says so.
 
 ## Tests
 

@@ -33,8 +33,8 @@ const DockerSocket = "/run/docker.sock"
 // Where the agent keeps its files, and the start of its containers' names.
 // They are fixed; the end-to-end tests change them with -ldflags -X.
 var (
-	stateDir        = "/var/lib/htc-zygote"
-	runDir          = "/run/htc-zygote"
+	stateDir        = defaultStateDir
+	runDir          = defaultRunDir
 	containerPrefix = "htc-"
 )
 
@@ -58,6 +58,8 @@ type Config struct {
 	// has them.
 	SendLogs    *bool `json:"send_logs,omitempty"`
 	LogBufferMB int   `json:"log_buffer_mb,omitempty"`
+
+	platform string // GOOS/GOARCH, set by tests
 
 	keys []*mldsa.PublicKey // ReleaseKeys
 	// Tests set these to directories of their own.
