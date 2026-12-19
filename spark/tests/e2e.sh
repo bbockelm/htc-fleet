@@ -126,7 +126,11 @@ runs='request_gpus = 1
 +is_resumable = true'
 # grep -q would leave early, and the command before it would fail.
 has() { local text; text=$(cat); grep -q "$@" <<< "$text"; }
-finish() { wait_for "job $1 ($2) to finish" 150 job_is "$1" JobStatus 4; }
+finish() { # id, what, its exit code (default 0)
+    wait_for "job $1 ($2) to finish" 150 job_is "$1" JobStatus 4
+    local code; code=$(job "$1" ExitCode)
+    [[ $code == "${3:-0}" ]] || die "job $1 ($2) exited with $code, not ${3:-0}"
+}
 output() { as_user cat "$1.out"; }
 said() { output "$1" | has -xF "$2" || { output "$1" >&2; die "job $1 did not say: $2"; }; }
 
@@ -444,8 +448,8 @@ executable = /nothing/here
 transfer_executable = false
 arguments = MARK-argument
 $marks")
-finish "$marked" "that writes"
-finish "$broken" "that names a missing program"
+finish "$marked" "that writes" 7
+finish "$broken" "that names a missing program" 127
 sleep 5
 for daemon in master shared_port startd 'starter slot1_1'; do logged ep "^$daemon: ../../.. "; done
 logged ep "^container: .* job $marked.0 slot1_1: exit code 7 after [0-9]+ s; image "
@@ -608,7 +612,7 @@ cat > "$work/cached.sh" <<'CACHED'
 cat hello
 sock=${HTC_EP_PELICAN_CACHE#unix://}; sock=${sock%,+}
 if [ -S "$sock" ]; then echo "socket: yes"; fi
-if : > "${sock%/*}/mine" 2>/dev/null; then echo "LEAK the socket's directory"; fi
+if touch "${sock%/*}/mine" 2>/dev/null; then echo "LEAK the socket's directory"; fi
 if command -v curl >/dev/null; then echo "from the socket: $(curl -s -m 20 --unix-socket "$sock" http://x/public/hello)"; fi
 CACHED
 as_user sh -c 'cat > cached.sh; chmod 755 cached.sh' < "$work/cached.sh"
