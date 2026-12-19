@@ -309,18 +309,18 @@ func (m *maker) writeFiles(reload bool) error {
 	}
 	uid, gid := -1, -1 // the token is root's
 	if c.IsProcess() {
-		if err := hostDir(tokenDir, 0o700, !reload); err != nil {
-			return err
-		}
-		// A process that runs as an account reads its token as that account.
+		// The directory stays root's. A process that runs as an account
+		// reads its token, which belongs to that account, through it.
+		mode := fs.FileMode(0o700)
 		if c.User != "" {
+			mode = 0o711
 			var err error
 			if uid, gid, err = accountIDs(c.User); err != nil {
 				return err
 			}
-			if err := os.Chown(tokenDir, uid, gid); err != nil {
-				return err
-			}
+		}
+		if err := hostDir(tokenDir, mode, !reload); err != nil {
+			return err
 		}
 	} else if err := makeDir(tokenDir, 0o755); err != nil {
 		return err

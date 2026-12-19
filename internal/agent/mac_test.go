@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -287,41 +288,102 @@ func TestMacTokenOfAnAccount(t *testing.T) {
 		t.Skip("the test's user is in no other group")
 	}
 	gid = groups[gid]
+	owner := fakeOwners(t)
+	account := trustedUID + 1000 // not as good as root
 	defer func(was func(string) (int, int, error)) { accountIDs = was }(accountIDs)
-	accountIDs = func(account string) (int, int, error) {
-		if account != "_htcondor" {
-			return 0, 0, fmt.Errorf("no account %s", account)
+	accountIDs = func(name string) (int, int, error) {
+		if name != "_htcondor" {
+			return 0, 0, fmt.Errorf("no account %s", name)
 		}
-		return os.Getuid(), gid, nil
+		return int(account), gid, nil
 	}
 	inMacWorld(t, func(t *testing.T, m *macWorld) {
 		m.fleet.PoolTokens(func() *api.PoolToken {
 			return &api.PoolToken{Token: "secret", Expires: time.Now().Add(10 * time.Hour)}
 		})
+		check := func() {
+			t.Helper()
+			var parentGID uint32
+			for _, c := range []struct {
+				path string
+				mode os.FileMode
+				uid  uint32
+			}{
+				{"var", 0o755, trustedUID},
+				{"var/tokens.d", 0o711, trustedUID},
+				{"var/tokens.d/pool", 0o600, account},
+				{"var/pool.d", 0o755, trustedUID},
+			} {
+				info, err := os.Lstat(m.path(c.path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				st, _ := info.Sys().(*syscall.Stat_t)
+				if c.path == "var" {
+					parentGID = st.Gid
+				}
+				want := parentGID // as made, below var
+				if c.uid == account {
+					want = uint32(gid) //nolint:gosec // a group of the test's
+				}
+				if got := owner(m.path(c.path)); got != c.uid || st.Gid != want || info.Mode().Perm() != c.mode {
+					t.Errorf("%s: owner %d, group %d, mode %v; want %d, %d, %v", c.path, got, st.Gid, info.Mode().Perm(), c.uid, want, c.mode)
+				}
+			}
+		}
 		r := m.release("1")
 		r.Components[1].User = "_htcondor"
 		g := m.want(r)
 		m.start(0)
 		m.until("version 1", 10*time.Minute, func() bool { return m.runs("condor", "1") && m.settled(g) })
-		for path, mode := range map[string]os.FileMode{"var/tokens.d": 0o700, "var/tokens.d/pool": 0o600, "var/pool.d": 0o755} {
-			info, err := os.Stat(m.path(path))
-			if err != nil {
-				t.Fatal(err)
-			}
-			st, _ := info.Sys().(*syscall.Stat_t)
-			want := gid
-			if path == "var/pool.d" { // as made, below var
-				parent, err := os.Stat(m.path("var"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				want = int(parent.Sys().(*syscall.Stat_t).Gid) //nolint:forcetypeassert // on Unix
-			}
-			if int(st.Gid) != want || info.Mode().Perm() != mode {
-				t.Errorf("%s: group %d, mode %v; want %d, %v", path, st.Gid, info.Mode().Perm(), want, mode)
-			}
-		}
+		check()
+		// The next plan checks the directories again.
+		r = m.release("2")
+		r.Components[1].User = "_htcondor"
+		g = m.want(r)
+		m.until("version 2", 10*time.Minute, func() bool { return m.runs("condor", "2") && m.settled(g) })
+		check()
 	})
+}
+
+// fakeOwners lets the test give files to other users, which it cannot: lchown
+// keeps the owner of the file by its inode and gives it only the group, and
+// ownerOf reports the owner kept. It returns the owner of a path as ownerOf
+// sees it.
+func fakeOwners(t *testing.T) func(path string) uint32 {
+	t.Helper()
+	var mu sync.Mutex
+	owners := map[string]uint32{}
+	key := func(st *syscall.Stat_t) string { return fmt.Sprint(st.Dev, "/", st.Ino) }
+	wasChown, wasOwner := lchown, ownerOf
+	t.Cleanup(func() { lchown, ownerOf = wasChown, wasOwner })
+	lchown = func(path string, uid, gid int) error {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if uid >= 0 {
+			mu.Lock()
+			owners[key(info.Sys().(*syscall.Stat_t))] = uint32(uid) //nolint:forcetypeassert,gosec // on Unix; not negative
+			mu.Unlock()
+		}
+		return os.Lchown(path, -1, gid)
+	}
+	ownerOf = func(st *syscall.Stat_t) uint32 {
+		mu.Lock()
+		defer mu.Unlock()
+		if uid, ok := owners[key(st)]; ok {
+			return uid
+		}
+		return st.Uid
+	}
+	return func(path string) uint32 {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ownerOf(info.Sys().(*syscall.Stat_t)) //nolint:forcetypeassert // on Unix
+	}
 }
 
 // The owner does not wait for a process's exit timeout.

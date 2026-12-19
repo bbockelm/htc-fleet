@@ -370,8 +370,9 @@ The first word of `reload`, `drain` and `idle` is an absolute path.
 - `config_dir` and the directory of `token_file` belong to the component.
   htc-zygote makes them, keeps only the release's files in them, and deletes
   them when the component goes away. No two components of a release may share
-  them. A component with `user` owns the directory of `token_file` and the
-  token, with modes `0700` and `0600`; otherwise root does.
+  them. Both belong to root. The directory of `token_file` has mode `0700`,
+  or `0711` for a component with `user`, whose account owns the token, mode
+  `0600`.
 - `reload`, `drain` and `idle` run on the host as root, with `env` and
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
 - Output goes to `/private/var/run/htc-zygote/logs/edu.wisc.chtc.htc-fleet.COMPONENT.log`,

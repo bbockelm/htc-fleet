@@ -18,6 +18,13 @@ var trustedUID uint32
 // syncFile makes a write last through a power cut. Tests do without.
 var syncFile = (*os.File).Sync
 
+// lchown gives a file to an account. Tests, which cannot, keep the owner in
+// ownerOf.
+var lchown = os.Lchown
+
+// ownerOf is the user that owns a file.
+var ownerOf = func(st *syscall.Stat_t) uint32 { return st.Uid }
+
 // writeFile replaces path in one step. The temporary file is made in tmpDir,
 // which must be on the same filesystem, so that nobody watching path's own
 // directory ever sees it.
@@ -42,7 +49,7 @@ func writeOwned(tmpDir, path string, data []byte, mode fs.FileMode, uid, gid int
 		return err
 	}
 	if uid >= 0 {
-		if err = f.Chown(uid, gid); err != nil {
+		if err = lchown(f.Name(), uid, gid); err != nil {
 			return err
 		}
 	}
@@ -128,7 +135,7 @@ func checkOwnedByRoot(path string, whole bool) error {
 			break
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st.Uid != 0 && st.Uid != trustedUID {
+		if !ok || ownerOf(st) != 0 && ownerOf(st) != trustedUID {
 			return fmt.Errorf("%s does not belong to root", at)
 		}
 		if info.Mode().Perm()&0o022 != 0 {

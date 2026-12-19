@@ -79,7 +79,8 @@ func checkProcessPaths(r *release.Release) error {
 func CheckOwnedByRoot(path string) error { return checkOwnedByRoot(path, true) }
 
 // hostDir makes a process's directory, which only root can change, with
-// nothing in it if empty is set.
+// nothing in it if empty is set. It must belong to root, as the directories
+// above it do.
 func hostDir(dir string, mode fs.FileMode, empty bool) error {
 	if err := checkOwnedByRoot(dir, false); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -95,7 +96,10 @@ func hostDir(dir string, mode fs.FileMode, empty bool) error {
 	if err := checkOwnedByRoot(dir, false); err != nil {
 		return err
 	}
-	return os.Chmod(dir, mode)
+	if err := os.Chmod(dir, mode); err != nil {
+		return err
+	}
+	return checkOwnedByRoot(dir, true)
 }
 
 // releaseDirs gives up the directories of a process: once it has gone,

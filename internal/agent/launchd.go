@@ -359,7 +359,7 @@ func makeLog(path, account string) error {
 	if err != nil {
 		return err
 	}
-	return os.Chown(path, uid, gid)
+	return lchown(path, uid, gid)
 }
 
 // accountIDs are the user and group IDs of an account.
