@@ -18,13 +18,17 @@ const Priority = -10
 
 // Baseline are the ranges never reached from a zone, whatever the routes say.
 var Baseline = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("10.0.0.0/8"),
 	netip.MustParsePrefix("172.16.0.0/12"),
 	netip.MustParsePrefix("192.168.0.0/16"),
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("169.254.0.0/16"),
 	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
 }
 
 // Baseline6 are the IPv6 ranges never reached from a zone: unique local,
@@ -75,13 +79,15 @@ type Rules struct {
 	// Supersede are tables, "inet NAME", that a load deletes.
 	Supersede []string
 
-	// For the report: the zones' bridges, what is refused, and the gateways,
-	// IPv4 and IPv6.
-	Bridges   []string
-	Blocked   []netip.Prefix
-	Blocked6  []netip.Prefix
-	Gateways  []netip.Addr
-	Gateways6 []Gateway
+	// For the report: the zones' bridges, what is refused, the gateways
+	// that traffic may leave through, IPv4 and IPv6, and the point-to-point
+	// interfaces that routes lead through.
+	Bridges      []string
+	Blocked      []netip.Prefix
+	Blocked6     []netip.Prefix
+	Gateways     []netip.Addr
+	Gateways6    []Gateway
+	PointToPoint []string
 	// Dropped says which addresses of a Reach.Host were left out, and why.
 	Dropped []string
 }
@@ -198,20 +204,28 @@ func Compile(spec *Spec) (*Rules, error) {
 		}
 	}
 	r := &Rules{Gateways: uniqueAddrs(addrsOf(offBridges(spec.Network.Gateways, bridges))),
-		Gateways6: uniqueGateways(offBridges(spec.Network.Gateways6, bridges))}
-	gateways6 := make([]netip.Addr, len(r.Gateways6))
-	for i, g := range r.Gateways6 {
-		gateways6[i] = g.Addr
+		Gateways6:    uniqueGateways(offBridges(spec.Network.Gateways6, bridges)),
+		PointToPoint: slices.Clone(spec.Network.PointToPoint)}
+	refused4, refused6 := splitAddrs(spec.Network.Refused)
+	r.Blocked = blocked(Baseline, block4, spec.Network, append(slices.Clone(r.Gateways), refused4...))
+	r.Blocked6 = blocked(Baseline6, block6, spec.Network, append(addrsOf(uniqueGateways(offBridges(spec.Network.Gateways6, bridges))), refused6...))
+	// A network that a route spreads over a tunnel and another way is
+	// refused outright.
+	multipath4, multipath6, err := splitNets(spec.Network.Multipath)
+	if err != nil {
+		bad("multipath: %w", err)
 	}
-	r.Blocked = blocked(Baseline, block4, spec.Network, r.Gateways)
-	r.Blocked6 = blocked(Baseline6, block6, spec.Network, gateways6)
 	r.Sets = []Set{
-		{Name: setBlocked, Interval: true, Elements: merge(append(slices.Clone(Baseline), block4...))},
-		{Name: setBlocked6, Type: IPv6, Interval: true, Elements: merge(append(slices.Clone(Baseline6), block6...))},
+		{Name: setBlocked, Interval: true, Elements: merge(slices.Concat(Baseline, block4, multipath4))},
+		{Name: setBlocked6, Type: IPv6, Interval: true, Elements: merge(slices.Concat(Baseline6, block6, multipath6))},
 		{Name: setGateways, Elements: points(r.Gateways)},
 		{Name: setGateways6, Type: IfIPv6, Gateways: r.Gateways6},
 	}
 	refused := append(slices.Clone(r.Blocked), r.Blocked6...)
+	// The report names what routes lead to through the point-to-point
+	// interfaces too, which the rules refuse; a zone's hosts may be there.
+	r.Blocked = withTunnelled(r.Blocked, spec.Network.Tunnelled)
+	r.Blocked6 = withTunnelled(r.Blocked6, spec.Network.Tunnelled)
 
 	zone := Chain{Name: chainZone, Rules: []Rule{
 		{CtState: CtEstablished | CtRelated, Verdict: Verdict{Kind: Accept}},
@@ -225,14 +239,8 @@ func Compile(spec *Spec) (*Rules, error) {
 	names, seen := map[string]bool{}, map[string]string{}
 	for i := range spec.Zones {
 		z := &spec.Zones[i]
-		pools := 0
-		for _, x := range z.Reach {
-			if x.Pool {
-				pools++
-			}
-		}
-		if pools > 1 {
-			bad("zone %s: %d exceptions are the pool; at most one may be", z.Name, pools)
+		if err := checkOnce(z); err != nil {
+			errs = append(errs, err)
 		}
 		if !zoneRE.MatchString(z.Name) || names[z.Name] {
 			bad("zone name %q is malformed or repeated", z.Name)
@@ -326,22 +334,8 @@ func Compile(spec *Spec) (*Rules, error) {
 func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, sets []Set, dropped []string, err error) {
 	chain.Name = "reach_" + z.Name
 	for j, x := range z.Reach {
-		kinds := 0
-		for _, set := range []bool{x.Resolvers, x.Host != "" || x.Addrs != nil, x.Nets != nil} {
-			if set {
-				kinds++
-			}
-		}
-		if kinds != 1 {
-			return chain, nil, nil, fmt.Errorf("reach %d: needs exactly one of resolvers, host and nets", j+1)
-		}
-		if x.Pool && (x.Resolvers || x.Nets != nil || !slices.Equal(x.Ports, []Port{PoolPort})) {
-			return chain, nil, nil, fmt.Errorf("reach %d: the pool is a host on %s only", j+1, PoolPort)
-		}
-		for _, p := range x.Ports {
-			if err := checkPort(p); err != nil {
-				return chain, nil, nil, fmt.Errorf("reach %d: %w", j+1, err)
-			}
+		if err := checkReach(&x); err != nil {
+			return chain, nil, nil, fmt.Errorf("reach %d: %w", j+1, err)
 		}
 		set4 := Set{Name: fmt.Sprintf("%s_%d", chain.Name, j+1)}
 		set6 := Set{Name: fmt.Sprintf("reach6_%s_%d", z.Name, j+1), Type: IPv6}
@@ -410,6 +404,42 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 	return chain, sets, dropped, nil
 }
 
+// checkOnce checks that at most one exception of a zone is the pool.
+func checkOnce(z *Zone) error {
+	pools := 0
+	for _, x := range z.Reach {
+		if x.Pool {
+			pools++
+		}
+	}
+	if pools > 1 {
+		return fmt.Errorf("zone %s: %d exceptions are the pool; at most one may be", z.Name, pools)
+	}
+	return nil
+}
+
+// checkReach checks an exception's kind and ports.
+func checkReach(x *Reach) error {
+	kinds := 0
+	for _, set := range []bool{x.Resolvers, x.Host != "" || x.Addrs != nil, x.Nets != nil} {
+		if set {
+			kinds++
+		}
+	}
+	if kinds != 1 {
+		return errors.New("needs exactly one of resolvers, host and nets")
+	}
+	if x.Pool && (x.Resolvers || x.Nets != nil || !slices.Equal(x.Ports, []Port{PoolPort})) {
+		return fmt.Errorf("the pool is a host on %s only", PoolPort)
+	}
+	for _, p := range x.Ports {
+		if err := checkPort(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // resolver6 is whether an address is an IPv6 resolver that a container's
 // lookups may go to: not loopback, link-local or IPv4-mapped.
 func resolver6(a netip.Addr) bool {
@@ -440,6 +470,18 @@ func splitNets(in []netip.Prefix) (v4, v6 []netip.Prefix, err error) {
 	return v4, v6, nil
 }
 
+// splitAddrs splits addresses into IPv4 and IPv6.
+func splitAddrs(in []netip.Addr) (v4, v6 []netip.Addr) {
+	for _, a := range in {
+		if a.Is4() {
+			v4 = append(v4, a)
+		} else if a.IsValid() {
+			v6 = append(v6, a)
+		}
+	}
+	return v4, v6
+}
+
 // blocked is what the report names as refused in one family: the fixed
 // ranges, the release's, the networks the host is on and its gateways.
 // Exceptions are not taken out.
@@ -456,6 +498,19 @@ func blocked(fixed, block []netip.Prefix, n Network, gateways []netip.Addr) []ne
 	}
 	slices.SortFunc(all, comparePrefix)
 	return slices.Compact(all)
+}
+
+// withTunnelled adds the networks of one family that routes lead to through
+// point-to-point interfaces to a sorted list.
+func withTunnelled(list, tunnelled []netip.Prefix) []netip.Prefix {
+	out := slices.Clone(list)
+	for _, p := range tunnelled {
+		if len(list) > 0 && p.Addr().Is4() == list[0].Addr().Is4() {
+			out = append(out, p.Masked())
+		}
+	}
+	slices.SortFunc(out, comparePrefix)
+	return slices.Compact(out)
 }
 
 func comparePrefix(a, b netip.Prefix) int {

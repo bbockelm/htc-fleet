@@ -10,11 +10,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ReadNetwork lists the IPv4 and IPv6 routes of every table, and the
-// interfaces' names, as the kernel has them now, in the network namespace
+// ReadNetwork lists the IPv4 and IPv6 routes of every table, the
+// interfaces' names and flags, and the far ends of their point-to-point
+// addresses, as the kernel has them now, in the network namespace
 // NetNS (zero: the caller's), and works out what the rules need of them. A
-// route over a nexthop object (RTA_NH_ID) names no gateway, so traffic over
-// it is refused.
+// route over a nexthop object (RTA_NH_ID), without nexthop_compat_mode,
+// names no interface: it counts as one through a point-to-point interface,
+// so no gateway of it is a way out and traffic over it is refused.
 func ReadNetwork(netns int) (Network, error) {
 	c, err := netlink.Dial(unix.NETLINK_ROUTE, &netlink.Config{NetNS: netns})
 	if err != nil {
@@ -54,19 +56,36 @@ func ReadNetwork(netns int) (Network, error) {
 		if err != nil {
 			return Network{}, fmt.Errorf("listing the interfaces: %w", err)
 		}
-		names := map[int32]string{}
+		found := map[int32]link{}
 		for _, m := range links {
 			if m.Header.Type != unix.RTM_NEWLINK {
 				continue
 			}
-			index, name, err := parseLink(m.Data)
+			index, l, err := parseLink(m.Data)
 			if err != nil {
 				return Network{}, fmt.Errorf("listing the interfaces: %w", err)
 			}
-			names[index] = name
+			found[index] = l
 		}
-		if !interrupted && !linksInterrupted {
-			return networkOf(routes, names), nil
+		addrs, addrsInterrupted, err := dump(unix.RTM_GETADDR, ifaddrLen)
+		if err != nil {
+			return Network{}, fmt.Errorf("listing the addresses: %w", err)
+		}
+		var ends []farEnd
+		for _, m := range addrs {
+			if m.Header.Type != unix.RTM_NEWADDR {
+				continue
+			}
+			e, ok, err := parseAddr(m.Data)
+			if err != nil {
+				return Network{}, fmt.Errorf("listing the addresses: %w", err)
+			}
+			if ok {
+				ends = append(ends, e)
+			}
+		}
+		if !interrupted && !linksInterrupted && !addrsInterrupted {
+			return networkOf(routes, found, ends), nil
 		}
 	}
 	return Network{}, errors.New("the routes kept changing while they were listed")

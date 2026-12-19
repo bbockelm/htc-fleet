@@ -37,9 +37,10 @@ func sparkSpec() *Spec {
 		Resolvers: []netip.Addr{addr("203.0.113.53"), addr("127.0.0.53"), addr("2001:db8::53"), addr("::1"),
 			addr("fe80::53%lan0"), addr("::ffff:192.0.2.53")},
 		Network: Network{
-			Gateways:  []Gateway{{"lan0", addr("203.0.113.254")}},
-			Gateways6: []Gateway{{"lan0", addr("fe80::1")}, {"lan0", addr("2001:db8:1::fe")}, {"lan0", addr("fe80::1")}},
-			OnLink:    []netip.Prefix{pfx("203.0.113.0/24"), pfx("172.30.0.0/24"), pfx("2001:db8:1::/64")},
+			Gateways:     []Gateway{{"lan0", addr("203.0.113.254")}},
+			Gateways6:    []Gateway{{"lan0", addr("fe80::1")}, {"lan0", addr("2001:db8:1::fe")}, {"lan0", addr("fe80::1")}},
+			OnLink:       []netip.Prefix{pfx("203.0.113.0/24"), pfx("172.30.0.0/24"), pfx("2001:db8:1::/64")},
+			PointToPoint: []string{"tun0"},
 		},
 		Supersede: []string{"inet chtc_spark", "inet htc_ep"},
 	}
@@ -55,6 +56,7 @@ func ipv4Spec() *Spec {
 	spec.Resolvers = spec.Resolvers[:2]
 	spec.Network.Gateways6 = nil
 	spec.Network.OnLink = spec.Network.OnLink[:2]
+	spec.Network.PointToPoint = nil
 	return spec
 }
 
@@ -81,8 +83,8 @@ func TestSparkText(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "spark.nft", Text(r))
-	if got, want := r.BlockedText(), "10.0.0.0/8,10.0.0.0/9,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,"+
-		"172.30.0.0/24,192.168.0.0/16,198.51.100.7/32,203.0.113.0/24,203.0.113.254/32,224.0.0.0/4"; got != want {
+	if got, want := r.BlockedText(), "0.0.0.0/8,10.0.0.0/8,10.0.0.0/9,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,"+
+		"172.30.0.0/24,192.0.0.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.7/32,203.0.113.0/24,203.0.113.254/32,224.0.0.0/4,240.0.0.0/4"; got != want {
 		t.Errorf("BlockedText:\n got %s\nwant %s", got, want)
 	}
 	if got, want := r.BlockedText6(), "::/96,::ffff:0.0.0.0/96,::ffff:0:0:0/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,"+
@@ -233,6 +235,86 @@ func TestPoolInRefusedRanges(t *testing.T) {
 		if !slices.Equal(ports, []Port{PoolPort}) {
 			t.Errorf("%s: the pool is reached on %v", set, ports)
 		}
+	}
+}
+
+// TestPointToPoint: nothing leaves through a point-to-point interface but
+// the exceptions. Its gateways and far ends do not lead out, but they are
+// refused, and so are the networks its routes lead to; a zone's host may be
+// in those networks. A network that a route spreads over a tunnel and the
+// LAN is refused outright.
+func TestPointToPoint(t *testing.T) {
+	spec := sparkSpec()
+	spec.Network.PointToPoint = []string{"tun0"}
+	spec.Network.Tunnelled = []netip.Prefix{pfx("128.104.0.0/16"), pfx("128.105.82.0/23"), pfx("2001:db8:9::/64")}
+	spec.Network.Multipath = []netip.Prefix{pfx("128.104.0.0/16")}
+	spec.Network.Refused = []netip.Addr{addr("128.105.82.1"), addr("192.0.2.1"), addr("2001:db8:9::1")}
+	spec.Zones[0].Reach = append(spec.Zones[0].Reach, Reach{Host: "ccb.example.org", Ports: []Port{{"tcp", 443}},
+		Addrs: []netip.Addr{addr("128.105.82.217"), addr("128.105.82.1"), addr("128.104.6.6"), addr("2001:db8:9::217")}})
+	r, err := Compile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := Compile(sparkSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.Gateways, want.Gateways) || !slices.Equal(r.Gateways6, want.Gateways6) {
+		t.Errorf("Gateways %v, Gateways6 %v", r.Gateways, r.Gateways6)
+	}
+	for _, x := range r.Chains[0].Rules {
+		if x.OIf != "" {
+			t.Errorf("rule %s", x)
+		}
+	}
+	for _, p := range []string{"128.104.0.0/16", "128.105.82.0/23", "128.105.82.1/32", "192.0.2.1/32"} {
+		if !slices.Contains(r.Blocked, pfx(p)) {
+			t.Errorf("%s is not in Blocked %s", p, r.BlockedText())
+		}
+	}
+	for _, p := range []string{"2001:db8:9::/64", "2001:db8:9::1/128"} {
+		if !slices.Contains(r.Blocked6, pfx(p)) {
+			t.Errorf("%s is not in Blocked6 %s", p, r.BlockedText6())
+		}
+	}
+	set := reachSet(r, setBlocked).Elements
+	if !slices.Contains(set, Range{addr("128.104.0.0"), addr("128.104.255.255")}) {
+		t.Errorf("the multipath network is not in the blocked set %v", set)
+	}
+	if slices.ContainsFunc(set, func(x Range) bool { return x.From == addr("128.105.82.0") }) {
+		t.Errorf("a network through the tunnel alone is in the blocked set %v", set)
+	}
+	if got, want := reachSet(r, "reach_ep_4").Elements, points([]netip.Addr{addr("128.104.6.6"), addr("128.105.82.217")}); !slices.Equal(got, want) {
+		t.Errorf("the host at %v, want %v; dropped %q", got, want, r.Dropped)
+	}
+	if got := reachSet(r, "reach6_ep_4").Elements; len(got) != 1 {
+		t.Errorf("the host over IPv6 at %v", got)
+	}
+}
+
+// TestFarEndOnly: a point-to-point interface whose only route is to its far
+// end, as htc-ccb-vpn's are, changes nothing in the rules.
+func TestFarEndOnly(t *testing.T) {
+	links := map[int32]link{2: {"lan0", 0x1002}, 7: {"ccb0", iffPtP | 0x1}}
+	routes := []route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, hops: []hop{{2, addr("203.0.113.254")}}},
+		{dst: pfx("203.0.113.0/24"), kind: rtnUnicast, scope: scopeLink, hops: []hop{{ifindex: 2}}}}
+	compile := func(n Network) *Rules {
+		spec := sparkSpec()
+		spec.Network = n
+		r, err := Compile(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	before := compile(networkOf(routes, links, nil))
+	routes = append(routes, route{dst: pfx("10.77.0.2/32"), kind: rtnUnicast, scope: scopeLink, hops: []hop{{ifindex: 7}}})
+	after := compile(networkOf(routes, links, []farEnd{{7, addr("10.77.0.2")}}))
+	if !slices.Equal(after.Gateways, []netip.Addr{addr("203.0.113.254")}) || !slices.Equal(after.Gateways, before.Gateways) {
+		t.Errorf("Gateways %v, before %v", after.Gateways, before.Gateways)
+	}
+	if len(after.PointToPoint) != 0 || Text(after) != Text(before) {
+		t.Errorf("the rules changed: PointToPoint %v\n%s", after.PointToPoint, Text(after))
 	}
 }
 
