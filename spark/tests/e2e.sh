@@ -617,7 +617,7 @@ if command -v curl >/dev/null; then echo "from the socket: $(curl -s -m 20 --uni
 CACHED
 as_user sh -c 'cat > cached.sh; chmod 755 cached.sh' < "$work/cached.sh"
 cached="executable = cached.sh
-transfer_input_files = pelican://$cm:8444/public/hello
+transfer_input_files = pelican://$cm:8444/public/hello, pelican://$cm:8444/public/model/weights
 $runs"
 h=$(submit cached "$cached")
 i=$(submit cachedocker "universe = docker
@@ -632,9 +632,10 @@ for out in cached cachedocker cachedsif; do
     output $out | has LEAK && die "job $out can write next to the socket"
 done
 said cached "from the socket: hello"
-docker exec spark-cache curl -sf -o /dev/null -H 'Cache-Control: only-if-cached' --unix-socket /run/htc-ep/cache/pelican.sock http://x/public/hello ||
-    die "the cache does not have the object"
-ok "the object is in the cache"
+# Only HTCondor's plugin downloads this one: the jobs' own client asks for /public/hello.
+docker exec spark-cache curl -sf -o /dev/null -H 'Cache-Control: only-if-cached' --unix-socket /run/htc-ep/cache/pelican.sock \
+    http://x/public/model/weights || die "the cache does not have what HTCondor's plugin downloaded"
+ok "HTCondor's plugin downloaded through the cache"
 docker kill spark-cache >/dev/null
 k=$(submit uncached "executable = /bin/cat
 transfer_executable = false
