@@ -113,7 +113,19 @@ type webSessionInfo struct {
 	// service's repository to a machine, if the repository holds the
 	// packages.
 	Repository map[string]string `json:"repository,omitempty"`
-	Awaiting   int               `json:"awaiting,omitempty"` // for staff
+	// Mac is the package for Macs. Only staff are told of one that is not
+	// signed.
+	Mac      *webMacPackage `json:"mac,omitempty"`
+	Awaiting int            `json:"awaiting,omitempty"` // for staff
+}
+
+// webMacPackage is htc-zygote, htc-mac and HTCondor in one package for Macs.
+type webMacPackage struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
+	URL     string `json:"url"`
+	Signed  bool   `json:"signed"`
 }
 
 // webPackage is a package of htc-zygote that machines may install.
@@ -155,6 +167,9 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 	if q.session != nil {
 		out.SignedIn, out.Name, out.Principal = true, q.session.Name, q.session.Principal
 		out.Staff, out.MayEnroll, out.CSRF = q.staff, q.mayEnroll, q.session.CSRF
+	}
+	if m := s.mac; m != nil && (m.Signed || q.staff) {
+		out.Mac = &webMacPackage{Name: m.Name, Version: version.Version, SHA256: m.SHA256, URL: m.URL, Signed: m.Signed}
 	}
 	if q.staff {
 		waiting, err := s.store.HostsAwaiting(r.Context(), s.cfg.Enrollment.ApprovalLifetime.D())

@@ -59,6 +59,8 @@ type Options struct {
 	// sums adds up machines' activity for the leaderboard of teams and
 	// institutions, in tests until the activity is kept.
 	sums contributionSums
+	// mac replaces the Mac package that the program was built with, in tests.
+	mac *builds.MacPackage
 }
 
 // These are fixed.
@@ -103,6 +105,7 @@ type Server struct {
 	oidc       *oidcProvider
 	hub        *hub
 	builds     *builds.Set
+	mac        *builds.MacPackage // nil if the release has none
 	installer  func(InstallerParams) ([]byte, error)
 	pages      http.Handler
 	handler    http.Handler
@@ -188,7 +191,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		return nil, err
 	}
 	s := &Server{
-		cfg: cfg, log: opts.Logger, installer: opts.Installer,
+		cfg: cfg, log: opts.Logger, installer: opts.Installer, mac: cmp.Or(opts.mac, builds.Mac()),
 		repo: &fleetrepo.Repo{Config: cfg.Git, TempDir: filepath.Join(cfg.DataDir, "tmp"),
 			TokenSetting: cfg.Setting("git.token_file")},
 		oidc: &oidcProvider{cfg: cfg.OIDC, secretSetting: cfg.Setting("oidc.client_secret_file"),
@@ -257,6 +260,9 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 			names = append(names, p.Name)
 		}
 		s.log.Info("machines are offered packages of htc-zygote", "packages", names)
+	}
+	if s.mac != nil {
+		s.log.Info("Macs are offered a package", "url", s.mac.URL, "signed", s.mac.Signed)
 	}
 	files, err := webui.Export()
 	if err == nil {

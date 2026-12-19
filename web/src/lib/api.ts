@@ -20,7 +20,19 @@ export interface Session {
   // repository has, by format, the address of the file that adds this
   // service's repository to a machine, when it holds the packages.
   repository?: Partial<Record<'deb' | 'rpm', string>>;
+  // mac is the package for Macs. Only staff are told of one that is not
+  // signed.
+  mac?: MacPackage;
   awaiting?: number;
+}
+
+// MacPackage is htc-zygote, htc-mac and HTCondor in one package for Macs.
+export interface MacPackage {
+  name: string;
+  version: string;
+  sha256: string;
+  url: string;
+  signed: boolean;
 }
 
 // ZygotePackage is htc-zygote as a package that machines may install.

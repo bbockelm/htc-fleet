@@ -7,6 +7,15 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 MODULE  := $(shell $(GO) list -m)
 LDFLAGS := -s -w -X $(MODULE)/version.Version=$(VERSION) -X $(MODULE)/version.Commit=$(COMMIT)
 GOBUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)"
+# The release's Mac package, which htc-fleetd's install page offers: its
+# address, its SHA-256, and true if it is signed. The release workflow sets
+# them.
+MAC_PACKAGE_URL    ?=
+MAC_PACKAGE_SHA256 ?=
+MAC_PACKAGE_SIGNED ?=
+MAC_LDFLAGS := $(if $(MAC_PACKAGE_URL),-X $(MODULE)/internal/fleetd/builds.MacURL=$(MAC_PACKAGE_URL) \
+	-X $(MODULE)/internal/fleetd/builds.MacSHA256=$(MAC_PACKAGE_SHA256) -X $(MODULE)/internal/fleetd/builds.MacSigned=$(MAC_PACKAGE_SIGNED))
+FLEETD_BUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS) $(MAC_LDFLAGS)"
 # For programs that run during the build, whatever GOOS and GOARCH say.
 HOSTGO  := env -u GOOS -u GOARCH
 
@@ -69,11 +78,11 @@ stage-zygote:
 
 # One file with everything in it, for the tarball.
 fleetd: stage-web stage-zygote
-	$(GOBUILD) -tags "embed_frontend embed_zygote" -o dist/single/$(GOOS)-$(GOARCH)/htc-fleetd ./cmd/htc-fleetd
+	$(FLEETD_BUILD) -tags "embed_frontend embed_zygote" -o dist/single/$(GOOS)-$(GOARCH)/htc-fleetd ./cmd/htc-fleetd
 
 # The host builds are files beside this one, for packages and the container.
 fleetd-files: stage-web
-	$(GOBUILD) -tags "embed_frontend package_files" -o dist/files/$(GOOS)-$(GOARCH)/htc-fleetd ./cmd/htc-fleetd
+	$(FLEETD_BUILD) -tags "embed_frontend package_files" -o dist/files/$(GOOS)-$(GOARCH)/htc-fleetd ./cmd/htc-fleetd
 
 test:
 	$(HOSTGO) $(GO) test ./...
