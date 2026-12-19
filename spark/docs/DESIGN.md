@@ -156,6 +156,11 @@ or output, and leaves out the rest after 300 lines in a minute from one file.
 `owner-probe` decides whether jobs may start, must leave or must die, and the
 startd's policy only follows. The reason is in the machine's ad and in the log.
 
+`ep report` prints, for htc-zygote, the cores and GPUs of running jobs, the
+bytes that file transfer moved since the startd started (the startd's
+`TotalTransferInputMB` and `TotalTransferOutputMB`), and `JobsBlockedBy` and
+`JobsReason` from the slots; before the startd runs, `selftest` or `vpn`.
+
 ## When the execution point dies
 
 Job containers outlive `ep`. They carry the label

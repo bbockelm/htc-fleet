@@ -1,0 +1,93 @@
+#!/usr/bin/python3 -I
+"""What this execution point does, for htc-zygote: lines of Name = Value.
+
+CpusBusy and GpusBusy are what running jobs have. BytesIn and BytesOut are what
+HTCondor's file transfer moved into and out of jobs since the startd started.
+JobsBlockedBy and JobsReason say why no job may start: what owner-probe says,
+or that the startd has yet to start or does not answer.
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
+
+SLOT_ATTRS = ("State", "Activity", "Cpus", "GPUs", "JobsBlockedBy", "JobsReason")
+DAEMON_ATTRS = ("TotalTransferInputMB", "TotalTransferOutputMB")
+
+
+def startd():
+    """The startd's own address, or None."""
+    try:
+        path = subprocess.run(["condor_config_val", "STARTD_ADDRESS_FILE"], capture_output=True, text=True, timeout=10,
+                              check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    first = (cs.read(path) or "").splitlines()[:1] if path else []
+    return first[0] if first and first[0].startswith("<") else None
+
+
+def query(address, attrs, daemon=False):
+    """The ads that the startd answers with, or None."""
+    command = ["condor_status", "-direct", address, "-json", "-attributes", ",".join(attrs)]
+    if daemon:
+        command.insert(1, "-startd")
+    try:
+        out = subprocess.run(command, capture_output=True, text=True, timeout=10, check=True).stdout
+        ads = json.loads(out) if out.strip() else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return ads if isinstance(ads, list) else None
+
+
+def whole(value):
+    """A count from an ad, or 0."""
+    return int(value) if isinstance(value, (int, float)) and value > 0 else 0
+
+
+def megabytes(value):
+    """Bytes from a number of MB in an ad, or 0."""
+    return round(value * 2**20) if isinstance(value, (int, float)) and value > 0 else 0
+
+
+def measure(slots, daemon):
+    """The report's values from the startd's slot ads and its own ad."""
+    out = {"CpusBusy": 0, "GpusBusy": 0, "BytesIn": 0, "BytesOut": 0, "JobsBlockedBy": "", "JobsReason": ""}
+    for ad in slots:
+        if ad.get("State") == "Claimed" and ad.get("Activity") in ("Busy", "Retiring"):
+            out["CpusBusy"] += whole(ad.get("Cpus"))
+            out["GpusBusy"] += whole(ad.get("GPUs"))
+        if isinstance(ad.get("JobsBlockedBy"), str) and not out["JobsReason"]:
+            out["JobsBlockedBy"], out["JobsReason"] = ad["JobsBlockedBy"], str(ad.get("JobsReason", ""))
+    for ad in daemon[:1]:
+        out["BytesIn"], out["BytesOut"] = megabytes(ad.get("TotalTransferInputMB")), megabytes(ad.get("TotalTransferOutputMB"))
+    if not out["JobsBlockedBy"] and not out["JobsReason"] and not slots:
+        out["JobsBlockedBy"], out["JobsReason"] = "fault", "the startd has no slots"
+    return out
+
+
+def report():
+    """The values of the report, from wherever they are known."""
+    if "ReadyDaemons" not in (cs.read(os.path.join(cs.LOCAL, "detected.conf")) or ""):
+        waiting = cs.vpn_waiting()
+        if waiting:
+            return {"JobsBlockedBy": "vpn", "JobsReason": f"waiting for the VPN: {waiting}"}
+        return {"JobsBlockedBy": "selftest", "JobsReason": "the machine has not passed its self-test"}
+    address = startd()
+    slots = query(address, SLOT_ATTRS) if address else None
+    if slots is None:
+        return {"JobsBlockedBy": "fault", "JobsReason": "the startd does not answer"}
+    return measure(slots, query(address, DAEMON_ATTRS, daemon=True) or [])
+
+
+def main():
+    for name, value in report().items():
+        text = str(value).replace('"', "'").replace("\n", " ")
+        print(f'{name} = "{text}"' if isinstance(value, str) else f"{name} = {value}")
+
+
+if __name__ == "__main__":
+    main()

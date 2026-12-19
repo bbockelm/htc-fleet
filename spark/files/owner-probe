@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
 """Decide whether jobs may run here now. The startd runs this every few seconds and acts
 on JobsMayStart, JobsMustLeave and JobsMustDie. JobsReason says why, in the machine's ad
-and, whenever the answer changes, in the log.
+and, whenever the answer changes, in the log. JobsBlockedBy says the same as categories:
+owner, unseen, memory, disk, load, fault, vpn and draining.
 
 A report that is missing or old makes its values unknown, which counts as the owner
 being here.
@@ -45,50 +46,67 @@ def seen_by_watch():
     return values
 
 
-def decide(seen, disk, fault, draining, limits, connected=True):
-    """Whether jobs may start, must leave and must die at once; and why."""
+def reasons(seen, disk, fault, draining, limits, connected=True):
+    """Why jobs must leave, and why no job may start: each a list of (category, text)."""
     idle, gpu, load = seen["OwnerIdleSeconds"], seen["OwnerGpuProcs"], seen["OwnerLoad"]
     memory = seen["HostMemAvailableMb"]
     try:
         limit = {name: int(limits[name]) for name in LIMITS}
     except (KeyError, ValueError):
-        return False, True, False, "this machine is not configured"
+        return [("fault", "this machine is not configured")], []
     leave, wait = [], []
 
     if seen["OwnerPaused"] is None or idle is None or gpu is None:
-        leave.append("the owner's activity cannot be seen")
+        leave.append(("unseen", "the owner's activity cannot be seen"))
     if seen["OwnerPaused"]:
-        leave.append("jobs are paused")
+        leave.append(("owner", "jobs are paused"))
     if idle is not None and idle < 60:
-        leave.append(f"the owner was active {idle} s ago")
+        leave.append(("owner", f"the owner was active {idle} s ago"))
     elif idle is not None and idle <= limit["IDLE_SECONDS"]:
-        wait.append(f"the owner was active {idle // 60} min ago")
+        wait.append(("owner", f"the owner was active {idle // 60} min ago"))
     if gpu:
-        leave.append(f"the owner has {gpu} processes on the GPU")
+        leave.append(("owner", f"the owner has {gpu} processes on the GPU"))
     if fault:
-        leave.append(fault)
+        leave.append(("fault", fault))
     if disk <= limit["OWNER_DISK_MB"]:
-        leave.append(f"only {disk} MB of disk are free")
+        leave.append(("disk", f"only {disk} MB of disk are free"))
 
     if memory is None:
-        wait.append("free memory is unknown")
+        wait.append(("unseen", "free memory is unknown"))
     elif memory < limit["EVICT_FREE_MB"]:
-        leave.append(f"only {memory} MB of memory are free")
+        leave.append(("memory", f"only {memory} MB of memory are free"))
     elif memory <= limit["START_FREE_MB"]:
-        wait.append(f"only {memory} MB of memory are free")
+        wait.append(("memory", f"only {memory} MB of memory are free"))
     if load is None:
-        wait.append("the owner's load is unknown")
+        wait.append(("unseen", "the owner's load is unknown"))
     elif load > BUSY:
-        wait.append(f"the owner's load is {load:.1f}")
+        wait.append(("load", f"the owner's load is {load:.1f}"))
     if not connected:
-        wait.append("the VPN has no connection to its other end")
+        wait.append(("vpn", "the VPN has no connection to its other end"))
     if draining:
-        wait.append("no more jobs are wanted")
+        wait.append(("draining", "no more jobs are wanted"))
+    return leave, wait
 
-    why = "; ".join(leave + wait)
+
+def blocked_by(leave, wait):
+    """The categories of what keeps jobs off, each once, in order."""
+    return list(dict.fromkeys(category for category, _ in leave + wait))
+
+
+def decide(seen, disk, fault, draining, limits, connected=True):
+    """Whether jobs may start, must leave and must die at once; and why."""
+    try:
+        hurry_mb = int(limits["HURRY_FREE_MB"])
+        for name in LIMITS:
+            int(limits[name])
+    except (KeyError, ValueError):
+        return False, True, False, "this machine is not configured"
+    leave, wait = reasons(seen, disk, fault, draining, limits, connected)
+    idle, load, memory = seen["OwnerIdleSeconds"], seen["OwnerLoad"], seen["HostMemAvailableMb"]
+    why = "; ".join(text for _, text in leave + wait)
     if not why:
         why = f"idle for {idle // 60} min, load {load:.1f}, {memory} MB of memory and {disk} MB of disk free"
-    return not (leave or wait), bool(leave), memory is not None and memory < limit["HURRY_FREE_MB"], why
+    return not (leave or wait), bool(leave), memory is not None and memory < hurry_mb, why
 
 
 def main():
@@ -102,10 +120,11 @@ def main():
         fault = "this machine is not configured"
     connected = setting["JOB_NETWORK"] != "vpn" or "\nConnected = True\n" in (cs.read(cs.LOCAL + "/vpn") or "")
     may_start, must_leave, must_die, why = decide(seen, disk, fault, draining, os.environ, connected)
+    categories = blocked_by(*reasons(seen, disk, fault, draining, os.environ, connected))
     for name, value in seen.items():
         print(f"{name} = {'undefined' if value is None else value}")
     print(f"HostDiskFreeMb = {disk}\nJobsMayStart = {may_start}\nJobsMustLeave = {must_leave}\n"
-          f"JobsMustDie = {must_die}\nJobsReason = \"{why}\"\n-")
+          f"JobsMustDie = {must_die}\nJobsReason = \"{why}\"\nJobsBlockedBy = \"{', '.join(categories)}\"\n-")
 
     state = "jobs may start" if may_start else "jobs must leave" if must_leave else "no job may start"
     last = (cs.read(cs.LOGS + "/PolicyLog") or "").splitlines()[-1:]

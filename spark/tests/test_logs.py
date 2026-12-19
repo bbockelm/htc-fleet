@@ -114,6 +114,17 @@ class Decide(unittest.TestCase):
             self.assertEqual(what, [False, True, False], change)
             self.assertIn(why, text)
 
+    def test_categories(self):
+        def blocked(disk=5000, fault=None, draining=False, limits=None, connected=True, **seen):
+            return probe.blocked_by(*probe.reasons({**AWAY, **seen}, disk, fault, draining, LIMITS if limits is None else limits, connected))
+        self.assertEqual(blocked(), [])
+        for change, want in (({"OwnerIdleSeconds": 30, "OwnerGpuProcs": 1}, ["owner"]), ({"OwnerPaused": True}, ["owner"]),
+                             ({"OwnerIdleSeconds": None, "OwnerLoad": None}, ["unseen"]), ({"HostMemAvailableMb": 250}, ["memory"]),
+                             ({"disk": 10}, ["disk"]), ({"OwnerLoad": 3.0}, ["load"]), ({"fault": "no network x"}, ["fault"]),
+                             ({"connected": False}, ["vpn"]), ({"draining": True}, ["draining"]), ({"limits": {}}, ["fault"]),
+                             ({"OwnerIdleSeconds": 120, "HostMemAvailableMb": 150, "draining": True}, ["memory", "owner", "draining"])):
+            self.assertEqual(blocked(**change), want, change)
+
     def test_what_kills_jobs(self):
         self.assertEqual(self.decide(HostMemAvailableMb=99)[:3], (False, True, True))
 
