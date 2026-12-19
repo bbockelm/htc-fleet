@@ -292,11 +292,30 @@ line, each with the hash of the one before. Older files are compressed.
   as `ADDRESS%INTERFACE`), rewritten every 5 seconds. It is deleted while
   they are not, and when nothing is isolated any more; it stays when
   htc-zygote stops.
-- Over IPv6, a zone's containers leave only through one of the host's IPv6
-  gateways, on the interface that leads to it. Without one, only the zone's
-  exceptions (its hosts, the IPv6 name servers on port 53, its networks)
-  leave over IPv6. A gateway reached through a zone's bridge is not one of
-  the host's gateways, over IPv4 or IPv6.
+- Jobs never reach the machine's networks, including its own VPNs. A zone's
+  exceptions are reached wherever they are: the pool on port 9618 at any
+  address, the name servers on port 53, the zone's networks, and the zone's
+  hosts at public addresses or in `ZYGOTE_ALLOWED_OPEN_NETWORKS`. A VPN is
+  recognised by its point-to-point interface, as tun, WireGuard and PPP
+  interfaces are. A VPN over an Ethernet-like (TAP) interface, such as
+  ZeroTier or OpenVPN's tap, and IPsec by policy are treated as the LAN: the
+  networks the host is directly on through them are refused, and those behind
+  their gateways are reached.
+- A zone's containers leave only through one of the host's gateways. A
+  gateway counts only on the interface that leads to it, over IPv4 and IPv6.
+  Without an IPv6 one,
+  only the zone's exceptions leave over IPv6. Each way a route goes is
+  judged by its interface: a gateway reached through a zone's bridge, a
+  point-to-point interface, or an interface the host does not list (as for a
+  route over a nexthop object) is not one of the host's gateways, over IPv4
+  or IPv6, and neither is the far end of a point-to-point address.
+- The networks the host is directly on are those its routes reach without a
+  gateway through an interface that is not point-to-point. The networks its
+  routes reach through a point-to-point interface, the fixed private, special
+  and reserved ranges, and the far end of a point-to-point address are
+  refused too, and listed in `BlockedNets` and `BlockedNets6`. A network
+  that a multipath route spreads over a tunnel and another way is refused
+  outright.
 - Over IPv6, the networks refused are the fixed ranges, the networks the
   host is directly on and the gateways. The site's other IPv6 networks, and
   a NAT64 prefix of its own, are refused only if the release's `block` lists

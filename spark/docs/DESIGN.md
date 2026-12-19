@@ -114,20 +114,37 @@ minute to leave. `ep drain` writes what HTCondor answered to the container's log
 | `chtc-vpn` (`vpn`) | what the broker's exit allows |
 | none (`none`) | nothing |
 
-The rules on the first two refuse traffic to the host, to every network the host
-is directly on, to private ranges, to the other bridge and to port 25, and
-everything over IPv6. DNS to the host's resolvers is allowed, and so is the
-pool's port 9618 from `htc-ep`, wherever they are. Nothing outside can open a
-connection to them. The pool reaches the startd through CCB.
+Jobs never reach the machine's networks, including its own VPNs. The rules on
+the first two refuse traffic to the host, to every network the host is directly
+on, to every network a route leads to through a point-to-point interface, such
+as the host's VPN tunnels, to private, shared, loopback, link-local, multicast
+and reserved ranges, to the host's gateways and the far ends of its
+point-to-point links, to the other bridge and to port 25, and everything over
+IPv6. Before those refusals, DNS to the host's resolvers on port 53 is allowed
+wherever they are, and so are `HTC_EP_ALLOWED_NETWORKS`, the pool's port 9618
+from `htc-ep` at any address, and, with `vpn`, the broker's port of
+`CCB_OUTBOUND_NEXT_HOP` from `htc-ep` at the broker's public addresses and at
+those in `HTC_EP_ALLOWED_NETWORKS`. Nothing outside can open a connection to
+them. The pool reaches the startd through CCB.
 
 The rules do not list the host's networks. They let a packet out only if its
-route leads to one of the host's gateways: the kernel sends a packet for a
+route leads to one of the host's gateways, through the interface that the
+gateway is on: the kernel sends a packet for a
 network the host is directly on to its destination, not to a gateway, so it is
-refused, even on a network that the host joined a moment ago. A packet for one
-of the host's own addresses goes to the host, which refuses whatever comes from
-the bridges. The gateways, from every route that has one, are the only list.
-`guard` reads them from the kernel when the routes change, and a gateway it has
-yet to add holds traffic back rather than letting it through.
+refused, even on a network that the host joined a moment ago. Each way a route
+goes is judged by its interface. A gateway reached through a point-to-point
+interface, or through an interface `guard` does not know, such as that of a
+route over a nexthop object, does not count, nor does the far end of a
+point-to-point address, so nothing but the exceptions leaves through one. A
+network that a multipath route spreads over a tunnel and another way is refused
+outright. A VPN over an Ethernet-like (TAP) interface, such as ZeroTier or
+OpenVPN's tap, and IPsec by policy are treated as the LAN: the networks the
+host is directly on through them are refused, and those behind their gateways
+are reached. A packet for one of the host's own addresses goes to the
+host, which refuses whatever comes from the bridges. The gateways are the only
+list. `guard` reads them, and the networks behind the point-to-point
+interfaces, from the kernel when the routes or the interfaces change, and a
+gateway it has yet to add holds traffic back rather than letting it through.
 
 `guard` also follows nftables' notifications, and loads the rules again as soon
 as something else removes or changes them, as `nft flush ruleset` or a firewall

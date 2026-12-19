@@ -12,8 +12,8 @@ machine joins is out of reach before this hears of it. What this follows:
 - nftables' own notifications, so that rules that something else removes or changes
   are loaded again at once. This guard's own loads are told apart by the comment on
   the table, which is new each time.
-- every few seconds, the pool's address and the name servers, which can change
-  without a notification.
+- every few seconds, the pool's and the broker's addresses and the name servers,
+  which can change without a notification.
 
 Each time, it compares the table as the kernel lists it with what it loaded, and loads
 the rules again if they differ; the report is written only when they match. One guard
@@ -39,7 +39,7 @@ firewall = cs.program("firewall")
 REPORT = os.path.join(os.environ.get("HTC_EP_SHARED", cs.SHARED), "guard")
 LOCK = REPORT + ".lock"
 CHECK = 5       # seconds between checks of the table, the settings and the name servers
-LOOKUP = 10     # seconds between lookups of the pool's addresses
+LOOKUP = 10     # seconds between lookups of the pool's and the broker's addresses
 QUIET = 300     # seconds between repeats of the same complaint
 
 # From linux/rtnetlink.h and linux/netfilter/nfnetlink.h, nf_tables.h
@@ -114,6 +114,7 @@ class Guard:
         self.lock = threading.Lock()
         self.look = threading.Event()
         self.pool = firewall.lookup(firewall.pool_name())
+        self.broker = firewall.broker_state()
         self.state = self.listing = self.news = None
         self.bare_default = False
         self.said = {}
@@ -125,13 +126,14 @@ class Guard:
             self.said[key] = now
 
     def lookups(self):
-        """Look the pool up every so often, and at once when asked to."""
+        """Look the pool and the broker up every so often, and at once when asked to."""
         while True:
             self.look.wait(LOOKUP)
             self.look.clear()
-            found = firewall.lookup(firewall.pool_name())
+            pool, broker = firewall.lookup(firewall.pool_name()), firewall.broker_state()
             with self.lock:
-                changed, self.pool = found != self.pool, found
+                changed = (pool, broker) != (self.pool, self.broker)
+                self.pool, self.broker = pool, broker
             if changed:
                 self.poke(b"p")
 
@@ -174,8 +176,8 @@ class Guard:
         list them as loaded. Whether they are in place."""
         try:
             with self.lock:
-                pool = list(self.pool)
-            state = firewall.State(pool, firewall.routes())
+                pool, broker = list(self.pool), self.broker
+            state = firewall.State(pool, firewall.routes(), firewall.links(), broker, firewall.peers())
             if state != self.state or firewall.listed() != self.listing:
                 nonce = os.urandom(8).hex()
                 self.transactions.ours.append(f"{firewall.COMMENT} {nonce}")
@@ -185,11 +187,12 @@ class Guard:
             else:
                 loaded = ""
             self.report(state)
-            news = f"blocking {state.blocked()}; gateways {firewall.elements(state.gateways) or 'none'}"
+            news = (f"blocking {state.blocked()}; gateways {firewall.elements(state.gateways) or 'none'}; "
+                    f"point-to-point {', '.join(state.tunnels) or 'none'}")
             if news != self.news:
                 say(loaded + news)
             if state.bare_default and not self.bare_default:
-                say("a default route has no gateway; jobs cannot use it")
+                say("a default route has no gateway, or goes through a point-to-point or unknown interface; jobs cannot use it")
             self.news, self.bare_default = news, state.bare_default
             self.said.pop("failed", None)
             return True

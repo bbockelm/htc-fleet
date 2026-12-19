@@ -32,8 +32,18 @@ explains how the parts work together.
   job out.
 
 The machine needs Linux on ARM, Docker 23 or later with the NVIDIA Container
-Toolkit, systemd, cgroup v2 and nftables. Jobs reach the internet only through a
-gateway: where the default route has none, as with some VPNs, they reach nothing.
+Toolkit, systemd, cgroup v2 and nftables. Jobs never reach the machine's
+networks, including its own VPNs. The exceptions: the execution point reaches
+the pool on port 9618 at any address, and the broker on its port at public
+addresses or in `HTC_EP_ALLOWED_NETWORKS`; jobs and the execution point reach
+`HTC_EP_ALLOWED_NETWORKS`, and the machine's name servers on port 53. A VPN is
+recognised by its point-to-point interface, as tun, WireGuard and PPP
+interfaces are. A VPN over an Ethernet-like (TAP) interface, such as ZeroTier
+or OpenVPN's tap, and IPsec by policy are treated as the LAN: the networks the
+machine is directly on through them are refused, and those behind their
+gateways are reached. Jobs reach the internet only through a gateway that is not behind a
+point-to-point interface: where the default route has none, they reach
+nothing.
 
 ## Settings
 
@@ -62,7 +72,7 @@ SETTABLE_ATTRS_OWNER = StartIdleTime
 | `EvictFreeMemory` | 16384 | Free memory, in MB, below which the job is asked to leave |
 | `HurryFreeMemory` | 10240 | Free memory, in MB, below which the startd kills the job |
 | `KillFreeMemory` | 6144 | Free memory, in MB, below which jobs are killed without the startd or Docker |
-| `HTC_EP_ALLOWED_NETWORKS` | | Private or local networks that jobs may reach anyway |
+| `HTC_EP_ALLOWED_NETWORKS` | | Private or local networks, or networks of the machine's VPNs, that jobs may reach anyway. The pool's `CONDOR_HOST` needs none, and the broker of `CCB_OUTBOUND_NEXT_HOP` none at a public address. |
 | `HTC_EP_BLOCKED_NETWORKS` | | More networks that jobs may not reach |
 | `DEFAULT_CONTAINER_IMAGE` | `"docker://` the release's own image `"` | The image for jobs that name none |
 
@@ -85,7 +95,7 @@ network lists reach the firewall at once.
 | `/run/htc-ep` | What `guard` and `watch` report to `ep` |
 | `/var/lib/htc-ep/execute` | Jobs' sandboxes |
 | Docker networks `htc-ep` and `chtc-jobs` (`chtc-vpn` with the VPN) | Bridges `htc-ep0` and `chtc-jobs0` |
-| nftables table `inet htc_ep` | The firewall. It stays when `guard` stops. Jobs reach only what is behind one of the machine's gateways, so a network the machine joins is out of their reach at once. |
+| nftables table `inet htc_ep` | The firewall. It stays when `guard` stops. Jobs reach only what is behind one of the machine's gateways, other than those through a point-to-point interface, so a network or VPN the machine joins is out of their reach at once. |
 | AppArmor profiles `htc-ep` and `htc-ep-watch` | |
 
 Earlier releases used `/run/chtc-spark`, `/var/lib/chtc-spark`, the

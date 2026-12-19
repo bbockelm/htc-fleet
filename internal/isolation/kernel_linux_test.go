@@ -643,11 +643,24 @@ func TestKernel(t *testing.T) {
 		tamper(t, w, c, kp, host)
 	})
 
+	// reload changes the configuration and waits for a report of the rules
+	// that it and the network make now, past any report of earlier rules.
+	dir := t.TempDir()
 	reload := func(t *testing.T, what string, f func(*config)) {
 		t.Helper()
 		cfg.set(f)
 		kp.k.Poke()
-		kp.loaded(t, what, anyStatus)
+		kp.loaded(t, what, func(s Status) bool {
+			spec, err := cfg.spec(host, dir)
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			r, err := Compile(spec)
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			return s.Rules != nil && Text(s.Rules) == Text(r)
+		})
 	}
 	t.Run("another host on the LAN", func(t *testing.T) {
 		w.t = t
@@ -680,6 +693,10 @@ func TestKernel(t *testing.T) {
 			w.try("execution point to the pool's other ports", false, "ep", a, 80)
 			w.try("job to the pool", false, "job", a, 9618)
 		}
+	})
+	t.Run("a VPN's tunnel", func(t *testing.T) {
+		w.t = t
+		vpnTunnel(t, w, kp, reload)
 	})
 	t.Run("name servers", func(t *testing.T) {
 		w.t = t
@@ -750,6 +767,113 @@ func TestKernel(t *testing.T) {
 	})
 }
 
+// vpnTunnel: the host's own split-tunnel VPN, a point-to-point tunnel to the
+// router whose far end has a public address, with routes through it, without
+// a gateway, to a public network, a private one and a reserved range, and one
+// to another public network through the far end. None of them is reached,
+// as none of the host's networks is, but the pool is reached in the private
+// network, and another host, such as the broker, at a public address or in
+// an open network.
+func vpnTunnel(t *testing.T, w *world, kp *keeper, reload func(*testing.T, string, func(*config))) {
+	for _, x := range []struct{ role, local, remote, addr, peer string }{
+		{"host", "203.0.113.1", "203.0.113.254", "10.99.0.1", "128.105.82.1"},
+		{"router", "203.0.113.254", "203.0.113.1", "128.105.82.1", "10.99.0.1"},
+	} {
+		w.ip(x.role, "link", "add", "vpn0", "type", "ipip", "local", x.local, "remote", x.remote)
+		w.ip(x.role, "addr", "add", x.addr, "peer", x.peer, "dev", "vpn0")
+		w.ip(x.role, "link", "set", "vpn0", "up")
+	}
+	defer func() {
+		for _, role := range []string{"host", "router"} {
+			w.ip(role, "link", "del", "vpn0")
+		}
+		kp.loaded(t, "the tunnel gone", func(s Status) bool { return !slices.Contains(s.Rules.PointToPoint, "vpn0") })
+	}()
+	for _, a := range []string{"128.105.82.217/32", "128.104.9.9/32", "10.88.0.5/32", "10.88.0.6/32", "198.18.82.217/32", "240.0.0.9/32"} {
+		w.ip("router", "addr", "add", a, "dev", "lo")
+	}
+	for _, r := range [][]string{{"128.105.82.0/23", "dev", "vpn0"}, {"10.88.0.0/16", "dev", "vpn0"}, {"198.18.0.0/15", "dev", "vpn0"},
+		{"240.0.0.0/4", "dev", "vpn0"}, {"128.104.9.0/24", "via", "128.105.82.1", "dev", "vpn0"}} {
+		w.ip("host", append([]string{"route", "add"}, r...)...)
+	}
+	kp.loaded(t, "the tunnel", func(s Status) bool {
+		return slices.Contains(s.Rules.PointToPoint, "vpn0") && slices.Contains(s.Rules.Blocked, netip.MustParsePrefix("128.104.9.0/24"))
+	})
+	for _, from := range []string{"job", "ep"} {
+		w.try(from+" to a public network through the tunnel", false, from, "128.105.82.217", 80)
+		w.try(from+" to a public network through the tunnel's far end", false, from, "128.104.9.9", 80)
+		w.try(from+" to the tunnel's far end itself", false, from, "128.105.82.1", 80)
+		w.try(from+" to a private network through the tunnel", false, from, "10.88.0.5", 80)
+		w.try(from+" to the benchmarking range through the tunnel", false, from, "198.18.82.217", 80)
+		w.try(from+" to the reserved range through the tunnel", false, from, "240.0.0.9", 80)
+		w.try(from+" to a neighbour on the LAN", false, from, "203.0.113.50", 80)
+	}
+	n, err := ReadNetwork(w.fds["host"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(n.PointToPoint, "vpn0") || slices.Contains(n.OnLink, netip.MustParsePrefix("128.105.82.0/23")) ||
+		slices.Contains(n.OnLink, netip.MustParsePrefix("10.88.0.0/16")) || !slices.Contains(n.OnLink, netip.MustParsePrefix("203.0.113.0/24")) ||
+		!slices.Contains(n.Refused, netip.MustParseAddr("128.105.82.1")) || slices.ContainsFunc(n.Gateways, func(g Gateway) bool { return g.Interface == "vpn0" }) {
+		t.Errorf("PointToPoint %v, OnLink %v, Gateways %v, Refused %v", n.PointToPoint, n.OnLink, n.Gateways, n.Refused)
+	}
+	// The same addresses, allowed, show that the refusals above are the
+	// rules' doing.
+	reload(t, "the networks through the tunnel allowed", func(c *config) {
+		c.allow = []netip.Prefix{netip.MustParsePrefix("128.104.9.0/24"), netip.MustParsePrefix("128.105.82.1/32"),
+			netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("240.0.0.0/4")}
+	})
+	for _, from := range []string{"job", "ep"} {
+		w.try(from+" to an allowed network through the tunnel's far end", true, from, "128.104.9.9", 80)
+		w.try(from+" to the tunnel's far end, allowed", true, from, "128.105.82.1", 80)
+		w.try(from+" to the benchmarking range through the tunnel, allowed", true, from, "198.18.82.217", 80)
+		w.try(from+" to the reserved range through the tunnel, allowed", true, from, "240.0.0.9", 80)
+	}
+	reload(t, "nothing allowed", func(c *config) { c.allow = nil })
+	spreadOverTheTunnel(t, w, reload)
+	var pool []netip.Addr
+	reload(t, "the pool and another host through the tunnel", func(c *config) {
+		pool = c.pool
+		c.pool = []netip.Addr{netip.MustParseAddr("10.88.0.5")}
+		c.host = []netip.Addr{netip.MustParseAddr("10.88.0.6"), netip.MustParseAddr("128.105.82.1"), netip.MustParseAddr("128.105.82.217")}
+	})
+	w.try("execution point to the pool", true, "ep", "10.88.0.5", 9618)
+	w.try("execution point to the host at a public address through the tunnel", true, "ep", "128.105.82.217", 80)
+	w.try("execution point to the host's other ports", false, "ep", "128.105.82.217", 9618)
+	w.try("job to the public address through the tunnel", false, "job", "128.105.82.217", 80)
+	w.try("execution point to the host in a private network", false, "ep", "10.88.0.6", 80)
+	w.try("execution point to the host at the tunnel's far end", false, "ep", "128.105.82.1", 80)
+	reload(t, "the host in an open network", func(c *config) { c.open = []netip.Prefix{netip.MustParsePrefix("10.88.0.0/24")} })
+	w.try("execution point to the host in an open network", true, "ep", "10.88.0.6", 80)
+	w.try("execution point to the host's other ports", false, "ep", "10.88.0.6", 9618)
+	w.try("job to the host", false, "job", "10.88.0.6", 80)
+	reload(t, "no host, and the pool as it was", func(c *config) { c.host, c.open, c.pool = nil, nil, pool })
+}
+
+// spreadOverTheTunnel: a network that a multipath route spreads over the LAN
+// and the tunnel, inside a private range, and then the default route spread
+// the same way. The rules refuse each outright, but for what is allowed.
+func spreadOverTheTunnel(t *testing.T, w *world, reload func(*testing.T, string, func(*config))) {
+	w.ip("host", "route", "replace", "10.88.0.0/16", "nexthop", "via", "203.0.113.254", "dev", "lan0", "nexthop", "dev", "vpn0")
+	reload(t, "a private network over the LAN and the tunnel, one address allowed", func(c *config) {
+		c.allow = []netip.Prefix{netip.MustParsePrefix("10.88.0.6/32")}
+	})
+	w.try("job to the allowed address over the LAN and the tunnel", true, "job", "10.88.0.6", 80)
+	w.try("job to another address over the LAN and the tunnel", false, "job", "10.88.0.5", 80)
+	w.ip("host", "route", "replace", "10.88.0.0/16", "dev", "vpn0")
+
+	w.ip("host", "route", "replace", "default", "nexthop", "via", "203.0.113.254", "dev", "lan0", "nexthop", "dev", "vpn0")
+	reload(t, "the default route over the LAN and the tunnel", func(c *config) { c.allow = nil })
+	w.try("job to the internet over the LAN and the tunnel", false, "job", "192.0.2.80", 80)
+	reload(t, "the default route over the LAN and the tunnel, the internet allowed", func(c *config) {
+		c.allow = []netip.Prefix{netip.MustParsePrefix("192.0.2.80/32")}
+	})
+	w.try("job to the allowed internet over the LAN and the tunnel", true, "job", "192.0.2.80", 80)
+	w.ip("host", "route", "replace", "default", "via", "203.0.113.254")
+	reload(t, "the default route through the LAN again", func(c *config) { c.allow = nil })
+	w.try("job to the internet through the LAN again", true, "job", "192.0.2.80", 80)
+}
+
 // broadcastAndMulticast: the host forwards directed broadcast and one
 // multicast group, and the jobs may reach the LAN and the group, so only fib
 // daddr type broadcast and multicast refuse them.
@@ -809,9 +933,9 @@ func untracked(t *testing.T, w *world) {
 // bridgeGateways: a route through a container on the execution point's
 // bridge takes no zone there, IPv4 or IPv6.
 func bridgeGateways(t *testing.T, w *world, cfg *config, kp *keeper) {
-	w.ip("ep", "addr", "add", "198.18.77.1/32", "dev", "lo")
+	w.ip("ep", "addr", "add", "128.104.77.1/32", "dev", "lo")
 	w.ip("ep", "addr", "add", "2001:db8:77::1/128", "dev", "lo")
-	w.ip("host", "route", "add", "198.18.77.0/24", "via", "172.31.0.2", "dev", "htc-ep0")
+	w.ip("host", "route", "add", "128.104.77.0/24", "via", "172.31.0.2", "dev", "htc-ep0")
 	w.ip("host", "-6", "route", "add", "2001:db8:77::/64", "via", "fd00:31::2", "dev", "htc-ep0")
 	// A change of its own, so that the load waited for is one made after
 	// both routes
@@ -823,13 +947,13 @@ func bridgeGateways(t *testing.T, w *world, cfg *config, kp *keeper) {
 		slices.ContainsFunc(s.Rules.Gateways6, func(g Gateway) bool { return g.Interface == "htc-ep0" }) {
 		t.Errorf("gateways on the execution point's bridge: %v %v", s.Rules.Gateways, s.Rules.Gateways6)
 	}
-	for _, a := range []string{"198.18.77.1", "2001:db8:77::1"} {
+	for _, a := range []string{"128.104.77.1", "2001:db8:77::1"} {
 		w.try("host through the execution point", true, "host", a, 80)
 		w.try("job through the execution point", false, "job", a, 80)
 	}
-	w.ip("host", "route", "del", "198.18.77.0/24", "via", "172.31.0.2", "dev", "htc-ep0")
+	w.ip("host", "route", "del", "128.104.77.0/24", "via", "172.31.0.2", "dev", "htc-ep0")
 	w.ip("host", "-6", "route", "del", "2001:db8:77::/64", "via", "fd00:31::2", "dev", "htc-ep0")
-	w.ip("ep", "addr", "del", "198.18.77.1/32", "dev", "lo")
+	w.ip("ep", "addr", "del", "128.104.77.1/32", "dev", "lo")
 	w.ip("ep", "addr", "del", "2001:db8:77::1/128", "dev", "lo")
 	cfg.set(func(c *config) { c.block = slices.DeleteFunc(c.block, func(p netip.Prefix) bool { return p == extra }) })
 	kp.k.Poke()
@@ -839,8 +963,9 @@ func bridgeGateways(t *testing.T, w *world, cfg *config, kp *keeper) {
 // withThem checks what the first rules the Keeper loads refuse and let
 // through.
 func withThem(t *testing.T, w *world, first Status) {
-	if got := first.Rules.BlockedText(); got != "10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,"+
-		"172.29.0.0/24,172.30.0.0/24,172.31.0.0/24,192.168.0.0/16,203.0.113.0/24,203.0.113.254/32,224.0.0.0/4" {
+	if got := first.Rules.BlockedText(); got != "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,"+
+		"172.29.0.0/24,172.30.0.0/24,172.31.0.0/24,192.0.0.0/24,192.168.0.0/16,198.18.0.0/15,203.0.113.0/24,203.0.113.254/32,"+
+		"224.0.0.0/4,240.0.0.0/4" {
 		t.Errorf("blocked: %s", got)
 	}
 	if got := first.Rules.BlockedText6(); got != "::/96,::ffff:0.0.0.0/96,::ffff:0:0:0/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,"+
@@ -915,13 +1040,13 @@ func whileNothingFollows(w *world) {
 	w.ip("host", "addr", "add", "2001:db8:2::1/64", "dev", "eth2", "nodad")
 	w.ip("cafe", "addr", "add", "2001:db8:2::50/64", "dev", "eth0", "nodad")
 	w.ip("host", "link", "add", "dummy0", "type", "dummy")
-	w.ip("host", "addr", "add", "198.18.7.7/32", "dev", "dummy0")
+	w.ip("host", "addr", "add", "128.104.7.7/32", "dev", "dummy0")
 	w.ip("host", "addr", "add", "2001:db8:7::7/128", "dev", "dummy0", "nodad")
 	w.ip("host", "link", "set", "dummy0", "up")
 	w.try("host to a neighbour on the new network over IPv6", true, "host", "2001:db8:2::50", 80)
 	for _, from := range []string{"job", "ep"} {
 		w.try("to a neighbour on the new network", false, from, "198.51.100.50", 80)
-		w.try("to the host's new address", false, from, "198.18.7.7", 80)
+		w.try("to the host's new address", false, from, "128.104.7.7", 80)
 		w.try("to the host's address on the new network", false, from, "198.51.100.1", 80)
 		w.try("to a neighbour on the new network over IPv6", false, from, "2001:db8:2::50", 80)
 		w.try("to the host's new address over IPv6", false, from, "2001:db8:7::7", 80)
@@ -996,8 +1121,8 @@ func tamper(t *testing.T, w *world, c *nftables.Conn, kp *keeper, host int) {
 	kp.loaded(t, "after a rule was removed", anyStatus)
 	w.try("job to a neighbour on the LAN, after a rule was removed", false, "job", "203.0.113.50", 80)
 
-	gateways := &nftables.Set{Table: tbl, Name: setGateways, KeyType: nftables.TypeIPAddr}
-	if err := c.SetAddElements(gateways, []nftables.SetElement{{Key: []byte{203, 0, 113, 50}}}); err != nil {
+	gateways := &nftables.Set{Table: tbl, Name: setGateways, KeyType: ifIPv4}
+	if err := c.SetAddElements(gateways, []nftables.SetElement{{Key: append(ifname("lan0"), 203, 0, 113, 50)}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Flush(); err != nil {

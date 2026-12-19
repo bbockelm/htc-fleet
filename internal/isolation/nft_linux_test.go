@@ -139,10 +139,19 @@ func TestExprs(t *testing.T) {
 			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
 			eq(0, 25), &expr.Reject{Type: 2, Code: 1}},
 	}, {
-		// [ rt load nexthop4 => reg 1 ] [ lookup reg 1 set gateways 0x0 ] [ immediate reg 0 accept ]
-		Rule{Nexthop: "gateways", Verdict: Verdict{Kind: Accept}},
-		[]expr.Any{&expr.Rt{Register: 1, Key: expr.RtNexthop4},
+		// [ meta load oifname => reg 1 ] [ rt load nexthop4 => reg 2 ]
+		// [ lookup reg 1 set gateways 0x0 ] [ immediate reg 0 accept ]
+		Rule{IfNexthop: "gateways", Verdict: Verdict{Kind: Accept}},
+		[]expr.Any{meta(expr.MetaKeyOIFNAME), &expr.Rt{Register: 2, Key: expr.RtNexthop4},
 			&expr.Lookup{SourceRegister: 1, SetName: "gateways"}, &expr.Verdict{Kind: expr.VerdictAccept}},
+	}, {
+		// [ meta load nfproto => reg 1 ] [ cmp eq reg 1 0x00000002 ] [ meta load oifname => reg 1 ]
+		// [ payload load 4b @ network header + 16 => reg 2 ] [ lookup reg 1 set gateways 0x0 ]
+		// [ reject type 0 code 13 ]
+		Rule{IfDAddr: "gateways", Verdict: Verdict{Kind: RejectAdmin4}},
+		[]expr.Any{meta(expr.MetaKeyNFPROTO), eq(unix.NFPROTO_IPV4), meta(expr.MetaKeyOIFNAME),
+			&expr.Payload{DestRegister: 2, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
+			&expr.Lookup{SourceRegister: 1, SetName: "gateways"}, &expr.Reject{Type: 0, Code: 13}},
 	}, {
 		// [ meta load oifname => reg 1 ] [ cmp eq reg 1 ... ] [ ct load state => reg 1 ]
 		// [ bitwise reg 1 = ( reg 1 & 0x00000008 ) ^ 0x00000000 ] [ cmp neq reg 1 0x00000000 ]
@@ -202,6 +211,8 @@ func TestElements(t *testing.T) {
 				"ff000000000000000000000000000000"},
 		{Set{Type: IfIPv6, Gateways: []Gateway{{"lan0", addr("fe80::1")}}},
 			"6c616e30000000000000000000000000fe800000000000000000000000000001"},
+		{Set{Type: IfIPv4, Gateways: []Gateway{{"lan0", addr("203.0.113.254")}}},
+			"6c616e30000000000000000000000000cb0071fe"},
 	} {
 		var got []string
 		for _, e := range elements(tc.set) {
