@@ -430,10 +430,14 @@ func TestBuildLeavesOutWhatCannotBeRead(t *testing.T) {
 			t.Errorf("the log has no %q:\n%s", want, logs.String())
 		}
 	}
-	// Of the version offered, the format is not.
+	// Of the version offered, the format is not, though its index holds
+	// the earlier versions.
 	r = fakeRepo(t)
+	if _, err := r.Build(ctx, []Source{source(rpm0, []byte("rpm 0"))}); err != nil {
+		t.Fatal(err)
+	}
 	x, err = r.Build(ctx, []Source{source(deb1, []byte("deb 1")), source(rpm1, []byte("corrupt"))})
-	if err == nil || !strings.Contains(err.Error(), rpm1+" cannot be indexed: corrupt") || x.Offers(builds.RPM, []string{rpm1}) || !x.Offers(builds.Deb, []string{deb1}) {
+	if err == nil || !strings.Contains(err.Error(), rpm1+" cannot be indexed: corrupt") || !x.RPM || x.Offers(builds.RPM, []string{rpm1}) || !x.Offers(builds.Deb, []string{deb1}) {
 		t.Errorf("index %+v, %v", x, err)
 	}
 	x, err = r.Build(ctx, []Source{source(deb2, []byte("unindexable")), source(rpm2, []byte("unindexable"))})

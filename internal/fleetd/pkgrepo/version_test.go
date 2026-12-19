@@ -67,3 +67,12 @@ func TestRPMVerCmp(t *testing.T) {
 		}
 	}
 }
+
+func TestNewestVersion(t *testing.T) {
+	if got := newestVersion([]Source{{Name: rpm1}, {Name: deb2}, {Name: "htc-zygote_0.9.0-1_amd64.deb"}, {Name: "other"}}); got != "1.1.0-1" {
+		t.Errorf("newest %q", got)
+	}
+	if got := newestVersion(nil); got != "" {
+		t.Errorf("of none: %q", got)
+	}
+}

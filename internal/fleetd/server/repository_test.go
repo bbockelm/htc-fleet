@@ -270,7 +270,8 @@ func TestRepositoryGPGCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, _, _ := packageFleet(t, withRepository, func(f *fleet) {
-		f.opts.releasePackageKeys = append(keys.PackageKeys(), keys.PackageKey{Name: "htc-fleet-packages-2.asc", Armored: releaseKey})
+		// The key that signed them is not the last.
+		f.opts.releasePackageKeys = append([]keys.PackageKey{{Name: "htc-fleet-packages-0.asc", Armored: releaseKey}}, keys.PackageKeys()...)
 		dir := filepath.Join(f.cfg.ZygoteDir, "packages")
 		for _, name := range []string{"htc-zygote-1.2.3-1.x86_64.rpm", "htc-zygote-1.2.3-1.aarch64.rpm"} {
 			if err := os.WriteFile(filepath.Join(dir, name), signed, 0o600); err != nil { //nolint:gosec // the test names it
@@ -284,7 +285,7 @@ func TestRepositoryGPGCheck(t *testing.T) {
 	}
 	// One file holds every key, so that a machine finds a new one at the
 	// address that it has.
-	if got := get200(t, f, "/repo/"+pkgrepo.ReleaseKeyFile); got != string(keys.PackageKeys()[0].Armored)+string(releaseKey) {
+	if got := get200(t, f, "/repo/"+pkgrepo.ReleaseKeyFile); got != string(releaseKey)+string(keys.PackageKeys()[0].Armored) {
 		t.Errorf("the release keys: %q", got)
 	}
 
