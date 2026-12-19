@@ -117,5 +117,57 @@ class Passes(unittest.TestCase):
         self.assertIsNone(self.guard.state)
 
 
+class Stop(BaseException):
+    """Ends a loop that would go on for ever."""
+
+
+class Failures(unittest.TestCase):
+    """What a guard that fails leaves behind."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.report = os.path.join(tmp.name, "guard")
+        for name, value in (("REPORT", self.report), ("take_over", lambda: open(os.devnull, encoding="utf-8"))):
+            patch = mock.patch.object(guard, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        with open(self.report, "w", encoding="utf-8") as f:
+            f.write("Time = 1\n")
+
+    def main(self, failure):
+        with mock.patch.object(guard, "Guard") as g, mock.patch("signal.signal"):
+            g.return_value.run.side_effect = failure
+            with self.assertRaises(type(failure)):
+                guard.main()
+
+    def test_a_guard_that_fails_withdraws_the_report(self):
+        self.main(TypeError("unexpected"))
+        self.assertFalse(os.path.exists(self.report))
+
+    def test_a_guard_that_is_stopped_leaves_it_to_go_stale(self):
+        self.main(SystemExit(0))
+        self.assertTrue(os.path.exists(self.report))
+
+    def test_a_guard_that_waits_for_the_lock_leaves_the_report_alone(self):
+        def waiting():
+            raise SystemExit(0)
+        with mock.patch.object(guard, "take_over", waiting), self.assertRaises(SystemExit):
+            guard.main()
+        self.assertTrue(os.path.exists(self.report))
+
+    def test_a_lookup_that_fails_is_survived(self):
+        g = guard.Guard.__new__(guard.Guard)
+        g.lock, g.pool, g.said, g.look = threading.Lock(), [], {}, mock.Mock()
+        g.poke = mock.Mock()
+        with mock.patch.object(guard.firewall, "pool_name", return_value="cm.example.org"), \
+                mock.patch.object(guard.firewall, "lookup", side_effect=[TypeError("unexpected"), ["192.0.2.80"], Stop()]), \
+                mock.patch.object(guard, "say") as say, self.assertRaises(Stop):
+            g.lookups()
+        self.assertEqual(g.pool, ["192.0.2.80"])
+        g.poke.assert_called_once_with(b"p")
+        say.assert_called_once_with("the pool could not be looked up: TypeError: unexpected")
+
+
 if __name__ == "__main__":
     unittest.main()
