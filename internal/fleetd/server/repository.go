@@ -108,7 +108,7 @@ func (s *Server) openRepository(ctx context.Context) error {
 			armored = append(armored, '\n')
 		}
 	}
-	r := &pkgrepo.Repo{Dir: filepath.Join(s.cfg.DataDir, repoDir), Key: key, ReleaseKey: ring, CreateRepo: createRepo, FTPArchive: ftpArchive}
+	r := &pkgrepo.Repo{Dir: filepath.Join(s.cfg.DataDir, repoDir), Key: key, ReleaseKey: ring, CreateRepo: createRepo, FTPArchive: ftpArchive, Log: s.log}
 	sources := make([]pkgrepo.Source, 0, len(pkgs))
 	for _, p := range pkgs {
 		sources = append(sources, pkgrepo.Source{Name: p.Name, SHA256: p.SHA256, Open: func() (io.ReadCloser, error) { return p.Open() }})

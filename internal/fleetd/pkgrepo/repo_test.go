@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -322,16 +323,19 @@ func TestGPGCheck(t *testing.T) {
 		noKey  bool
 		want   bool
 		errSub string
+		warn   bool // that no release key verifies a signature
 	}{
 		"signed":               {pkgs: []Source{source(rpm1, signed), source(arm, signed), source(deb1, []byte("deb"))}, want: true},
 		"unsigned":             {pkgs: []Source{source(rpm1, unsigned), source(arm, unsigned)}},
 		"some":                 {pkgs: []Source{source(rpm1, signed), source(arm, unsigned)}, errSub: "Not signed: " + arm},
 		"no release key":       {pkgs: []Source{source(rpm1, signed)}, noKey: true},
-		"by another key":       {pkgs: []Source{source(rpm1, testdata(t, "other.rpm"))}},
+		"by another key":       {pkgs: []Source{source(rpm1, testdata(t, "other.rpm"))}, warn: true},
 		"only debs are new":    {pkgs: []Source{source(deb1, []byte("deb"))}},
 		"not an RPM after all": {pkgs: []Source{source(rpm1, []byte("rpm"))}, errSub: "reading the RPM"},
 	} {
 		r := fakeRepo(t)
+		var logs bytes.Buffer
+		r.Log = slog.New(slog.NewTextHandler(&logs, nil))
 		if !c.noKey {
 			r.ReleaseKey = releaseKey(t)
 		}
@@ -346,6 +350,9 @@ func TestGPGCheck(t *testing.T) {
 		}
 		if c.errSub == "" && err != nil || c.errSub != "" && (err == nil || !strings.Contains(err.Error(), c.errSub)) {
 			t.Errorf("%s: %v", name, err)
+		}
+		if warned := strings.Contains(logs.String(), "RPMs carry signatures that none of the release keys verifies"); warned != c.warn {
+			t.Errorf("%s: the log:\n%s", name, logs.String())
 		}
 	}
 }

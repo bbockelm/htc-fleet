@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/packet"
 )
 
 func testdata(t *testing.T, name string) []byte {
@@ -29,28 +30,66 @@ func releaseKey(t *testing.T) openpgp.EntityList {
 	return keys
 }
 
-func TestRPMSigned(t *testing.T) {
+func TestCheckRPM(t *testing.T) {
 	keys := releaseKey(t)
 	now := time.Now()
-	for name, want := range map[string]bool{"signed.rpm": true, "unsigned.rpm": false, "other.rpm": false} {
-		got, err := RPMSigned(bytes.NewReader(testdata(t, name)), keys, now)
+	for name, want := range map[string]RPMSignature{"signed.rpm": KeySignature, "unsigned.rpm": NoSignature, "other.rpm": OtherSignature} {
+		got, err := CheckRPM(bytes.NewReader(testdata(t, name)), keys, now)
 		if err != nil || got != want {
 			t.Errorf("%s: %v, %v; want %v", name, got, err, want)
 		}
 	}
-	if got, err := RPMSigned(bytes.NewReader(testdata(t, "signed.rpm")), nil, now); got || err != nil {
+	if got, err := CheckRPM(bytes.NewReader(testdata(t, "signed.rpm")), nil, now); got != OtherSignature || err != nil {
 		t.Errorf("without keys: %v, %v", got, err)
 	}
 	// The repository key, which signed no package.
 	k := newTestKey(t)
-	if got, err := RPMSigned(bytes.NewReader(testdata(t, "signed.rpm")), openpgp.EntityList{k.Entity()}, now); got || err != nil {
+	if got, err := CheckRPM(bytes.NewReader(testdata(t, "signed.rpm")), openpgp.EntityList{k.Entity()}, now); got != OtherSignature || err != nil {
 		t.Errorf("another key: %v, %v", got, err)
+	}
+}
+
+// A signature that a key made while it was valid holds after the key
+// expires, as rpm has it; one by a revoked key does not.
+func TestCheckRPMExpiredKey(t *testing.T) {
+	signed := testdata(t, "signed.rpm")
+	_, _, raw, err := rpmHeader(bytes.NewReader(signed[rpmLeadSize:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := signed[rpmLeadSize+len(raw)+(8-len(raw)%8)%8:]
+	_, _, header, err := rpmHeader(bytes.NewReader(main))
+	if err != nil {
+		t.Fatal(err)
+	}
+	then := time.Now().Add(-48 * time.Hour)
+	cfg := &packet.Config{Time: func() time.Time { return then }, KeyLifetimeSecs: 3600, Algorithm: packet.PubKeyAlgoEdDSA}
+	key, err := openpgp.NewEntity("expiring", "", "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sig bytes.Buffer
+	if err := openpgp.DetachSign(&sig, key, bytes.NewReader(header), cfg); err != nil {
+		t.Fatal(err)
+	}
+	rpm := withSignatures(signed[:rpmLeadSize], []rpmEntry{{rpmSigRSA, rpmTypeBin, 0, uint32(sig.Len())}}, sig.Bytes(), main) //nolint:gosec // a few
+	if _, err := openpgp.CheckDetachedSignature(openpgp.EntityList{key}, bytes.NewReader(header), bytes.NewReader(sig.Bytes()), nil); err == nil {
+		t.Fatal("the key has not expired")
+	}
+	if got, err := CheckRPM(bytes.NewReader(rpm), openpgp.EntityList{key}, time.Now()); got != KeySignature || err != nil {
+		t.Errorf("expired: %v, %v", got, err)
+	}
+	if err := key.RevokeKey(packet.KeyCompromised, "", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := CheckRPM(bytes.NewReader(rpm), openpgp.EntityList{key}, time.Now()); got != OtherSignature || err != nil {
+		t.Errorf("revoked: %v, %v", got, err)
 	}
 }
 
 // The signature covers the header: a package whose header changed after the
 // signing is not signed.
-func TestRPMSignedHeaderChanged(t *testing.T) {
+func TestCheckRPMHeaderChanged(t *testing.T) {
 	keys := releaseKey(t)
 	data := testdata(t, "signed.rpm")
 	// The main header starts after the lead and the padded signature header.
@@ -64,19 +103,19 @@ func TestRPMSignedHeaderChanged(t *testing.T) {
 	for _, at := range []int{main + 20, len(data) - 600} {
 		changed := bytes.Clone(data)
 		changed[at] ^= 1
-		if got, _ := RPMSigned(bytes.NewReader(changed), keys, time.Now()); got {
+		if got, _ := CheckRPM(bytes.NewReader(changed), keys, time.Now()); got == KeySignature {
 			t.Errorf("a change at %d of %d is not seen", at, len(data))
 		}
 	}
 	// Changes in the payload, after the header, are rpm's digests to find.
-	if got, err := RPMSigned(bytes.NewReader(data), keys, time.Now()); !got || err != nil {
+	if got, err := CheckRPM(bytes.NewReader(data), keys, time.Now()); got != KeySignature || err != nil {
 		t.Errorf("unchanged: %v, %v", got, err)
 	}
 }
 
 // The signature can be in RPMSIGTAG_OPENPGP, in base64, as rpm 6 writes it,
 // rather than in RPMSIGTAG_RSA.
-func TestRPMSignedOpenPGPTag(t *testing.T) {
+func TestCheckRPMOpenPGPTag(t *testing.T) {
 	keys := releaseKey(t)
 	data := testdata(t, "signed.rpm")
 	entries, store, raw, err := rpmHeader(bytes.NewReader(data[rpmLeadSize:]))
@@ -106,7 +145,7 @@ func TestRPMSignedOpenPGPTag(t *testing.T) {
 			values = append(append(values, v...), 0)
 		}
 		rpm := withSignatures(data[:rpmLeadSize], []rpmEntry{{rpmSigOpenPGP, rpmTypeStringArray, 0, uint32(len(c.values))}}, values, main) //nolint:gosec // a few
-		if got, err := RPMSigned(bytes.NewReader(rpm), keys, time.Now()); got != c.want || err != nil {
+		if got, err := CheckRPM(bytes.NewReader(rpm), keys, time.Now()); (got == KeySignature) != c.want || err != nil {
 			t.Errorf("%s: %v, %v; want %v", name, got, err, c.want)
 		}
 	}
@@ -130,19 +169,19 @@ func withSignatures(lead []byte, entries []rpmEntry, store, rest []byte) []byte 
 	return append(out, rest...)
 }
 
-func TestRPMSignedRefusesOtherFiles(t *testing.T) {
+func TestCheckRPMRefusesOtherFiles(t *testing.T) {
 	for name, data := range map[string][]byte{
 		"a deb":     testdata(t, "test.deb"),
 		"empty":     nil,
 		"truncated": testdata(t, "signed.rpm")[:rpmLeadSize+20],
 	} {
-		if got, err := RPMSigned(bytes.NewReader(data), releaseKey(t), time.Now()); got || err == nil {
+		if got, err := CheckRPM(bytes.NewReader(data), releaseKey(t), time.Now()); got != NoSignature || err == nil {
 			t.Errorf("%s: %v, %v", name, got, err)
 		}
 	}
 	huge := bytes.Clone(testdata(t, "unsigned.rpm"))
 	binary.BigEndian.PutUint32(huge[rpmLeadSize+12:], rpmMaxData+1)
-	if _, err := RPMSigned(bytes.NewReader(huge), releaseKey(t), time.Now()); err == nil {
+	if _, err := CheckRPM(bytes.NewReader(huge), releaseKey(t), time.Now()); err == nil {
 		t.Error("a huge header is read")
 	}
 }

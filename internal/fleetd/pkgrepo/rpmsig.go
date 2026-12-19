@@ -10,10 +10,11 @@ import (
 	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
+	pgperrors "github.com/ProtonMail/go-crypto/openpgp/errors"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
 )
 
-// The parts of an RPM that RPMSigned reads.
+// The parts of an RPM that CheckRPM reads.
 const (
 	rpmLeadSize = 96
 	// Signature header tags that hold an OpenPGP signature of the main
@@ -91,41 +92,59 @@ func rpmSignatures(entries []rpmEntry, data []byte) [][]byte {
 	return out
 }
 
-// RPMSigned reports whether the header of the RPM that r reads carries an
-// OpenPGP signature that one of keys made and that holds, as rpm checks it
-// before installing a package. A package that has none, or only others, is
-// not signed by keys; one that cannot be read is an error.
-func RPMSigned(r io.Reader, keys openpgp.EntityList, now time.Time) (bool, error) {
+// RPMSignature is what the OpenPGP signatures of an RPM's header say of a set
+// of keys.
+type RPMSignature int
+
+const (
+	// NoSignature is an RPM without an OpenPGP signature.
+	NoSignature RPMSignature = iota
+	// OtherSignature is an RPM with signatures, none of which one of the
+	// keys made, or none of which holds.
+	OtherSignature
+	// KeySignature is an RPM with a signature that one of the keys made and
+	// that holds, as rpm checks it before installing a package.
+	KeySignature
+)
+
+// CheckRPM checks the signatures of the header of the RPM that r reads with
+// keys. A signature made while its key was valid holds after the key, or the
+// signature, expires; one by a revoked key does not. An RPM that cannot be
+// read is an error.
+func CheckRPM(r io.Reader, keys openpgp.EntityList, now time.Time) (RPMSignature, error) {
 	lead := make([]byte, rpmLeadSize)
 	if _, err := io.ReadFull(r, lead); err != nil {
-		return false, fmt.Errorf("reading the RPM's lead: %w", err)
+		return NoSignature, fmt.Errorf("reading the RPM's lead: %w", err)
 	}
 	if !bytes.Equal(lead[:4], rpmLeadMagic) {
-		return false, errors.New("not an RPM")
+		return NoSignature, errors.New("not an RPM")
 	}
 	entries, data, raw, err := rpmHeader(r)
 	if err != nil {
-		return false, fmt.Errorf("the RPM's signature header: %w", err)
+		return NoSignature, fmt.Errorf("the RPM's signature header: %w", err)
 	}
 	// The signature header is padded to a multiple of 8 bytes.
 	if pad := (8 - len(raw)%8) % 8; pad > 0 {
 		if _, err := io.CopyN(io.Discard, r, int64(pad)); err != nil {
-			return false, err
+			return NoSignature, err
 		}
-	}
-	sigs := rpmSignatures(entries, data)
-	if len(sigs) == 0 || len(keys) == 0 {
-		return false, nil
 	}
 	_, _, header, err := rpmHeader(r)
 	if err != nil {
-		return false, fmt.Errorf("the RPM's header: %w", err)
+		return NoSignature, fmt.Errorf("the RPM's header: %w", err)
+	}
+	sigs := rpmSignatures(entries, data)
+	if len(sigs) == 0 {
+		return NoSignature, nil
 	}
 	cfg := &packet.Config{Time: func() time.Time { return now }}
 	for _, sig := range sigs {
-		if _, err := openpgp.CheckDetachedSignature(keys, bytes.NewReader(header), bytes.NewReader(sig), cfg); err == nil {
-			return true, nil
+		_, err := openpgp.CheckDetachedSignature(keys, bytes.NewReader(header), bytes.NewReader(sig), cfg)
+		// The signature is checked before the keys' times, which rpm does
+		// not hold against it.
+		if err == nil || errors.Is(err, pgperrors.ErrKeyExpired) || errors.Is(err, pgperrors.ErrSignatureExpired) {
+			return KeySignature, nil
 		}
 	}
-	return false, nil
+	return OtherSignature, nil
 }

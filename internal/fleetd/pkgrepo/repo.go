@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +56,16 @@ type Repo struct {
 	// FTPArchive writes Packages, Packages.gz and Release for the debs in
 	// one. A nil one is a tool that is missing.
 	CreateRepo, FTPArchive func(ctx context.Context, dir string) error
+	// Log takes the warnings about what the repository leaves out, if not
+	// nil.
+	Log *slog.Logger
+}
+
+func (r *Repo) log() *slog.Logger {
+	if r.Log == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return r.Log
 }
 
 // Tools returns the programs that write the indexes, and names those that
@@ -405,14 +416,15 @@ func (r *Repo) use(dir string) error {
 	return nil
 }
 
-// releaseSigned reports whether every RPM of current is signed by the
-// release key: then dnf can check them.
+// releaseSigned reports whether every RPM of current is signed by a release
+// key: then dnf can check them. It warns of RPMs whose signatures none of the
+// release keys verifies.
 func (r *Repo) releaseSigned(pool string, current []Source) (bool, error) {
 	if len(r.ReleaseKey) == 0 {
 		return false, nil
 	}
 	n := 0
-	var unsigned []string
+	var unsigned, others []string
 	for _, src := range current {
 		if p := builds.ParsePackageName(src.Name); p == nil || p.Format != builds.RPM {
 			continue
@@ -422,18 +434,25 @@ func (r *Repo) releaseSigned(pool string, current []Source) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		ok, err := RPMSigned(f, r.ReleaseKey, time.Now())
+		sig, err := CheckRPM(f, r.ReleaseKey, time.Now())
 		_ = f.Close()
 		if err != nil {
 			return false, fmt.Errorf("%s: %w", src.Name, err)
 		}
-		if !ok {
+		if sig != KeySignature {
 			unsigned = append(unsigned, src.Name)
 		}
+		if sig == OtherSignature {
+			others = append(others, src.Name)
+		}
+	}
+	if len(others) > 0 {
+		slices.Sort(others)
+		r.log().Warn("RPMs carry signatures that none of the release keys verifies", "rpms", others)
 	}
 	if len(unsigned) > 0 && len(unsigned) < n {
 		slices.Sort(unsigned)
-		return false, fmt.Errorf("only some RPMs are signed by the release key; dnf checks none. Not signed: %s", strings.Join(unsigned, ", "))
+		return false, fmt.Errorf("only some RPMs are signed by a release key; dnf checks none. Not signed: %s", strings.Join(unsigned, ", "))
 	}
 	return n > 0 && len(unsigned) == 0, nil
 }
