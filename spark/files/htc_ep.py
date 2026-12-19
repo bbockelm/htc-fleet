@@ -13,6 +13,7 @@ SHARED = "/run/htc-ep"        # written by guard and watch, read-only here
 LOCAL = "/run/htc-ep-local"   # written when this container starts
 EXECUTE = "/var/lib/htc-ep/execute"
 LOGS = "/var/log/condor"
+GUARD_REPORT = SHARED + "/guard"
 CACHE_SOCKET = SHARED + "/cache/pelican.sock"   # where clients reach the Pelican cache, if there is one
 FEDERATION = os.environ.get("HTC_EP_FEDERATION", "osg-htc.org")   # whose objects it keeps
 
@@ -134,7 +135,7 @@ def blocked_networks():
 
     The guard checks its rules every 5 seconds, and at once when they or the routes change.
     """
-    report = read(os.path.join(SHARED, "guard"))
+    report = read(GUARD_REPORT)
     if not fresh(report, 15):
         return None
     found = re.search(r'^BlockedNets = "([0-9./,]+)"$', report, re.M)

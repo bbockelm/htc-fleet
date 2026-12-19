@@ -132,7 +132,7 @@
         {
           "type": "bind",
           "source": "/run/htc-ep/firewall",
-          "target": "/run/htc-ep",
+          "target": "/run/htc-ep/firewall",
           "read_only": true,
           "create": true
         },

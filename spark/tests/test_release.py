@@ -87,6 +87,11 @@ class Release(unittest.TestCase):
             self.assertEqual(set(cache) & {"cap_add", "devices", "host_pid", "gpus", "docker_socket", "token_file"}, set())
             self.assertEqual([m["source"] for m in cache["mounts"] if m["type"] == "bind" and not m.get("read_only")], ["/run/htc-ep/cache"])
             self.assertEqual([m["source"] for m in cache["mounts"] if m.get("read_only")], ["/run/htc-ep/firewall"], "only the guard's report")
+            for part in parts.values():
+                targets = [m["target"] for m in part.get("mounts", [])]
+                for m in part.get("mounts", []):
+                    inside = [t for t in targets if m.get("read_only") and t.startswith(m["target"] + "/")]
+                    self.assertEqual(inside, [], f"{part['name']}: Docker cannot make these in {m['target']}, which is read-only")
             self.assertFalse([n for n, c in parts.items() if "cache" in c.get("after", [])], "nothing waits for it")
             self.assertEqual([n for n, c in parts.items() if any(m["type"] == "volume" for m in c.get("mounts", []))], ["cache"])
             size = release["variables"]["HTC_EP_PELICAN_CACHE_SIZE"]

@@ -30,6 +30,7 @@ CONF = "/etc/htc-ep/cache"
 DATA = "/var/lib/htc-ep-pelican"           # the volume, and the only place Pelican writes to
 SOCKET = os.path.join(DATA, "run", "pelican.sock")
 STATUS = os.path.join(os.path.dirname(cs.CACHE_SOCKET), "status")
+cs.GUARD_REPORT = cs.SHARED + "/firewall/guard"   # the copy, the only part of SHARED here
 
 CHECK = 5          # seconds between looks at the free space
 MEASURE = 30       # seconds between looks at what the cache uses
