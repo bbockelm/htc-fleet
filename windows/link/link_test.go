@@ -353,6 +353,48 @@ func TestCommands(t *testing.T) {
 	}
 }
 
+// Windows may stop a command that runs.
+func TestCancelCommand(t *testing.T) {
+	w := newWorld(t)
+	started := make(chan struct{})
+	w.l.Run = func(ctx context.Context, args []string, line func(string)) (int, error) {
+		close(started)
+		<-ctx.Done()
+		return -1, ctx.Err()
+	}
+	pr, pw := io.Pipe()
+	ended := make(chan error, 1)
+	go func() { ended <- w.l.Serve(context.Background(), pr, time.Hour) }()
+	if err := wsl.NewReport(wsl.KindCommand).Set("Id", "9").Set("Command", "enroll").Encode(pw); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	for _, id := range []string{"8", "9"} { // one that does not run changes nothing
+		if err := wsl.NewReport(wsl.KindCommand).Set("Id", id).Set("Cancel", "true").Encode(pw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exited := func() bool {
+		for _, r := range w.out.reports(t) {
+			if id, _ := r.Get("Id"); r.Kind == wsl.KindResult && id == "9" {
+				if e, ok := r.Get("Exit"); ok {
+					return e == "-1"
+				}
+			}
+		}
+		return false
+	}
+	for deadline := time.Now().Add(10 * time.Second); !exited(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the command did not stop")
+		}
+	}
+	_ = pw.Close()
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStateAndLog(t *testing.T) {
 	w := newWorld(t)
 	for _, d := range []string{"docker-a.scope", "docker-b.scope"} {

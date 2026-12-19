@@ -579,6 +579,7 @@ func (s *Service) command(ctx context.Context, name string, line func(string)) (
 			}
 		case <-ctx.Done():
 			forget()
+			_ = c.send(wsl.NewReport(wsl.KindCommand).Set("Id", id).Set("Cancel", "true"))
 			return 0, ctx.Err()
 		}
 	}

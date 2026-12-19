@@ -144,14 +144,25 @@ jobs:
           if ($log -notmatch 'the owner is') { throw 'the owner was never decided' }
           exit 0
       - name: htc-zygote asks the service that the installer named
+        timeout-minutes: 10
         shell: pwsh
         run: |
-          # There is no such service, so each try fails, and htc-zygote goes on.
+          # There is no such service, so enroll tries again until whoever runs it gives up.
+          # Giving up stops it in the distribution too, so the second try is not refused.
           foreach ($try in 1, 2) {
-            $out = & "$env:ProgramFiles\htc-fleet\htc-wsl.exe" enroll 2>&1
-            $out
-            if ($LASTEXITCODE -eq 0) { throw 'enrolled with a service that does not exist' }
-            if (($out -join "`n") -notmatch 'fleet\.invalid') { throw 'it did not ask https://fleet.invalid' }
+            $out = "$env:RUNNER_TEMP\enroll-$try.txt"
+            $p = Start-Process "$env:ProgramFiles\htc-fleet\htc-wsl.exe" -ArgumentList enroll -NoNewWindow -PassThru `
+              -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+            $deadline = (Get-Date).AddMinutes(3)
+            do {
+              Start-Sleep 2
+              $text = (Get-Content $out, "$out.err" -Raw -ErrorAction SilentlyContinue) -join "`n"
+            } until ($text -match 'Trying again' -or $p.HasExited -or (Get-Date) -gt $deadline)
+            $text
+            if ($p.HasExited) { throw "htc-wsl enroll ended by itself: $($p.ExitCode)" }
+            Stop-Process -Id $p.Id
+            if ($text -notmatch 'Trying again') { throw 'it did not try again' }
+            if ($text -notmatch 'fleet\.invalid') { throw 'it did not ask https://fleet.invalid' }
           }
           .github/scripts/wait-htc-wsl.ps1
           exit 0

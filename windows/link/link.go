@@ -82,6 +82,7 @@ type Link struct {
 	out     io.Writer
 	wslConf string // what the last files report said wsl.conf should be
 	problem string // why htc-zygote does not run with the settings from Windows
+	running map[string]context.CancelFunc // the commands that run, by Id
 }
 
 // maxRetry is the longest wait between two tries.
@@ -159,15 +160,37 @@ func (l *Link) handle(ctx context.Context, r *wsl.Report, commands *sync.WaitGro
 		return l.appendLog(line)
 	case wsl.KindCommand:
 		id, _ := r.Get("Id")
+		if c, _ := r.Get("Cancel"); c == "true" {
+			l.mu.Lock()
+			stop := l.running[id]
+			l.mu.Unlock()
+			if stop != nil {
+				stop()
+			}
+			return nil
+		}
 		name, _ := r.Get("Command")
 		args, ok := Commands[name]
 		if !ok {
 			l.send(wsl.NewReport(wsl.KindResult).Set("Id", id).Set("Exit", "127").Set("Line", "no such command: "+name))
 			return nil
 		}
+		ctx, stop := context.WithCancel(ctx)
+		l.mu.Lock()
+		if l.running == nil {
+			l.running = map[string]context.CancelFunc{}
+		}
+		l.running[id] = stop
+		l.mu.Unlock()
 		commands.Add(1)
 		go func() {
 			defer commands.Done()
+			defer func() {
+				l.mu.Lock()
+				delete(l.running, id)
+				l.mu.Unlock()
+				stop()
+			}()
 			code, err := l.Run(ctx, args, func(line string) {
 				l.send(wsl.NewReport(wsl.KindResult).Set("Id", id).Set("Line", line))
 			})

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/windows/wsl"
@@ -52,6 +53,14 @@ func (s *Service) Serve(ctx context.Context, rw io.ReadWriter, c Client) error {
 		defer mu.Unlock()
 		return r.Encode(rw)
 	}
+	// A command stops when its client hangs up.
+	ctx, cancel := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	var busy atomic.Bool
+	defer func() {
+		cancel()
+		running.Wait()
+	}()
 	dec := wsl.NewDecoder(rw)
 	for {
 		r, err := dec.Decode()
@@ -71,11 +80,16 @@ func (s *Service) Serve(ctx context.Context, rw io.ReadWriter, c Client) error {
 			s.P.Input(c.Session, time.Duration(ms)*time.Millisecond)
 		case KindControl:
 			name, _ := r.Get("Command")
-			line := func(l string) { _ = send(wsl.NewReport(wsl.KindResult).Set("Line", l)) }
-			code := s.control(ctx, name, c, line)
-			if err := send(wsl.NewReport(wsl.KindResult).Set("Exit", strconv.Itoa(code))); err != nil {
-				return err
+			if !busy.CompareAndSwap(false, true) {
+				_ = send(wsl.NewReport(wsl.KindResult).Set("Line", "one command at a time").Set("Exit", "2"))
+				continue
 			}
+			running.Go(func() {
+				line := func(l string) { _ = send(wsl.NewReport(wsl.KindResult).Set("Line", l)) }
+				code := s.control(ctx, name, c, line)
+				busy.Store(false)
+				_ = send(wsl.NewReport(wsl.KindResult).Set("Exit", strconv.Itoa(code)))
+			})
 		default:
 			return fmt.Errorf("a report of kind %q", r.Kind)
 		}

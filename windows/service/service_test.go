@@ -44,6 +44,7 @@ type fake struct {
 	settingsN int
 	noZygote  bool          // htc-zygote is not installed, and cannot be
 	block     chan struct{} // commands wait on it, or on the link ending
+	cancelled []string      // the commands that stopped before block let them go
 }
 
 type fakeConn struct {
@@ -129,6 +130,9 @@ func (f *fake) Link(ctx context.Context) (Conn, error) {
 			select {
 			case <-block:
 			case <-ctx.Done():
+				f.mu.Lock()
+				f.cancelled = append(f.cancelled, strings.Join(args, " "))
+				f.mu.Unlock()
 				return -1, ctx.Err()
 			}
 		}
@@ -428,6 +432,45 @@ func TestServiceControl(t *testing.T) {
 		f.get(func() { d = f.inputs[2] })
 		return d == 1500*time.Millisecond
 	})
+}
+
+// A command stops in the distribution when its client hangs up, and a client
+// gives one command at a time.
+func TestServiceControlHangUp(t *testing.T) {
+	f := newFake(t, baseConf)
+	block := make(chan struct{})
+	f.block = block
+	s, _ := start(t, f)
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	eventually(t, "the settings", func() bool { return s.status() != nil && s.settingsLoaded() })
+
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	ran := func(want string) func() bool {
+		return func() bool {
+			found := false
+			f.get(func() { found = slices.ContainsFunc(f.ran, func(a []string) bool { return strings.Join(a, " ") == want }) })
+			return found
+		}
+	}
+	if err := wsl.NewReport(KindControl).Set("Command", "enroll").Encode(admin.c); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the enrollment", ran("htc-zygote enroll"))
+	if lines, code := admin.do("status"); code != "2" || len(lines) != 1 || lines[0] != "one command at a time" {
+		t.Errorf("a second command: %s %q", code, lines)
+	}
+	_ = admin.c.Close()
+	eventually(t, "the enrollment to stop", func() bool {
+		var stopped []string
+		f.get(func() { stopped = slices.Clone(f.cancelled) })
+		return slices.Equal(stopped, []string{"htc-zygote enroll"})
+	})
+
+	close(block)
+	other := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	if lines, code := other.do("enroll"); code != "0" || lines[0] != "ran htc-zygote enroll" {
+		t.Errorf("enroll again: %s %q", code, lines)
+	}
 }
 
 func (s *Service) settingsLoaded() bool {

@@ -23,7 +23,7 @@ const (
 	KindHost    = "host"    // to the link: Windows' networks
 	KindMachine = "machine" // to the link: Windows' serial number, model and name
 	KindFiles   = "files"   // to the link: wsl.conf and htc-zygote's files from Windows
-	KindCommand = "command" // to the link: pause, resume, enroll, key, status
+	KindCommand = "command" // to the link: pause, resume, enroll, key, status; or Cancel = true for one that runs
 	KindLog     = "log"     // to the link: a line of htc-wsl's log
 	KindState   = "state"   // from the link: what runs in the distribution
 	KindResult  = "result"  // from the link: what a command printed
