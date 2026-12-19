@@ -247,6 +247,24 @@ for broker in 10.88.0.6 203.0.113.50 203.0.113.254 128.105.82.1; do
 done
 configure 192.0.2.80 10.88.0.0/24 "" wss://10.88.0.6:80/ccb/tunnel; /files/firewall
 try "execution point to a broker in an allowed network" yes ep 10.88.0.6 80
+echo "A network and the default route spread over the LAN and the tunnel"
+# The blocked set then holds elements that overlap, which auto-merge takes.
+ip route replace 10.88.0.0/16 nexthop via 203.0.113.254 dev lan0 nexthop dev vpn0
+configure 192.0.2.80 10.88.0.6/32 ""
+if /files/firewall; then pass "rules with a spread private network load"; else fail "rules with a spread private network load"; fi
+try "job to an allowed address over the LAN and the tunnel" yes job 10.88.0.6 80
+try "job to another address over the LAN and the tunnel" no job 10.88.0.5 80
+ip route replace 10.88.0.0/16 dev vpn0
+ip route replace default nexthop via 203.0.113.254 dev lan0 nexthop dev vpn0
+configure 192.0.2.80 "" ""
+if /files/firewall; then pass "rules with a spread default route load"; else fail "rules with a spread default route load"; fi
+try "job to the internet over the LAN and the tunnel" no job 192.0.2.80 80
+configure 192.0.2.80 192.0.2.80/32 ""
+if /files/firewall; then pass "rules with a spread default route and an allowed network load"; else fail "rules with a spread default route and an allowed network load"; fi
+try "job to the allowed internet over the LAN and the tunnel" yes job 192.0.2.80 80
+ip route replace default via 203.0.113.254
+configure 192.0.2.80 "" ""; /files/firewall
+try "job to the internet through the LAN again" yes job 192.0.2.80 80
 ip link del vpn0
 for profile in ep watch; do
     apparmor_parser -Q -K /release/$profile.apparmor && pass "$profile.apparmor parses" || fail "$profile.apparmor parses"

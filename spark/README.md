@@ -38,8 +38,10 @@ the pool on port 9618 at any address, and the broker on its port at public
 addresses or in `HTC_EP_ALLOWED_NETWORKS`; jobs and the execution point reach
 `HTC_EP_ALLOWED_NETWORKS`, and the machine's name servers on port 53. A VPN is
 recognised by its point-to-point interface, as tun, WireGuard and PPP
-interfaces are; one over an Ethernet-like (TAP) interface, or IPsec by policy,
-is not. Jobs reach the internet only through a gateway that is not behind a
+interfaces are. A VPN over an Ethernet-like (TAP) interface, such as ZeroTier
+or OpenVPN's tap, and IPsec by policy are treated as the LAN: the networks the
+machine is directly on through them are refused, and those behind their
+gateways are reached. Jobs reach the internet only through a gateway that is not behind a
 point-to-point interface: where the default route has none, they reach
 nothing.
 

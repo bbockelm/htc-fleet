@@ -217,14 +217,14 @@ class Rules(unittest.TestCase):
         order = [next(i for i, line in enumerate(chain) if line.startswith(text)) for text in (
             "ct state established", "fib daddr type", "ip daddr { 203.0.113.53 } meta l4proto { tcp, udp } th dport 53",
             'iifname { "htc-ep0", "chtc-ep0" } ip daddr { 203.0.113.50 } tcp dport 9618 accept',
-            "ip daddr { 10.1.2.0/24 } accept", "ip daddr @blocked reject", "ip daddr @gateways reject",
-            "tcp dport 25 reject", "rt ip nexthop @gateways accept", "reject with icmpx admin-prohibited")]
+            "ip daddr { 10.1.2.0/24 } accept", "ip daddr @blocked reject", "oifname . ip daddr @gateways reject",
+            "tcp dport 25 reject", "oifname . rt ip nexthop @gateways accept", "reject with icmpx admin-prohibited")]
         self.assertEqual(order, sorted(order))
         self.assertEqual(chain[order[-1] + 1], "}", "nothing gets past the last reject")
 
     def test_the_gateways_are_the_only_list_of_this_machines_networks(self):
         state, lines = self.rules()
-        self.assertIn("elements = { 203.0.113.254 }", lines)
+        self.assertIn('elements = { "lan0" . 203.0.113.254 }', lines)
         self.assertNotIn("203.0.113.0/24", "\n".join(lines))
         self.assertIn("203.0.113.0/24", state.blocked().split(","))
         self.assertIn("203.0.113.254/32", state.blocked().split(","))
@@ -235,8 +235,8 @@ class Rules(unittest.TestCase):
                                          route("10.0.0.0", 8, scope=link, oif=VPN),
                                          route("172.20.0.0", 16, gateway="10.8.0.1", oif=VPN)], far_ends=["128.105.82.1"],
                                   broker=(443, ["128.105.82.217"]), ALLOW_NETS="128.105.83.0/24")
-        self.assertIn("elements = { 203.0.113.254 }", lines, "gateways through the tunnel do not lead out")
-        self.assertFalse([line for line in lines if line.startswith("oifname") and "accept" in line])
+        self.assertIn('elements = { "lan0" . 203.0.113.254 }', lines, "gateways through the tunnel do not lead out")
+        self.assertFalse([line for line in lines if line.startswith("oifname") and "accept" in line and "@gateways" not in line])
         blocked = state.blocked().split(",")
         for net in ("128.105.82.0/23", "128.105.82.1/32", "10.8.0.1/32", "172.20.0.0/16", "203.0.113.0/24", "10.0.0.0/8"):
             self.assertIn(net, blocked)
@@ -246,7 +246,7 @@ class Rules(unittest.TestCase):
                           'iifname { "htc-ep0", "chtc-ep0" } ip daddr { 203.0.113.50 } tcp dport 9618 accept',
                           "ip daddr { 128.105.83.0/24 } accept"):
             self.assertLess(chain.index(exception), refused, exception)
-        self.assertEqual(chain[chain.index("rt ip nexthop @gateways accept") + 1], "reject with icmpx admin-prohibited")
+        self.assertEqual(chain[chain.index("oifname . rt ip nexthop @gateways accept") + 1], "reject with icmpx admin-prohibited")
 
     def test_a_point_to_point_interface_without_routes_changes_nothing(self):
         before = self.rules()
@@ -258,12 +258,24 @@ class Rules(unittest.TestCase):
         with mock.patch.dict(INTERFACES, {12: ("ccb0", 0x10 | 0x1)}):
             state, lines = self.rules(found=[route("10.77.0.2", 32, scope=firewall.RT_SCOPE_LINK, oif=12)], far_ends=["10.77.0.2"])
         self.assertEqual(state.tunnels, [])
-        self.assertIn("elements = { 203.0.113.254 }", lines, "its far end is no gateway")
+        self.assertIn('elements = { "lan0" . 203.0.113.254 }', lines, "its far end is no gateway")
+
+    def test_a_gateway_is_matched_with_its_interface(self):
+        with mock.patch.dict(INTERFACES, {13: ("eth1", 0x2 | 0x1)}):
+            _, lines = self.rules(found=[route("10.9.0.0", 16, gateway="203.0.113.253", oif=13),
+                                         route("10.10.0.0", 16, gateway="203.0.113.254", oif=13)])
+        self.assertIn('elements = { "eth1" . 203.0.113.253, "eth1" . 203.0.113.254, "lan0" . 203.0.113.254 }', lines)
+        self.assertIn("oifname . rt ip nexthop @gateways accept", lines)
+        self.assertIn("oifname . ip daddr @gateways reject with icmp admin-prohibited", lines)
+        # A name the rules may not hold is left out, so its gateway is no way out.
+        with mock.patch.dict(INTERFACES, {12: ('e "x', 0x2 | 0x1)}):
+            state, lines = self.rules(found=[route("10.9.0.0", 16, gateway="203.0.113.253", oif=12)])
+        self.assertEqual(state.nexthops, [("lan0", ipaddress.ip_address("203.0.113.254"))])
 
     def test_a_network_spread_over_a_tunnel_and_the_lan_is_refused_outright(self):
         state, lines = self.rules(found=[route("128.104.0.0", 16, multipath=["203.0.113.254", ("10.8.0.1", VPN)], oif=0)],
                                   pool=["128.104.5.5"], broker=(443, ["128.104.6.6"]))
-        self.assertIn("elements = { 203.0.113.254 }", lines)
+        self.assertIn('elements = { "lan0" . 203.0.113.254 }', lines)
         blocked = next(line for line in lines if line.startswith("elements = { 0.0.0.0/8"))
         self.assertIn("128.104.0.0/16", blocked)
         self.assertIn("128.104.0.0/16", state.blocked().split(","))

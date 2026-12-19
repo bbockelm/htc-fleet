@@ -128,7 +128,8 @@ those in `HTC_EP_ALLOWED_NETWORKS`. Nothing outside can open a connection to
 them. The pool reaches the startd through CCB.
 
 The rules do not list the host's networks. They let a packet out only if its
-route leads to one of the host's gateways: the kernel sends a packet for a
+route leads to one of the host's gateways, through the interface that the
+gateway is on: the kernel sends a packet for a
 network the host is directly on to its destination, not to a gateway, so it is
 refused, even on a network that the host joined a moment ago. Each way a route
 goes is judged by its interface. A gateway reached through a point-to-point
@@ -136,8 +137,10 @@ interface, or through an interface `guard` does not know, such as that of a
 route over a nexthop object, does not count, nor does the far end of a
 point-to-point address, so nothing but the exceptions leaves through one. A
 network that a multipath route spreads over a tunnel and another way is refused
-outright. A VPN over an Ethernet-like (TAP) interface, or IPsec by policy, is
-not recognised as one. A packet for one of the host's own addresses goes to the
+outright. A VPN over an Ethernet-like (TAP) interface, such as ZeroTier or
+OpenVPN's tap, and IPsec by policy are treated as the LAN: the networks the
+host is directly on through them are refused, and those behind their gateways
+are reached. A packet for one of the host's own addresses goes to the
 host, which refuses whatever comes from the bridges. The gateways are the only
 list. `guard` reads them, and the networks behind the point-to-point
 interfaces, from the kernel when the routes or the interfaces change, and a

@@ -12,7 +12,7 @@ port 53.
 
 The rules decide each packet as it comes, without a list of this machine's networks:
 a packet from the jobs or the execution point is let out only if the route it takes
-leads to one of the machine's gateways. A packet for a network the machine is directly
+leads to one of the machine's gateways, through the interface it is on. A packet for a network the machine is directly
 on goes to its destination itself, not to a gateway, and is refused, even when the
 machine joined that network a moment ago. A gateway counts only if it is reached
 through an interface that is not point-to-point, such as a VPN's tunnel, and that is
@@ -26,6 +26,7 @@ lead. The exceptions come before all of that.
 import collections
 import ipaddress
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -56,9 +57,12 @@ RTA_DST, RTA_OIF, RTA_GATEWAY, RTA_MULTIPATH = 1, 4, 5, 9
 RTN_UNICAST, RT_SCOPE_LINK = 1, 253
 IFLA_IFNAME = 3
 IFF_LOOPBACK, IFF_POINTOPOINT = 0x8, 0x10
+# The interface names that the rules may name; a gateway on one named otherwise is no
+# way out.
+IFNAME = re.compile(r"[A-Za-z0-9_.:@-]{1,15}")
 
 # What the rules need of this machine's routes, interfaces and addresses
-Network = collections.namedtuple("Network", "gateways refused_gateways local bare_default tunnels tunnelled multipath")
+Network = collections.namedtuple("Network", "gateways nexthops refused_gateways local bare_default tunnels tunnelled multipath")
 
 
 class Route(collections.namedtuple("Route", "destination kind scope hops")):
@@ -201,8 +205,10 @@ def network_state(found, interfaces, far_ends=()):
     """What the rules need of this machine's routes, interfaces and addresses. Each way a
     route goes is judged by its interface: one that is point-to-point, or that is not
     in interfaces, is a tunnel.
-    - gateways: those that jobs may leave through: reached through an interface that is
-      not a tunnel, and neither reached through a tunnel too nor a far end;
+    - nexthops: (interface name, gateway) of the gateways that jobs may leave through:
+      reached through an interface that is not a tunnel, whose name the rules may hold,
+      and neither reached through a tunnel too nor a far end;
+    - gateways: their addresses;
     - refused_gateways: every gateway, and the far ends of point-to-point addresses;
     - local: the networks the machine is directly on, which routes without a gateway
       lead to through interfaces that are not tunnels;
@@ -224,7 +230,10 @@ def network_state(found, interfaces, far_ends=()):
         for index, g in r.hops:
             if g is not None:
                 refused.add(g)
-                (through if tunnel(index) else out).add(g)
+                if tunnel(index):
+                    through.add(g)
+                else:
+                    out.add((interfaces[index][0], g))
         if r.kind != RTN_UNICAST:
             continue
         tunnels = [index for index, _ in r.hops if tunnel(index)]
@@ -243,8 +252,10 @@ def network_state(found, interfaces, far_ends=()):
                 local.add(r.destination)
             else:
                 bare_default = True
-    return Network(sorted(out - through - ends), sorted(refused), sorted(local), bare_default, sorted(used),
-                   sorted(tunnelled), sorted(multipath))
+    nexthops = sorted(((name, g) for name, g in out if g not in through and g not in ends and IFNAME.fullmatch(name)),
+                      key=lambda x: (x[1], x[0]))
+    return Network(sorted({g for _, g in nexthops}), nexthops, sorted(refused), sorted(local), bare_default,
+                   sorted(used), sorted(tunnelled), sorted(multipath))
 
 
 def setting(name):
@@ -342,7 +353,8 @@ class State:
 
     def __init__(self, pool, found_routes, interfaces, broker=(0, (), ""), far_ends=()):
         network = network_state(found_routes, interfaces, far_ends)
-        self.gateways, self.refused_gateways, self.local = network.gateways, network.refused_gateways, network.local
+        self.gateways, self.nexthops = network.gateways, network.nexthops
+        self.refused_gateways, self.local = network.refused_gateways, network.local
         self.bare_default, self.tunnels, self.tunnelled = network.bare_default, network.tunnels, network.tunnelled
         self.multipath = network.multipath
         self.pool = sorted({ipaddress.ip_address(a) for a in pool})
@@ -393,7 +405,8 @@ def rules(state, comment=COMMENT):
         exceptions.append(f"ip daddr {{ {elements(state.allow)} }} accept")
     # A network that a route spreads over a tunnel and another way is refused outright.
     blocked = [ipaddress.ip_network(n) for n in PRIVATE] + state.block + state.multipath
-    gateways = f"elements = {{ {elements(state.gateways)} }}" if state.gateways else ""
+    nexthops = ", ".join(f'"{name}" . {g}' for name, g in state.nexthops)
+    gateways = f"elements = {{ {nexthops} }}" if nexthops else ""
     indent = "\n        "
     # Earlier releases loaded these rules as the table chtc_spark, which the first two lines
     # remove: left in place, its old settings would still apply to the jobs' network.
@@ -410,9 +423,9 @@ table inet {TABLE} {{
         elements = {{ {elements(blocked)} }}
     }}
     # Where this machine's routes lead to, other than to their destinations themselves,
-    # and not through a point-to-point interface
+    # and not through a point-to-point interface, with the interface they lead out of
     set gateways {{
-        type ipv4_addr
+        type ifname . ipv4_addr
         {gateways}
     }}
     chain from_container {{
@@ -423,10 +436,10 @@ table inet {TABLE} {{
         meta nfproto ipv6 drop
         {indent.join(exceptions)}
         ip daddr @blocked reject with icmp admin-prohibited
-        ip daddr @gateways reject with icmp admin-prohibited
+        oifname . ip daddr @gateways reject with icmp admin-prohibited
         tcp dport 25 reject
         # Out through a gateway, or not at all
-        rt ip nexthop @gateways accept
+        oifname . rt ip nexthop @gateways accept
         reject with icmpx admin-prohibited
     }}
     chain forward {{
