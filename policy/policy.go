@@ -52,6 +52,8 @@ type Policy struct {
 	// set. Some, such as PATH and those that start with DYLD_, it may never
 	// set.
 	Environment []string `json:"environment,omitempty"`
+	// Users are the accounts, besides root, that a process may run as.
+	Users []string `json:"users,omitempty"`
 }
 
 // Bind is a host path that containers may see, with everything below it.

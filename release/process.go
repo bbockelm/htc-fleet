@@ -20,6 +20,9 @@ var (
 	platformRE = regexp.MustCompile(`^(linux|darwin)/[a-z0-9]+$`)
 )
 
+// ValidUser reports whether name may be the user of a process.
+func ValidUser(name string) bool { return userRE.MatchString(name) }
+
 // RunsOn reports whether the release is for a host with this GOOS and GOARCH.
 // A release without a platform is for Linux on any architecture.
 func (r *Release) RunsOn(goos, goarch string) bool {
@@ -196,7 +199,7 @@ func (c *Component) validateProcess() (errs []error) {
 	if !cleanAbs(c.Program) {
 		bad("program %q is not a clean absolute path", c.Program)
 	}
-	if c.User != "" && !userRE.MatchString(c.User) {
+	if c.User != "" && !ValidUser(c.User) {
 		bad("user %q", c.User)
 	}
 	for name, command := range map[string][]string{"reload": c.Reload, "drain": c.Drain, "idle": c.Idle} {

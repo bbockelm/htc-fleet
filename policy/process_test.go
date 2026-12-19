@@ -13,6 +13,7 @@ func TestPolicyOnProcesses(t *testing.T) {
 		Programs:    []string{"/opt/x/bin/x", "/opt/x/libexec/reload"},
 		ConfigDirs:  []string{"/private/var/x/pool.d", "/private/var/x/tokens.d"},
 		Environment: []string{"HTC_MAC_DEBUG"},
+		Users:       []string{"_htcondor"},
 	}
 	if err := p.Validate(); err != nil {
 		t.Fatal(err)
@@ -22,6 +23,9 @@ func TestPolicyOnProcesses(t *testing.T) {
 		reason string // empty if it is allowed
 	}{
 		"nothing":            {func(*release.Component) {}, ""},
+		"allowed user":       {func(c *release.Component) { c.User = "_htcondor" }, ""},
+		"another user":       {func(c *release.Component) { c.User = "admin" }, "running as admin is not allowed"},
+		"root by name":       {func(c *release.Component) { c.User = "root" }, "running as root is not allowed"},
 		"another program":    {func(c *release.Component) { c.Program = "/opt/x/bin/y" }, "running /opt/x/bin/y"},
 		"program spelled ok": {func(c *release.Component) { c.Program = "/opt/x/libexec/reload" }, ""},
 		"another reload":     {func(c *release.Component) { c.Reload = []string{"/bin/sh", "-c", "x"} }, "running /bin/sh"},
@@ -69,16 +73,16 @@ func TestPolicyOnProcesses(t *testing.T) {
 	for _, bad := range []Policy{{Programs: []string{"x"}}, {ConfigDirs: []string{"/a/../b"}},
 		{Programs: []string{"/a/b/c"}, ConfigDirs: []string{"/a/b"}}, {Environment: []string{"A-B"}},
 		{Programs: []string{"/var/a/b"}, ConfigDirs: []string{"/private/var/a"}}, {Programs: []string{"/a/B/c"}, ConfigDirs: []string{"/a/b"}},
-		{ConfigDirs: []string{"/a/\u00fc"}},
+		{ConfigDirs: []string{"/a/\u00fc"}}, {Users: []string{"a b"}}, {Users: []string{"Admin"}},
 		{Environment: []string{"PATH"}}, {Environment: []string{"Dyld_Insert_Libraries"}}} {
 		if bad.Validate() == nil {
 			t.Errorf("%+v: accepted", bad)
 		}
 	}
-	if got := (&Policy{}).Lacks(&p); strings.Join(got, "|") != "programs /opt/x/bin/x, /opt/x/libexec/reload|config_dirs /private/var/x/pool.d, /private/var/x/tokens.d|environment HTC_MAC_DEBUG" {
+	if got := (&Policy{}).Lacks(&p); strings.Join(got, "|") != "programs /opt/x/bin/x, /opt/x/libexec/reload|config_dirs /private/var/x/pool.d, /private/var/x/tokens.d|environment HTC_MAC_DEBUG|users _htcondor" {
 		t.Errorf("lacks %q", got)
 	}
-	if def, err := Default(); err != nil || len(def.Programs)+len(def.ConfigDirs)+len(def.Environment) > 0 {
+	if def, err := Default(); err != nil || len(def.Programs)+len(def.ConfigDirs)+len(def.Environment)+len(def.Users) > 0 {
 		t.Errorf("the default allows processes: %+v %v", def, err)
 	}
 }

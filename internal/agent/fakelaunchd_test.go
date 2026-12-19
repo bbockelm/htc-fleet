@@ -359,7 +359,7 @@ func inMacWorld(t *testing.T, f func(*testing.T, *macWorld)) {
 		w.mac = newFakeLaunchd(w.docker)
 		w.cfg.platform = "darwin/arm64"
 		w.cfg.Allow = &Policy{ConfigDirs: []string{m.path("var/pool.d"), m.path("var/tokens.d"), m.path("var/guard.d"), m.path("var/pool2.d")},
-			Environment: []string{"GUARD"}}
+			Environment: []string{"GUARD"}, Users: []string{"_htcondor"}}
 		for _, p := range []string{"bin/guard", "bin/condor", "bin/condor-2", "libexec/reload", "libexec/drain", "libexec/idle"} {
 			w.cfg.Allow.Programs = append(w.cfg.Allow.Programs, m.path(p))
 			if err := os.MkdirAll(filepath.Dir(m.path(p)), 0o755); err != nil { //nolint:gosec // as /usr/bin is

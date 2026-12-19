@@ -27,6 +27,11 @@ func (p *Policy) validateProcesses() error {
 			}
 		}
 	}
+	for _, name := range p.Users {
+		if !release.ValidUser(name) {
+			return fmt.Errorf("allow.users has %q, which is not an account's name", name)
+		}
+	}
 	for _, name := range p.Environment {
 		switch {
 		case !envNameRE.MatchString(name):
@@ -41,6 +46,9 @@ func (p *Policy) validateProcesses() error {
 // checkProcess reports what of a process the policy does not allow. Whether
 // the host's paths are safe to use is for the host to say.
 func (p *Policy) checkProcess(c *release.Component) (errs []error) {
+	if c.User != "" && !slices.Contains(p.Users, c.User) {
+		errs = append(errs, fmt.Errorf("running as %s is not allowed", c.User))
+	}
 	for _, program := range c.HostPrograms() {
 		if !slices.ContainsFunc(p.Programs, func(a string) bool { return release.SamePath(a, program) }) {
 			errs = append(errs, fmt.Errorf("running %s is not allowed", program))

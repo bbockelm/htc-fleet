@@ -115,6 +115,7 @@ ZYGOTE_SEND_LOGS = False
 | `ZYGOTE_ALLOWED_PROGRAMS` | none | Programs of the machine that a process may run; see [macOS](#macos) |
 | `ZYGOTE_ALLOWED_CONFIG_DIRS` | none | Directories of the machine that a process may own |
 | `ZYGOTE_ALLOWED_ENVIRONMENT` | none | Names of the environment that a process may set |
+| `ZYGOTE_ALLOWED_USERS` | none | Accounts besides root that a process may run as |
 | `ZYGOTE_SELF_UPDATE` | `True` | Take updates of htc-zygote from the service |
 | `ZYGOTE_SEND_LOGS` | `True` | Send logs to the service |
 | `ZYGOTE_LOG_BUFFER_MB` | `64` | Logs kept until the service has them, 4 to 65536 |
@@ -376,7 +377,7 @@ The first word of `reload`, `drain` and `idle` is an absolute path.
   which is cut short past 10 MB. `htc-zygote logs COMPONENT` shows it, and the
   service gets it as it gets a container's.
 
-Three settings of the policy are for processes, all empty by default. The
+Four settings of the policy are for processes, all empty by default. The
 package writes them to `/etc/htc-zygote/config.d/10-mac.conf` on every install
 and upgrade; a later file, such as `50-site.conf`, overrides them:
 
@@ -385,6 +386,7 @@ ZYGOTE_ALLOWED_PROGRAMS = /opt/htc-mac/bin/htc-mac, /opt/htc-mac/libexec/start-c
     /opt/htc-mac/libexec/reload-condor
 ZYGOTE_ALLOWED_CONFIG_DIRS = /private/var/htc-mac/pool.d, /private/var/htc-mac/tokens.d
 ZYGOTE_ALLOWED_ENVIRONMENT =
+ZYGOTE_ALLOWED_USERS =
 ```
 
 - `ZYGOTE_ALLOWED_PROGRAMS` must hold each `program` and the first word of
@@ -400,6 +402,8 @@ ZYGOTE_ALLOWED_ENVIRONMENT =
   or a name that starts with `DYLD_`, `LD_`, `PYTHON`, `PERL5`, `PERL_`,
   `RUBY`, `NODE_`, `LUA_`, `BASH_FUNC_`, `MALLOC`, `GIT_` or `_CONDOR_`, in
   any case, whatever this setting says.
+- `ZYGOTE_ALLOWED_USERS` must hold each `user`, `root` included. A process
+  without `user` runs as root.
 - `/etc`, `/tmp` and `/var` are the same as `/private/etc`, `/private/tmp`
   and `/private/var` in all of these. Paths of processes and of these
   settings are printable ASCII.

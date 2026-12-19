@@ -62,6 +62,7 @@ func (p *Policy) Lacks(base *Policy) []string {
 	add("programs", missing(base.Programs, func(n string) bool { return slices.Contains(p.Programs, n) }))
 	add("config_dirs", missing(base.ConfigDirs, func(n string) bool { return slices.Contains(p.ConfigDirs, n) }))
 	add("environment", missing(base.Environment, func(n string) bool { return slices.Contains(p.Environment, n) }))
+	add("users", missing(base.Users, func(n string) bool { return slices.Contains(p.Users, n) }))
 	return out
 }
 
