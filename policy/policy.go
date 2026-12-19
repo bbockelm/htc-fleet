@@ -54,6 +54,10 @@ type Policy struct {
 	Environment []string `json:"environment,omitempty"`
 	// Users are the accounts, besides root, that a process may run as.
 	Users []string `json:"users,omitempty"`
+	// CondorSettings are the names of HTCondor's configuration that a
+	// process's files may set, in any case. A process's files hold nothing
+	// but such settings, comments and blank lines.
+	CondorSettings []string `json:"condor_settings,omitempty"`
 }
 
 // Bind is a host path that containers may see, with everything below it.

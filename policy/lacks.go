@@ -63,6 +63,9 @@ func (p *Policy) Lacks(base *Policy) []string {
 	add("config_dirs", missing(base.ConfigDirs, func(n string) bool { return slices.Contains(p.ConfigDirs, n) }))
 	add("environment", missing(base.Environment, func(n string) bool { return slices.Contains(p.Environment, n) }))
 	add("users", missing(base.Users, func(n string) bool { return slices.Contains(p.Users, n) }))
+	add("condor_settings", missing(base.CondorSettings, func(n string) bool {
+		return slices.ContainsFunc(p.CondorSettings, func(a string) bool { return strings.EqualFold(a, n) })
+	}))
 	return out
 }
 

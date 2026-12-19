@@ -10,10 +10,11 @@ import (
 
 func TestPolicyOnProcesses(t *testing.T) {
 	p := Policy{
-		Programs:    []string{"/opt/x/bin/x", "/opt/x/libexec/reload"},
-		ConfigDirs:  []string{"/private/var/x/pool.d", "/private/var/x/tokens.d"},
-		Environment: []string{"HTC_MAC_DEBUG"},
-		Users:       []string{"_htcondor"},
+		Programs:       []string{"/opt/x/bin/x", "/opt/x/libexec/reload"},
+		ConfigDirs:     []string{"/private/var/x/pool.d", "/private/var/x/tokens.d"},
+		Environment:    []string{"HTC_MAC_DEBUG"},
+		Users:          []string{"_htcondor"},
+		CondorSettings: []string{"COLLECTOR_HOST", "AllowedJobs"},
 	}
 	if err := p.Validate(); err != nil {
 		t.Fatal(err)
@@ -22,7 +23,18 @@ func TestPolicyOnProcesses(t *testing.T) {
 		change func(*release.Component)
 		reason string // empty if it is allowed
 	}{
-		"nothing":            {func(*release.Component) {}, ""},
+		"nothing": {func(*release.Component) {}, ""},
+		"allowed settings": {func(c *release.Component) {
+			c.Files = []release.File{conf("# x\nCOLLECTOR_HOST = cm\nallowedjobs = True\n")}
+		}, ""},
+		"another setting": {func(c *release.Component) {
+			c.Files = []release.File{conf("COLLECTOR_HOST = cm\nDAEMON_LIST = MASTER\n")}
+		},
+			"file pool.conf: setting DAEMON_LIST is not allowed"},
+		"a command": {func(c *release.Component) { c.Files = []release.File{conf("include command : /usr/bin/touch /x\n")} },
+			"file pool.conf: line 1 is not of the form NAME = value"},
+		"a local name": {func(c *release.Component) { c.Files = []release.File{conf("MASTER.COLLECTOR_HOST = cm\n")} },
+			"file pool.conf: line 1 is not of the form NAME = value"},
 		"allowed user":       {func(c *release.Component) { c.User = "_htcondor" }, ""},
 		"another user":       {func(c *release.Component) { c.User = "admin" }, "running as admin is not allowed"},
 		"root by name":       {func(c *release.Component) { c.User = "root" }, "running as root is not allowed"},
@@ -74,15 +86,31 @@ func TestPolicyOnProcesses(t *testing.T) {
 		{Programs: []string{"/a/b/c"}, ConfigDirs: []string{"/a/b"}}, {Environment: []string{"A-B"}},
 		{Programs: []string{"/var/a/b"}, ConfigDirs: []string{"/private/var/a"}}, {Programs: []string{"/a/B/c"}, ConfigDirs: []string{"/a/b"}},
 		{ConfigDirs: []string{"/a/\u00fc"}}, {Users: []string{"a b"}}, {Users: []string{"Admin"}},
+		{CondorSettings: []string{"include"}}, {CondorSettings: []string{"STARTD.START"}}, {CondorSettings: []string{"A B"}},
 		{Environment: []string{"PATH"}}, {Environment: []string{"Dyld_Insert_Libraries"}}} {
 		if bad.Validate() == nil {
 			t.Errorf("%+v: accepted", bad)
 		}
 	}
-	if got := (&Policy{}).Lacks(&p); strings.Join(got, "|") != "programs /opt/x/bin/x, /opt/x/libexec/reload|config_dirs /private/var/x/pool.d, /private/var/x/tokens.d|environment HTC_MAC_DEBUG|users _htcondor" {
+	if got := (&Policy{}).Lacks(&p); strings.Join(got, "|") != "programs /opt/x/bin/x, /opt/x/libexec/reload|config_dirs /private/var/x/pool.d, /private/var/x/tokens.d|environment HTC_MAC_DEBUG|users _htcondor|condor_settings COLLECTOR_HOST, AllowedJobs" {
 		t.Errorf("lacks %q", got)
 	}
-	if def, err := Default(); err != nil || len(def.Programs)+len(def.ConfigDirs)+len(def.Environment)+len(def.Users) > 0 {
+	if def, err := Default(); err != nil || len(def.Programs)+len(def.ConfigDirs)+len(def.Environment)+len(def.Users)+len(def.CondorSettings) > 0 {
 		t.Errorf("the default allows processes: %+v %v", def, err)
+	}
+}
+
+// conf is a file of HTCondor's configuration.
+func conf(text string) release.File { return release.File{Path: "pool.conf", Template: text} }
+
+// A name of the list counts in any case.
+func TestCondorSettingsInAnyCase(t *testing.T) {
+	p := Policy{Programs: []string{"/opt/x"}, CondorSettings: []string{"collector_host"}}
+	comp := release.Component{Name: "c", Kind: release.KindProcess, Program: "/opt/x", Files: []release.File{conf("COLLECTOR_HOST = x\n")}}
+	if err := p.Check(&release.Release{Platform: "darwin/arm64", Components: []release.Component{comp}}, nil); err != nil {
+		t.Error(err)
+	}
+	if got := p.Lacks(&Policy{CondorSettings: []string{"Collector_Host"}}); len(got) != 0 {
+		t.Errorf("lacks %q", got)
 	}
 }

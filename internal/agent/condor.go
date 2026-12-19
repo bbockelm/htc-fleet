@@ -67,6 +67,7 @@ const (
 	knobConfigDirs     = "ZYGOTE_ALLOWED_CONFIG_DIRS"
 	knobEnvironment    = "ZYGOTE_ALLOWED_ENVIRONMENT"
 	knobUsers          = "ZYGOTE_ALLOWED_USERS"
+	knobCondorSettings = "ZYGOTE_ALLOWED_CONDOR_SETTINGS"
 	knobSelfUpdate     = "ZYGOTE_SELF_UPDATE"
 	knobSendLogs       = "ZYGOTE_SEND_LOGS"
 	knobLogBuffer      = "ZYGOTE_LOG_BUFFER_MB"
@@ -75,13 +76,13 @@ const (
 // Knobs are the settings, in the order that status lists them.
 var Knobs = []string{knobURL, knobReleaseKeys, knobImages, knobDockerSocket, knobHostPID, knobHostNetwork, knobGPUs,
 	knobCgroups, knobProfiles, knobCapabilities, knobDevices, knobBinds, knobWritableBinds, knobNetworkDrivers,
-	knobIsolation, knobOpenNets, knobPrograms, knobConfigDirs, knobEnvironment, knobUsers, knobSelfUpdate, knobSendLogs,
-	knobLogBuffer}
+	knobIsolation, knobOpenNets, knobPrograms, knobConfigDirs, knobEnvironment, knobUsers, knobCondorSettings, knobSelfUpdate,
+	knobSendLogs, knobLogBuffer}
 
 // policyKnobs are the knobs that make the allow policy.
 var policyKnobs = []string{knobImages, knobDockerSocket, knobHostPID, knobHostNetwork, knobGPUs, knobCgroups, knobProfiles,
 	knobCapabilities, knobDevices, knobBinds, knobWritableBinds, knobNetworkDrivers, knobIsolation, knobOpenNets, knobPrograms,
-	knobConfigDirs, knobEnvironment, knobUsers}
+	knobConfigDirs, knobEnvironment, knobUsers, knobCondorSettings}
 
 // jsonKnobs are the knobs of each setting of the JSON form.
 var jsonKnobs = map[string][]string{
@@ -361,7 +362,7 @@ func policyFrom(get func(string) string) (*Policy, error) {
 	}
 	p.Isolation.OpenNets = list(knobOpenNets)
 	p.Programs, p.ConfigDirs, p.Environment = list(knobPrograms), list(knobConfigDirs), list(knobEnvironment)
-	p.Users = list(knobUsers)
+	p.Users, p.CondorSettings = list(knobUsers), list(knobCondorSettings)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
@@ -406,6 +407,7 @@ func policyConf(p *Policy) [][2]string {
 		{knobConfigDirs, strings.Join(p.ConfigDirs, ", ")},
 		{knobEnvironment, strings.Join(p.Environment, ", ")},
 		{knobUsers, strings.Join(p.Users, ", ")},
+		{knobCondorSettings, strings.Join(p.CondorSettings, ", ")},
 	}
 }
 

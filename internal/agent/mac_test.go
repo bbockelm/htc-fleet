@@ -366,6 +366,13 @@ func TestMacRefusals(t *testing.T) {
 		"token dir": {func(m *macWorld, r *release.Release) { r.Components[1].TokenFile = m.path("other/token") },
 			"owning PATH/other is not allowed"},
 		"Linux": {func(_ *macWorld, r *release.Release) { *r = *sample("2") }, "is for Linux, and this machine is darwin/arm64"},
+		"a setting": {func(_ *macWorld, r *release.Release) {
+			r.Components[1].Files[0].Template = "DAEMON_LIST = MASTER, STARTD\n"
+		},
+			"condor: file pool.conf: setting DAEMON_LIST is not allowed"},
+		"a command in the configuration": {func(_ *macWorld, r *release.Release) {
+			r.Components[1].Files[0].Template = "COLLECTOR_HOST = {{collector}}\ninclude command : /usr/bin/touch /tmp/x\n"
+		}, "condor: file pool.conf: line 2 is not of the form NAME = value"},
 		"program writable": {func(m *macWorld, _ *release.Release) { chmod(m.t, m.path("bin/condor"), 0o775) },
 			"PATH/bin/condor cannot be run: PATH/bin/condor can be changed by users other than root"},
 		"directory above a program writable": {func(m *macWorld, _ *release.Release) { chmod(m.t, m.path("libexec"), 0o777) },

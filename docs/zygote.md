@@ -116,6 +116,7 @@ ZYGOTE_SEND_LOGS = False
 | `ZYGOTE_ALLOWED_CONFIG_DIRS` | none | Directories of the machine that a process may own |
 | `ZYGOTE_ALLOWED_ENVIRONMENT` | none | Names of the environment that a process may set |
 | `ZYGOTE_ALLOWED_USERS` | none | Accounts besides root that a process may run as |
+| `ZYGOTE_ALLOWED_CONDOR_SETTINGS` | none | Names of HTCondor's configuration that a process's files may set |
 | `ZYGOTE_SELF_UPDATE` | `True` | Take updates of htc-zygote from the service |
 | `ZYGOTE_SEND_LOGS` | `True` | Send logs to the service |
 | `ZYGOTE_LOG_BUFFER_MB` | `64` | Logs kept until the service has them, 4 to 65536 |
@@ -377,7 +378,7 @@ The first word of `reload`, `drain` and `idle` is an absolute path.
   which is cut short past 10 MB. `htc-zygote logs COMPONENT` shows it, and the
   service gets it as it gets a container's.
 
-Four settings of the policy are for processes, all empty by default. The
+Five settings of the policy are for processes, all empty by default. The
 package writes them to `/etc/htc-zygote/config.d/10-mac.conf` on every install
 and upgrade; a later file, such as `50-site.conf`, overrides them:
 
@@ -387,6 +388,7 @@ ZYGOTE_ALLOWED_PROGRAMS = /opt/htc-mac/bin/htc-mac, /opt/htc-mac/libexec/start-c
 ZYGOTE_ALLOWED_CONFIG_DIRS = /private/var/htc-mac/pool.d, /private/var/htc-mac/tokens.d
 ZYGOTE_ALLOWED_ENVIRONMENT =
 ZYGOTE_ALLOWED_USERS =
+ZYGOTE_ALLOWED_CONDOR_SETTINGS = COLLECTOR_HOST, AllowedJobs
 ```
 
 - `ZYGOTE_ALLOWED_PROGRAMS` must hold each `program` and the first word of
@@ -407,14 +409,20 @@ ZYGOTE_ALLOWED_USERS =
 - `/etc`, `/tmp` and `/var` are the same as `/private/etc`, `/private/tmp`
   and `/private/var` in all of these. Paths of processes and of these
   settings are printable ASCII.
+- A process's `files` are HTCondor configuration, checked with the values
+  filled in. Each line is blank, a comment, or `NAME = value` with a name of
+  `ZYGOTE_ALLOWED_CONDOR_SETTINGS`, in any case, and no subsystem or local
+  name before it. `include`, `use`, `if`, `@=`, `+=` and other statements
+  are refused, as are a line that ends in `\` and a control character other
+  than tab. Macros in a value, such as `$(NAME)` and `$ENV()`, run nothing.
 - A process's `files` are not executable.
 - Each program, and every directory above it or above a config directory,
   must belong to root and be writable by root alone, and have no access
   control entry that lets another user write to it or delete from it.
 
-A release that writes HTCondor's configuration controls what HTCondor runs as
-root. On a Mac, as with `ZYGOTE_ALLOW_DOCKER_SOCKET` on Linux, the release's
-signature is what protects the machine.
+HTCondor on a Mac reads `pool.d/pool.conf` as root. `start-condor` refuses to
+start it while a file in `pool.d` holds anything but blank lines, comments,
+`COLLECTOR_HOST` and `AllowedJobs`.
 
 The package `htc-mac-VERSION.pkg` installs htc-zygote, its LaunchDaemon, the
 release keys, `htc-mac` and HTCondor, and writes `10-mac.conf`. Then:

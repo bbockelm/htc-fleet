@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/bbockelm/htc-fleet/release"
 )
@@ -30,6 +31,11 @@ func (p *Policy) validateProcesses() error {
 	for _, name := range p.Users {
 		if !release.ValidUser(name) {
 			return fmt.Errorf("allow.users has %q, which is not an account's name", name)
+		}
+	}
+	for _, name := range p.CondorSettings {
+		if !release.SettingNameRE.MatchString(name) || release.StatementWord(name) {
+			return fmt.Errorf("allow.condor_settings has %q, which is not the name of a setting", name)
 		}
 	}
 	for _, name := range p.Environment {
@@ -65,6 +71,18 @@ func (p *Policy) checkProcess(c *release.Component) (errs []error) {
 			errs = append(errs, fmt.Errorf("setting %s is never allowed", name))
 		case !slices.Contains(p.Environment, name):
 			errs = append(errs, fmt.Errorf("setting %s is not allowed", name))
+		}
+	}
+	for _, f := range c.Files {
+		names, err := release.SettingNames(f.Template)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("file %s: %w", f.Path, err))
+			continue
+		}
+		for _, name := range names {
+			if !slices.ContainsFunc(p.CondorSettings, func(a string) bool { return strings.EqualFold(a, name) }) {
+				errs = append(errs, fmt.Errorf("file %s: setting %s is not allowed", f.Path, name))
+			}
 		}
 	}
 	for _, dir := range c.HostDirs() {
