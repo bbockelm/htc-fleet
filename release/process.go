@@ -67,8 +67,41 @@ func RefusedEnv(name string) bool {
 		slices.ContainsFunc(refusedEnvPrefixes, func(p string) bool { return strings.HasPrefix(upper, p) })
 }
 
-// Below reports whether path is dir or lies under it.
-func Below(path, dir string) bool { return path == dir || strings.HasPrefix(path, dir+"/") }
+// macLinks lead into /private on a Mac.
+var macLinks = []string{"/etc", "/tmp", "/var"}
+
+// HostPath spells a path of a process as a Mac resolves it: /etc, /tmp and
+// /var are /private/etc, /private/tmp and /private/var.
+func HostPath(p string) string {
+	for _, link := range macLinks {
+		if p == link || strings.HasPrefix(p, link+"/") {
+			return "/private" + p
+		}
+	}
+	return p
+}
+
+// SamePath reports whether two paths of processes are the same after
+// HostPath, with letters in the same case.
+func SamePath(a, b string) bool { return HostPath(a) == HostPath(b) }
+
+// Below reports whether path is dir or lies under it after HostPath, with
+// letters in any case, as on a Mac's file system.
+func Below(path, dir string) bool {
+	return under(strings.ToLower(HostPath(path)), strings.ToLower(HostPath(dir)))
+}
+
+// Within reports whether path is dir or lies under it after HostPath, with
+// letters in the same case.
+func Within(path, dir string) bool { return under(HostPath(path), HostPath(dir)) }
+
+func under(path, dir string) bool { return path == dir || strings.HasPrefix(path, dir+"/") }
+
+// ASCIIPath reports whether a path is printable ASCII, in which the case of
+// letters is all that a Mac's file system ignores.
+func ASCIIPath(p string) bool {
+	return !strings.ContainsFunc(p, func(r rune) bool { return r < ' ' || r > '~' })
+}
 
 // HostPrograms are the programs of the host that a process runs: Program and
 // the first word of Reload, Drain and Idle.
@@ -173,6 +206,11 @@ func (c *Component) validateProcess() (errs []error) {
 	}
 	if c.ConfigDir != "" && !cleanAbs(c.ConfigDir) {
 		bad("config_dir %q is not a clean absolute path", c.ConfigDir)
+	}
+	for _, p := range append(c.HostPrograms(), c.ConfigDir, c.TokenFile) {
+		if !ASCIIPath(p) {
+			bad("%q is not in printable ASCII", p)
+		}
 	}
 	if c.ConfigDir == "/" || c.TokenFile != "" && path.Dir(c.TokenFile) == "/" {
 		bad("a process cannot own /")

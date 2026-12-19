@@ -15,8 +15,8 @@ var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 func (p *Policy) validateProcesses() error {
 	for name, paths := range map[string][]string{"programs": p.Programs, "config_dirs": p.ConfigDirs} {
 		for _, path := range paths {
-			if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-				return fmt.Errorf("allow.%s has %q, which is not a clean absolute path", name, path)
+			if !filepath.IsAbs(path) || filepath.Clean(path) != path || !release.ASCIIPath(path) {
+				return fmt.Errorf("allow.%s has %q, which is not a clean absolute path in ASCII", name, path)
 			}
 		}
 	}
@@ -42,7 +42,7 @@ func (p *Policy) validateProcesses() error {
 // the host's paths are safe to use is for the host to say.
 func (p *Policy) checkProcess(c *release.Component) (errs []error) {
 	for _, program := range c.HostPrograms() {
-		if !slices.Contains(p.Programs, program) {
+		if !slices.ContainsFunc(p.Programs, func(a string) bool { return release.SamePath(a, program) }) {
 			errs = append(errs, fmt.Errorf("running %s is not allowed", program))
 		}
 		for _, dir := range p.ConfigDirs {
@@ -60,7 +60,7 @@ func (p *Policy) checkProcess(c *release.Component) (errs []error) {
 		}
 	}
 	for _, dir := range c.HostDirs() {
-		if !slices.Contains(p.ConfigDirs, dir) {
+		if !slices.ContainsFunc(p.ConfigDirs, func(a string) bool { return release.SamePath(a, dir) }) {
 			errs = append(errs, fmt.Errorf("owning %s is not allowed", dir))
 		}
 	}

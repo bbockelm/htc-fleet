@@ -389,7 +389,8 @@ ZYGOTE_ALLOWED_ENVIRONMENT =
 
 - `ZYGOTE_ALLOWED_PROGRAMS` must hold each `program` and the first word of
   each `reload`, `drain` and `idle`, spelled exactly. None may lie in a
-  directory of `ZYGOTE_ALLOWED_CONFIG_DIRS` or of the release.
+  directory of `ZYGOTE_ALLOWED_CONFIG_DIRS` or of the release, in any case of
+  its letters.
 - `ZYGOTE_ALLOWED_CONFIG_DIRS` must hold each `config_dir` and the directory of
   each `token_file`.
 - `ZYGOTE_ALLOWED_ENVIRONMENT` must hold each name in `env`. A process may
@@ -399,6 +400,9 @@ ZYGOTE_ALLOWED_ENVIRONMENT =
   or a name that starts with `DYLD_`, `LD_`, `PYTHON`, `PERL5`, `PERL_`,
   `RUBY`, `NODE_`, `LUA_`, `BASH_FUNC_`, `MALLOC`, `GIT_` or `_CONDOR_`, in
   any case, whatever this setting says.
+- `/etc`, `/tmp` and `/var` are the same as `/private/etc`, `/private/tmp`
+  and `/private/var` in all of these. Paths of processes and of these
+  settings are printable ASCII.
 - A process's `files` are not executable.
 - Each program, and every directory above it or above a config directory,
   must belong to root and be writable by root alone, and have no access

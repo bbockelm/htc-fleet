@@ -72,12 +72,20 @@ func TestProcesses(t *testing.T) {
 		"executable file": func(r *Release) {
 			r.Components[1].Files = append(r.Components[1].Files, File{Path: "run", Template: "#!/bin/sh\n", Executable: true})
 		},
-		"DYLD_ variable":     func(r *Release) { r.Components[0].Env = map[string]string{"DYLD_INSERT_LIBRARIES": "/x.dylib"} },
-		"PATH":               func(r *Release) { r.Components[0].Env = map[string]string{"PATH": "/tmp"} },
-		"BASH_ENV":           func(r *Release) { r.Components[0].Env = map[string]string{"BASH_ENV": "/tmp/x"} },
-		"lower-case LD_":     func(r *Release) { r.Components[0].Env = map[string]string{"ld_preload": "/x.so"} },
-		"PYTHON variable":    func(r *Release) { r.Components[0].Env = map[string]string{"PYTHONSTARTUP": "/x.py"} },
-		"program in its dir": func(r *Release) { r.Components[1].Program = "/private/var/htc-mac/pool.d/start" },
+		"DYLD_ variable":             func(r *Release) { r.Components[0].Env = map[string]string{"DYLD_INSERT_LIBRARIES": "/x.dylib"} },
+		"PATH":                       func(r *Release) { r.Components[0].Env = map[string]string{"PATH": "/tmp"} },
+		"BASH_ENV":                   func(r *Release) { r.Components[0].Env = map[string]string{"BASH_ENV": "/tmp/x"} },
+		"lower-case LD_":             func(r *Release) { r.Components[0].Env = map[string]string{"ld_preload": "/x.so"} },
+		"PYTHON variable":            func(r *Release) { r.Components[0].Env = map[string]string{"PYTHONSTARTUP": "/x.py"} },
+		"program in its dir":         func(r *Release) { r.Components[1].Program = "/private/var/htc-mac/pool.d/start" },
+		"program in its dir by /var": func(r *Release) { r.Components[1].Program = "/var/htc-mac/pool.d/start" },
+		"program in its dir in capitals": func(r *Release) {
+			r.Components[1].Program = "/private/var/htc-mac/Pool.D/start"
+		},
+		"config dir below another's by /var": func(r *Release) { r.Components[0].ConfigDir = "/var/htc-mac/pool.d/guard" },
+		"config dir in other capitals":       func(r *Release) { r.Components[0].ConfigDir = "/private/var/HTC-mac/pool.d" },
+		"program not in ASCII":               func(r *Release) { r.Components[0].Program = "/opt/htc-mac/bin/htc-m\u00e4c" },
+		"token not in ASCII":                 func(r *Release) { r.Components[1].TokenFile = "/private/var/htc-mac/tokens.d/p\u00f6ol" },
 		"program in another's dir": func(r *Release) {
 			r.Components[0].Program = "/private/var/htc-mac/tokens.d/pool"
 		},
@@ -163,6 +171,32 @@ func TestRefusedEnv(t *testing.T) {
 	for _, name := range []string{"LANG", "HTC_MAC_DEBUG", "CONDOR", "MY_CONDOR_X", "PROXY"} {
 		if RefusedEnv(name) {
 			t.Errorf("%s is refused", name)
+		}
+	}
+}
+
+func TestHostPaths(t *testing.T) {
+	for _, c := range []struct {
+		path, dir           string
+		below, within, same bool
+	}{
+		{"/var/x/y", "/private/var/x", true, true, false},
+		{"/private/var/x", "/var/x", true, true, true},
+		{"/etc/x", "/private/etc", true, true, false},
+		{"/tmp", "/private/tmp", true, true, true},
+		{"/private/var/X/y", "/private/var/x", true, false, false},
+		{"/private/var/xy", "/private/var/x", false, false, false},
+		{"/variable/x", "/private/variable", false, false, false},
+		{"/opt/x", "/private/opt", false, false, false},
+	} {
+		if got := Below(c.path, c.dir); got != c.below {
+			t.Errorf("Below(%s, %s) = %v", c.path, c.dir, got)
+		}
+		if got := Within(c.path, c.dir); got != c.within {
+			t.Errorf("Within(%s, %s) = %v", c.path, c.dir, got)
+		}
+		if got := SamePath(c.path, c.dir); got != c.same {
+			t.Errorf("SamePath(%s, %s) = %v", c.path, c.dir, got)
 		}
 	}
 }

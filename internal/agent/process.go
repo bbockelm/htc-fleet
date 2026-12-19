@@ -108,7 +108,7 @@ func releaseDirs(ctx context.Context, d dockerAPI, b *box, allow *Policy) (ignor
 	}
 	var dirs []string
 	for _, dir := range b.meta.Dirs {
-		if allow != nil && slices.ContainsFunc(allow.ConfigDirs, func(a string) bool { return release.Below(dir, a) }) {
+		if allow != nil && slices.ContainsFunc(allow.ConfigDirs, func(a string) bool { return release.Within(dir, a) }) {
 			dirs = append(dirs, dir)
 		} else {
 			ignored = append(ignored, dir)
@@ -132,11 +132,9 @@ func releaseDirs(ctx context.Context, d dockerAPI, b *box, allow *Policy) (ignor
 }
 
 // overlaps reports whether two sets of directories share one, or one is
-// below another.
+// below another, as release.Below compares them.
 func overlaps(a, b []string) bool {
 	return slices.ContainsFunc(a, func(x string) bool {
-		return slices.ContainsFunc(b, func(y string) bool {
-			return x == y || strings.HasPrefix(x, y+"/") || strings.HasPrefix(y, x+"/")
-		})
+		return slices.ContainsFunc(b, func(y string) bool { return release.Below(x, y) || release.Below(y, x) })
 	})
 }

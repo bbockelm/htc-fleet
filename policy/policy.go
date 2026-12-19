@@ -41,7 +41,9 @@ type Policy struct {
 	// Isolation is what a release must do about isolated networks.
 	Isolation Isolation `json:"isolation,omitzero"`
 	// Programs are the programs of the host that a process may run, or run
-	// as its reload, drain or idle command, spelled exactly.
+	// as its reload, drain or idle command, spelled exactly but for /etc,
+	// /tmp and /var, which are as good as /private/etc, /private/tmp and
+	// /private/var.
 	Programs []string `json:"programs,omitempty"`
 	// ConfigDirs are the directories of the host that a process may own
 	// whole: its config_dir, and the directory of its token_file.

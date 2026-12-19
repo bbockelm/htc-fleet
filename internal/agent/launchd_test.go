@@ -403,3 +403,22 @@ func TestWriteOwned(t *testing.T) {
 		t.Errorf("%v %v", info, err)
 	}
 }
+
+// Directories overlap as a Mac sees them: through /var and in any case.
+func TestOverlaps(t *testing.T) {
+	for _, c := range []struct {
+		a, b []string
+		want bool
+	}{
+		{[]string{"/private/var/x/pool.d"}, []string{"/private/var/x/pool.d"}, true},
+		{[]string{"/var/x/pool.d"}, []string{"/private/var/x/pool.d/sub"}, true},
+		{[]string{"/private/var/x/Pool.d"}, []string{"/private/var/x/pool.d"}, true},
+		{[]string{"/private/var/x"}, []string{"/private/var/x/pool.d"}, true},
+		{[]string{"/private/var/x/pool.d"}, []string{"/private/var/x/pool.dx"}, false},
+		{[]string{"/private/var/x/pool.d"}, []string{"/private/var/x/tokens.d"}, false},
+	} {
+		if got := overlaps(c.a, c.b); got != c.want {
+			t.Errorf("overlaps(%v, %v) = %v", c.a, c.b, got)
+		}
+	}
+}

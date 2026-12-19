@@ -37,6 +37,12 @@ func TestPolicyOnProcesses(t *testing.T) {
 		"DYLD_ variable": {func(c *release.Component) { c.Env = map[string]string{"DYLD_INSERT_LIBRARIES": "/x"} },
 			"setting DYLD_INSERT_LIBRARIES is never allowed"},
 		"program in a config dir": {func(c *release.Component) { c.Program = "/private/var/x/tokens.d/x" }, "it lies in /private/var/x/tokens.d"},
+		"in a config dir by /var": {func(c *release.Component) { c.Program = "/var/x/tokens.d/x" }, "it lies in /private/var/x/tokens.d"},
+		"in a config dir in capitals": {func(c *release.Component) { c.Program = "/private/var/x/Tokens.D/x" },
+			"it lies in /private/var/x/tokens.d"},
+		"config dir by /var":     {func(c *release.Component) { c.ConfigDir = "/var/x/pool.d" }, ""},
+		"config dir in capitals": {func(c *release.Component) { c.ConfigDir = "/private/var/x/Pool.d" }, "owning /private/var/x/Pool.d"},
+		"program in capitals":    {func(c *release.Component) { c.Program = "/opt/x/bin/X" }, "running /opt/x/bin/X is not allowed"},
 	} {
 		comp := release.Component{Name: "c", Kind: release.KindProcess, Program: "/opt/x/bin/x",
 			ConfigDir: "/private/var/x/pool.d", TokenFile: "/private/var/x/tokens.d/pool",
@@ -62,6 +68,8 @@ func TestPolicyOnProcesses(t *testing.T) {
 	}
 	for _, bad := range []Policy{{Programs: []string{"x"}}, {ConfigDirs: []string{"/a/../b"}},
 		{Programs: []string{"/a/b/c"}, ConfigDirs: []string{"/a/b"}}, {Environment: []string{"A-B"}},
+		{Programs: []string{"/var/a/b"}, ConfigDirs: []string{"/private/var/a"}}, {Programs: []string{"/a/B/c"}, ConfigDirs: []string{"/a/b"}},
+		{ConfigDirs: []string{"/a/\u00fc"}},
 		{Environment: []string{"PATH"}}, {Environment: []string{"Dyld_Insert_Libraries"}}} {
 		if bad.Validate() == nil {
 			t.Errorf("%+v: accepted", bad)
