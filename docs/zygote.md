@@ -360,7 +360,8 @@ the owner resumes. The release's epoch counts only once it is good.
 |---|---|
 | Service out of reach | Everything goes on until the release's offline limit |
 | Agent crashes | Containers go on; the agent adopts them |
-| Agent crashes 3 times in 10 minutes, in one boot | The components that run jobs and the jobs' containers stop: on Linux at once, through `htc-zygote stop-jobs`, which systemd runs after each crash; on a Mac at the next start. They start again once the agent has run 5 minutes and the isolation is in place. An update on trial does not count |
+| Agent crashes 3 times in 10 minutes, in one boot | The components that run jobs and the jobs' containers stop: on Linux at once, through `htc-zygote stop-jobs`, which systemd runs after each crash; on a Mac at the next start. They start again once the agent has run 5 minutes and the isolation is in place. An update on trial does not count, nor does a stop, a reload, an update or a refusal of the settings |
+| The program itself cannot run, so neither can `stop-jobs` | Containers go on, and the rules in the kernel stay as they are |
 | A part of the agent panics | That part fails as it would on an error and starts again; the panic and its stack go to the service at most every 5 minutes |
 | Component exits | Its jobs are removed; it starts again after 5 seconds, then 10, up to 5 minutes |
 | Image cannot be downloaded | The running release goes on; nothing is drained |

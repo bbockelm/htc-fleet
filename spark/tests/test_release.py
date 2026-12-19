@@ -92,7 +92,8 @@ class Release(unittest.TestCase):
             self.assertEqual(network, "@guard.vpn.network" if "--vpn" in flags else "@guard.network")
             self.assertEqual(release["host"], "wsl")
             paths = [f["path"] for f in parts["ep"]["files"]]
-            self.assertEqual(paths[-3:], ["condor.d/51-machine.conf", "condor.d/80-wsl.conf", "condor.d/90-release.conf"])
+            last = ["condor.d/80-wsl.conf"] + (["condor.d/85-outbound.conf"] if "--vpn" in flags else []) + ["condor.d/90-release.conf"]
+            self.assertEqual(paths[-len(last) - 1:], ["condor.d/51-machine.conf"] + last)
         self.assertNotIn("host", self.write("s")[1])
 
     def test_the_wsl_releases_memory(self):
@@ -122,6 +123,14 @@ class Release(unittest.TestCase):
             self.assertEqual(got[2:], sorted(got[2:], reverse=True))
             self.assertLess(got[2], got[0])
 
+    def test_htcondors_connections_use_the_tunnel_only_when_told(self):
+        self.assertNotIn("USE_OUTBOUND_CCB", self.write("o")[1]["variables"])
+        out, release = self.write("ov", "--vpn")
+        variable = release["variables"]["USE_OUTBOUND_CCB"]
+        self.assertEqual((variable["type"], variable["default"], "reload" in variable), ("bool", "false", False))
+        with open(os.path.join(out, "guard.vpn.network"), encoding="utf-8") as f:
+            self.assertIn("OUTBOUND_CCB={{USE_OUTBOUND_CCB}}", f.read().splitlines())
+
     def test_a_drain_ends_before_the_ep_is_stopped(self):
         _, release = self.write("r")
         limit = next(c["drain_limit_seconds"] for c in release["components"] if c["name"] == "ep")
@@ -144,9 +153,14 @@ class Release(unittest.TestCase):
             self.assertEqual(variables["DEFAULT_CONTAINER_IMAGE"]["default"], f'"docker://{IMAGES[0]}"')
             ep = next(c for c in release["components"] if c["name"] == "ep")
             paths = [f["path"] for f in ep["files"]]
+            # Only the VPN's release has a file between the last layer and the release's own.
+            self.assertEqual([p for p in paths if "outbound" in p], ["condor.d/85-outbound.conf"] if flags else [])
+            files = [f for f in ep["files"] if "outbound" not in f["path"]]
+            self.assertEqual(paths[-2:], ["condor.d/85-outbound.conf" if flags else "condor.d/51-machine.conf", "condor.d/90-release.conf"])
+            paths = [f["path"] for f in files]
             self.assertEqual(paths[-6:], ["condor.d/30-defaults.conf", "condor.d/40-profile.conf", "condor.d/41-profile.conf",
                                           "condor.d/50-machine.conf", "condor.d/51-machine.conf", "condor.d/90-release.conf"])
-            self.assertEqual([(f.get("layer"), f.get("reload", False)) for f in ep["files"][-6:]],
+            self.assertEqual([(f.get("layer"), f.get("reload", False)) for f in files[-6:]],
                              [("defaults", False), ("profile", False), ("profile", True), ("machine", False), ("machine", True),
                               (None, False)])
             # What reloaded in place before reloads still; the rest replaces the container.

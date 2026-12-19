@@ -293,6 +293,15 @@ class Rules(unittest.TestCase):
         pool = 'iifname { "htc-ep0", "chtc-ep0" } ip daddr { 10.0.0.5 } tcp dport 9618 accept'
         self.assertLess(chain.index(pool), chain.index("ip daddr @blocked reject with icmp admin-prohibited"))
 
+    def test_the_pool_is_no_exception_when_htcondor_goes_through_the_broker(self):
+        for outbound, want in (("", "cm.example.org"), ("false", "cm.example.org"), ("true", "")):
+            conf = {"POOL": ["cm.example.org"], "OUTBOUND_CCB": outbound.split()}
+            with mock.patch.object(firewall, "setting", side_effect=lambda n, c=conf: c.get(n, [])):
+                self.assertEqual(firewall.pool_name(), want, outbound)
+        self.assertEqual(firewall.lookup(""), [])
+        _, lines = self.rules(pool=[])
+        self.assertFalse([line for line in lines if "9618" in line])
+
     def test_the_broker_is_reached_at_its_public_addresses_only(self):
         broker = 'iifname { "htc-ep0", "chtc-ep0" } ip daddr { %s } tcp dport %d accept'
         link = firewall.RT_SCOPE_LINK

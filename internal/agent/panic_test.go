@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -161,6 +162,38 @@ func TestPanicInIsolation(t *testing.T) {
 		w.docker.mu.Unlock()
 		w.until("the report back", 3*time.Minute, func() bool { return fileExists(report) && w.fleet.Status().IsolationProblem == "" })
 		w.recovered("a pass of the isolation", true)
+	})
+}
+
+// panickyNews panics between the passes while it is told to.
+type panickyNews struct{ panics atomic.Bool }
+
+func (n *panickyNews) Changes() <-chan struct{} {
+	if n.panics.Load() {
+		panic("the news panics")
+	}
+	return nil
+}
+func (*panickyNews) Err() error { return nil }
+func (*panickyNews) Close()     {}
+
+// A panic that ends the Keeper withdraws the report and is the problem, until
+// a Keeper runs again.
+func TestPanicOfTheKeeper(t *testing.T) {
+	inWorld(t, func(_ *testing.T, w *world) {
+		news := &panickyNews{}
+		w.host.news = news
+		w.want(isolatedSample("1"))
+		w.start(0)
+		report := filepath.Join(w.cfg.runDir, "host", "isolation")
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && fileExists(report) })
+		news.panics.Store(true)
+		w.until("the report withdrawn", 3*time.Minute, func() bool {
+			return !fileExists(report) && strings.Contains(w.fleet.Status().IsolationProblem, "the isolation keeper panicked")
+		})
+		news.panics.Store(false)
+		w.until("the report back", 3*time.Minute, func() bool { return fileExists(report) && w.fleet.Status().IsolationProblem == "" })
+		w.recovered("the isolation keeper", true)
 	})
 }
 

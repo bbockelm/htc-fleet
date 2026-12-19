@@ -162,6 +162,65 @@ class FarEnd(unittest.TestCase):
             far_end.log.file.close()
 
 
+class PoolCCB(unittest.TestCase):
+    AD = ('RequestsFailed = 1\nMyAddress = "<10.92.0.4:9618?%saddrs=10.92.0.4-9618&alias=spark&noUDP>"\n'
+          'SharedPortCommandSinfuls = "<10.92.0.4:9618?alias=spark>"\n')
+
+    def test_the_daemons_get_the_address_that_the_ccb_gave(self):
+        def given(number):
+            return self.AD % (f"CCBID=192.0.2.1:9618%3faddrs%3d192.0.2.1-9618%26alias%3dcm%26noUDP%26sock%3dcollector#{number}"
+                              "&PrivNet=spark-1&")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(vpn_check, "SHARED_PORT_AD", tmp + "/ad"), \
+                mock.patch.object(vpn_check.subprocess, "run") as run:
+            pool = vpn_check.PoolCCB(tmp + "/SharedPortLog")
+            registered = ("CCBListener: registered with CCB server cm.example.org as ccbid "
+                          "192.0.2.1:9618?addrs=192.0.2.1-9618&alias=cm&noUDP&sock=collector#")
+            # What the log says, the address that the daemons see, whether they can be reached, whether the shared port is told
+            for text, ad, want, told in (
+                    ("** condor_shared_port (CONDOR_SHARED_PORT) STARTING UP", None, False, False),
+                    ("CCBListener: connection to CCB server cm.example.org failed", self.AD % "", False, False),
+                    (registered + "1", self.AD % "", False, True),
+                    ("", given(1), True, False),
+                    (registered + "1", given(1), True, False),
+                    (registered + "12", given(1), False, True),
+                    (registered + "1", given(12), False, True),
+                    ("** condor_shared_port (CONDOR_SHARED_PORT) STARTING UP", given(1), False, False)):
+                with open(tmp + "/SharedPortLog", "a", encoding="utf-8") as f:
+                    f.write(f"12/19/26 19:45:15 {text}\n")
+                if ad:
+                    with open(tmp + "/ad", "w", encoding="utf-8") as f:
+                        f.write(ad)
+                run.reset_mock()
+                self.assertEqual(pool.update(), want, text)
+                self.assertEqual(run.called, told, text)
+            pool.log.file.close()
+
+    def test_the_shared_port_is_told_less_often(self):
+        now = [0.0]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(vpn_check, "SHARED_PORT_AD", tmp + "/ad"), \
+                mock.patch.object(vpn_check.subprocess, "run") as run:
+            with open(tmp + "/ad", "w", encoding="utf-8") as f:
+                f.write(self.AD % "")
+            with open(tmp + "/SharedPortLog", "w", encoding="utf-8") as f:
+                f.write("12/19/26 19:45:15 CCBListener: registered with CCB server cm as ccbid 192.0.2.1:9618#1\n")
+            pool = vpn_check.PoolCCB(tmp + "/SharedPortLog", clock=lambda: now[0])
+            told = []
+            for now[0] in range(0, 400, 5):
+                run.reset_mock()
+                self.assertFalse(pool.update())
+                if run.called:
+                    told.append(now[0])
+            self.assertEqual(told, [0, 30, 90, 210])
+            pool.log.file.close()
+
+    def test_nothing_without_outbound_ccb(self):
+        far_end, pool = mock.Mock(), mock.Mock()
+        far_end.update.return_value, pool.update.return_value = True, True
+        self.assertEqual(vpn_check.check(far_end, pool, False), (True, False))
+        pool.update.assert_not_called()
+        self.assertEqual(vpn_check.check(far_end, pool, True), (True, True))
+
+
 class Settings(unittest.TestCase):
     DUMP = ("# Configuration from machine: spark\n\n# Parameters with names that match:\n"
             "HTC_EP_JOB_NETWORK = nat\nHTC_EP_IMAGE = ghcr.io/x/htc-ep@sha256:1\n"
@@ -182,8 +241,8 @@ class Settings(unittest.TestCase):
 
 
 class VpnWaiting(unittest.TestCase):
-    def waiting(self, network, report, uptime=110):
-        with mock.patch.object(cs, "settings", return_value={"JOB_NETWORK": network}), mock.patch.object(cs, "read", return_value=report), \
+    def waiting(self, network, report, uptime=110, **more):
+        with mock.patch.object(cs, "settings", return_value={"JOB_NETWORK": network, **more}), mock.patch.object(cs, "read", return_value=report), \
                 mock.patch.object(cs, "uptime", return_value=uptime):
             return cs.vpn_waiting()
 
@@ -193,6 +252,14 @@ class VpnWaiting(unittest.TestCase):
         self.assertIn("not running", self.waiting("vpn", "Time = 100\nConnected = True\n", uptime=200))
         self.assertIn("not registered", self.waiting("vpn", "Time = 100\nConnected = False\n"))
         self.assertEqual(self.waiting("vpn", "Time = 100\nConnected = True\n"), "")
+        self.assertEqual(self.waiting("vpn", "Time = 100\nConnected = True\nReachable = False\n", OUTBOUND_CCB="false"), "")
+
+    def test_what_the_startd_waits_for(self):
+        for network in ("vpn", "none"):
+            self.assertIn("not running", self.waiting(network, None, OUTBOUND_CCB="true"))
+            self.assertIn("at the other end", self.waiting(network, "Time = 100\nConnected = False\nReachable = True\n", OUTBOUND_CCB="true"))
+            self.assertIn("the pool's CCB", self.waiting(network, "Time = 100\nConnected = True\nReachable = False\n", OUTBOUND_CCB="true"))
+            self.assertEqual(self.waiting(network, "Time = 100\nConnected = True\nReachable = True\n", OUTBOUND_CCB="true"), "")
 
 
 class Presence(unittest.TestCase):

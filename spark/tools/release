@@ -88,6 +88,10 @@ def add_vpn(release):
     variables["CCB_OUTBOUND_NEXT_HOP"] = {
         "type": "string", "pattern": r"wss://[A-Za-z0-9._:/-]+",
         "description": "The broker at the other end of the tunnel, such as wss://ccb.example.org/ccb/tunnel"}
+    variables["USE_OUTBOUND_CCB"] = {
+        "type": "bool", "default": "false",
+        "description": "Whether HTCondor's own connections, to the pool and to access points, go through the tunnel too. "
+                       "Images and files that jobs name by URL are still fetched directly."}
     parts = {c["name"]: c for c in release["components"]}
     sockets = {"type": "bind", "source": "/run/htc-ccb", "target": "/run/htc-ccb", "create": True}
     plugins = {"type": "bind", "source": "/run/docker/plugins", "target": "/run/docker/plugins", "create": True}
@@ -105,6 +109,8 @@ def add_vpn(release):
     ep["mounts"] += [sockets, dict(plugins, read_only=True)]
     files = ep["files"]
     files.insert(layer_at(files), {"path": "condor.d/15-vpn.conf", "template": "@ep.vpn.conf"})
+    # After the last layer, whose USE_OUTBOUND_CCB it reads
+    add_after_layers(files, {"path": "condor.d/85-outbound.conf", "template": "@ep.outbound.conf"})
 
 
 # The defaults of chtc-wsl, where they are not chtc-spark's, and the most that each memory
@@ -125,6 +131,14 @@ def layer_at(files, last=False):
     return layers[-1] + 1 if last else layers[0]
 
 
+def add_after_layers(files, file):
+    """Put a file after the layers of settings, among those there in the order HTCondor reads them."""
+    at = layer_at(files, last=True)
+    while at < len(files) and files[at]["path"] < file["path"]:
+        at += 1
+    files.insert(at, file)
+
+
 def add_wsl(release):
     """Turn chtc-spark into chtc-wsl. /run/htc-wsl is not created: without htc-wsl-link,
     guard and watch do not start, and no job does."""
@@ -136,7 +150,7 @@ def add_wsl(release):
         if most:
             variable["description"] += f". At most {most}."
     files = next(c for c in release["components"] if c["name"] == "ep")["files"]
-    files.insert(layer_at(files, last=True), {"path": "condor.d/80-wsl.conf", "template": "@ep.wsl.conf"})
+    add_after_layers(files, {"path": "condor.d/80-wsl.conf", "template": "@ep.wsl.conf"})
     windows = {"type": "bind", "source": "/run/htc-wsl", "target": "/run/htc-wsl", "read_only": True}
     parts = {c["name"]: c for c in release["components"]}
     for name in ("guard", "watch"):

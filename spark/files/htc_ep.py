@@ -90,7 +90,7 @@ def settings():
     out = {}
     for name, knob in (("JOB_NETWORK", "HTC_EP_JOB_NETWORK"), ("IMAGE", "HTC_EP_IMAGE"),
                        ("DEFAULT_IMAGE", "DEFAULT_CONTAINER_IMAGE"), ("ALLOW_NETS", "HTC_EP_ALLOWED_NETWORKS"),
-                       ("KILL_FREE_MB", "HTC_EP_KILL_FREE_MEMORY")):
+                       ("OUTBOUND_CCB", "USE_OUTBOUND_CCB"), ("KILL_FREE_MB", "HTC_EP_KILL_FREE_MEMORY")):
         if knob in found:
             out[name] = found[knob]
     if "DEFAULT_IMAGE" in out:
@@ -140,14 +140,19 @@ def blocked_networks():
 
 
 def vpn_waiting():
-    """What jobs' VPN still waits for, or "" if it is ready or this machine has none."""
-    if settings().get("JOB_NETWORK") != "vpn":
+    """What the VPN still waits for, or "" if it is ready or nothing here uses it."""
+    setting = settings()
+    outbound = setting.get("OUTBOUND_CCB", "").lower() == "true"
+    if setting.get("JOB_NETWORK") != "vpn" and not outbound:
         return ""
     report = read(os.path.join(LOCAL, "vpn"))
     if not fresh(report, 15):
         return "the VPN's broker or its Docker driver is not running"
     if not re.search(r"^Connected = True$", report, re.M):
         return "the VPN's broker is not registered with the one at the other end"
+    # A daemon that started sooner would give an address at which nobody reaches it.
+    if outbound and not re.search(r"^Reachable = True$", report, re.M):
+        return "this machine is not registered with the pool's CCB"
     return ""
 
 

@@ -1,7 +1,10 @@
 #!/usr/bin/python3 -I
 """See every few seconds whether Docker's driver for the jobs' VPN answers and the broker
 it needs is running here. While they do not, no job starts and a running one leaves. While
-the broker is not registered with the one at the other end, no job starts."""
+the broker is not registered with the one at the other end, no job starts.
+
+With USE_OUTBOUND_CCB it also sees whether the pool's CCB has given this machine an
+address, and that the daemons get it."""
 
 import glob
 import http.client
@@ -9,8 +12,10 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
@@ -18,8 +23,12 @@ import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
 SOCKET = "/run/docker/plugins/htc-ccb-vpn.sock"
 BROKER = "/run/htc-ccb/vpn.sock"
 REPORT = os.path.join(cs.LOCAL, "vpn")
+# The other daemons take their address from this file. The shared port writes it every few
+# minutes and when told to reconfigure, not when the CCB gives the machine a new address.
+SHARED_PORT_AD = "/var/lock/condor/shared_port_ad"
 STATE = re.compile(rb'msg="(?:(\*\* CCB starting|upstream registration dropped)|inside CCB registered upstream'
                    rb'|upstream registration resumed|upstream assigned this CCB a new tunnel contact)')
+REGISTRATION = re.compile(rb"CCBListener: registered with CCB server .* as ccbid (\S+)|STARTING UP")
 
 
 class Plugin(http.client.HTTPConnection):
@@ -58,12 +67,57 @@ class FarEnd:
         return self.connected
 
 
+class PoolCCB:
+    """Whether the daemons have the address that the pool's CCB gave this machine."""
+
+    # The shared port is told to reconfigure at once, then after FIRST seconds, then twice as
+    # long each time up to LONGEST, until the daemons have the address or the CCB gives another.
+    FIRST, LONGEST = 30, 600
+
+    def __init__(self, path, clock=time.monotonic):
+        self.log, self.ccbid, self.clock = cs.program("logs").Follower(path), None, clock
+        self.told, self.wait = None, self.FIRST
+
+    def update(self):
+        for line in self.log.lines():
+            found = REGISTRATION.search(line)
+            if found:
+                ccbid = found.group(1) and found.group(1).decode("utf-8", "replace")
+                if ccbid != self.ccbid:
+                    self.told, self.wait = None, self.FIRST
+                self.ccbid = ccbid
+        if not self.ccbid:
+            return False
+        address = re.search(r'^MyAddress = "<(.*)>"$', cs.read(SHARED_PORT_AD) or "", re.M)
+        if address and re.search(re.escape(self.ccbid) + r"(?=[& ]|$)", urllib.parse.unquote(address.group(1))):
+            self.told, self.wait = None, self.FIRST
+            return True
+        now = self.clock()
+        if self.told is None or now - self.told >= self.wait:
+            if self.told is not None:
+                self.wait = min(2 * self.wait, self.LONGEST)
+            self.told = now
+            subprocess.run(["pkill", "-HUP", "-x", "condor_shared_p"], check=False)
+        return False
+
+
+def check(far_end, pool, outbound):
+    """Whether the broker is registered at the other end, and whether this machine can be
+    reached through the pool's CCB; without USE_OUTBOUND_CCB it cannot."""
+    return far_end.update(), outbound and pool.update()
+
+
 if __name__ == "__main__":
-    far_end = FarEnd(cs.LOGS + "/CcbLog")
+    far_end, pool = FarEnd(cs.LOGS + "/CcbLog"), PoolCCB(cs.LOGS + "/SharedPortLog")
+    outbound, read_at = False, None
     while True:
-        connected = far_end.update()
+        if read_at is None or time.monotonic() - read_at >= 60:
+            read_at, found = time.monotonic(), cs.settings()
+            if found:
+                outbound = found.get("OUTBOUND_CCB", "").lower() == "true"
+        connected, reachable = check(far_end, pool, outbound)
         if broker_runs() and answers():
             with open(REPORT + ".new", "w") as f:
-                f.write(f"Time = {cs.uptime()}\nConnected = {connected}\n")
+                f.write(f"Time = {cs.uptime()}\nConnected = {connected}\nReachable = {reachable}\n")
             os.replace(REPORT + ".new", REPORT)
         time.sleep(5)

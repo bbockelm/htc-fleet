@@ -100,8 +100,8 @@ func run(args []string) error {
 		if os.Geteuid() != 0 {
 			return errors.New("run this as root: sudo htc-zygote stop-jobs")
 		}
-		return stopJobs(ctx, os.Getenv, func(ctx context.Context, why string, crashed bool) (bool, error) {
-			return agent.StopJobs(ctx, agent.DefaultPaths(), why, crashed)
+		return stopJobs(ctx, os.Getenv, func(ctx context.Context, why string, crashed bool, invocation string) (bool, error) {
+			return agent.StopJobs(ctx, agent.DefaultPaths(), why, crashed, invocation)
 		})
 	}
 	command, ok := map[string]func(context.Context, *agent.Config, flags, []string) error{
@@ -118,15 +118,17 @@ func run(args []string) error {
 	if args[0] == "install" {
 		return install(ctx, f)
 	}
-	if args[0] == "run" && f.config == agent.ConfigFile {
-		// From what an earlier version of install kept.
-		if done, err := agent.ConvertInstalled(); err != nil {
-			fmt.Fprintln(os.Stderr, "htc-zygote: warning: the settings of htc-zygote install could not be written to", agent.InstallConf+":", err)
-		} else if done != "" {
-			fmt.Fprintln(os.Stderr, "htc-zygote: warning:", done)
+	cfg, err := settingsFor(args[0], runtime.GOOS, func() { agent.Starting(agent.DefaultPaths()) }, func() (*agent.Config, error) {
+		if args[0] == "run" && f.config == agent.ConfigFile {
+			// From what an earlier version of install kept.
+			if done, err := agent.ConvertInstalled(); err != nil {
+				fmt.Fprintln(os.Stderr, "htc-zygote: warning: the settings of htc-zygote install could not be written to", agent.InstallConf+":", err)
+			} else if done != "" {
+				fmt.Fprintln(os.Stderr, "htc-zygote: warning:", done)
+			}
 		}
-	}
-	cfg, err := settingsFor(args[0], func() (*agent.Config, error) { return agent.LoadConfig(f.config) }, func(err error) error {
+		return agent.LoadConfig(f.config)
+	}, func(err error) error {
 		return agent.RefuseConfig(ctx, agent.DefaultPaths(), agent.NewRuntime(agent.DefaultPaths()), err)
 	})
 	if err != nil {
@@ -140,10 +142,14 @@ func run(args []string) error {
 	return command(ctx, cfg, f, fs.Args())
 }
 
-// settingsFor loads the settings for a command. If they cannot be used, run
-// calls refuse, which stops what runs, and some commands go on with the
-// default paths.
-func settingsFor(command string, load func() (*agent.Config, error), refuse func(error) error) (*agent.Config, error) {
+// settingsFor loads the settings for a command. On a Mac, where nothing
+// reports how the agent ended, run calls starting first. If the settings
+// cannot be used, run calls refuse, which stops what runs, and some commands go
+// on with the default paths.
+func settingsFor(command, goos string, starting func(), load func() (*agent.Config, error), refuse func(error) error) (*agent.Config, error) {
+	if command == "run" && goos == "darwin" {
+		starting()
+	}
 	cfg, err := load()
 	if moved := (*agent.MovedError)(nil); errors.As(err, &moved) {
 		// The agent's files and containers are elsewhere: touch nothing.
@@ -186,6 +192,10 @@ func checkSelf(goos, self string, rootOnly func(string) error) error {
 }
 
 func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	// Before the run is noted: a reload while it starts waits, and does not
+	// end it.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
 	// Found before the program on disk is replaced.
 	self, err := os.Executable()
 	if err != nil {
@@ -233,8 +243,6 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	defer func() { _ = server.Close() }()
 
 	leave := make(chan struct{})
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
 	go func() {
 		<-hup
 		close(leave)
@@ -244,7 +252,6 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	}
 	a.Log().Info("htc-zygote started", "version", version.Version, "service", cfg.Service)
 	a.Run(ctx, leave)
-	a.Ended() // whatever comes next, this was no crash
 	if a.Replaced() {
 		slog.Info("a new version is in place; containers keep running")
 		return nil // systemd starts it
@@ -264,13 +271,13 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 // cleanly, the end counts, and the components that run jobs stop only if the
 // agent keeps failing; the end of an update on trial does not count. Run by
 // hand, it stops them at once.
-func stopJobs(ctx context.Context, getenv func(string) string, stop func(ctx context.Context, why string, crashed bool) (bool, error)) error {
+func stopJobs(ctx context.Context, getenv func(string) string, stop func(ctx context.Context, why string, crashed bool, invocation string) (bool, error)) error {
 	why, act := agent.WhyStopJobs(getenv("SERVICE_RESULT"), getenv("EXIT_CODE"), getenv("EXIT_STATUS"))
 	if !act {
 		return nil
 	}
 	crashed := getenv("SERVICE_RESULT") != ""
-	stopped, err := stop(ctx, why, crashed)
+	stopped, err := stop(ctx, why, crashed, getenv("INVOCATION_ID"))
 	switch {
 	case stopped:
 		fmt.Fprintln(os.Stderr, "htc-zygote: stopped the components that run jobs:", why)
