@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,7 @@ type fake struct {
 	current   *fakeConn
 	ran       [][]string
 	settingsN int
+	noZygote  bool          // htc-zygote is not installed, and cannot be
 	block     chan struct{} // commands wait on it, or on the link ending
 }
 
@@ -117,8 +119,12 @@ func (f *fake) Link(ctx context.Context) (Conn, error) {
 	l.Run = func(ctx context.Context, args []string, line func(string)) (int, error) {
 		f.mu.Lock()
 		f.ran = append(f.ran, args)
-		block := f.block
+		block, noZygote := f.block, f.noZygote
 		f.mu.Unlock()
+		if noZygote && args[0] != "htc-zygote" {
+			line("Docker does not answer")
+			return 1, nil
+		}
 		if block != nil && args[0] == "htc-zygote" {
 			select {
 			case <-block:
@@ -127,6 +133,9 @@ func (f *fake) Link(ctx context.Context) (Conn, error) {
 			}
 		}
 		line("ran " + strings.Join(args, " "))
+		if args[len(args)-1] == "enroll" {
+			line("To try again: sudo htc-zygote enroll")
+		}
 		return 0, nil
 	}
 	if err := l.RememberBoot(); err != nil {
@@ -400,6 +409,9 @@ func TestServiceControl(t *testing.T) {
 	if lines, code := admin.do("pause"); code != "0" || lines[0] != "ran htc-zygote pause" {
 		t.Errorf("pause: %s %q", code, lines)
 	}
+	if lines, code := admin.do("enroll"); code != "0" || lines[len(lines)-1] != "To try again: htc-wsl enroll" {
+		t.Errorf("enroll: %s %q", code, lines)
+	}
 	if lines, code := admin.do("logs"); code != "0" || lines[0] != "a log line" {
 		t.Errorf("logs: %s %q", code, lines)
 	}
@@ -448,6 +460,25 @@ func TestAllowed(t *testing.T) {
 		if got := Allowed(c.cmd, c.c, c.s); got != c.want {
 			t.Errorf("Allowed(%s, admin=%v) = %v", c.cmd, c.c.Admin, got)
 		}
+	}
+}
+
+// Status says why htc-zygote is not installed.
+func TestServiceStatusProblem(t *testing.T) {
+	f := newFake(t, baseConf)
+	f.noZygote = true
+	s, logs := start(t, f)
+	c := newClient(t, s, Client{})
+	has := func(want string) func() bool {
+		return func() bool {
+			lines, _ := c.do("status")
+			return slices.Contains(lines, want)
+		}
+	}
+	const problem = "installing htc-zygote: exit 1: Docker does not answer"
+	eventually(t, "the problem", has("Problem: "+problem))
+	if !strings.Contains(logs.String(), problem) {
+		t.Errorf("log:\n%s", logs)
 	}
 }
 

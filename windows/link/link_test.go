@@ -93,6 +93,44 @@ func (w *world) serve(reports ...*wsl.Report) {
 	}
 }
 
+// serveUntil is serve, with the input open until done holds.
+func (w *world) serveUntil(what string, done func() bool, reports ...*wsl.Report) {
+	w.t.Helper()
+	pr, pw := io.Pipe()
+	ended := make(chan error, 1)
+	go func() { ended <- w.l.Serve(context.Background(), pr, time.Hour) }()
+	for _, r := range reports {
+		if err := r.Encode(pw); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	for deadline := time.Now().Add(10 * time.Second); !done(); {
+		if time.Now().After(deadline) {
+			w.t.Fatalf("%s: not in time; ran %q", what, w.commands())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_ = pw.Close()
+	if err := <-ended; err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// commands are those that ran, each as one string.
+func (w *world) commands() (out []string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, args := range w.ran {
+		out = append(out, strings.Join(args, " "))
+	}
+	return out
+}
+
+// states counts the states that the link sent.
+func (w *world) states() int {
+	return len(slices.DeleteFunc(w.out.reports(w.t), func(r *wsl.Report) bool { return r.Kind != wsl.KindState }))
+}
+
 func read(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path) //nolint:gosec // a test's file
@@ -173,7 +211,11 @@ func TestFiles(t *testing.T) {
 		}
 	}
 	files := [][2]string{{"20-windows-00-htc-fleet.conf", "FLEETD_URL = https://fleet.example.org\n"}}
-	w.serve(wsl.FilesReport(wsl.DistroConf(), files))
+	ran := func(n int) func() bool {
+		// The link sends its state when it starts, and when it is done with the files.
+		return func() bool { return w.states() >= n }
+	}
+	w.serveUntil("the files", ran(2), wsl.FilesReport(wsl.DistroConf(), files))
 	if read(t, w.l.P.WSLConf) != wsl.DistroConf() || read(t, filepath.Join(w.l.P.ZygoteDir, files[0][0])) != files[0][1] {
 		t.Error("files not written")
 	}
@@ -189,7 +231,7 @@ func TestFiles(t *testing.T) {
 	// The same files again change nothing, and wsl.conf is not current until
 	// the distribution starts with it.
 	w.ran = nil
-	w.serve(wsl.FilesReport(wsl.DistroConf(), files))
+	w.serveUntil("the same files", ran(4), wsl.FilesReport(wsl.DistroConf(), files))
 	if len(w.ran) != 1 || strings.Join(w.ran[0], " ") != "systemctl cat htc-zygote.service" {
 		t.Errorf("%q", w.ran)
 	}
@@ -211,22 +253,74 @@ func TestFiles(t *testing.T) {
 	}
 }
 
-// Without htc-zygote, the files from Windows install it.
+// Without htc-zygote, the files from Windows install it, and what fails is
+// tried again.
 func TestInstallsZygote(t *testing.T) {
+	const cat, install, reload = "systemctl cat htc-zygote.service", "/usr/lib/htc-wsl/htc-zygote install", "systemctl reload-or-restart htc-zygote.service"
 	w := newWorld(t)
-	w.l.Run = func(_ context.Context, args []string, _ func(string)) (int, error) {
+	w.l.Retry = time.Millisecond
+	installs, installed, reloads := 0, false, 0
+	var problems []string
+	w.l.Run = func(_ context.Context, args []string, line func(string)) (int, error) {
 		w.mu.Lock()
+		defer w.mu.Unlock()
 		w.ran = append(w.ran, args)
-		w.mu.Unlock()
-		if strings.Join(args, " ") == "systemctl cat htc-zygote.service" {
-			return 1, nil
+		switch strings.Join(args, " ") {
+		case cat:
+			if !installed {
+				return 1, nil
+			}
+		case install:
+			if installs++; installs < 3 {
+				line("Docker does not answer")
+				return 1, nil
+			}
+			installed = true
+		case reload:
+			if reloads++; reloads == 1 {
+				return 127, errors.New("no systemctl")
+			}
 		}
 		return 0, nil
 	}
-	files := [][2]string{{"20-windows-00-htc-fleet.conf", "FLEETD_URL = https://fleet.example.org\n"}}
-	w.serve(wsl.FilesReport(wsl.DistroConf(), files))
-	if len(w.ran) != 2 || strings.Join(w.ran[1], " ") != "/usr/lib/htc-wsl/htc-zygote install" {
-		t.Errorf("%q", w.ran)
+	seen := func(want ...string) func() bool {
+		return func() bool {
+			problems = nil
+			for _, r := range w.out.reports(t) {
+				if r.Kind != wsl.KindState {
+					continue
+				}
+				p, _ := r.Get("Problem")
+				if len(problems) == 0 || problems[len(problems)-1] != p {
+					problems = append(problems, p)
+				}
+			}
+			return slices.Equal(problems, want)
+		}
+	}
+	first := "installing htc-zygote: exit 1: Docker does not answer"
+	files := func(text string) *wsl.Report {
+		return wsl.FilesReport(wsl.DistroConf(), [][2]string{{"20-windows-00-htc-fleet.conf", text}})
+	}
+	w.serveUntil("the installation", seen("", first, ""), files("FLEETD_URL = https://fleet.example.org\n"))
+	if got := w.commands(); !slices.Equal(got, []string{cat, install, cat, install, cat, install}) {
+		t.Errorf("%q", got)
+	}
+	logged := 0
+	for _, r := range w.out.reports(t) {
+		if l, _ := r.Get("Line"); r.Kind == wsl.KindLog && strings.Contains(l, first) {
+			logged++
+		}
+	}
+	if logged != 1 {
+		t.Errorf("the problem was logged %d times", logged)
+	}
+
+	w.ran = nil
+	w.serveUntil("the new settings", seen("", first, "", "having htc-zygote read its settings: exit 127: no systemctl", ""),
+		files("FLEETD_URL = https://other.example.org\n"))
+	if got := w.commands(); !slices.Equal(got, []string{cat, reload, cat, reload}) {
+		t.Errorf("%q", got)
 	}
 }
 

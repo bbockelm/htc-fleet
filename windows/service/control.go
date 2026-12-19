@@ -127,7 +127,8 @@ func (s *Service) control(ctx context.Context, name string, c Client, line func(
 	if name != "status" {
 		s.logf("%s asked to %s", who(c), name)
 	}
-	code, err := s.command(ctx, name, line)
+	// What htc-zygote tells people to run goes through htc-wsl here.
+	code, err := s.command(ctx, name, func(l string) { line(strings.ReplaceAll(l, "sudo htc-zygote ", "htc-wsl ")) })
 	if err != nil {
 		line(err.Error())
 		return 1
@@ -156,6 +157,9 @@ func (s *Service) status() []string {
 		out = append(out, "Distribution: running")
 		if s.state.known {
 			out = append(out, fmt.Sprintf("Jobs running: %d", s.state.jobs))
+			if s.state.problem != "" {
+				out = append(out, "Problem: "+s.state.problem)
+			}
 		}
 	}
 	switch {

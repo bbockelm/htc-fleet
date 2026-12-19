@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/windows/service"
@@ -62,40 +63,103 @@ func Setup(fleetd, keys string) error {
 	return err
 }
 
+// removeWait is how long Remove tries again what Windows still has in use:
+// the distribution's disk and htc-fleet's profile stay open for a while after
+// WSL stops.
+const removeWait = time.Minute
+
 // Remove is the command "remove", which the installer runs as SYSTEM when
 // it uninstalls, after stopping the service: htc-zygote leaves the fleet,
-// and the distribution, htc-fleet and htc-wsl's data go.
+// and the distribution, htc-fleet and htc-wsl's data go. If something stays,
+// remove.log in htc-wsl's log directory says what and why.
 func Remove(ctx context.Context, out io.Writer) error {
 	p, err := DefaultPaths()
 	if err != nil {
 		return err
 	}
+	var said strings.Builder
+	out = io.MultiWriter(out, &said)
+	err = remove(ctx, p, out)
+	if err == nil {
+		return nil
+	}
+	_, _ = fmt.Fprintln(&said, err)
+	dir := filepath.Dir(p.Log)
+	for _, d := range []string{p.Data, dir} {
+		if merr := mkdirACL(d, sddlAdmins); merr != nil {
+			return errors.Join(err, merr)
+		}
+	}
+	return errors.Join(err, os.WriteFile(filepath.Join(dir, "remove.log"), []byte(strings.ReplaceAll(said.String(), "\n", "\r\n")), 0o600))
+}
+
+func remove(ctx context.Context, p Paths, out io.Writer) error {
+	say := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format+"\n", args...) }
 	var errs []error
 	if sess, err := Logon(p); err == nil {
-		if registered, err := sess.Registered(ctx); err == nil && registered {
-			rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			if text, err := sess.WSL(rctx, "--distribution", wsl.Distribution, "--user", "root", "--exec",
-				"/usr/local/sbin/htc-zygote", "remove"); err != nil {
-				_, _ = fmt.Fprintf(out, "htc-zygote remove: %v\n", err)
-			} else if text != "" {
-				_, _ = fmt.Fprintln(out, text)
-			}
-			cancel()
-			if _, err := sess.WSL(ctx, "--unregister", wsl.Distribution); err != nil {
-				errs = append(errs, err)
-			}
-		}
+		errs = append(errs, sess.unregister(ctx, say))
 		sess.Close()
 	} else {
-		_, _ = fmt.Fprintf(out, "htc-fleet could not log on, so its distribution stays: %v\n", err)
+		say("htc-fleet could not log on, so its distribution is not unregistered: %v", err)
 	}
-	if err := RemoveAccount(p); err != nil {
+	if err := RemoveAccount(ctx, p); err != nil {
 		errs = append(errs, fmt.Errorf("removing htc-fleet: %w", err))
 	}
-	if err := os.RemoveAll(p.Data); err != nil {
-		errs = append(errs, err)
-	}
+	errs = append(errs, until(ctx, removeWait, func() error { return os.RemoveAll(p.Data) }))
 	return errors.Join(errs...)
+}
+
+// unregister has htc-zygote leave the fleet, and deletes the distribution and
+// its disk.
+func (s *Session) unregister(ctx context.Context, say func(string, ...any)) error {
+	registered, err := s.Registered(ctx)
+	if err != nil {
+		say("whether the distribution is registered is not known: %v", err)
+	} else if !registered {
+		say("the distribution is not registered")
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if text, err := s.WSL(rctx, "--distribution", wsl.Distribution, "--user", "root", "--exec", "/usr/local/sbin/htc-zygote", "remove"); err != nil {
+		say("htc-zygote remove: %v", err)
+	} else if text != "" {
+		say("%s", text)
+	}
+	err = until(ctx, removeWait, func() error {
+		_, err := s.WSL(ctx, "--unregister", wsl.Distribution)
+		if err != nil {
+			if registered, rerr := s.Registered(ctx); rerr == nil && !registered {
+				return nil
+			}
+		}
+		return err
+	})
+	// What WSL still runs for htc-fleet keeps its profile open.
+	if _, err := s.WSL(ctx, "--shutdown"); err != nil {
+		say("%v", err)
+	}
+	return err
+}
+
+// until runs f each second until it succeeds, and returns its last error if
+// it has not after d.
+func until(ctx context.Context, d time.Duration, f func() error) error {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	for {
+		err := f()
+		if err == nil {
+			return nil
+		}
+		t := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return err
+		case <-t.C:
+		}
+	}
 }
 
 // Control is htc-wsl's commands that go to the service: it prints what

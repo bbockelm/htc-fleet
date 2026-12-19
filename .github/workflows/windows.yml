@@ -134,22 +134,32 @@ jobs:
           (Get-Service htc-wsl).Status
           net user htc-fleet
           if ($LASTEXITCODE -ne 0) { throw 'there is no htc-fleet' }
+          # The virtual machine starts again for its settings, and htc-zygote is
+          # installed once Docker runs.
+          .github/scripts/wait-htc-wsl.ps1
           $status = & $htcWsl status
-          $status
-          if (($status -join "`n") -notmatch 'Distribution: running') { throw 'the distribution is not running' }
           if (($status -join "`n") -notmatch 'Owner: ') { throw 'no owner report' }
           Get-Content "$env:ProgramData\htc-fleet\config.d\00-install.conf"
           $log = Get-Content "$env:ProgramData\htc-fleet\log\htc-wsl.log" -Raw
           if ($log -notmatch 'the owner is') { throw 'the owner was never decided' }
           exit 0
+      - name: htc-zygote asks the service that the installer named
+        shell: pwsh
+        run: |
+          # There is no such service, so each try fails, and htc-zygote goes on.
+          foreach ($try in 1, 2) {
+            $out = & "$env:ProgramFiles\htc-fleet\htc-wsl.exe" enroll 2>&1
+            $out
+            if ($LASTEXITCODE -eq 0) { throw 'enrolled with a service that does not exist' }
+            if (($out -join "`n") -notmatch 'fleet\.invalid') { throw 'it did not ask https://fleet.invalid' }
+          }
+          .github/scripts/wait-htc-wsl.ps1
+          exit 0
       - name: Restart the service; the distribution carries on
         shell: pwsh
         run: |
           Restart-Service htc-wsl
-          $deadline = (Get-Date).AddMinutes(5)
-          do { Start-Sleep 5; $s = & "$env:ProgramFiles\htc-fleet\htc-wsl.exe" status 2>&1 } until (($s -join "`n") -match 'Distribution: running' -or (Get-Date) -gt $deadline)
-          $s
-          if (($s -join "`n") -notmatch 'Distribution: running') { throw 'the distribution did not come back' }
+          .github/scripts/wait-htc-wsl.ps1
           exit 0
       - name: Keep the log
         if: always()
@@ -159,12 +169,35 @@ jobs:
         shell: pwsh
         run: |
           $msi = (Resolve-Path 'bin\windows\htc-fleet-wsl-0.0.1-x64.msi').Path
+          $data = "$env:ProgramData\htc-fleet"
+          $sid = (Get-LocalUser htc-fleet).SID.Value
+          $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
+          $userDir = (Get-ItemProperty $profileKey).ProfileImagePath
+          "htc-fleet is $sid, with the profile $userDir"
+          # The distribution is registered in htc-fleet's part of the registry.
+          $lxss = "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Lxss"
+          Get-ChildItem $lxss -ErrorAction SilentlyContinue | Get-ItemProperty | Select-Object DistributionName, BasePath | Format-List
+          $disks = @(Get-ChildItem "$data\wsl" -Recurse -Force -Filter *.vhdx)
+          $disks | Select-Object FullName, Length | Format-List
+          if (-not $disks) { throw 'the distribution has no disk, so its removal cannot be checked' }
           $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', "`"$msi`"", '/qn', '/l*v', "`"$env:RUNNER_TEMP\uninstall.log`""
           if ($p.ExitCode -ne 0) { throw "msiexec /x: $($p.ExitCode)" }
-          net user htc-fleet 2>&1 | Out-Null
-          if ($LASTEXITCODE -eq 0) { throw 'htc-fleet is still there' }
-          if (Test-Path "$env:ProgramData\htc-fleet") { throw 'C:\ProgramData\htc-fleet is still there' }
-          if (Get-Service htc-wsl -ErrorAction SilentlyContinue) { throw 'the service is still there' }
+          $left = @()
+          if (Get-Service htc-wsl -ErrorAction SilentlyContinue) { $left += 'the service' }
+          if (Get-LocalUser htc-fleet -ErrorAction SilentlyContinue) { $left += 'the account htc-fleet' }
+          if (Test-Path "Registry::HKEY_USERS\$sid") { $left += "the registry of htc-fleet, with the distribution's registration" }
+          if ((Test-Path $profileKey) -or (Test-Path $userDir)) { $left += "the profile $userDir" }
+          if (Test-Path "$env:ProgramFiles\htc-fleet") { $left += "$env:ProgramFiles\htc-fleet" }
+          if (Test-Path $data) { $left += $data }
+          if ($left) {
+            foreach ($dir in $data, $userDir, "$env:ProgramFiles\htc-fleet") {
+              if (Test-Path $dir) { "== $dir"; Get-ChildItem $dir -Recurse -Force -ErrorAction Continue | Select-Object -First 200 -ExpandProperty FullName }
+            }
+            if (Test-Path "$data\log\remove.log") { "== remove.log"; Get-Content "$data\log\remove.log" }
+            '== processes'
+            Get-Process -IncludeUserName | Where-Object { $_.UserName -match 'htc-fleet' -or $_.Name -match 'wsl|vmmem|vmwp' } | Format-Table Id, Name, UserName
+            throw "still there: $($left -join ', ')"
+          }
           exit 0
       - name: Logs
         if: always()

@@ -154,3 +154,56 @@ func TestWindowsLog(t *testing.T) {
 	appendLines(t, path, "6")
 	look("6")
 }
+
+// The files in the distribution and those that Windows sends are all the
+// settings that htc-zygote needs: nothing there runs install with a service.
+func TestWindowsSettings(t *testing.T) {
+	w := newInstalledWorld(t)
+	root, err := os.ReadFile("../../windows/distro/htc-zygote.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(root) != rootConf(ConfigDir) {
+		t.Errorf("the distribution's %s differs from what install writes:\n%s", ConfigFile, root)
+	}
+	ours, err := os.ReadFile("../../windows/distro/10-wsl.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	install, err := wsl.InstallConf("https://fleet.test", w.mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "config.d")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for name, text := range map[string]string{"00-install.conf": install, "50-site.conf": "ZYGOTE_WSL_DISK_GB = 80\n"} {
+		files = append(files, filepath.Join(dir, name))
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent, err := wsl.ZygoteFiles(wsl.Places{Dir: dir}, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(w.p.dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, text := range map[string]string{w.p.conf: rootConf(w.p.dir), filepath.Join(w.p.dir, "10-wsl.conf"): string(ours),
+		filepath.Join(w.p.dir, sent[0][0]): sent[0][1], filepath.Join(w.p.dir, sent[1][0]): sent[1][1]} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := w.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Service != "https://fleet.test" || !slices.Equal(c.ReleaseKeys, []string{w.mine}) || c.Allow.GPUs || len(c.Warnings()) != 0 ||
+		!slices.ContainsFunc(c.Allow.Binds, func(b Bind) bool { return b.Path == wslReports }) {
+		t.Errorf("%+v %+v %q", c, c.Allow, c.Warnings())
+	}
+}

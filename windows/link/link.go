@@ -72,14 +72,27 @@ type Link struct {
 	// replace it.
 	Run func(ctx context.Context, args []string, line func(string)) (int, error)
 
+	// Retry is how long the link first waits to try again to install
+	// htc-zygote or to have it read its settings.
+	Retry time.Duration
+
+	written chan bool // a files report was written; true if htc-zygote's changed
+
 	mu      sync.Mutex
 	out     io.Writer
 	wslConf string // what the last files report said wsl.conf should be
+	problem string // why htc-zygote does not run with the settings from Windows
 }
+
+// maxRetry is the longest wait between two tries.
+const maxRetry = time.Minute
+
+// maxOutput is how much of what a failed program printed is passed on.
+const maxOutput = 1000
 
 // New makes a link that writes reports to out.
 func New(p Paths, out io.Writer) *Link {
-	return &Link{P: p, out: out, Run: runProgram}
+	return &Link{P: p, out: out, Run: runProgram, Retry: 2 * time.Second, written: make(chan bool)}
 }
 
 // Serve reads reports from in until it ends, and sends the state every
@@ -91,6 +104,7 @@ func (l *Link) Serve(ctx context.Context, in io.Reader, interval time.Duration) 
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var commands sync.WaitGroup
+	commands.Go(func() { l.zygote(ctx) })
 	defer func() {
 		// First what is stale, then the commands, which may wait for long.
 		l.forget()
@@ -168,8 +182,7 @@ func (l *Link) handle(ctx context.Context, r *wsl.Report, commands *sync.WaitGro
 }
 
 // files writes wsl.conf and htc-zygote's files from Windows, deletes the
-// files of htc-wsl that Windows no longer has, and has htc-zygote read its
-// settings again if any changed.
+// files of htc-wsl that Windows no longer has, and leaves the rest to zygote.
 func (l *Link) files(ctx context.Context, r *wsl.Report) error {
 	conf, zygote, err := wsl.ParseFiles(r)
 	if err != nil {
@@ -203,24 +216,79 @@ func (l *Link) files(ctx context.Context, r *wsl.Report) error {
 			changed = true
 		}
 	}
-	installed := false
-	if code, err := l.Run(ctx, zygoteInstalled, func(string) {}); err == nil && code == 0 {
-		installed = true
+	select {
+	case l.written <- changed:
+	case <-ctx.Done():
 	}
-	switch {
-	case !installed:
-		var out []string
-		if code, err := l.Run(ctx, installZygote, func(s string) { out = append(out, s) }); err != nil || code != 0 {
-			return fmt.Errorf("installing htc-zygote: exit %d, %w: %s", code, err, strings.Join(out, "; "))
+	return nil
+}
+
+// zygote installs htc-zygote each time that files were written and it is not
+// there, or has it read its settings again if they changed. What fails is
+// tried again until it succeeds: Docker may still be starting, for one.
+func (l *Link) zygote(ctx context.Context) {
+	changed, wait := false, l.Retry
+	var again <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case c := <-l.written:
+			changed, wait = changed || c, l.Retry
+		case <-again:
+		}
+		again = nil
+		problem := ""
+		if err := l.useFiles(ctx, changed); err == nil {
+			changed = false
+		} else {
+			if ctx.Err() != nil {
+				return
+			}
+			problem = err.Error()
+			again = time.After(wait)
+			wait = min(2*wait, maxRetry)
+		}
+		l.mu.Lock()
+		news := problem != l.problem
+		l.problem = problem
+		l.mu.Unlock()
+		if news && problem != "" {
+			l.log("link: " + problem)
+		}
+		l.sendState()
+	}
+}
+
+// useFiles is one try of zygote.
+func (l *Link) useFiles(ctx context.Context, changed bool) error {
+	if code, err := l.Run(ctx, zygoteInstalled, func(string) {}); err != nil || code != 0 {
+		if err := l.must(ctx, "installing htc-zygote", installZygote); err != nil {
+			return err
 		}
 		l.log("installed htc-zygote")
-	case changed:
-		if code, err := l.Run(ctx, reloadZygote, func(string) {}); err != nil || code != 0 {
-			return fmt.Errorf("htc-zygote did not read its new settings: exit %d, %w", code, err)
-		}
+		return nil
 	}
-	l.sendState()
-	return nil
+	if !changed {
+		return nil
+	}
+	return l.must(ctx, "having htc-zygote read its settings", reloadZygote)
+}
+
+// must runs a program, and returns what it printed if it fails.
+func (l *Link) must(ctx context.Context, what string, args []string) error {
+	var out []string
+	code, err := l.Run(ctx, args, func(s string) { out = append(out, s) })
+	if err != nil {
+		out = append(out, err.Error())
+	} else if code == 0 {
+		return nil
+	}
+	text := strings.ToValidUTF8(strings.Join(out, "; "), "")
+	if len(text) > maxOutput {
+		text = strings.ToValidUTF8(text[:maxOutput], "") + " ..."
+	}
+	return fmt.Errorf("%s: exit %d: %s", what, code, text)
 }
 
 // sendState tells Windows what runs here.
@@ -235,8 +303,11 @@ func (l *Link) sendState() {
 	}
 	r := wsl.NewReport(wsl.KindState).Set("JobsRunning", strconv.Itoa(jobs)).Set("Uptime", l.uptime())
 	l.mu.Lock()
-	want := l.wslConf
+	want, problem := l.wslConf, l.problem
 	l.mu.Unlock()
+	if problem != "" {
+		r.Set("Problem", problem)
+	}
 	if want != "" {
 		have, _ := os.ReadFile(l.P.WSLConf)
 		// wsl.conf is read when the distribution starts. Windows starts it

@@ -168,7 +168,7 @@ windows:
 	GOOS=linux GOARCH=amd64 $(GOBUILD) -o $(WINDOWS_DIR)/distro/htc-zygote ./cmd/htc-zygote
 	GOOS=linux GOARCH=amd64 $(GOBUILD) -o $(WINDOWS_DIR)/distro/htc-wsl-link ./windows/cmd/htc-wsl-link
 	$(HOSTGO) $(GO) run ./windows/cmd/htc-wsl wsl-conf > $(WINDOWS_DIR)/distro/wsl.conf
-	cp windows/distro/10-wsl.conf windows/distro/20auto-upgrades LICENSE $(WINDOWS_DIR)/distro/
+	cp windows/distro/10-wsl.conf windows/distro/20auto-upgrades windows/distro/htc-zygote.conf LICENSE $(WINDOWS_DIR)/distro/
 	docker build --platform linux/amd64 -f windows/distro/Dockerfile \
 		--output type=tar,dest=$(WINDOWS_DIR)/htc-fleet-wsl.tar $(WINDOWS_DIR)/distro
 	gzip -9nf $(WINDOWS_DIR)/htc-fleet-wsl.tar

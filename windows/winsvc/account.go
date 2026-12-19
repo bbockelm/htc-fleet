@@ -3,6 +3,7 @@
 package winsvc
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -183,10 +184,12 @@ func EnsureAccount(p Paths) (*windows.SID, error) {
 }
 
 // RemoveAccount deletes htc-fleet, its profile and its password.
-func RemoveAccount(p Paths) error {
+func RemoveAccount(ctx context.Context, p Paths) error {
 	var errs []error
 	if sid, _, _, err := windows.LookupSID("", wsl.Distribution); err == nil {
-		errs = append(errs, deleteProfile(sid.String()))
+		if err := until(ctx, removeWait, func() error { return deleteProfile(sid.String()) }); err != nil {
+			errs = append(errs, fmt.Errorf("its profile: %w", err))
+		}
 	}
 	errs = append(errs, deleteUser(wsl.Distribution))
 	if k, err := registry.OpenKey(registry.LOCAL_MACHINE,

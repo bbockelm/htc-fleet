@@ -115,6 +115,7 @@ type linkState struct {
 	known          bool
 	jobs           int
 	wslConfCurrent bool
+	problem        string // why htc-zygote does not run with the settings in use
 }
 
 // linkConn is a running link, which several goroutines write to.
@@ -498,6 +499,7 @@ func (s *Service) read(conn Conn, states chan linkState, heard chan<- struct{}) 
 			}
 			v, ok := r.Get("WslConfCurrent")
 			st.wslConfCurrent = !ok || v == "true"
+			st.problem, _ = r.Get("Problem")
 			select {
 			case <-states:
 			default:
