@@ -1,20 +1,114 @@
 package pkgrepo
 
 import (
+	"cmp"
+	"strconv"
 	"strings"
+
+	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
 )
 
 // compareVersions orders two versions as builds.ParsePackageName reads them,
-// 1.2.3-1, as rpm does: the version, then the release, each compared by
-// rpmvercmp. dpkg orders the versions that packaging/version.sh writes the
-// same way.
-func compareVersions(a, b string) int {
+// 1.2.3-1, as the package manager of the format (builds.RPM or builds.Deb)
+// does.
+func compareVersions(format, a, b string) int {
+	if format == builds.Deb {
+		return dpkgCompare(a, b)
+	}
+	return rpmCompare(a, b)
+}
+
+// rpmCompare orders versions as rpm does: the version, then the release,
+// each by rpmvercmp.
+func rpmCompare(a, b string) int {
 	av, ar := splitVersion(a)
 	bv, br := splitVersion(b)
 	if c := rpmvercmp(av, bv); c != 0 {
 		return c
 	}
 	return rpmvercmp(ar, br)
+}
+
+// dpkgCompare orders versions as dpkg does: [epoch:]upstream[-revision], by
+// the epoch, then verrevcmp of the upstream version and of the revision.
+func dpkgCompare(a, b string) int {
+	ae, au, ar := splitDebVersion(a)
+	be, bu, br := splitDebVersion(b)
+	if c := cmp.Compare(ae, be); c != 0 {
+		return c
+	}
+	if c := verrevcmp(au, bu); c != 0 {
+		return c
+	}
+	return verrevcmp(ar, br)
+}
+
+func splitDebVersion(v string) (epoch int, upstream, revision string) {
+	if e, rest, ok := strings.Cut(v, ":"); ok {
+		epoch, _ = strconv.Atoi(e) // as dpkg, which refuses a bad one, the names here have none
+		v = rest
+	}
+	upstream, revision = splitVersion(v)
+	return epoch, upstream, revision
+}
+
+// verrevcmp is dpkg's comparison of two upstream versions or revisions:
+// non-digits compare by character, letters before the rest, ~ before
+// everything, even the end; runs of digits compare as numbers.
+func verrevcmp(a, b string) int {
+	at := func(s string, i int) byte {
+		if i < len(s) {
+			return s[i]
+		}
+		return 0
+	}
+	order := func(c byte) int {
+		switch {
+		case isDigit(c), c == 0:
+			return 0
+		case isAlpha(c):
+			return int(c)
+		case c == '~':
+			return -1
+		default:
+			return int(c) + 256
+		}
+	}
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		for (i < len(a) && !isDigit(a[i])) || (j < len(b) && !isDigit(b[j])) {
+			ac, bc := order(at(a, i)), order(at(b, j))
+			if ac != bc {
+				return cmp.Compare(ac, bc)
+			}
+			i++
+			j++
+		}
+		for at(a, i) == '0' {
+			i++
+		}
+		for at(b, j) == '0' {
+			j++
+		}
+		first := 0
+		for isDigit(at(a, i)) && isDigit(at(b, j)) {
+			if first == 0 {
+				first = cmp.Compare(a[i], b[j])
+			}
+			i++
+			j++
+		}
+		if isDigit(at(a, i)) {
+			return 1
+		}
+		if isDigit(at(b, j)) {
+			return -1
+		}
+		if first != 0 {
+			return first
+		}
+	}
+	return 0
 }
 
 func splitVersion(v string) (version, release string) {

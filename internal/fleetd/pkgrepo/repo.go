@@ -212,10 +212,9 @@ func (r *Repo) Build(ctx context.Context, current []Source) (*Index, error) {
 		return nil, errors.Join(append(errs, err)...)
 	}
 	x.Packages = len(rpms) + len(debs)
-	newest := newestVersion(current)
-	rpms, err = r.indexable(pool, builds.RPM, rpms, newest, x)
+	rpms, err = r.indexable(pool, builds.RPM, rpms, newestVersion(builds.RPM, current), x)
 	errs = append(errs, err)
-	debs, err = r.indexable(pool, builds.Deb, debs, newest, x)
+	debs, err = r.indexable(pool, builds.Deb, debs, newestVersion(builds.Deb, current), x)
 	errs = append(errs, err)
 	dir, err := os.MkdirTemp(r.Dir, indexPrefix)
 	if err != nil {
@@ -257,12 +256,13 @@ func (r *Repo) Build(ctx context.Context, current []Source) (*Index, error) {
 	return x, errors.Join(errs...)
 }
 
-// newestVersion is the newest version of the packages in current, or "" if
-// there is none.
-func newestVersion(current []Source) string {
+// newestVersion is the newest version of the packages in current, of either
+// format, as the package manager of format orders them, or "" if there is
+// none.
+func newestVersion(format string, current []Source) string {
 	newest := ""
 	for _, src := range current {
-		if p := builds.ParsePackageName(src.Name); p != nil && (newest == "" || compareVersions(p.Version, newest) > 0) {
+		if p := builds.ParsePackageName(src.Name); p != nil && (newest == "" || compareVersions(format, p.Version, newest) > 0) {
 			newest = p.Version
 		}
 	}
@@ -281,7 +281,7 @@ func (r *Repo) indexable(pool, format string, names []string, newest string, x *
 	var out, newer []string
 	var errs []error
 	for _, n := range names {
-		if p := builds.ParsePackageName(n); newest != "" && compareVersions(p.Version, newest) > 0 {
+		if p := builds.ParsePackageName(n); newest != "" && compareVersions(format, p.Version, newest) > 0 {
 			newer = append(newer, n)
 			continue
 		}

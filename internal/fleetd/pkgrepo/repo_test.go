@@ -395,6 +395,17 @@ func TestBuildAfterARollback(t *testing.T) {
 	if got := read(t, r.Dir, packagesDir, deb2); got != "deb 2" {
 		t.Errorf("deb 2: %q", got)
 	}
+	// Newer as dpkg has it, though not as rpm does.
+	const rc, dev = "htc-zygote_1.2.3-0.rc1_amd64.deb", "htc-zygote_1.2.3-0.4.gabc1234_amd64.deb"
+	if _, err := r.Build(ctx, []Source{source(rc, []byte("rc"))}); err != nil {
+		t.Fatal(err)
+	}
+	if x, err = r.Build(ctx, []Source{source(dev, []byte("dev"))}); err != nil || !x.Offers(builds.Deb, []string{dev}) {
+		t.Fatalf("index %+v, %v", x, err)
+	}
+	if got := read(t, x.Dir, DebDir, "Packages"); strings.Contains(got, rc) {
+		t.Errorf("Packages: %q", got)
+	}
 }
 
 // A package of an earlier version that cannot be read, or indexed, is left
