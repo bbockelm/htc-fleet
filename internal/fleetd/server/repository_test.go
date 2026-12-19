@@ -48,6 +48,7 @@ func fakeTools() *repoTools {
 			return errors.Join(os.WriteFile(filepath.Join(dir, "Packages"), packages.Bytes(), 0o600),
 				os.WriteFile(filepath.Join(dir, "Release"), append([]byte("Origin: htc-fleet\n"), list(dir, ".deb")...), 0o600))
 		},
+		check: func(string, string) error { return nil },
 	}
 }
 
@@ -310,7 +311,9 @@ func TestNoRepositoryWithoutTools(t *testing.T) {
 		t.Errorf("a key was made: %v", err)
 	}
 	// With only one of them, the other repository is there.
-	g, _, _ := packageFleet(t, func(f *fleet) { f.opts.tools = &repoTools{ftpArchive: fakeTools().ftpArchive} })
+	g, _, _ := packageFleet(t, func(f *fleet) {
+		f.opts.tools = &repoTools{ftpArchive: fakeTools().ftpArchive, check: fakeTools().check}
+	})
 	var gs webSessionInfo
 	g.owner().get("/session", &gs)
 	if got := slices.Sorted(maps.Keys(gs.Repository)); !slices.Equal(got, []string{"deb"}) {

@@ -43,11 +43,22 @@ func listing(t *testing.T, dir, suffix string) string {
 	return strings.Join(names, "\n") + "\n"
 }
 
+// fakeRepo has tools that write the names of the packages as the indexes.
+// A package that says "corrupt" cannot be read; one that says "unindexable"
+// can, but createrepo_c fails at it, and apt-ftparchive leaves it out.
 func fakeRepo(t *testing.T) *Repo {
+	unindexable := func(dir, name string) bool {
+		return strings.HasPrefix(read(t, dir, strings.TrimSpace(name)), "unindexable")
+	}
 	return &Repo{
 		Dir: t.TempDir(),
 		Key: newTestKey(t),
 		CreateRepo: func(_ context.Context, dir string) error {
+			for name := range strings.Lines(listing(t, dir, ".rpm")) {
+				if unindexable(dir, name) {
+					return errors.New("createrepo_c: cannot read " + name)
+				}
+			}
 			if err := os.Mkdir(filepath.Join(dir, "repodata"), 0o750); err != nil {
 				return err
 			}
@@ -56,10 +67,18 @@ func fakeRepo(t *testing.T) *Repo {
 		FTPArchive: func(_ context.Context, dir string) error {
 			var packages strings.Builder
 			for name := range strings.Lines(listing(t, dir, ".deb")) {
-				packages.WriteString("Package: htc-zygote\nFilename: ./" + name + "\n")
+				if !unindexable(dir, name) {
+					packages.WriteString("Package: htc-zygote\nFilename: ./" + name + "\n")
+				}
 			}
 			return errors.Join(os.WriteFile(filepath.Join(dir, "Packages"), []byte(packages.String()), 0o600),
 				os.WriteFile(filepath.Join(dir, "Release"), []byte("Origin: htc-fleet\n"+listing(t, dir, ".deb")), 0o600))
+		},
+		Check: func(path, _ string) error {
+			if strings.HasPrefix(read(t, path), "corrupt") {
+				return errors.New("corrupt")
+			}
+			return nil
 		},
 	}
 }
@@ -303,7 +322,7 @@ func TestBuildWithoutTools(t *testing.T) {
 		return errors.Join(os.WriteFile(filepath.Join(dir, "Packages"), nil, 0o600), os.WriteFile(filepath.Join(dir, "Release"), nil, 0o600))
 	}
 	x, err = r.Build(t.Context(), pkgs)
-	if err == nil || !strings.Contains(err.Error(), "the Packages index lists 0 packages of the 1 there are") || x.Deb {
+	if err == nil || !strings.Contains(err.Error(), "the Packages index leaves out "+deb1) || x.Deb {
 		t.Errorf("index %+v, %v", x, err)
 	}
 	// What failed is said, and the rest is served.
@@ -311,6 +330,84 @@ func TestBuildWithoutTools(t *testing.T) {
 	r.FTPArchive = func(context.Context, string) error { return errors.New("broken") }
 	x, err = r.Build(t.Context(), pkgs)
 	if err == nil || !strings.Contains(err.Error(), "the apt repository: broken") || x == nil || x.Deb || !x.RPM {
+		t.Errorf("index %+v, %v", x, err)
+	}
+}
+
+// After a rollback, the indexes hold no version newer than the one that the
+// service offers, so that machines are not upgraded past it.
+func TestBuildAfterARollback(t *testing.T) {
+	r := fakeRepo(t)
+	ctx := t.Context()
+	v1 := []Source{source(deb1, []byte("deb 1")), source(rpm1, []byte("rpm 1"))}
+	if _, err := r.Build(ctx, v1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Build(ctx, []Source{source(deb2, []byte("deb 2")), source(rpm2, []byte("rpm 2"))}); err != nil {
+		t.Fatal(err)
+	}
+	x, err := r.Build(ctx, v1)
+	if err != nil || !x.Offers(builds.Deb, []string{deb1}) || !x.Offers(builds.RPM, []string{rpm1}) || x.Packages != 4 {
+		t.Fatalf("index %+v, %v", x, err)
+	}
+	if got := read(t, x.Dir, RPMDir, "repodata", "repomd.xml"); got != rpm1+"\n" {
+		t.Errorf("repomd.xml: %q", got)
+	}
+	if got := read(t, x.Dir, DebDir, "Packages"); strings.Contains(got, deb2) {
+		t.Errorf("Packages: %q", got)
+	}
+	for _, f := range []string{filepath.Join(RPMDir, rpm2), filepath.Join(DebDir, deb2)} {
+		if _, err := os.Lstat(filepath.Join(x.Dir, f)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is served: %v", f, err)
+		}
+	}
+	// The newer packages are kept, for when the service offers them again.
+	if got := read(t, r.Dir, packagesDir, deb2); got != "deb 2" {
+		t.Errorf("deb 2: %q", got)
+	}
+}
+
+// A package of an earlier version that cannot be read, or indexed, is left
+// out with a warning, and the rest is served; one of the version offered
+// keeps its format from being offered.
+func TestBuildLeavesOutWhatCannotBeRead(t *testing.T) {
+	const deb0, rpm0 = "htc-zygote_0.9.0-1_amd64.deb", "htc-zygote-0.9.0-1.x86_64.rpm"
+	const debU, rpmU = "htc-zygote_0.8.0-1_amd64.deb", "htc-zygote-0.8.0-1.x86_64.rpm"
+	r := fakeRepo(t)
+	var logs bytes.Buffer
+	r.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx := t.Context()
+	if _, err := r.Build(ctx, []Source{source(deb0, []byte("corrupt")), source(rpm0, []byte("corrupt"))}); err == nil {
+		t.Fatal("the corrupt packages are taken")
+	}
+	if _, err := r.Build(ctx, []Source{source(debU, []byte("unindexable")), source(rpmU, []byte("unindexable"))}); err == nil {
+		t.Fatal("the packages that cannot be indexed are taken")
+	}
+	x, err := r.Build(ctx, []Source{source(deb1, []byte("deb 1")), source(rpm1, []byte("rpm 1"))})
+	if err != nil || !x.Offers(builds.Deb, []string{deb1}) || !x.Offers(builds.RPM, []string{rpm1}) {
+		t.Fatalf("index %+v, %v", x, err)
+	}
+	if got := read(t, x.Dir, RPMDir, "repodata", "repomd.xml"); got != rpm1+"\n" {
+		t.Errorf("repomd.xml: %q", got)
+	}
+	if got := read(t, x.Dir, DebDir, "Packages"); !strings.Contains(got, "Filename: ./"+deb1+"\n") || strings.Count(got, "Filename:") != 1 {
+		t.Errorf("Packages: %q", got)
+	}
+	for _, want := range []string{"cannot be read, and is left out of the index", deb0, rpm0,
+		"the index of every version cannot be written", "createrepo_c: cannot read " + rpmU,
+		"the Packages index leaves out packages that apt-ftparchive cannot read", debU} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the log has no %q:\n%s", want, logs.String())
+		}
+	}
+	// Of the version offered, the format is not.
+	r = fakeRepo(t)
+	x, err = r.Build(ctx, []Source{source(deb1, []byte("deb 1")), source(rpm1, []byte("corrupt"))})
+	if err == nil || !strings.Contains(err.Error(), rpm1+" cannot be indexed: corrupt") || x.Offers(builds.RPM, []string{rpm1}) || !x.Offers(builds.Deb, []string{deb1}) {
+		t.Errorf("index %+v, %v", x, err)
+	}
+	x, err = r.Build(ctx, []Source{source(deb2, []byte("unindexable")), source(rpm2, []byte("unindexable"))})
+	if err == nil || x.Offers(builds.RPM, []string{rpm2}) || x.Offers(builds.Deb, []string{deb2}) {
 		t.Errorf("index %+v, %v", x, err)
 	}
 }

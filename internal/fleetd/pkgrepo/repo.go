@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -59,6 +60,9 @@ type Repo struct {
 	// Log takes the warnings about what the repository leaves out, if not
 	// nil.
 	Log *slog.Logger
+	// Check, if not nil, replaces the reading of a package of a format
+	// (builds.RPM or builds.Deb) that tells whether the tools can index it.
+	Check func(path, format string) error
 }
 
 func (r *Repo) log() *slog.Logger {
@@ -157,8 +161,11 @@ func (x *Index) Offers(format string, names []string) bool {
 // Build copies the packages in current into the repository, then writes the
 // indexes of all that it holds in a new directory and switches to it. A
 // package already there under the same name is kept, and one with other
-// contents is refused. The index is nil if there is none; the error lists
-// what went wrong, also beside an index.
+// contents is refused. The indexes leave out the versions newer than the
+// newest in current, and, with a warning, the packages that cannot be read;
+// a package of current that cannot be read is an error, and the index of its
+// format does not offer it. The index is nil if there is none; the error
+// lists what went wrong, also beside an index.
 func (r *Repo) Build(ctx context.Context, current []Source) (*Index, error) {
 	pool := filepath.Join(r.Dir, packagesDir)
 	if err := os.MkdirAll(pool, 0o755); err != nil { //nolint:gosec // public files, in a private directory
@@ -181,6 +188,11 @@ func (r *Repo) Build(ctx context.Context, current []Source) (*Index, error) {
 		return nil, errors.Join(append(errs, err)...)
 	}
 	x.Packages = len(rpms) + len(debs)
+	newest := newestVersion(current)
+	rpms, err = r.indexable(pool, builds.RPM, rpms, newest, x)
+	errs = append(errs, err)
+	debs, err = r.indexable(pool, builds.Deb, debs, newest, x)
+	errs = append(errs, err)
 	dir, err := os.MkdirTemp(r.Dir, indexPrefix)
 	if err != nil {
 		return nil, errors.Join(append(errs, err)...)
@@ -190,14 +202,18 @@ func (r *Repo) Build(ctx context.Context, current []Source) (*Index, error) {
 	}
 	x.Dir = dir
 	if len(rpms) > 0 && r.CreateRepo != nil {
-		if err := r.indexRPMs(ctx, pool, filepath.Join(dir, RPMDir), rpms); err != nil {
+		if err := r.index(builds.RPM, func(names []string) error {
+			return r.indexRPMs(ctx, pool, filepath.Join(dir, RPMDir), names)
+		}, filepath.Join(dir, RPMDir), rpms, x.Current); err != nil {
 			errs = append(errs, fmt.Errorf("the dnf repository: %w", err))
 		} else {
 			x.RPM = true
 		}
 	}
 	if len(debs) > 0 && r.FTPArchive != nil {
-		if err := r.indexDebs(ctx, pool, filepath.Join(dir, DebDir), debs); err != nil {
+		if err := r.index(builds.Deb, func(names []string) error {
+			return r.indexDebs(ctx, pool, filepath.Join(dir, DebDir), names, x.Current)
+		}, filepath.Join(dir, DebDir), debs, x.Current); err != nil {
 			errs = append(errs, fmt.Errorf("the apt repository: %w", err))
 		} else {
 			x.Deb = true
@@ -215,6 +231,74 @@ func (r *Repo) Build(ctx context.Context, current []Source) (*Index, error) {
 		x.GPGCheck = signed
 	}
 	return x, errors.Join(errs...)
+}
+
+// newestVersion is the newest version of the packages in current, or "" if
+// there is none.
+func newestVersion(current []Source) string {
+	newest := ""
+	for _, src := range current {
+		if p := builds.ParsePackageName(src.Name); p != nil && (newest == "" || compareVersions(p.Version, newest) > 0) {
+			newest = p.Version
+		}
+	}
+	return newest
+}
+
+// indexable returns the packages of a format in the pool that the index
+// holds: those not newer than newest, unless it is "", that can be read. A
+// package of x.Current that cannot be read is an error, and leaves
+// x.Current.
+func (r *Repo) indexable(pool, format string, names []string, newest string, x *Index) ([]string, error) {
+	check := r.Check
+	if check == nil {
+		check = checkPackage
+	}
+	var out, newer []string
+	var errs []error
+	for _, n := range names {
+		if p := builds.ParsePackageName(n); newest != "" && compareVersions(p.Version, newest) > 0 {
+			newer = append(newer, n)
+			continue
+		}
+		if err := check(filepath.Join(pool, n), format); err != nil {
+			if x.Current[n] {
+				delete(x.Current, n)
+				errs = append(errs, fmt.Errorf("%s cannot be indexed: %w", n, err))
+			} else {
+				r.log().Warn("a package in the repository cannot be read, and is left out of the index", "package", n, "err", err)
+			}
+			continue
+		}
+		out = append(out, n)
+	}
+	if len(newer) > 0 {
+		r.log().Info("packages newer than the version that the service offers are left out of the index", "packages", newer, "version", newest)
+	}
+	return out, errors.Join(errs...)
+}
+
+// index writes the index of a format, of names, in dir. If that fails, and
+// some of names are not current, it writes the index of those that are.
+func (r *Repo) index(format string, write func(names []string) error, dir string, names []string, current map[string]bool) error {
+	err := write(names)
+	if err == nil {
+		return nil
+	}
+	var only []string
+	for _, n := range names {
+		if current[n] {
+			only = append(only, n)
+		}
+	}
+	if len(only) == 0 || len(only) == len(names) {
+		return err
+	}
+	r.log().Warn("the index of every version cannot be written; it holds only the version that the service offers", "format", format, "err", err)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	return write(only)
 }
 
 // removeLeftovers removes what a build that was cut short left, and the
@@ -367,7 +451,7 @@ func (r *Repo) indexRPMs(ctx context.Context, pool, dir string, names []string) 
 	return os.WriteFile(repomd+".asc", sig, 0o644) //nolint:gosec // public
 }
 
-func (r *Repo) indexDebs(ctx context.Context, pool, dir string, names []string) error {
+func (r *Repo) indexDebs(ctx context.Context, pool, dir string, names []string, current map[string]bool) error {
 	if err := place(pool, dir, names); err != nil {
 		return err
 	}
@@ -379,8 +463,26 @@ func (r *Repo) indexDebs(ctx context.Context, pool, dir string, names []string) 
 	if err != nil {
 		return err
 	}
-	if n := bytes.Count(append([]byte("\n"), packages...), []byte("\nFilename: ")); n != len(names) {
-		return fmt.Errorf("the Packages index lists %d packages of the %d there are", n, len(names))
+	listed := map[string]bool{}
+	for line := range strings.Lines(string(packages)) {
+		if f, ok := strings.CutPrefix(strings.TrimRight(line, "\n"), "Filename: "); ok {
+			listed[path.Base(f)] = true
+		}
+	}
+	var missing, missingCurrent []string
+	for _, n := range names {
+		if !listed[n] {
+			missing = append(missing, n)
+			if current[n] {
+				missingCurrent = append(missingCurrent, n)
+			}
+		}
+	}
+	if len(missingCurrent) > 0 {
+		return fmt.Errorf("the Packages index leaves out %s", strings.Join(missingCurrent, ", "))
+	}
+	if len(missing) > 0 {
+		r.log().Warn("the Packages index leaves out packages that apt-ftparchive cannot read", "packages", missing)
 	}
 	release, err := os.ReadFile(filepath.Join(dir, "Release")) //nolint:gosec // what apt-ftparchive wrote
 	if err != nil {

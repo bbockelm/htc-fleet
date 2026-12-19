@@ -42,6 +42,7 @@ const (
 // repoTools replaces the programs that write the indexes, in tests.
 type repoTools struct {
 	createRepo, ftpArchive func(context.Context, string) error
+	check                  func(path, format string) error
 }
 
 // repository is the apt and dnf repository that the service serves.
@@ -109,6 +110,9 @@ func (s *Server) openRepository(ctx context.Context) error {
 		}
 	}
 	r := &pkgrepo.Repo{Dir: filepath.Join(s.cfg.DataDir, repoDir), Key: key, ReleaseKey: ring, CreateRepo: createRepo, FTPArchive: ftpArchive, Log: s.log}
+	if s.tools != nil {
+		r.Check = s.tools.check
+	}
 	sources := make([]pkgrepo.Source, 0, len(pkgs))
 	for _, p := range pkgs {
 		sources = append(sources, pkgrepo.Source{Name: p.Name, SHA256: p.SHA256, Open: func() (io.ReadCloser, error) { return p.Open() }})
