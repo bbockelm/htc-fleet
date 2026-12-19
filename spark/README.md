@@ -179,7 +179,8 @@ cache. A job whose program runs a Pelican client itself can use it as well:
 PELICAN_CLIENT_PREFERREDCACHES=$HTC_EP_PELICAN_CACHE pelican object get osdf:///PATH FILE
 ```
 
-`HTC_EP_PELICAN_CACHE` is set only where there is a cache, and it is for objects
+`HTC_EP_PELICAN_CACHE` is set only where there is a cache and `HTC_EP_JOB_NETWORK`
+is not `none`, and it is for objects
 of the OSDF only: for another federation's object the cache gives the OSDF's of
 the same path. Objects that need a token, and those larger than a quarter of the
 cache, are downloaded without it. The machine's owner can read what is cached.

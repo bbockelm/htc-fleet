@@ -33,7 +33,7 @@ def apptainer(scratch, target="", quiet=True):
     command = ["apptainer", *(["-s"] if quiet else []), "exec", "--contain", "--ipc", "-W", scratch]
     if os.path.exists("/dev/nvidiactl"):
         command.append("--nv")
-    if os.path.isdir(CACHE):
+    if os.environ.get("HTC_EP_PELICAN_CACHE") and os.path.isdir(CACHE):   # the docker wrapper's
         command += ["-B", CACHE]
     if target:
         return command + ["-B", f"{scratch}:{target}", "--pwd", target, "-H", f"{scratch}:{target}"]
