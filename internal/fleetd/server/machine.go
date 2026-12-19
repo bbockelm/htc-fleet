@@ -40,6 +40,9 @@ type webSetting struct {
 	SetByWho *webPerson `json:"set_by_person,omitempty"`
 	SetAt    *time.Time `json:"set_at,omitempty"`
 	Editable bool       `json:"editable"`
+	// Removable says that the host's own value may be removed: by staff, or
+	// by the owner, who may always take back a value they set.
+	Removable bool `json:"removable"`
 	// OwnerMaySet says that the profile leaves this to the owner.
 	OwnerMaySet bool `json:"owner_may_set"`
 	// Problem is why the present value cannot be used.
@@ -58,6 +61,7 @@ func settings(a *assignment, own map[string]store.Value, who people, q *request)
 	withOwn := func(v webSetting) webSetting {
 		if o, ok := own[v.Name]; ok {
 			v.Own, v.SetBy, v.SetAt = &o.Value, o.SetBy, timeOrNil(o.SetAt)
+			v.Removable = v.Editable || !o.ByStaff
 			if o.SetByPrincipal != "" {
 				p := who.show(q, o.SetByPrincipal, o.SetBy)
 				v.SetByWho = &p

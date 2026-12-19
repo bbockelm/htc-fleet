@@ -617,11 +617,15 @@ take MB or GB, where 1 GB is 1024 MB; `HTC_EP_ALLOWED_NETWORKS` and
 
 `CONDOR_HOST` and `CCB_OUTBOUND_NEXT_HOP` have a Test button for whoever may
 set them on the machine. htc-fleetd, not the machine, resolves the name and
-connects: to port 9618, or the port given, of a central manager; to port 443,
-or the port given, of a broker, with TLS and a WebSocket request. A broker that
-asks for a token passes. Private, shared, loopback and link-local addresses and
-htc-fleetd's own are not tested. Each person may test 6 times a minute, and
-each test is in the audit log as `fleet.machine.tested`.
+connects, only to the port of the setting's default (the profile's value, or
+else the release's): for a central manager the default's port or 9618; for a
+broker the default's port or 443, with TLS and a WebSocket request to the
+default's path, or `/ccb/tunnel`. A value with another port is not tested. A
+broker passes if it accepts the WebSocket or refuses it as golang-ccb does
+without a token. Only public addresses are tested: not private, shared,
+loopback, link-local or htc-fleetd's own, and of IPv6 only `2000::/3`. Each
+person may test 6 times a minute, and each test is in the audit log as
+`fleet.machine.tested`.
 
 Profiles and fleet settings in JSON, `profiles/NAME.json` and `fleet.json`, are
 read as well; see [Profiles in JSON](#profiles-in-json). A profile in both
