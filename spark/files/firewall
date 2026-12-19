@@ -21,6 +21,13 @@ spreads over a tunnel and another way is refused outright. The gateways are the 
 list, and one that is missing refuses traffic rather than letting it through. guard
 keeps it current. The private, shared and reserved ranges are refused wherever they
 lead. The exceptions come before all of that.
+
+In WSL, the only gateway is Windows, which passes traffic on to its own networks too.
+There Windows' report, /run/htc-wsl/host, lists the networks Windows reaches other than
+by its default route, and they are refused. Without a recent report, or when Windows'
+default route is not through its network hardware, as with a VPN that takes all traffic,
+there is no gateway: only the pool, the broker, the name servers and the allowed
+networks can be reached.
 """
 
 import collections
@@ -35,6 +42,8 @@ import threading
 import urllib.parse
 
 CONF = os.environ.get("HTC_EP_CONF", "/etc/htc-ep/network")
+WINDOWS = os.environ.get("HTC_EP_WINDOWS", "/run/htc-wsl")   # there only in WSL
+FRESH = 15   # seconds that Windows' report stays good
 TABLE = "htc_ep"
 COMMENT = "htc-ep guard"
 # The execution point's bridges: chtc-ep0 is an earlier release's, whose execution point
@@ -326,6 +335,34 @@ def broker_state():
     return port, lookup(host), ""
 
 
+def uptime():
+    with open("/proc/uptime", encoding="utf-8") as f:
+        return float(f.read().split()[0])
+
+
+def windows_host(now=None):
+    """What Windows says of its networks: (the networks to refuse, whether its default
+    route may be used), or None when this is not WSL. A report that is missing or old
+    leaves the default route unusable."""
+    if not os.path.isdir(WINDOWS):
+        return None
+    try:
+        with open(os.path.join(WINDOWS, "host"), encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError):
+        return [], False
+    values = dict(re.findall(r"^(\w+) = (.*)$", text, re.M))
+    nets = networks(t for t in re.split(r"[,\s]+", values.get("HostNets", "") + "," + values.get("HostAddresses", ""))
+                    if t)
+    try:
+        age = (uptime() if now is None else now) - float(values.get("Time", ""))
+    except ValueError:
+        return nets, False
+    usable = (0 <= age < FRESH and values.get("DefaultRouteOK") == "True"
+              and values.get("NetworkingMode") == "nat")
+    return nets, usable
+
+
 def resolvers(version=4):
     """This machine's own name servers, to which Docker sends the containers' lookups."""
     path = "/run/systemd/resolve/resolv.conf"
@@ -351,7 +388,7 @@ def resolvers(version=4):
 class State:
     """What the rules are made from. Equal states make the same rules."""
 
-    def __init__(self, pool, found_routes, interfaces, broker=(0, (), ""), far_ends=()):
+    def __init__(self, pool, found_routes, interfaces, broker=(0, (), ""), far_ends=(), windows=None):
         network = network_state(found_routes, interfaces, far_ends)
         self.gateways, self.nexthops = network.gateways, network.nexthops
         self.refused_gateways, self.local = network.refused_gateways, network.local
@@ -361,6 +398,11 @@ class State:
         self.resolvers = resolvers()
         self.allow = networks(setting("ALLOW_NETS"))
         self.block = networks(setting("BLOCK_NETS"))
+        if windows is not None:
+            refused, usable = windows
+            self.block = sorted(set(self.block) | set(refused))
+            if not usable:
+                self.nexthops = []
         self.broker_port, addresses, error = broker
         if error:
             raise ValueError(error)
@@ -486,7 +528,7 @@ def load(state, nonce):
 
 
 def main():
-    state = State(lookup(pool_name()), routes(), links(), broker_state(), peers())
+    state = State(lookup(pool_name()), routes(), links(), broker_state(), peers(), windows_host())
     if sys.argv[1:] == ["--blocked"]:
         print(state.blocked())
     elif sys.argv[1:] == ["--print"]:

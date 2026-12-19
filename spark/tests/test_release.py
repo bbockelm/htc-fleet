@@ -41,7 +41,7 @@ class Release(unittest.TestCase):
             return out, json.load(f)
 
     def test_nothing_is_left_to_fill_in(self):
-        for flags in ([], ["--vpn"]):
+        for flags in ([], ["--vpn"], ["--wsl"], ["--wsl", "--vpn"]):
             out, release = self.write("r" + "".join(flags), *flags)
             self.assertEqual((release["version"], release["epoch"]), ("1.2", 3))
             self.assertEqual({c["image"] for c in release["components"]}, {IMAGES[0]})
@@ -77,6 +77,19 @@ class Release(unittest.TestCase):
             with open(os.path.join(TOP, "release", "guard.network"), encoding="utf-8") as f:
                 self.assertLessEqual(set(f.read().splitlines()), set(lines), "the VPN's has what the other has")
             self.assertEqual("BROKER={{CCB_OUTBOUND_NEXT_HOP}}" in lines, bool(flags))
+
+    def test_the_wsl_releases(self):
+        for flags, name in ((["--wsl"], "chtc-wsl"), (["--wsl", "--vpn"], "chtc-wsl-vpn")):
+            _, release = self.write("w" + "".join(flags), *flags)
+            self.assertEqual(release["name"], name)
+            parts = {c["name"]: c for c in release["components"]}
+            self.assertEqual([n for n, c in parts.items() if c.get("gpus")], [])
+            for part in ("guard", "watch"):
+                windows = [m for m in parts[part]["mounts"] if m["source"] == "/run/htc-wsl"]
+                self.assertEqual(windows, [{"type": "bind", "source": "/run/htc-wsl", "target": "/run/htc-wsl",
+                                            "read_only": True}], part)
+            network = next(f for f in parts["guard"]["files"] if f["path"] == "network")["template"]
+            self.assertEqual(network, "@guard.vpn.network" if "--vpn" in flags else "@guard.network")
 
     def test_a_drain_ends_before_the_ep_is_stopped(self):
         _, release = self.write("r")

@@ -3,6 +3,9 @@
 
 This has a container of its own because it needs the host's process numbers, and what
 runs next to HTCondor can be read by jobs through file transfer.
+
+In WSL the owner is on Windows, whose report, /run/htc-wsl/owner, says how long they have
+been idle, how busy they keep the processors, and whether the PC runs on its battery.
 """
 
 import glob
@@ -17,6 +20,8 @@ AGENT = "/run/htc-zygote/host/owner"       # whether the owner has paused this m
 SESSIONS = "/run/systemd/sessions"
 OURS = "/host/cgroup"                      # /sys/fs/cgroup/htc.slice, where everything of CHTC's runs
 TERMINALS = ("/host/dev/pts/[0-9]*", "/host/dev/tty[0-9]*")
+WINDOWS = "/run/htc-wsl/owner"             # in WSL: what Windows sees of its owner
+FRESH = 15                                 # seconds that Windows' report stays good
 
 
 def run(args, timeout=3, **kwargs):
@@ -181,6 +186,28 @@ def owner_idle():
     return min(idles)
 
 
+def windows_owner(now=None):
+    """In WSL, what Windows says of its owner; None elsewhere. A report that is missing or
+    old leaves everything unknown."""
+    if not os.path.isdir(os.path.dirname(WINDOWS)):
+        return None
+    text = read(WINDOWS) or ""
+    values = dict(re.findall(r"^(\w+) = (.*)$", text, re.M))
+    unknown = {"OwnerIdleSeconds": None, "OwnerLoad": None, "OwnerOnBattery": None}
+    if now is None:
+        now = float((read("/proc/uptime") or "0").split()[0])
+    try:
+        if not 0 <= now - float(values.get("Time", "")) < FRESH:
+            return unknown
+    except ValueError:
+        return unknown
+    idle, load = values.get("OwnerIdleSeconds", ""), values.get("OwnerLoad", "")
+    battery = values.get("OwnerOnBattery")
+    return {"OwnerIdleSeconds": int(idle) if re.fullmatch(r"\d+", idle) else None,
+            "OwnerLoad": float(load) if re.fullmatch(r"\d+(\.\d+)?", load) else None,
+            "OwnerOnBattery": {"True": True, "False": False}.get(battery)}
+
+
 def report(values):
     """Write the report where the execution point reads it, all at once."""
     lines = [f"{k} = {'undefined' if v is None else v}\n" for k, v in values.items()]
@@ -203,6 +230,8 @@ class Presence:
         why = []
         if values["OwnerPaused"]:
             why.append("jobs are paused")
+        if values.get("OwnerOnBattery"):
+            why.append("on battery power")
         if idle is None or gpu is None:
             why.append("their activity cannot be seen")
         if idle is not None and idle < 60:
@@ -225,14 +254,19 @@ def main():
     presence = Presence()
     said = None
     while True:
-        values = {
-            "OwnerPaused": paused(),
-            "OwnerIdleSeconds": owner_idle(),
-            "OwnerGpuProcs": owner_gpu_procs(),
-            "OwnerLoad": load.measure(),
-            "HostMemAvailableMb": mem_available_mb(),
-            "Time": (read("/proc/uptime") or "0").split()[0],
-        }
+        windows = windows_owner()
+        if windows is None:
+            values = {
+                "OwnerPaused": paused(),
+                "OwnerIdleSeconds": owner_idle(),
+                "OwnerGpuProcs": owner_gpu_procs(),
+                "OwnerLoad": load.measure(),
+            }
+        else:
+            # Windows' GPUs are not lent, and nobody but the jobs uses the distribution.
+            values = {"OwnerPaused": paused(), "OwnerGpuProcs": 0, **windows}
+        values["HostMemAvailableMb"] = mem_available_mb()
+        values["Time"] = (read("/proc/uptime") or "0").split()[0]
         report(values)
         line = presence.update(values, time.monotonic())
         if line:

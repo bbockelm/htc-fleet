@@ -108,6 +108,7 @@ class Decide(unittest.TestCase):
         for change, why in (({"OwnerIdleSeconds": 59}, "active 59 s ago"), ({"OwnerIdleSeconds": None}, "cannot be seen"),
                             ({"OwnerGpuProcs": 2}, "2 processes"), ({"OwnerGpuProcs": None}, "cannot be seen"),
                             ({"OwnerPaused": True}, "paused"), ({"OwnerPaused": None}, "cannot be seen"),
+                            ({"OwnerOnBattery": True}, "battery"),
                             ({"HostMemAvailableMb": 199}, "199 MB of memory"), ({"disk": 1000}, "1000 MB of disk"),
                             ({"fault": "there is no network x"}, "no network x"), ({"limits": {}}, "not configured")):
             *what, text = self.decide(**change)
@@ -140,7 +141,7 @@ class Decide(unittest.TestCase):
 
     def test_an_old_report_says_nothing(self):
         text = "OwnerPaused = False\nOwnerIdleSeconds = 70\nOwnerGpuProcs = undefined\nOwnerLoad = 0.1\nTime = 100\n"
-        for uptime, want in ((110, [False, 70, None, 0.1, None]), (200, [None] * 5)):
+        for uptime, want in ((110, [False, 70, None, 0.1, None, None]), (200, [None] * 6)):
             with mock.patch.object(cs, "read", return_value=text), mock.patch.object(cs, "uptime", return_value=uptime):
                 self.assertEqual(list(probe.seen_by_watch().values()), want)
 
