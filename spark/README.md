@@ -34,7 +34,8 @@ explains how the parts work together.
 The machine needs Linux on ARM, Docker 23 or later with the NVIDIA Container
 Toolkit, systemd, cgroup v2 and nftables. Jobs never reach the machine's
 networks, including its own VPNs. The exceptions: the execution point reaches
-the pool on port 9618 at any address, and the broker on its port at public
+the pool on port 9618 at any address, unless `USE_OUTBOUND_CCB` is on, and the
+broker on its port at public
 addresses or in `HTC_EP_ALLOWED_NETWORKS`; jobs and the execution point reach
 `HTC_EP_ALLOWED_NETWORKS`, and the machine's name servers on port 53. A VPN is
 recognised by its point-to-point interface, as tun, WireGuard and PPP
@@ -69,6 +70,7 @@ lists them.
 | `START` | `$(START)` | When a job may start. The release's own conditions apply as well. |
 | `HTC_EP_JOB_NETWORK` | `nat` | `nat`: the internet, but not this machine or its networks. `none`: nothing. `chtc-spark-vpn` has `vpn` and `none`, with `vpn` the default. |
 | `CCB_OUTBOUND_NEXT_HOP` | | `chtc-spark-vpn` only, required: the far end of the tunnel, such as `wss://ccb.example.org/ccb/tunnel` |
+| `USE_OUTBOUND_CCB` | `false` | `chtc-spark-vpn` only. `true`: HTCondor's daemons reach the pool and access points through the tunnel as well ([below](#htcondors-own-connections)). |
 | `StartIdleTime` | `15 * $(MINUTE)` | Seconds without the owner before a job may start |
 | `DrainRetirement` | 14280 | Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on; at most 14280 |
 | `RESERVED_MEMORY` | 24576 | Memory, in MB, that jobs are never offered |
@@ -92,6 +94,26 @@ Settings marked `reload=true` in `variables.info` (`START`, `StartIdleTime`,
 once. A change of any other setting replaces the execution point's container
 once the running job has finished, or after four hours. `CONDOR_HOST` and the
 network lists reach the firewall at once.
+
+### HTCondor's own connections
+
+With `USE_OUTBOUND_CCB = true` in `chtc-spark-vpn`, the execution point's
+daemons make every connection through the tunnel: to the collector, to the
+pool's CCB, and to the access points' schedds and shadows. The machine is
+registered with the pool's CCB as before, so access points need no change. They
+must be in the `CCB_OUTBOUND_TARGET_ALLOWLIST` of the broker at the other end
+and accept connections from it. An access point that can itself be reached only
+through a CCB cannot use the machine.
+
+- The startd starts once the pool's CCB has given the machine its address.
+- When the tunnel is lost, the machine registers again with the same address if
+  the broker at the other end has kept its own. Otherwise it gets a new one.
+- A running job that was connected to its shadow through a tunnel that was lost
+  goes on, but a shadow of HTCondor 26.1 does not take its output afterwards,
+  and the job runs again.
+- Images, and files that a job names by URL, are still fetched directly.
+- If the pool is at a private address, an execution point that is still draining
+  when the setting is turned on can make no new connection to it.
 
 ## On the machine
 
@@ -170,7 +192,9 @@ finished directory; nothing in it is edited by hand.
 
 The broker at the far end of the VPN is an `htc-ccb` with `CCB_CARRIER_LISTEN`,
 `CCB_OUTBOUND_PROXY = True` and `CCB_VPN_EXIT = True`. It must accept the
-machines' token: `CCB.ALLOW_DAEMON = EP@POOL/*`.
+machines' token: `CCB.ALLOW_DAEMON = EP@POOL/*`. For machines with
+`USE_OUTBOUND_CCB`, its `CCB_OUTBOUND_TARGET_ALLOWLIST` must name the pool and the
+access points.
 
 Raise the epoch only to stop machines from going back to an older release.
 

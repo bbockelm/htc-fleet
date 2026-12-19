@@ -642,7 +642,7 @@ CCB_CARRIER_LISTEN = wss://0.0.0.0:443/ccb/tunnel
 CCB_CARRIER_TLS_CERT = /tmp/exit.crt
 CCB_CARRIER_TLS_KEY = /tmp/exit.key
 CCB_OUTBOUND_PROXY = True
-CCB_OUTBOUND_TARGET_ALLOWLIST = 192.0.2.1
+CCB_OUTBOUND_TARGET_ALLOWLIST = $cm
 CCB_VPN_EXIT = True
 CCB_VPN_TARGET_ALLOWLIST = $cm
 CCB_VPN_ALLOW = EP@$cm/*
@@ -692,5 +692,38 @@ logged ep '^policy: .* no job may start: the VPN has no connection'
 on_the_machine || die "the job had to leave"
 exit_broker
 wait_for "jobs to be taken again" 180 slots 'JobsMayStart'
+
+step "USE_OUTBOUND_CCB = true: HTCondor's own connections use the tunnel too"
+on_cm condor_rm "$long" >/dev/null
+agent down "$rendered"
+none_attached() { ! slots PartitionableSlot; }
+wait_for "the slot to leave the pool" 60 none_attached
+# The pool takes no other connection from the machine. The broker at the other end is beside it.
+host "nsenter -t $(pid spark-cm) -n nft 'add table inet direct; add chain inet direct in { type filter hook input priority 0; }
+      add rule inet direct in iifname eth0 tcp dport 9618 reject with tcp reset'"
+docker run --rm --network bridge spark-test-desktop nc -w 2 -z $cm 9618 && die "the pool can still be reached directly"
+render -set CCB_OUTBOUND_NEXT_HOP=wss://$cm/ccb/tunnel -set USE_OUTBOUND_CCB=true "$work/release-real"
+host 'mkdir -p /host/run/htc-ep /host/run/htc-zygote/host; echo > /host/run/htc-ep/test-gpu-pids; echo "OwnerPaused = False" > /host/run/htc-zygote/host/owner'
+up
+wait_for "the slot in the pool" 120 attached vpn
+address() { on_cm condor_status -constraint PartitionableSlot -af MyAddress; }
+first=$(address)
+[[ $first == *CCBID=$cm:9618*collector#* && $first != *CCBID=*CCBID* ]] || die "the machine is not registered with the pool's CCB: $first"
+net_hosts chtc-vpn
+h=$(submit outbound "universe = docker
+docker_image = $cm:5000/alpine:3.22
+$probe")
+finish "$h" Docker; contained outbound alpine; private
+ep_report | grep -q '^JobsDone = [1-9]' || die "the report does not count the job: $(ep_report)"
+on_cm condor_off -fast -daemon CCB >/dev/null
+logged ep '^ccb: .*upstream registration dropped'
+exit_broker
+i=$(submit again "executable = /bin/true
+transfer_executable = false
+$runs")
+finish "$i" "after the broker at the other end came back"
+[[ $(address) == "$first" ]] || die "the machine's address has changed: $(address)"
+docker exec spark-ep /usr/local/lib/htc-ep/ep drain
+wait_for "the slots to say that they drain" 60 slots 'Draining =?= True'
 
 echo "PASS"
