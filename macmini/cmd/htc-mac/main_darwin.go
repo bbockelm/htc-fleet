@@ -6,7 +6,6 @@
 //	htc-mac gpus      describe the GPU to HTCondor
 //	htc-mac settings  print HTCondor's share of the settings as its configuration
 //	htc-mac profile   print the sandbox that jobs run in
-//	htc-mac convert   convert the settings of an earlier release; for the installer
 //
 // Under the name job-wrapper it is HTCondor's USER_JOB_WRAPPER, and under the
 // name prepare-job its hook, because HTCondor gives neither any arguments.
@@ -34,27 +33,10 @@ func main() {
 		command = "prepare"
 	default:
 		if len(args) != 1 {
-			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|gpus|settings|profile|convert")
+			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|gpus|settings|profile")
 			os.Exit(2)
 		}
 		command = args[0]
-	}
-	if command == "convert" {
-		var did string
-		program, etc, err := programAndEtc()
-		if err == nil {
-			did, err = convert(program, etc)
-		}
-		if err != nil {
-			did = "error: the settings were not converted, and no job runs: " + err.Error()
-		}
-		if did != "" {
-			fmt.Fprintln(os.Stderr, "htc-mac:", did)
-		}
-		if err != nil {
-			os.Exit(1)
-		}
-		return
 	}
 	c, err := loadConfig()
 	if err == nil {

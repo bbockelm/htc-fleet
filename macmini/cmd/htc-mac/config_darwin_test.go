@@ -1,25 +1,26 @@
 package main
 
 import (
-	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
 
-const shippedConf = "../../package/htc-mac.conf"
+const (
+	shippedConf = "../../package/htc-mac.conf"
+	siteConf    = "50-site.conf" // the package makes it, once
+)
 
-func readFile(t *testing.T, name string) string {
+// shippedText is the package's file.
+func shippedText(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile(name) //nolint:gosec // the test's own
+	data, err := os.ReadFile(shippedConf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func newEtc(t *testing.T) (program, etc string) {
 		}
 	}
 	writeFile(t, program, "", 0o755)
-	writeFile(t, filepath.Join(etc, packageConf), readFile(t, shippedConf), 0o644)
+	writeFile(t, filepath.Join(etc, packageConf), shippedText(t), 0o644)
 	return program, etc
 }
 
@@ -68,7 +69,7 @@ func shipped(t *testing.T) config {
 // The package's file lets nobody's jobs run, and says the defaults.
 func TestShippedSettings(t *testing.T) {
 	want := shipped(t)
-	text := readFile(t, shippedConf)
+	text := shippedText(t)
 	commented := regexp.MustCompile(`(?m)^# ([A-Z][A-Z0-9_]+ =)`)
 	for what, text := range map[string]string{"as shipped": text, "with each default set": commented.ReplaceAllString(text, "$1")} {
 		c, err := parse([]source{{packageConf, []byte(text)}})
@@ -87,7 +88,7 @@ func TestShippedSettings(t *testing.T) {
 }
 
 func TestSettings(t *testing.T) {
-	base := readFile(t, shippedConf)
+	base := shippedText(t)
 	for text, change := range map[string]func(*config){
 		"":                                     func(*config) {},
 		"HTC_MAC_ALLOWED_USERS = a@x.edu, b@y": func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
@@ -115,7 +116,7 @@ func TestSettings(t *testing.T) {
 
 // A wrong value stops the program, with the setting's file and name.
 func TestWrongSettings(t *testing.T) {
-	base := readFile(t, shippedConf)
+	base := shippedText(t)
 	for text, want := range map[string]string{
 		"\nHTC_MAC_ALLOWED_USERS = alice":                    "50-site.conf:2: HTC_MAC_ALLOWED_USERS = alice: \"alice\" is not name@domain",
 		"HTC_MAC_ALLOWED_USERS = *, a@x.edu":                 "50-site.conf:1: HTC_MAC_ALLOWED_USERS",
@@ -125,22 +126,26 @@ func TestWrongSettings(t *testing.T) {
 		"HTC_MAC_ALLOWED_USERS = $ENV(USER)@x.edu":           "50-site.conf:1: HTC_MAC_ALLOWED_USERS",
 		"HTC_MAC_ALLOWED_USER = a@x.edu":                     "50-site.conf:1: HTC_MAC_ALLOWED_USER = a@x.edu: not a setting of htc-mac",
 		"HTC_MAC_USERS_ALLOWED = $(HTC_MAC_USERS_ALLOWED) x": "not a setting of htc-mac",
-		"START = False":                                "50-site.conf:1: START = False: not a setting of htc-mac",
-		"LOCAL_CONFIG_DIR = /tmp":                      "50-site.conf:1: LOCAL_CONFIG_DIR",
-		"include : /tmp/x":                             "50-site.conf",
-		"include command : /bin/echo X = 1":            "50-site.conf",
-		"HTC_MAC_WHILE_LOGGED_IN = perhaps":            "50-site.conf:1: HTC_MAC_WHILE_LOGGED_IN = perhaps",
-		"HTC_MAC_WHILE_LOGGED_IN = falsely":            "50-site.conf:1: HTC_MAC_WHILE_LOGGED_IN = falsely",
-		"HTC_MAC_PROXY_PORT = http":                    "50-site.conf:1: HTC_MAC_PROXY_PORT = http",
-		"HTC_MAC_PROXY_PORT = 70000":                   "50-site.conf:1: HTC_MAC_PROXY_PORT = 70000: want a number from 0 to 65535",
-		"HTC_MAC_IDLE_SECONDS = -1":                    "50-site.conf:1: HTC_MAC_IDLE_SECONDS = -1",
-		"HTC_MAC_IDLE_SECONDS = 15m":                   "50-site.conf:1: HTC_MAC_IDLE_SECONDS = 15m",
-		"MEMORY = lots":                                "50-site.conf:1: MEMORY = lots",
-		"MEMORY = -5":                                  "50-site.conf:1: MEMORY = -5",
-		"EXECUTE = execute":                            "50-site.conf:1: EXECUTE = execute: want an absolute path",
-		"EXECUTE =":                                    "50-site.conf:1: EXECUTE = : it must be set",
-		"HTC_MAC_PROXY_PORT = x\nHTC_MAC_JOB_PORT = y": "50-site.conf:1: HTC_MAC_PROXY_PORT = x",
-		`{"allowed_users": ["*"]}`:                     "50-site.conf",
+		"START = False":                                  "50-site.conf:1: START = False: not a setting of htc-mac",
+		"LOCAL_CONFIG_DIR = /tmp":                        "50-site.conf:1: LOCAL_CONFIG_DIR",
+		"include : /tmp/x":                               "50-site.conf",
+		"include command : /bin/echo X = 1":              "50-site.conf",
+		"HTC_MAC_WHILE_LOGGED_IN = perhaps":              "50-site.conf:1: HTC_MAC_WHILE_LOGGED_IN = perhaps",
+		"HTC_MAC_WHILE_LOGGED_IN = falsely":              "50-site.conf:1: HTC_MAC_WHILE_LOGGED_IN = falsely",
+		"HTC_MAC_PROXY_PORT = http":                      "50-site.conf:1: HTC_MAC_PROXY_PORT = http",
+		"HTC_MAC_PROXY_PORT = 70000":                     "50-site.conf:1: HTC_MAC_PROXY_PORT = 70000: want a number from 0 to 65535",
+		"HTC_MAC_IDLE_SECONDS = -1":                      "50-site.conf:1: HTC_MAC_IDLE_SECONDS = -1",
+		"HTC_MAC_IDLE_SECONDS = 15m":                     "50-site.conf:1: HTC_MAC_IDLE_SECONDS = 15m",
+		"HTC_MAC_IDLE_SECONDS = 0":                       "50-site.conf:1: HTC_MAC_IDLE_SECONDS = 0: want a number from 1 to 2147483647",
+		"HTC_MAC_IDLE_SECONDS = 1 / 2":                   "50-site.conf:1: HTC_MAC_IDLE_SECONDS = 1 / 2: want a number from 1",
+		"HTC_MAC_SOFTWARE = /opt/$ENV(USER)":             "50-site.conf:1: HTC_MAC_SOFTWARE = /opt/$ENV(USER): $ENV() is not allowed",
+		"A = /$(B)\nB = /$(A)\nHTC_MAC_SOFTWARE = /$(A)": "50-site.conf:3: HTC_MAC_SOFTWARE",
+		"MEMORY = lots":                                  "50-site.conf:1: MEMORY = lots",
+		"MEMORY = -5":                                    "50-site.conf:1: MEMORY = -5",
+		"EXECUTE = execute":                              "50-site.conf:1: EXECUTE = execute: want an absolute path",
+		"EXECUTE =":                                      "50-site.conf:1: EXECUTE = : it must be set",
+		"HTC_MAC_PROXY_PORT = x\nHTC_MAC_JOB_PORT = y":   "50-site.conf:1: HTC_MAC_PROXY_PORT = x",
+		`{"allowed_users": ["*"]}`:                       "50-site.conf",
 	} {
 		_, err := parse([]source{{packageConf, []byte(base)}, {siteConf, []byte(text)}})
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -169,8 +174,23 @@ func TestSettingsOfSeveralFiles(t *testing.T) {
 	for _, name := range []string{".70-x.conf", "70-x.conf~", "70-x.conf.rpmsave"} {
 		writeFile(t, filepath.Join(site, name), "HTC_MAC_ALLOWED_USERS = c@x", 0o644)
 	}
+	// Nor does it look into directories.
+	if err := os.Mkdir(filepath.Join(site, "80-dir.conf"), 0o755); err != nil { //nolint:gosec // as config.d is
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(site, "80-dir.conf", "x.conf"), "HTC_MAC_ALLOWED_USERS = c@x", 0o644)
 	if got := users(); got != "a@x b@x" {
 		t.Errorf("got %q", got)
+	}
+	// What an editor or sed leaves behind would win over the file itself.
+	for _, name := range []string{"50-site.conf.bak", "50-site.conf.orig", "50-site.conf.save", "50-site.conf.old", "50-site", "README"} {
+		writeFile(t, filepath.Join(site, name), "HTC_MAC_ALLOWED_USERS = c@x", 0o644)
+		if _, err := loadFrom(program, etc); err == nil || !strings.Contains(err.Error(), filepath.Join(site, name)+":") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err := os.Remove(filepath.Join(site, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.RemoveAll(site); err != nil {
 		t.Fatal(err)
@@ -223,6 +243,38 @@ func TestSettingsMustBeOurs(t *testing.T) {
 	}
 }
 
+// Settings that belong neither to root nor to the program's owner are refused.
+func TestSettingsOfAnotherOwner(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's files are root's")
+	}
+	program, etc := newEtc(t)
+	if _, err := loadFrom(program, etc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadFrom("/usr/bin/true", etc); err == nil || !strings.Contains(err.Error(), "refusing the settings") {
+		t.Error("a program of root's took the settings of another:", err)
+	}
+	if err := trusted("/private/etc/hosts", uint32(os.Getuid()), 0); err != nil { //nolint:gosec // a uid
+		t.Error("a file of root's was refused:", err)
+	}
+}
+
+func TestJudge(t *testing.T) {
+	for _, c := range []struct {
+		idle, wanted int
+		away, unused bool
+	}{
+		{0, 900, false, false}, {30, 900, false, false}, {60, 900, true, false}, {900, 900, true, true},
+		{4, 5, false, false}, {5, 5, true, true}, {1, 1, true, true},
+		{0, 1, false, false}, {0, 0, false, false}, // somebody is there
+	} {
+		if away, unused := judge(c.idle, c.wanted); away != c.away || unused != c.unused {
+			t.Errorf("idle %d of %d: away %v, unused %v", c.idle, c.wanted, away, unused)
+		}
+	}
+}
+
 // settings runs the program as HTCondor does when it reads its configuration.
 func (b *bench) settings(env ...string) (string, error) {
 	cmd := exec.Command(filepath.Join(b.dir, "bin", "htc-mac"), "settings") //nolint:gosec,noctx // the test's own build
@@ -238,7 +290,7 @@ func TestWhatHTCondorIsTold(t *testing.T) {
 		"":                                       "UserListed = False\nMEMORY = 0\n",
 		"MEMORY = 5\nHTC_MAC_ALLOWED_USERS = *":  "UserListed = True\nMEMORY = 5\n",
 		"HTC_MAC_ALLOWED_USERS = a@x.edu b@y":    "UserListed = stringListIMember(TARGET.User, \"a@x.edu, b@y\")\nMEMORY = 0\n",
-		"HTC_MAC_ALLOWED_USERS = *, a@x.edu":     "", // HTCondor does not start when the command fails.
+		"HTC_MAC_ALLOWED_USERS = *, a@x.edu":     "", // 50-mac.conf has UserListed = False for when the command fails.
 		"HTC_MAC_ALLOWED_USERS = a@x\nSTART = 1": "",
 	} {
 		writeFile(t, site, text, 0o600)
@@ -247,172 +299,5 @@ func TestWhatHTCondorIsTold(t *testing.T) {
 		if want == "" && err == nil || want != "" && out != want {
 			t.Errorf("%s: %v\n%s", text, err, out)
 		}
-	}
-}
-
-// What the postinstall script of earlier packages wrote.
-func oldJSON(t *testing.T, change map[string]string) string {
-	t.Helper()
-	values := map[string]string{
-		"allowed_users": `[]`, "while_logged_in": `false`, "proxy": `0`, "execute": `"/private/var/htc-mac/execute"`,
-		"job_user": `"_htcjob1"`, "gpu": `true`, "memory_mb": fmt.Sprint(shipped(t).MemoryMB), "max_processes": `512`,
-		"guard_socket": `"/private/var/htc-mac/run/guard"`, "owner_file": `"/private/var/htc-mac/run/owner"`,
-		"idle_seconds": `900`, "leave_seconds": `10`, "free_disk_mb": `10000`,
-	}
-	maps.Copy(values, change)
-	var out []string
-	for _, name := range slices.Sorted(maps.Keys(values)) {
-		if values[name] != "" {
-			out = append(out, fmt.Sprintf("  %q: %s", name, values[name]))
-		}
-	}
-	return "{\n" + strings.Join(out, ",\n") + "\n}\n"
-}
-
-func TestConvert(t *testing.T) {
-	decided := func(users, loggedIn, proxy string) string {
-		return strings.TrimSpace("HTC_MAC_ALLOWED_USERS = "+users) + "\nHTC_MAC_WHILE_LOGGED_IN = " + loggedIn + "\nHTC_MAC_PROXY_PORT = " + proxy + "\n"
-	}
-	for _, c := range []struct {
-		change map[string]string
-		want   string
-		is     func(*config)
-	}{
-		{nil, decided("", "False", "0"), func(*config) {}},
-		{map[string]string{"allowed_users": `["a@x.edu", "b@y"]`, "while_logged_in": `true`, "proxy": `3128`},
-			decided("a@x.edu, b@y", "True", "3128"),
-			func(c *config) { c.AllowedUsers, c.WhileLoggedIn, c.Proxy = []string{"a@x.edu", "b@y"}, true, 3128 }},
-		{map[string]string{"allowed_users": `["*"]`, "memory_mb": `4096`, "idle_seconds": `60`, "software": `"/opt/lab software"`},
-			decided("*", "False", "0") + "MEMORY = 4096\nHTC_MAC_SOFTWARE = /opt/lab software\nHTC_MAC_IDLE_SECONDS = 60\n",
-			func(c *config) {
-				c.AllowedUsers, c.MemoryMB, c.IdleSeconds, c.Software = []string{"*"}, 4096, 60, "/opt/lab software"
-			}},
-		// What the old file left out had other defaults.
-		{map[string]string{"gpu": "", "max_processes": "", "free_disk_mb": "", "idle_seconds": "", "job_user": ""},
-			decided("", "False", "0") + "HTC_MAC_GPU = False\nHTC_MAC_MAX_PROCESSES = 0\nHTC_MAC_FREE_DISK_MB = 0\nSLOT1_USER =\n",
-			func(c *config) { c.GPU, c.MaxProcesses, c.FreeDiskMB, c.JobUser = false, 0, 0, "" }},
-	} {
-		program, etc := newEtc(t)
-		old, site := filepath.Join(etc, oldSettings), filepath.Join(etc, siteDir, siteConf)
-		text := oldJSON(t, c.change)
-		writeFile(t, old, text, 0o644)
-		if _, err := loadFrom(program, etc); err == nil || !strings.Contains(err.Error(), old) {
-			t.Error("before it is converted:", err)
-		}
-		did, err := convert(program, etc)
-		if err != nil || !strings.HasPrefix(did, "warning: ") || !strings.Contains(did, site) {
-			t.Fatalf("%v: %s, %v", c.change, did, err)
-		}
-		_, got, _ := strings.Cut(readFile(t, site), "every setting.\n")
-		if got != c.want {
-			t.Errorf("%v: wrote\n%swant\n%s", c.change, got, c.want)
-		}
-		if info, err := os.Stat(site); err != nil || info.Mode().Perm() != 0o644 {
-			t.Error(info.Mode(), err)
-		}
-		want := shipped(t)
-		c.is(&want)
-		if is, err := loadFrom(program, etc); err != nil || !reflect.DeepEqual(*is, want) {
-			t.Errorf("%v: %+v, want %+v: %v", c.change, is, want, err)
-		}
-		if exists(old) || readFile(t, old+".old") != text {
-			t.Error("the old file was not kept under its new name")
-		}
-		// The second time there is nothing to do.
-		if did, err := convert(program, etc); did != "" || err != nil {
-			t.Error("again:", did, err)
-		}
-		if entries, err := os.ReadDir(filepath.Dir(site)); err != nil || len(entries) != 1 {
-			t.Error("left behind:", entries, err)
-		}
-	}
-}
-
-// Old settings that cannot be read change nothing, and stop the program.
-func TestConvertRefuses(t *testing.T) {
-	for what, text := range map[string]string{
-		"nothing":            "",
-		"not JSON":           "HTC_MAC_ALLOWED_USERS = *\n",
-		"cut short":          strings.TrimSuffix(oldJSON(t, map[string]string{"allowed_users": `["*"]`}), "}\n"),
-		"more after it":      oldJSON(t, map[string]string{"allowed_users": `["*"]`}) + "}",
-		"null":               "null",
-		"a list":             `["*"]`,
-		"misspelled":         oldJSON(t, map[string]string{"allowed_user": `["a@x.edu"]`}),
-		"another type":       oldJSON(t, map[string]string{"allowed_users": `"*"`}),
-		"not a user":         oldJSON(t, map[string]string{"allowed_users": `["alice"]`}),
-		"two in one":         oldJSON(t, map[string]string{"allowed_users": `["a@x, b@x"]`}),
-		"a list in a string": oldJSON(t, map[string]string{"allowed_users": `["[\"*\"]"]`}),
-		"a macro":            oldJSON(t, map[string]string{"allowed_users": `["$(DETECTED_MEMORY)@x"]`}),
-		"another line":       oldJSON(t, map[string]string{"allowed_users": `["a@x.edu\nHTC_MAC_WHILE_LOGGED_IN = True"]`}),
-		"a path of two":      oldJSON(t, map[string]string{"software": `"/x\nHTC_MAC_ALLOWED_USERS = *"`}),
-		"a negative number":  oldJSON(t, map[string]string{"memory_mb": `-1`}),
-		"no such port":       oldJSON(t, map[string]string{"proxy": `70000`}),
-		"no execute":         oldJSON(t, map[string]string{"execute": ""}),
-		"others can write":   oldJSON(t, nil),
-	} {
-		program, etc := newEtc(t)
-		old, site := filepath.Join(etc, oldSettings), filepath.Join(etc, siteDir, siteConf)
-		mode := os.FileMode(0o644)
-		if what == "others can write" {
-			mode = 0o666
-		}
-		writeFile(t, old, text, mode)
-		if did, err := convert(program, etc); err == nil || !strings.Contains(err.Error(), old) {
-			t.Errorf("%s: %s, %v", what, did, err)
-		}
-		if exists(site) || readFile(t, old) != text {
-			t.Errorf("%s: the files were changed", what)
-		}
-		if c, err := loadFrom(program, etc); err == nil || !strings.Contains(err.Error(), old) {
-			t.Errorf("%s: the program goes on with %+v", what, c)
-		}
-	}
-}
-
-// With a new file there, the old one is left alone.
-func TestConvertKeepsTheNewFile(t *testing.T) {
-	program, etc := newEtc(t)
-	old, site := filepath.Join(etc, oldSettings), filepath.Join(etc, siteDir, siteConf)
-	text := oldJSON(t, map[string]string{"allowed_users": `["*"]`})
-	writeFile(t, old, text, 0o644)
-	writeFile(t, site, "HTC_MAC_ALLOWED_USERS = a@x.edu\n", 0o644)
-	did, err := convert(program, etc)
-	if err != nil || !strings.HasPrefix(did, "warning: ") || !strings.Contains(did, "is not read") {
-		t.Error(did, err)
-	}
-	if readFile(t, old) != text || readFile(t, site) != "HTC_MAC_ALLOWED_USERS = a@x.edu\n" {
-		t.Error("a file was changed")
-	}
-	if c, err := loadFrom(program, etc); err != nil || !slices.Equal(c.AllowedUsers, []string{"a@x.edu"}) {
-		t.Error(c, err)
-	}
-}
-
-// The installer runs "htc-mac convert" and goes on whatever it says.
-func TestConvertCommand(t *testing.T) {
-	b := newBench(t, config{})
-	old := filepath.Join(b.dir, "etc", oldSettings)
-	run := func() (string, error) {
-		cmd := exec.CommandContext(t.Context(), filepath.Join(b.dir, "bin", "htc-mac"), "convert") //nolint:gosec // the test's own build
-		cmd.Env = bare()
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
-	if out, err := run(); out != "" || err != nil {
-		t.Error("with nothing to convert:", out, err)
-	}
-	writeFile(t, old, "{", 0o644)
-	if out, err := run(); err == nil || !strings.Contains(out, old) {
-		t.Error("what is not JSON was converted:", out)
-	}
-	if out, err := b.settings(); err == nil {
-		t.Error("HTCondor was told", out)
-	}
-	writeFile(t, old, `{"execute": "/x", "allowed_users": ["a@x.edu"], "memory_mb": 7}`, 0o644)
-	if out, err := run(); err != nil || !strings.HasPrefix(out, "htc-mac: warning: ") {
-		t.Error(out, err)
-	}
-	if out, err := b.settings(); out != "UserListed = stringListIMember(TARGET.User, \"a@x.edu\")\nMEMORY = 7\n" {
-		t.Error(out, err)
 	}
 }

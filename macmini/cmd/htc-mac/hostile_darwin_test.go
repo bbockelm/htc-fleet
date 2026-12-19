@@ -57,6 +57,9 @@ func newBench(t *testing.T, c config) *bench {
 		t.Fatal(err)
 	}
 	c.Execute = filepath.Join(dir, "execute")
+	if c.IdleSeconds == 0 {
+		c.IdleSeconds = 900
+	}
 	if err := os.WriteFile(filepath.Join(dir, "etc", packageConf), []byte(confText(&c)), 0o600); err != nil {
 		t.Fatal(err)
 	}

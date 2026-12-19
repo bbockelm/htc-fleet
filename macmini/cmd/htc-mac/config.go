@@ -30,32 +30,30 @@ import (
 const (
 	packageConf = "htc-mac.conf" // the package's, replaced by every upgrade
 	siteDir     = "config.d"     // the lab's
-	siteConf    = "50-site.conf" // the one that the package makes, once
 )
 
-// config is the settings. The names in JSON are those of earlier releases'
-// htc-mac.json, which convert reads.
+// config is the settings.
 type config struct {
 	// What a lab decides
-	AllowedUsers  []string `json:"allowed_users"`
-	WhileLoggedIn bool     `json:"while_logged_in"`
-	Proxy         int      `json:"proxy"`
+	AllowedUsers  []string
+	WhileLoggedIn bool
+	Proxy         int
 
-	Execute string `json:"execute"`
-	JobUser string `json:"job_user"`
+	Execute string
+	JobUser string
 
-	Software     string `json:"software"`
-	GPU          bool   `json:"gpu"`
-	MemoryMB     int    `json:"memory_mb"`
-	MaxProcesses int    `json:"max_processes"`
-	Port         int    `json:"port"`
+	Software     string
+	GPU          bool
+	MemoryMB     int
+	MaxProcesses int
+	Port         int
 
-	GuardSocket  string `json:"guard_socket"`
-	OwnerFile    string `json:"owner_file"`
-	IdleSeconds  int    `json:"idle_seconds"`
-	LeaveSeconds int    `json:"leave_seconds"`
-	FreeDiskMB   int64  `json:"free_disk_mb"`
-	SimulateIdle string `json:"simulate_idle"`
+	GuardSocket  string
+	OwnerFile    string
+	IdleSeconds  int
+	LeaveSeconds int
+	FreeDiskMB   int64
+	SimulateIdle string
 }
 
 // The settings. HTCondor's own names are used where one has the meaning.
@@ -84,7 +82,7 @@ var (
 	knobOwnerFile = condorconfig.DefineString("HTC_MAC_OWNER_FILE", "", condorconfig.Startup,
 		"The guard's report, for HTCondor.")
 	knobIdle = condorconfig.DefineInt("HTC_MAC_IDLE_SECONDS", 900, condorconfig.Startup,
-		"How long the Mac must be unused before a job starts.")
+		"How long the Mac must be unused before a job starts; at least 1.")
 	knobLeave = condorconfig.DefineInt("HTC_MAC_LEAVE_SECONDS", 10, condorconfig.Startup,
 		"How long a job has to leave before it is killed.")
 	knobFreeDisk = condorconfig.DefineInt("HTC_MAC_FREE_DISK_MB", 10000, condorconfig.Startup,
@@ -99,9 +97,6 @@ const (
 	memoryName     = "MEMORY"
 	detectedMemory = "DETECTED_MEMORY"
 )
-
-// decided is how many settings, the first of conf, are a lab's to decide.
-const decided = 3
 
 // conf is c as names and values in HTCondor's configuration, every one.
 func (c *config) conf() [][2]string {
@@ -126,39 +121,24 @@ func (c *config) conf() [][2]string {
 	}
 }
 
-// programAndEtc finds this program and the directory of its settings.
-func programAndEtc() (program, etc string, err error) {
-	if program, err = os.Executable(); err != nil {
-		return "", "", err
-	}
-	if program, err = filepath.EvalSymlinks(program); err != nil {
-		return "", "", err
-	}
-	return program, filepath.Join(filepath.Dir(program), "..", "etc"), nil
-}
-
 func loadConfig() (*config, error) {
-	program, etc, err := programAndEtc()
+	program, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	return loadFrom(program, etc)
+	if program, err = filepath.EvalSymlinks(program); err != nil {
+		return nil, err
+	}
+	return loadFrom(program, filepath.Join(filepath.Dir(program), "..", "etc"))
 }
 
+// loadFrom reads the settings in etc. They must be root's or program's owner's.
 func loadFrom(program, etc string) (*config, error) {
-	if old := filepath.Join(etc, oldSettings); exists(old) && !exists(filepath.Join(etc, siteDir, siteConf)) {
-		return nil, fmt.Errorf("the settings in %s were not converted: run \"%s convert\" as root", old, program)
-	}
 	sources, err := readSources(program, etc)
 	if err != nil {
 		return nil, err
 	}
 	return parse(sources)
-}
-
-func exists(name string) bool {
-	_, err := os.Lstat(name)
-	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // source is the text of a file of settings.
@@ -193,8 +173,14 @@ func readSources(program, etc string) ([]source, error) {
 			return nil, err
 		}
 		for _, e := range entries {
-			if !e.IsDir() && !exclude.MatchString(e.Name()) {
-				names = append(names, filepath.Join(dir, e.Name()))
+			name := filepath.Join(dir, e.Name())
+			switch {
+			case e.IsDir() || exclude.MatchString(e.Name()):
+			case filepath.Ext(name) != ".conf":
+				// Such as 50-site.conf.bak, which would win over 50-site.conf.
+				return nil, fmt.Errorf("refusing the settings in %s: its name does not end in .conf; remove it or rename it", name)
+			default:
+				names = append(names, name)
 			}
 		}
 	}
@@ -276,19 +262,19 @@ func parse(sources []source) (*config, error) {
 	c := &config{
 		AllowedUsers:  knobUsers.Get(cc),
 		WhileLoggedIn: knobLoggedIn.Get(cc),
-		Proxy:         int(r.number(knobProxy, math.MaxUint16)),
+		Proxy:         int(r.number(knobProxy, 0, math.MaxUint16)),
 		Execute:       r.path(knobExecute),
 		JobUser:       knobJobUser.Get(cc),
 		Software:      r.path(knobSoftware),
 		GPU:           knobGPU.Get(cc),
 		MemoryMB:      r.memory(),
-		MaxProcesses:  int(r.number(knobMaxProcesses, math.MaxInt32)),
-		Port:          int(r.number(knobPort, math.MaxUint16)),
+		MaxProcesses:  int(r.number(knobMaxProcesses, 0, math.MaxInt32)),
+		Port:          int(r.number(knobPort, 0, math.MaxUint16)),
 		GuardSocket:   r.path(knobGuardSocket),
 		OwnerFile:     r.path(knobOwnerFile),
-		IdleSeconds:   int(r.number(knobIdle, math.MaxInt32)),
-		LeaveSeconds:  int(r.number(knobLeave, math.MaxInt32)),
-		FreeDiskMB:    r.number(knobFreeDisk, math.MaxInt32),
+		IdleSeconds:   int(r.number(knobIdle, 1, math.MaxInt32)),
+		LeaveSeconds:  int(r.number(knobLeave, 0, math.MaxInt32)),
+		FreeDiskMB:    r.number(knobFreeDisk, 0, math.MaxInt32),
 		SimulateIdle:  r.path(knobSimulateIdle),
 	}
 	if c.Execute == "" {
@@ -322,13 +308,13 @@ func (r *reader) bad(name string, err error) {
 	r.errs = append(r.errs, fmt.Sprintf("%s%s: %v", where, name, err))
 }
 
-func (r *reader) number(k condorconfig.IntKnob, most int64) int64 {
-	return r.inRange(k.Name(), k.Get(r.cc), most)
+func (r *reader) number(k condorconfig.IntKnob, least, most int64) int64 {
+	return r.inRange(k.Name(), k.Get(r.cc), least, most)
 }
 
-func (r *reader) inRange(name string, n, most int64) int64 {
-	if n < 0 || n > most {
-		r.bad(name, fmt.Errorf("want a number from 0 to %d", most))
+func (r *reader) inRange(name string, n, least, most int64) int64 {
+	if n < least || n > most {
+		r.bad(name, fmt.Errorf("want a number from %d to %d", least, most))
 		return 0
 	}
 	return n
@@ -345,7 +331,7 @@ func (r *reader) memory() int {
 		r.bad(memoryName, err)
 		return 0
 	}
-	return int(r.inRange(memoryName, n, math.MaxInt32))
+	return int(r.inRange(memoryName, n, 0, math.MaxInt32))
 }
 
 func (r *reader) path(k condorconfig.StringKnob) string {

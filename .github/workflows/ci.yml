@@ -274,7 +274,7 @@ jobs:
             opt/htc-zygote/release-keys opt/htc-mac/bin/htc-mac opt/htc-mac/etc/htc-mac.conf opt/htc-mac/condor/sbin/condor_master; do
             grep -qx "./$f" "$RUNNER_TEMP/payload" || { echo "::error::the package lacks /$f"; exit 1; }
           done
-          if grep -E '^\./opt/htc-mac/etc/(config\.d|htc-mac\.json)' "$RUNNER_TEMP/payload"; then
+          if grep -E '^\./opt/htc-mac/etc/config\.d' "$RUNNER_TEMP/payload"; then
             echo "::error::the package would replace the lab's settings"; exit 1
           fi
       - name: As installed, the package lets nobody's jobs run

@@ -17,7 +17,7 @@ Only programs built for macOS on arm64 can run. Linux, Apptainer and CUDA jobs c
 
 "Owner" below means whoever uses the Mac in person or over the network.
 
-`htc-mac` is one Go program. Under other names it is also HTCondor's job wrapper (`job-wrapper`) and its `PREPARE_JOB` hook (`prepare-job`). With other arguments it is the startd cron job that reports the owner (`owner`), the script that describes the GPU (`gpus`), the command from which HTCondor reads the settings (`settings`), and the one that converts the settings of earlier packages (`convert`).
+`htc-mac` is one Go program. Under other names it is also HTCondor's job wrapper (`job-wrapper`) and its `PREPARE_JOB` hook (`prepare-job`). With other arguments it is the startd cron job that reports the owner (`owner`), the script that describes the GPU (`gpus`), and the command from which HTCondor reads the settings (`settings`).
 
 ## What a lab decides
 
@@ -29,12 +29,12 @@ Three settings. A new installation runs no jobs until somebody is on the list.
 | `HTC_MAC_WHILE_LOGGED_IN` | `False` | With `False`, jobs run only while nobody is logged in. With `True`, they also run while somebody is logged in and has not used the Mac for 15 minutes. |
 | `HTC_MAC_PROXY_PORT` | `0` | The local port of the proxy that leads to the network. With `0`, jobs have no network. |
 
-The settings are HTCondor configuration. `htc-mac` reads `/opt/htc-mac/etc/htc-mac.conf`, which belongs to the package and describes every setting, and then each file of `/opt/htc-mac/etc/config.d` in name order. A setting in a later file wins. The package makes `config.d/50-site.conf` if it is not there, and an upgrade does not change it.
+The settings are HTCondor configuration. `htc-mac` reads `/opt/htc-mac/etc/htc-mac.conf`, which belongs to the package and describes every setting, and then each `*.conf` of `/opt/htc-mac/etc/config.d` in name order. A setting in a later file wins. The package makes `config.d/50-site.conf` if it is not there, and an upgrade does not change it.
 
-A Jamf policy can set them with a script:
+A Jamf policy can set them in a file of its own:
 
 ```
-cat > /opt/htc-mac/etc/config.d/50-site.conf <<EOF
+cat > /opt/htc-mac/etc/config.d/60-users.conf <<EOF
 HTC_MAC_ALLOWED_USERS = alice@example.edu, bob@example.edu
 EOF
 launchctl kickstart -k system/edu.wisc.chtc.htc-fleet.guard
@@ -43,15 +43,14 @@ launchctl kickstart -k system/edu.wisc.chtc.htc-fleet.guard
 
 Restarting the guard ends a running job, and htc-zygote reports it as an exit of the guard.
 
-These stop the guard and HTCondor from starting. The message names the file, and the line and setting if there is one:
+With any of these the guard does not start, and HTCondor takes no jobs. The message names the file, and the line and setting if there is one:
 
 - a wrong value, or a name that is not a setting and that no value refers to
 - `include`, `$ENV()`, `LOCAL_CONFIG_DIR` and `LOCAL_CONFIG_FILE`
+- a file in `config.d` whose name does not end in `.conf`, such as `50-site.conf.bak`, unless HTCondor skips the name too, as it does `50-site.conf~`
 - a file or directory of settings that users other than root can change, or that is a symbolic link
 
 Settings in the environment are not read.
-
-Earlier packages kept the settings in `/opt/htc-mac/etc/htc-mac.json`. The installer writes them to `config.d/50-site.conf` and renames the old file to `htc-mac.json.old`. If `50-site.conf` is already there, the old file is not read, and the installer and the guard log a warning. If the old file cannot be converted, it stays, and `htc-mac` does not start. Correct it and run `sudo /opt/htc-mac/bin/htc-mac convert`, or write `50-site.conf` and remove it.
 
 ## How a job is isolated
 

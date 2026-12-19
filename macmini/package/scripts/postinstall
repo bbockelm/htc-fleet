@@ -5,8 +5,6 @@
 set -euo pipefail
 var=/private/var/htc-mac
 etc=/opt/htc-mac/etc
-# shellcheck disable=SC1091 # root_only and zygote
-. "$(dirname "$0")/root-only"
 
 # Prints a number that no account and no group has.
 free_id() {
@@ -44,20 +42,10 @@ install -d -o _htcondor -g _htcondor -m 700 "$var/log" "$var/spool" "$var/lock"
 install -d -o root -g wheel -m 700 "$var/passwords.d"
 install -d -o root -g wheel -m 755 "$var/run"
 
-# The settings of a version that kept them in JSON, once. If they cannot be
-# converted, the file stays and htc-mac refuses to start.
 install -d -o root -g wheel -m 755 "$etc/config.d"
-old=$etc/htc-mac.json
-if [ -e "$old" ] || [ -L "$old" ]; then
-    if root_only /opt/htc-mac/bin/htc-mac; then
-        /opt/htc-mac/bin/htc-mac convert || true
-    else
-        echo "$old was not converted: /opt/htc-mac/bin/htc-mac, or a directory above it, can be changed by users other than root" >&2
-    fi
-fi
 # The lab's file, unless it is there. It lets nobody's jobs run.
 site=$etc/config.d/50-site.conf
-if [ ! -e "$site" ] && [ ! -L "$site" ] && [ ! -e "$old" ] && [ ! -L "$old" ]; then
+if [ ! -e "$site" ] && [ ! -L "$site" ]; then
     cat > "$etc/50-site.conf.new" <<EOF
 # This Mac's settings. An upgrade does not change this file.
 # ../htc-mac.conf describes every setting. For example:
@@ -105,6 +93,8 @@ done
 
 # Neither this script nor launchd, at the next boot, runs the program from a
 # path that others can change.
+# shellcheck disable=SC1091 # root_only and zygote
+. "$(dirname "$0")/root-only"
 # shellcheck disable=SC2154 # root-only sets zygote
 if ! root_only "$zygote"; then
     unsafe
