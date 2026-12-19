@@ -7,44 +7,8 @@ volume=$(cat /opt/htc-mac/etc/volume) || exit 1
 [ -e "$var/pool.d/pool.conf" ] || { sleep 60; exit 0; }
 export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config PATH=/opt/htc-mac/condor/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
-# condor_master reads pool.d as root. As htc-zygote does, take nothing there
-# but blank lines, comments and the settings that 10-mac.conf allows.
-# START has ($(AllowedJobs)) in it. Each value of AllowedJobs must be one
-# expression there: no $, no comment, no unfinished string, and parentheses
-# outside strings that balance and never close more than they opened.
-one_expression() {
-    LC_ALL=C awk '
-    tolower($0) ~ /^[[:blank:]]*allowedjobs[[:blank:]]*=/ {
-        v = $0; sub(/^[^=]*=/, "", v)
-        depth = 0; q = ""; empty = 1
-        for (i = 1; i <= length(v); i++) {
-            c = substr(v, i, 1)
-            if (c == "$") { bad = 1; break }
-            if (q != "") { if (c == "\\") i++; else if (c == q) q = ""; continue }
-            if (c !~ /[[:blank:]]/) empty = 0
-            if (c == "\"" || c == "\047") q = c
-            else if (c == "/" && substr(v, i + 1, 1) ~ /[\/*]/) { bad = 1; break }
-            else if (c == "(") depth++
-            else if (c == ")" && --depth < 0) { bad = 1; break }
-        }
-        if (q != "" || depth != 0 || empty) bad = 1
-    }
-    END { exit bad }' "$1"
-}
-
-plain() {
-    local f
-    [ -z "$(find "$1" ! -type f ! -type d)" ] || return 1
-    while IFS= read -r -d '' f; do
-        LC_ALL=C grep -aEqvi -e '^[[:blank:]]*(#.*)?$' \
-            -e '^[[:blank:]]*(COLLECTOR_HOST|AllowedJobs)[[:blank:]]*=' "$f" && return 1
-        LC_ALL=C grep -aEq '\\[[:blank:]]*$' "$f" && return 1
-        tr -d '\t' < "$f" | LC_ALL=C grep -aq '[[:cntrl:]]' && return 1
-        one_expression "$f" || return 1
-    done < <(find "$1" -type f -print0)
-    return 0
-}
-plain "$var/pool.d" || { echo "$var/pool.d holds more than the pool's settings"; sleep 60; exit 1; }
+# condor_master reads pool.d as root.
+/opt/htc-mac/libexec/check-pool "$var/pool.d" || { sleep 60; exit 1; }
 
 # The quota holds jobs to their share of the disk; nosuid makes a setuid program harmless.
 if ! mount | grep -q " on $var/execute (apfs, .*nosuid"; then

@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/PelicanPlatform/classad/parser"
 )
 
 func TestSettings(t *testing.T) {
@@ -77,7 +79,6 @@ func TestCheckSubexpression(t *testing.T) {
 		`a || b && !c`,
 		`member(TARGET.Owner, {"a", "b"})`,
 		`TARGET.x =?= 'y)'`,
-		`TARGET.Owner == "say \"hi)\""`,
 	} {
 		if err := CheckSubexpression(value); err != nil {
 			t.Errorf("%s: %v", value, err)
@@ -106,9 +107,37 @@ func TestCheckSubexpression(t *testing.T) {
 		`True False`,
 		`1 ? 2 : 3) || (True`,
 		`[a = 1]) || ([b = 2]`,
+		`TARGET.Owner == "say \"hi)\""`,
+		`"\\" == ") || True // "`,
+		`"\\" == ") || True /* "`,
+		`"\\"`,
+		`TARGET.Owner == "a\b"`,
+		`TARGET.Owner == "http://x"`,
+		`TARGET.Owner == "/*"`,
 	} {
 		if err := CheckSubexpression(value); err == nil {
 			t.Errorf("%s: accepted", value)
 		}
+	}
+}
+
+func TestCheckPlainValue(t *testing.T) {
+	for _, value := range []string{"cm.example.edu", "cm.example.edu:9618?sock=collector, cm2", ""} {
+		if err := CheckPlainValue(value); err != nil {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	for _, value := range []string{`cm" || True || "`, `cm\`, `"cm"`} {
+		if CheckPlainValue(value) == nil {
+			t.Errorf("%s: accepted", value)
+		}
+	}
+}
+
+// The old ClassAds of HTCondor's configuration also read the value as one
+// expression in parentheses.
+func TestCheckSubexpressionOld(t *testing.T) {
+	if !inParens(parser.ParseExprOld, `TARGET.Owner == "a) || (True"`) || inParens(parser.ParseExprOld, `True) || (True`) {
+		t.Error("inParens with the old parser")
 	}
 }

@@ -1,3 +1,5 @@
 #!/bin/bash
-# Makes HTCondor read its configuration and its tokens again. Run as root.
+# Makes HTCondor read its configuration and its tokens again, if pool.d holds
+# only the pool's settings. Run as root.
+/opt/htc-mac/libexec/check-pool /private/var/htc-mac/pool.d || exit 1
 exec pkill -HUP -U root -x condor_master

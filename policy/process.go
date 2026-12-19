@@ -100,6 +100,9 @@ func (p *Policy) checkSettings(f release.File) (errs []error) {
 				errs = append(errs, fmt.Errorf("file %s: line %d: %s: %w", f.Path, s.Line, s.Name, err))
 			}
 		case containsFold(p.CondorSettings, s.Name):
+			if err := release.CheckPlainValue(s.Value); err != nil {
+				errs = append(errs, fmt.Errorf("file %s: line %d: %s: %w", f.Path, s.Line, s.Name, err))
+			}
 		case !containsFold(refused, s.Name):
 			refused = append(refused, s.Name)
 			errs = append(errs, fmt.Errorf("file %s: setting %s is not allowed", f.Path, s.Name))

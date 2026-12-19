@@ -70,30 +70,48 @@ const exprEnd = "htcZygoteEnd"
 
 // CheckSubexpression reports whether value is one ClassAd expression that
 // stays one where HTCondor's configuration puts it in parentheses within
-// another, as in START = ... && ($(AllowedJobs)) && ...: no macro or other
-// $, no comment, and nothing that closes the parentheses around it.
+// another, as in START = ... && ($(AllowedJobs)) && ...: no $, no \, no //
+// or /* even in a string, and nothing that closes the parentheses around it,
+// read as new ClassAds and as the old ClassAds of HTCondor's configuration.
 func CheckSubexpression(value string) error {
 	switch {
 	case strings.TrimSpace(value) == "":
 		return errors.New("an expression may not be empty")
-	case strings.Contains(value, "$"):
-		return fmt.Errorf("%q: an expression here may not hold $", value)
+	case strings.ContainsAny(value, `$\`):
+		return fmt.Errorf("%q: an expression here may not hold $ or \\", value)
+	case strings.Contains(value, "//") || strings.Contains(value, "/*"):
+		return fmt.Errorf("%q: an expression here may not hold // or /*", value)
 	}
-	if err := checkMacros(value); err != nil {
-		return err
-	}
-	if _, err := parser.ParseExpr(value); err != nil {
-		return fmt.Errorf("%q is not a ClassAd expression: %w", value, err)
-	}
-	// In parentheses, it must be what comes before the && and nothing else.
-	expr, err := parser.ParseExpr("(" + value + ") && " + exprEnd)
-	and, ok := expr.(*ast.BinaryOp)
-	if err == nil && ok && and.Op == "&&" {
-		_, paren := and.Left.(*ast.ParenExpr)
-		end, ref := and.Right.(*ast.AttributeReference)
-		if paren && ref && end.Name == exprEnd && end.Scope == ast.NoScope {
-			return nil
+	for _, parse := range []func(string) (ast.Expr, error){parser.ParseExpr, parser.ParseExprOld} {
+		if _, err := parse(value); err != nil {
+			return fmt.Errorf("%q is not a ClassAd expression: %w", value, err)
+		}
+		if !inParens(parse, value) {
+			return fmt.Errorf("%q is not one expression in parentheses", value)
 		}
 	}
-	return fmt.Errorf("%q is not one expression in parentheses", value)
+	return nil
+}
+
+// inParens reports whether value, in parentheses before && exprEnd, is what
+// comes before the && and nothing else.
+func inParens(parse func(string) (ast.Expr, error), value string) bool {
+	expr, err := parse("(" + value + ") && " + exprEnd)
+	and, ok := expr.(*ast.BinaryOp)
+	if err != nil || !ok || and.Op != "&&" {
+		return false
+	}
+	_, paren := and.Left.(*ast.ParenExpr)
+	end, ref := and.Right.(*ast.AttributeReference)
+	return paren && ref && end.Name == exprEnd && end.Scope == ast.NoScope
+}
+
+// CheckPlainValue reports whether value may be that of a setting that is not
+// an expression: one without " or \, which HTCondor's configuration could
+// put inside a string.
+func CheckPlainValue(value string) error {
+	if strings.ContainsAny(value, `"\`) {
+		return fmt.Errorf("%q: a value here may not hold \" or \\", value)
+	}
+	return nil
 }

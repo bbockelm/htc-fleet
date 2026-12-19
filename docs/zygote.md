@@ -419,25 +419,29 @@ ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS = AllowedJobs
   are refused, as are a line that ends in `\` and a control character other
   than tab. Macros in a value, such as `$(NAME)` and `$ENV()`, run nothing.
 - The value of a name of `ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS` is one ClassAd
-  expression, with no `$` and no comment, that stays one in parentheses:
+  expression, read as new and as old ClassAds, that stays one in
+  parentheses. It holds no `$` or `\`, and no `//` or `/*`, even in a string.
   `AllowedJobs = True) || (True` is refused, and
   `AllowedJobs = TARGET.Owner == "a)"` is not.
+- The value of a name of `ZYGOTE_ALLOWED_CONDOR_SETTINGS` holds no `"` or `\`.
 - A process's `files` are not executable.
 - Each program, and every directory above it or above a config directory,
   must belong to root and be writable by root alone, and have no access
   control entry that lets another user write to it or delete from it.
 
-HTCondor on a Mac reads `pool.d/pool.conf` as root. `start-condor` refuses to
-start it while a file in `pool.d` holds anything but blank lines, comments,
-`COLLECTOR_HOST` and `AllowedJobs`, or a value of `AllowedJobs` with `$`, a
-comment, an unfinished string, or parentheses outside strings that do not
-balance.
+HTCondor on a Mac reads `pool.d/pool.conf` as root. `start-condor` does not
+start it, and `reload-condor` does not make it read `pool.d` again, while a
+file there holds anything but blank lines, comments, `COLLECTOR_HOST` and
+`AllowedJobs`. A value of `COLLECTOR_HOST` may hold no `"` or `\`. A value of
+`AllowedJobs` may hold no `$`, `\`, `//` or `/*`, and no unfinished string or
+parentheses outside strings that do not balance.
 
 The package `htc-mac-VERSION.pkg` installs htc-zygote, its LaunchDaemon, the
 release keys, `htc-mac` and HTCondor, and writes `10-mac.conf`. Its
-`postinstall` fails unless `/opt/htc-zygote/htc-zygote` and each directory
-above it belong to root, are writable by root alone, have no access control
-list and are not links. Then:
+`preinstall` and `postinstall` fail unless `/opt/htc-zygote/htc-zygote` and
+each directory above it that exists belong to root, are writable by root
+alone, have no access control list and are not links. When `postinstall`
+fails, it removes the LaunchDaemon. Then:
 
 ```
 sudo htc-zygote install -service URL -release-keys /opt/htc-zygote/release-keys

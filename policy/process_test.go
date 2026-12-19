@@ -39,6 +39,11 @@ func TestPolicyOnProcesses(t *testing.T) {
 			"file pool.conf: line 1: AllowedJobs: \"True) || (True\" is not a ClassAd expression"},
 		"an expression with a macro": {func(c *release.Component) { c.Files = []release.File{conf("# x\nAllowedJobs = $(START)\n")} },
 			"file pool.conf: line 2: AllowedJobs: \"$(START)\": an expression here may not hold $"},
+		"an expression that ends START in old ClassAds": {func(c *release.Component) {
+			c.Files = []release.File{conf(`AllowedJobs = "\\" == ") || True // "` + "\n")}
+		}, `file pool.conf: line 1: AllowedJobs: "\"\\\\\" == \") || True // \"": an expression here may not hold $ or \`},
+		"a quote in a plain value": {func(c *release.Component) { c.Files = []release.File{conf(`COLLECTOR_HOST = cm" || True` + "\n")} },
+			`file pool.conf: line 1: COLLECTOR_HOST: "cm\" || True": a value here may not hold " or \`},
 		"an empty expression": {func(c *release.Component) { c.Files = []release.File{conf("AllowedJobs =\n")} },
 			"AllowedJobs: an expression may not be empty"},
 		"a command": {func(c *release.Component) { c.Files = []release.File{conf("include command : /usr/bin/touch /x\n")} },
