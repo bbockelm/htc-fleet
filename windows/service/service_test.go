@@ -15,8 +15,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/windows/distress"
 	"github.com/bbockelm/htc-fleet/windows/link"
 	"github.com/bbockelm/htc-fleet/windows/wsl"
 )
@@ -232,7 +235,7 @@ func start(t *testing.T, f *fake) (*Service, *logBuffer) {
 	logs := &logBuffer{}
 	s := New(f, log.New(logs, "", 0))
 	s.Timing = Timing{Report: 10 * time.Millisecond, Reload: 20 * time.Millisecond, Backoff: time.Millisecond,
-		MaxBackoff: 5 * time.Millisecond, Steady: time.Hour, DistressAt: time.Hour, DistressGap: time.Hour}
+		MaxBackoff: 5 * time.Millisecond, Steady: time.Hour, Silent: time.Hour, DistressAt: time.Hour, DistressGap: time.Hour}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -487,7 +490,7 @@ func TestServiceDistress(t *testing.T) {
 	logs := &logBuffer{}
 	s := New(f, log.New(logs, "", 0))
 	s.Timing = Timing{Report: 10 * time.Millisecond, Reload: time.Hour, Backoff: time.Millisecond,
-		MaxBackoff: 2 * time.Millisecond, Steady: time.Hour, DistressAt: 20 * time.Millisecond, DistressGap: time.Hour}
+		MaxBackoff: 2 * time.Millisecond, Steady: time.Hour, Silent: time.Hour, DistressAt: 20 * time.Millisecond, DistressGap: time.Hour}
 	var mu sync.Mutex
 	var problems []string
 	s.Distress = func(_ context.Context, _ *wsl.Settings, problem string) error {
@@ -517,32 +520,107 @@ func TestServiceDistress(t *testing.T) {
 	}
 }
 
-func TestDistressReport(t *testing.T) {
+// bubble is Windows for the service in a synctest bubble: run says what each
+// link does.
+type bubble struct {
+	*fake
+	run func(n int, states *io.PipeWriter, gone <-chan struct{})
+	n   int
+}
+
+type bubbleConn struct {
+	*io.PipeReader
+	done chan struct{}
+	stop context.CancelFunc
+}
+
+func (c *bubbleConn) Write(p []byte) (int, error) { return len(p), nil }
+func (c *bubbleConn) Close() error                { c.stop(); return nil }
+func (c *bubbleConn) Wait() error                 { <-c.done; return nil }
+
+func (b *bubble) Link(ctx context.Context) (Conn, error) {
+	b.n++
+	r, w := io.Pipe()
+	ctx, stop := context.WithCancel(ctx)
+	c := &bubbleConn{PipeReader: r, done: make(chan struct{}), stop: stop}
+	go func(n int) {
+		defer close(c.done)
+		b.run(n, w, ctx.Done())
+		_ = w.Close()
+	}(b.n)
+	return c, nil
+}
+
+// talk sends a state every five seconds for d, as a link does.
+func talk(w *io.PipeWriter, gone <-chan struct{}, d time.Duration) {
+	for end := time.Now().Add(d); time.Now().Before(end); {
+		_ = wsl.NewReport(wsl.KindState).Set("JobsRunning", "0").Set("WslConfCurrent", "true").Encode(w)
+		select {
+		case <-gone:
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+// distresses runs the service for d in the bubble, and returns when fleetd
+// heard from it and what.
+func distresses(t *testing.T, d time.Duration, run func(n int, w *io.PipeWriter, gone <-chan struct{})) (at []time.Duration, problems []string, links int) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		b := &bubble{fake: newFake(t, baseConf), run: run}
+		s := New(b, log.New(io.Discard, "", 0))
+		began := time.Now()
+		s.Distress = func(_ context.Context, _ *wsl.Settings, problem string) error {
+			at, problems = append(at, time.Since(began)), append(problems, problem)
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), d)
+		defer cancel()
+		s.Run(ctx)
+		links = b.n
+	})
+	return at, problems, links
+}
+
+// The time that the distribution has been down for starts again after a link
+// that ran well.
+func TestServiceDownSince(t *testing.T) {
+	at, problems, _ := distresses(t, 4*time.Hour, func(n int, w *io.PipeWriter, gone <-chan struct{}) {
+		if n == 2 {
+			talk(w, gone, 2*time.Hour)
+		}
+	})
+	if len(at) != 1 || at[0] < 2*time.Hour+15*time.Minute || at[0] > 2*time.Hour+25*time.Minute {
+		t.Errorf("fleetd heard at %v: %q", at, problems)
+	}
+}
+
+// A link that says nothing more is ended, and fleetd hears of it if that goes
+// on.
+func TestServiceSilentLink(t *testing.T) {
+	at, problems, links := distresses(t, time.Hour, func(n int, w *io.PipeWriter, gone <-chan struct{}) {
+		if n == 1 {
+			talk(w, gone, 10*time.Minute)
+		}
+		<-gone
+	})
+	if links < 4 || len(at) != 1 || !strings.Contains(problems[0], "the distribution said nothing for 5m0s") {
+		t.Errorf("%d links; fleetd heard at %v: %q", links, at, problems)
+	}
+}
+
+func TestDistresser(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reporting.key")
 	key, err := ReportingKey(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := DistressReport(key, wsl.Machine{Hostname: "PC-1", Serial: "S1"}, "it broke", []string{"line 1", "line 2"}, time.Unix(1e9, 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := VerifyDistress(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p, _ := r.Get("Problem"); p != "it broke" {
-		t.Errorf("Problem = %q", p)
-	}
-	tampered := bytes.Replace(body, []byte("it broke"), []byte("it works"), 1)
-	if _, err := VerifyDistress(tampered); err == nil {
-		t.Error("a changed report verified")
-	}
 
 	// Sent to fleetd.
 	var got []byte
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != DistressPath {
+		if r.Method != http.MethodPost || r.URL.Path != api.DistressPath {
 			http.NotFound(w, r)
 			return
 		}
@@ -553,8 +631,12 @@ func TestDistressReport(t *testing.T) {
 	if err := d.Send(context.Background(), &wsl.Settings{URL: srv.URL + "/"}, "down"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyDistress(got); err != nil {
+	u, err := distress.Parse(got)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if r, err := u.Verify(); err != nil || r.Problem != "down" || r.Machine.Hostname != "PC-1" || !r.Key.Equal(key.PublicKey()) {
+		t.Fatalf("fleetd got %+v, %v", r, err)
 	}
 
 	// The key is kept.

@@ -61,7 +61,8 @@ type Timing struct {
 	Reload      time.Duration // how often the settings are read again
 	Backoff     time.Duration // the first wait before starting a failed link again
 	MaxBackoff  time.Duration
-	Steady      time.Duration // a link that ran this long resets the wait
+	Steady      time.Duration // a link that spoke for this long resets the wait
+	Silent      time.Duration // a link that says nothing for this long is ended
 	DistressAt  time.Duration // how long the link must be down before fleetd hears of it
 	DistressGap time.Duration // the least time between two reports to fleetd
 }
@@ -69,7 +70,7 @@ type Timing struct {
 // DefaultTiming is the service's.
 var DefaultTiming = Timing{
 	Report: 5 * time.Second, Reload: 30 * time.Second,
-	Backoff: 5 * time.Second, MaxBackoff: 5 * time.Minute, Steady: 2 * time.Minute,
+	Backoff: 5 * time.Second, MaxBackoff: 5 * time.Minute, Steady: 2 * time.Minute, Silent: 5 * time.Minute,
 	DistressAt: 15 * time.Minute, DistressGap: 6 * time.Hour,
 }
 
@@ -90,6 +91,7 @@ type Service struct {
 	vmStale   bool
 	lastErr   string
 	downSince time.Time
+	heard     time.Time // when a link last said something
 	reason    string // why the owner counts as here, as last logged
 	known     bool   // whether reason is known yet
 	nextID    int
@@ -192,7 +194,10 @@ func (s *Service) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(started) >= s.Timing.Steady {
+		s.mu.Lock()
+		steady := s.heard.Sub(started) >= s.Timing.Steady
+		s.mu.Unlock()
+		if steady {
 			wait = s.Timing.Backoff
 		}
 		s.P.KeepAwake(false)
@@ -202,7 +207,9 @@ func (s *Service) Run(ctx context.Context) {
 			}
 			s.mu.Lock()
 			s.lastErr = err.Error()
-			if s.downSince.IsZero() {
+			if steady {
+				s.downSince = s.heard
+			} else if s.downSince.IsZero() {
 				s.downSince = time.Now()
 			}
 			s.mu.Unlock()
@@ -262,8 +269,28 @@ func (s *Service) load(ctx context.Context) (*wsl.Settings, *wsl.Report, error) 
 	return settings, wsl.FilesReport(wsl.DistroConf(), zygote), nil
 }
 
+// silence waits until the link has said nothing for Timing.Silent, and
+// returns false if ctx ends first. Time that the PC slept counts as one part
+// of it at most.
+func (s *Service) silence(ctx context.Context, heard <-chan struct{}) bool {
+	const parts = 10
+	t := time.NewTicker(s.Timing.Silent / parts)
+	defer t.Stop()
+	for n := 0; n < parts; {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-heard:
+			n = 0
+		case <-t.C:
+			n++
+		}
+	}
+	return true
+}
+
 // runLink runs the link once, until it ends.
-func (s *Service) runLink(ctx context.Context) error {
+func (s *Service) runLink(ctx context.Context) (err error) {
 	settings, files, err := s.load(ctx)
 	if err != nil {
 		return err
@@ -282,7 +309,23 @@ func (s *Service) runLink(ctx context.Context) error {
 
 	states := make(chan linkState, 1)
 	readErr := make(chan error, 1)
-	go func() { readErr <- s.read(conn, states) }()
+	heard := make(chan struct{}, 1)
+	go func() { readErr <- s.read(conn, states, heard) }()
+	silent := make(chan struct{})
+	go func() {
+		if s.silence(lctx, heard) {
+			close(silent)
+			cancel()
+			_ = conn.Close()
+		}
+	}()
+	defer func() {
+		select {
+		case <-silent:
+			err = errors.Join(fmt.Errorf("the distribution said nothing for %v", s.Timing.Silent), err)
+		default:
+		}
+	}()
 
 	sendAll := func(rs ...*wsl.Report) error {
 		for _, r := range rs {
@@ -431,12 +474,19 @@ func (s *Service) down(c *linkConn) {
 }
 
 // read reads the link's reports until it ends.
-func (s *Service) read(conn Conn, states chan linkState) error {
+func (s *Service) read(conn Conn, states chan linkState, heard chan<- struct{}) error {
 	dec := wsl.NewDecoder(conn)
 	for {
 		r, err := dec.Decode()
 		if err != nil {
 			return err
+		}
+		s.mu.Lock()
+		s.heard = time.Now()
+		s.mu.Unlock()
+		select {
+		case heard <- struct{}{}:
+		default:
 		}
 		switch r.Kind {
 		case wsl.KindState:

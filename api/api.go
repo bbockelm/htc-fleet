@@ -75,6 +75,11 @@ const (
 	AuditPath     = "/api/v1/host/audit"
 	LogPath       = "/api/v1/host/logs"
 
+	// DistressPath takes the reports of package distress, from the Windows
+	// side of a host in WSL whose own side cannot report: POST -> 204. The
+	// signature is all the authentication there is.
+	DistressPath = "/api/v1/distress"
+
 	// DownloadPath is followed by a build's name: "htc-zygote-linux-arm64".
 	DownloadPath = "/download/"
 )

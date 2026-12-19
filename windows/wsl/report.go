@@ -54,6 +54,17 @@ func (r *Report) Get(name string) (string, bool) {
 	return "", false
 }
 
+// All returns every value of a name, in order.
+func (r *Report) All(name string) []string {
+	var out []string
+	for _, p := range r.pairs {
+		if strings.EqualFold(p[0], name) {
+			out = append(out, p[1])
+		}
+	}
+	return out
+}
+
 // Names lists the names in the report, in order.
 func (r *Report) Names() []string {
 	out := make([]string, 0, len(r.pairs))
