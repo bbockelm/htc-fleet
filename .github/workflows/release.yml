@@ -184,19 +184,28 @@ jobs:
           RESULT: ${{ needs.mac-stage.result }}
           DIGESTS: ${{ needs.mac-stage.outputs.digests }}
           ARTIFACT: ${{ needs.mac-stage.outputs.artifact-digest }}
+          UNSIGNED_NAME: ${{ needs.mac-stage.outputs.unsigned-name }}
+          UNSIGNED_SHA256: ${{ needs.mac-stage.outputs.unsigned-sha256 }}
         run: |
           {
             echo "## The Mac package"
             echo
-            if [ "$RESULT" = success ]; then
+            if [ "$RESULT" != success ]; then
+              echo "Not staged: $RESULT."
+            elif [ -n "$UNSIGNED_NAME" ]; then
+              echo "Signing is not set up (the repository variable \`MACOS_SIGNING\`). The release gets"
+              echo "\`$UNSIGNED_NAME\`, not signed, SHA-256 \`$UNSIGNED_SHA256\`. It holds these programs:"
+              echo
+              echo '```'
+              printf '%s\n' "$DIGESTS"
+              echo '```'
+            else
               echo "The programs of the \`mac-binaries\` artifact (its digest \`$ARTIFACT\`), which the package signs with the"
               echo "Developer ID; the rest comes from this commit and from HTCondor's tarball:"
               echo
               echo '```'
               printf '%s\n' "$DIGESTS"
               echo '```'
-            else
-              echo "Not staged: $RESULT."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -330,7 +339,8 @@ jobs:
 
   # The Mac package, for releases once HTCONDOR_MACOS_URL and
   # HTCONDOR_MACOS_SHA256 name a tarball of HTCondor built for arm64 macOS.
-  # This job builds the programs; mac-sign takes them alone from it.
+  # This job builds the programs; mac-sign takes them alone from it. Until
+  # MACOS_SIGNING is true, it keeps the unsigned package for the release.
   mac-stage:
     name: Build the Mac programs
     if: vars.HTCONDOR_MACOS_URL != ''
@@ -340,6 +350,8 @@ jobs:
     outputs:
       digests: ${{ steps.digests.outputs.digests }}
       artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+      unsigned-name: ${{ steps.unsigned.outputs.name }}
+      unsigned-sha256: ${{ steps.unsigned.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -378,21 +390,44 @@ jobs:
           path: mac-binaries
           if-no-files-found: error
           retention-days: 30
+      - id: unsigned
+        name: Keep the unsigned package
+        if: vars.MACOS_SIGNING != 'true'
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          name=htc-mac-$VERSION-arm64-unsigned.pkg
+          mkdir mac-unsigned
+          mv "$RUNNER_TEMP/unsigned.pkg" "mac-unsigned/$name"
+          (cd mac-unsigned && shasum -a 256 "$name" > "$name.sha256")
+          { echo "name=$name"; echo "sha256=$(cut -d ' ' -f 1 "mac-unsigned/$name.sha256")"; } >> "$GITHUB_OUTPUT"
+      - if: steps.unsigned.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-unsigned-pkg
+          path: mac-unsigned
+          if-no-files-found: error
+          retention-days: 30
 
   # It runs make-pkg and the package's scripts from the release's commit, and
   # takes only the two programs from mac-stage, checked against the digests
   # that review showed. The environment holds the Developer ID identities and
   # the notarytool key; the step that has them makes the keychain and the key
-  # file, and the step that signs sees neither.
+  # file, and the step that signs sees neither. It runs once MACOS_SIGNING is
+  # true, which says that release-signing holds them.
   mac-sign:
     name: Sign and notarize the Mac package
-    if: github.event_name == 'release' && vars.HTCONDOR_MACOS_URL != ''
+    if: github.event_name == 'release' && vars.HTCONDOR_MACOS_URL != '' && vars.MACOS_SIGNING == 'true'
     needs: [build, mac-stage, review]
     runs-on: macos-latest
     timeout-minutes: 45
     environment: release-signing
     permissions:
       contents: read
+    outputs:
+      name: ${{ steps.pkg.outputs.name }}
+      sha256: ${{ steps.pkg.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -461,7 +496,8 @@ jobs:
             exit 1
           fi
           { echo "application=$application"; echo "installer=$installer"; } >> "$GITHUB_OUTPUT"
-      - name: Sign, package and notarize
+      - id: pkg
+        name: Sign, package and notarize
         env:
           DEVELOPER_ID_APPLICATION: ${{ steps.keychain.outputs.application }}
           DEVELOPER_ID_INSTALLER: ${{ steps.keychain.outputs.installer }}
@@ -485,6 +521,7 @@ jobs:
           pkgutil --check-signature "mac/$pkg"
           spctl --assess --type install --verbose "mac/$pkg"
           (cd mac && shasum -a 256 "$pkg" > "$pkg.sha256")
+          { echo "name=$pkg"; echo "sha256=$(cut -d ' ' -f 1 "mac/$pkg.sha256")"; } >> "$GITHUB_OUTPUT"
       - name: Remove the keychain and the key
         if: always()
         run: |
@@ -497,14 +534,19 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # htc-fleetd's install page links to the release's Mac package: the signed
+  # one, or, until MACOS_SIGNING is true, the unsigned one. publish attaches
+  # the one that it names.
   package:
     name: Build and package
-    needs: [build, web, sign, rehearse-sign]
+    needs: [build, web, sign, rehearse-sign, mac-stage, mac-sign]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.web.result == 'success' && (needs.sign.result == 'success' || needs.rehearse-sign.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       VERSION: ${{ needs.build.outputs.version }}
+    outputs:
+      mac-artifact: ${{ steps.mac.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -558,6 +600,36 @@ jobs:
         run: |
           (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/goreleaser/nfpm/v2/cmd/nfpm)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - id: mac
+        name: Choose the Mac package
+        if: github.event_name == 'release'
+        env:
+          SIGNING: ${{ vars.MACOS_SIGNING }}
+          STAGE: ${{ needs.mac-stage.result }}
+          SIGN: ${{ needs.mac-sign.result }}
+          SIGNED_NAME: ${{ needs.mac-sign.outputs.name }}
+          SIGNED_SHA256: ${{ needs.mac-sign.outputs.sha256 }}
+          UNSIGNED_NAME: ${{ needs.mac-stage.outputs.unsigned-name }}
+          UNSIGNED_SHA256: ${{ needs.mac-stage.outputs.unsigned-sha256 }}
+        run: |
+          set -euo pipefail
+          if [ "$SIGN" = success ]; then
+            artifact=mac-pkg name=$SIGNED_NAME sum=$SIGNED_SHA256 signed=true
+            [ "$name" = "htc-mac-$VERSION.pkg" ]
+          elif [ "$SIGNING" != true ] && [ "$STAGE" = success ]; then
+            artifact=mac-unsigned-pkg name=$UNSIGNED_NAME sum=$UNSIGNED_SHA256 signed=false
+            [ "$name" = "htc-mac-$VERSION-arm64-unsigned.pkg" ]
+          else
+            echo "No Mac package: staging ended in $STAGE, signing in $SIGN"
+            exit 0
+          fi
+          [[ $sum =~ ^[0-9a-f]{64}$ ]]
+          {
+            echo "MAC_PACKAGE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$VERSION/$name"
+            echo "MAC_PACKAGE_SHA256=$sum"
+            echo "MAC_PACKAGE_SIGNED=$signed"
+          } >> "$GITHUB_ENV"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
       - name: Build
         run: |
           make fleetd GOOS=linux GOARCH=amd64
@@ -654,7 +726,8 @@ jobs:
     name: Attach to the GitHub Release
     needs: [package, container, mac-stage, mac-sign]
     # The Mac package is attached when it was made; without it the rest is
-    # attached, and the job then fails to say so.
+    # attached, and the job then fails to say so. Until MACOS_SIGNING is true,
+    # mac-sign is skipped and the unsigned package is attached.
     if: >-
       ${{ !cancelled() && github.event_name == 'release' && needs.package.result == 'success' && needs.container.result == 'success' }}
     runs-on: ubuntu-latest
@@ -666,23 +739,46 @@ jobs:
         with:
           name: artifacts
           path: artifacts
+      # The Mac package that htc-fleetd links to: signed, or, until
+      # MACOS_SIGNING is true, unsigned.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.mac-sign.result == 'success'
+        if: needs.package.outputs.mac-artifact != ''
         with:
-          name: mac-pkg
+          name: ${{ needs.package.outputs.mac-artifact }}
           path: mac
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
+          set -euo pipefail
           (cd artifacts && sha256sum -c SHA256SUMS)
           files=(artifacts/*)
+          signed=htc-mac-$TAG.pkg
+          unsigned=htc-mac-$TAG-arm64-unsigned.pkg
+          refused=
           if [ -d mac ]; then
             (cd mac && sha256sum -c ./*.sha256)
-            files+=(mac/*)
+            assets=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
+            if [ -e "mac/$signed" ]; then
+              # It takes the place of an unsigned one that an earlier run attached.
+              for f in "$unsigned" "$unsigned.sha256"; do
+                if grep -qxF "$f" <<< "$assets"; then
+                  gh release delete-asset "$TAG" "$f" -y -R "$GITHUB_REPOSITORY"
+                fi
+              done
+              files+=(mac/*)
+            elif grep -qxF "$signed" <<< "$assets"; then
+              refused=1
+            else
+              files+=(mac/*)
+            fi
           fi
           gh release upload "$TAG" --clobber -R "$GITHUB_REPOSITORY" "${files[@]}"
+          if [ -n "$refused" ]; then
+            echo "::error::the release has a signed Mac package; the unsigned one is not attached"
+            exit 1
+          fi
       - name: Report a missing Mac package
         if: >-
           ${{ !contains(fromJSON('["success", "skipped"]'), needs.mac-stage.result) ||
