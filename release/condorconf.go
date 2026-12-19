@@ -72,6 +72,10 @@ const exprEnd = "htcZygoteEnd"
 // case, after a dot, as in MY.true: HTCondor does not parse it as a name.
 var reservedAttrRE = regexp.MustCompile(`(?i)\.[ \t]*(true|false|undefined|error|is|isnt)\b`)
 
+// scopedCallRE is a function call after a dot, as in MY.size(x): HTCondor
+// does not parse it.
+var scopedCallRE = regexp.MustCompile(`\.[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*\(`)
+
 // outsideStrings returns value with each string literal, quotes included,
 // blanked out. value holds no \.
 func outsideStrings(value string) string {
@@ -97,8 +101,8 @@ func outsideStrings(value string) string {
 // another, as in START = ... && ($(AllowedJobs)) && ...: no $, no \, no //
 // or /* even in a string, and nothing that closes the parentheses around it,
 // read as new ClassAds and as the old ClassAds of HTCondor's configuration.
-// No word that HTCondor's ClassAd lexer reserves may follow a dot outside a
-// string.
+// No word that HTCondor's ClassAd lexer reserves, and no function call, may
+// follow a dot outside a string.
 func CheckSubexpression(value string) error {
 	switch {
 	case strings.TrimSpace(value) == "":
@@ -109,6 +113,8 @@ func CheckSubexpression(value string) error {
 		return fmt.Errorf("%q: an expression here may not hold // or /*", value)
 	case reservedAttrRE.MatchString(outsideStrings(value)):
 		return fmt.Errorf("%q: a reserved word such as true or is may not follow a dot", value)
+	case scopedCallRE.MatchString(outsideStrings(value)):
+		return fmt.Errorf("%q: a function call may not follow a dot", value)
 	}
 	for _, parse := range []func(string) (ast.Expr, error){parser.ParseExpr, parser.ParseExprOld} {
 		if _, err := parse(value); err != nil {

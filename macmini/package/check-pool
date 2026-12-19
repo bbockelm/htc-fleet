@@ -32,6 +32,7 @@ values() {
         }
         if (q != "" || depth != 0 || empty) bad = 1
         if (tolower(o) ~ /\.[[:blank:]]*(true|false|undefined|error|is|isnt)([^a-z0-9_]|$)/) bad = 1
+        if (o ~ /\.[[:blank:]]*[A-Za-z_][A-Za-z0-9_]*[[:blank:]]*\(/) bad = 1
     }
     END { exit bad }' "$1"
 }

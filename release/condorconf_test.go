@@ -82,6 +82,8 @@ func TestCheckSubexpression(t *testing.T) {
 		`MY.istrue && TARGET.is_x && TARGET.Errors > 1.5`,
 		`TARGET.Owner == "a.true" || TARGET.Owner == 'b. is'`,
 		`TARGET.x is true && TARGET.y isnt error`,
+		`size(TARGET.x) > 1.5 && strcat("a.b(", TARGET.y) == 'c.d ('`,
+		`TARGET.Cpus * (2.5) > 1`,
 	} {
 		if err := CheckSubexpression(value); err != nil {
 			t.Errorf("%s: %v", value, err)
@@ -126,6 +128,10 @@ func TestCheckSubexpression(t *testing.T) {
 		`TARGET . isnt`,
 		`a.b.Is`,
 		`"x" == "y" || MY.true`,
+		`MY.foo()`,
+		`TARGET.strcat("a")`,
+		`MY.Trueerror()`,
+		`MY . size (x)`,
 	} {
 		if err := CheckSubexpression(value); err == nil {
 			t.Errorf("%s: accepted", value)
