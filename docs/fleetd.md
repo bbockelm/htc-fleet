@@ -416,6 +416,8 @@ version has used, so nobody can sign in to it.
 | `FLEETD_MACHINE_LOGS_KEEP` | `336h` | Machines' logs |
 | `FLEETD_MACHINE_LOGS_MACHINE_MB` | `50` | Logs of one machine |
 | `FLEETD_MACHINE_LOGS_TOTAL_MB` | `20000` | Logs of all machines |
+| `FLEETD_ACTIVITY_KEEP` | `2160h` | What machines did, by the minute and by the hour. Totals by the day are kept for good |
+| `FLEETD_ACTIVITY_MACHINE_MB` | `10` | What one machine did by the minute |
 
 A code that a machine shows is good for 15 minutes. One network may make 20
 new requests a minute and have 50 open; all together may have 2000 open.
@@ -535,6 +537,25 @@ its page lists, with the machine's identifier, name and host name: a warning
 when it refused its configuration, rolled back, could not update htc-zygote,
 or a component failed. Past 20 lines at once, a machine gets 6 a minute; the
 next line says how many were left out.
+
+## Activity
+
+Machines send what they did: when they were in which state, and by the hour
+the processor core-hours and GPU-hours of jobs, the jobs that finished or had
+to stop, and the data that jobs moved. The states are `working` (jobs run),
+`paused` (by the owner or by staff), `problem`, `updating`, `owner` (jobs are
+kept off for the owner) and `ready`. A time that no machine's record covers is
+`off`.
+
+The service keeps the states and the hours for `FLEETD_ACTIVITY_KEEP`, and
+totals by the day for good, also once a machine is removed. The intervals of a
+machine past `FLEETD_ACTIVITY_MACHINE_MB` are removed oldest first; its hours
+stay. Records from before `FLEETD_ACTIVITY_KEEP` are dropped.
+
+A machine's owner and staff read its activity for the last 24 hours or 7 days,
+with the updates, rollbacks, drains and pauses from its audit trail. Owners
+see the data that jobs moved by the day; staff, by the hour. Staff read the
+hours of any set of machines, summed.
 
 ## Reading from the command line
 

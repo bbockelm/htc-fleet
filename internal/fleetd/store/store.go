@@ -306,6 +306,64 @@ CREATE TABLE IF NOT EXISTS trail_usage (
 	host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
 	bytes   INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS activity_streams (
+	host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	stream  TEXT NOT NULL,
+	next    INTEGER NOT NULL,
+	used_at INTEGER NOT NULL,
+	PRIMARY KEY (host_id, stream)
+);
+CREATE TABLE IF NOT EXISTS activity_intervals (
+	host_id  TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	start_ms INTEGER NOT NULL,
+	end_ms   INTEGER NOT NULL,
+	state    TEXT NOT NULL,
+	why      TEXT NOT NULL,
+	PRIMARY KEY (host_id, start_ms)
+);
+CREATE INDEX IF NOT EXISTS activity_intervals_end ON activity_intervals(end_ms);
+CREATE TABLE IF NOT EXISTS activity_usage (
+	host_id   TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+	intervals INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS activity_hourly (
+	host_id     TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	hour_ms     INTEGER NOT NULL,
+	working_ms  INTEGER NOT NULL DEFAULT 0,
+	paused_ms   INTEGER NOT NULL DEFAULT 0,
+	problem_ms  INTEGER NOT NULL DEFAULT 0,
+	updating_ms INTEGER NOT NULL DEFAULT 0,
+	owner_ms    INTEGER NOT NULL DEFAULT 0,
+	ready_ms    INTEGER NOT NULL DEFAULT 0,
+	cpu_core_s  INTEGER NOT NULL DEFAULT 0,
+	gpu_s       INTEGER NOT NULL DEFAULT 0,
+	jobs_done   INTEGER NOT NULL DEFAULT 0,
+	jobs_cut    INTEGER NOT NULL DEFAULT 0,
+	bytes_in    INTEGER NOT NULL DEFAULT 0,
+	bytes_out   INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (host_id, hour_ms)
+);
+CREATE INDEX IF NOT EXISTS activity_hourly_at ON activity_hourly(hour_ms);
+-- Kept for good, also once the machine is gone.
+CREATE TABLE IF NOT EXISTS activity_daily (
+	host_id     TEXT NOT NULL,
+	day_ms      INTEGER NOT NULL,
+	owner       TEXT NOT NULL,
+	working_ms  INTEGER NOT NULL DEFAULT 0,
+	paused_ms   INTEGER NOT NULL DEFAULT 0,
+	problem_ms  INTEGER NOT NULL DEFAULT 0,
+	updating_ms INTEGER NOT NULL DEFAULT 0,
+	owner_ms    INTEGER NOT NULL DEFAULT 0,
+	ready_ms    INTEGER NOT NULL DEFAULT 0,
+	cpu_core_s  INTEGER NOT NULL DEFAULT 0,
+	gpu_s       INTEGER NOT NULL DEFAULT 0,
+	jobs_done   INTEGER NOT NULL DEFAULT 0,
+	jobs_cut    INTEGER NOT NULL DEFAULT 0,
+	bytes_in    INTEGER NOT NULL DEFAULT 0,
+	bytes_out   INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (host_id, day_ms)
+);
+CREATE INDEX IF NOT EXISTS activity_daily_at ON activity_daily(day_ms);
 CREATE INDEX IF NOT EXISTS audit_host ON audit(host_id, id);
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at, id);
 CREATE INDEX IF NOT EXISTS audit_event ON audit(event, id);
@@ -524,6 +582,9 @@ func isUnique(err error) bool {
 type Lifetimes struct {
 	SessionIdle, Session, Approval time.Duration
 	RoutineAudit, Trail            time.Duration
+	// Activity is how long machines' intervals and hours are kept. Their
+	// days are kept for good.
+	Activity time.Duration
 	// People is how long the names of a person who has not signed in are
 	// kept, unless a host or a grant is about them. They are kept at least
 	// as long as a session lasts.
@@ -545,6 +606,11 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 		}
 		if err := pruneTrail(ctx, t, now.Add(-keep.Trail)); err != nil {
 			return err
+		}
+		if keep.Activity > 0 {
+			if err := pruneActivity(ctx, t, now.Add(-keep.Activity)); err != nil {
+				return err
+			}
 		}
 		for _, q := range []struct {
 			query string

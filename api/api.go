@@ -44,10 +44,11 @@
 //	POST PoolTokenPath -> PoolToken, or 404 if the service issues none
 //	POST AuditPath  AuditBatch -> Ack
 //	POST LogPath  LogBatch -> Ack
+//	POST ActivityPath  ActivityBatch -> Ack
 //
-// A host keeps its audit trail and its logs itself and pushes them, because
-// nobody may be able to connect to it. Both are sent until acknowledged, so the
-// service may see a batch twice. When the answer is 429 or 503 the host waits as
+// A host keeps its audit trail, its logs and its activity itself and pushes
+// them, because nobody may be able to connect to it. They are sent until
+// acknowledged, so the service may see a batch twice. When the answer is 429 or 503 the host waits as
 // long as Retry-After says. Neither may delay anything else a host does.
 //
 // A host that gets "host_revoked" from any of these stops its components. A
@@ -74,6 +75,7 @@ const (
 	PoolTokenPath = "/api/v1/host/pool-token" //nolint:gosec // a path, not a credential
 	AuditPath     = "/api/v1/host/audit"
 	LogPath       = "/api/v1/host/logs"
+	ActivityPath  = "/api/v1/host/activity"
 
 	// DownloadPath is followed by a build's name: "htc-zygote-linux-arm64".
 	DownloadPath = "/download/"
@@ -273,7 +275,8 @@ type PoolToken struct {
 	Expires time.Time `json:"expires"`
 }
 
-// MaxBatchBytes is the largest body that AuditPath and LogPath accept.
+// MaxBatchBytes is the largest body that AuditPath, LogPath and ActivityPath
+// accept.
 const MaxBatchBytes = 1 << 20
 
 // AuditBatch is a run of records from a host's audit journal, which is in the
@@ -300,6 +303,55 @@ type LogBatch struct {
 type LogLine struct {
 	Time time.Time `json:"time"`
 	Text string    `json:"text"` // at most 8 KiB; a longer line is cut
+}
+
+// The states of a machine in ActivityInterval. When more than one holds, the
+// first wins.
+const (
+	ActivityWorking  = "working"  // jobs have processor cores or GPUs
+	ActivityPaused   = "paused"   // by the owner, or suspended by staff
+	ActivityProblem  = "problem"  // something keeps jobs off that needs fixing
+	ActivityUpdating = "updating" // a release or htc-zygote is changing
+	ActivityOwner    = "owner"    // jobs are kept off for the owner's sake
+	ActivityReady    = "ready"    // jobs may start; none runs
+)
+
+// ActivityStates are the states, in the order in which they win.
+var ActivityStates = []string{ActivityWorking, ActivityPaused, ActivityProblem, ActivityUpdating, ActivityOwner, ActivityReady}
+
+// ActivityBatch is a run of records of what a machine did. Records are
+// numbered from 1 within a stream, as log lines are.
+type ActivityBatch struct {
+	StreamID string           `json:"stream_id"`
+	First    int64            `json:"first"`
+	Records  []ActivityRecord `json:"records"`
+}
+
+// ActivityRecord holds one of Interval and Hour.
+type ActivityRecord struct {
+	Interval *ActivityInterval `json:"interval,omitempty"`
+	Hour     *ActivityHour     `json:"hour,omitempty"`
+}
+
+// ActivityInterval is a time in one state. Intervals do not overlap; one
+// that starts where one before ended in the same state and why continues it.
+type ActivityInterval struct {
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+	State string    `json:"state"`
+	Why   string    `json:"why,omitempty"` // for people; it names no job and no person
+}
+
+// ActivityHour is what jobs did in part of the hour that begins at Start.
+// The records of one hour add up.
+type ActivityHour struct {
+	Start          time.Time `json:"start"` // a whole hour
+	CPUCoreSeconds int64     `json:"cpu_core_s"`
+	GPUSeconds     int64     `json:"gpu_s"`
+	JobsDone       int64     `json:"jobs_done"`
+	JobsCut        int64     `json:"jobs_cut"`
+	BytesIn        int64     `json:"bytes_in"`
+	BytesOut       int64     `json:"bytes_out"`
 }
 
 // Ack says where to go on. A host that is asked for lines it no longer has

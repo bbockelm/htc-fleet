@@ -62,6 +62,7 @@ type Config struct {
 	Enrollment     Enrollment `json:"enrollment"`
 	Audit          Audit      `json:"audit"`
 	Logs           Logs       `json:"logs"`
+	Activity       Activity   `json:"activity"`
 	// ZygoteDir holds htc-zygote-linux-<arch> files for machines to install.
 	ZygoteDir string `json:"zygote_dir"`
 	// Advertise is set only by the HTCondor form.
@@ -197,6 +198,14 @@ type Logs struct {
 	TotalMB      int      `json:"total_mb"`
 }
 
+// Activity is how much is kept of what machines did. Each machine's days
+// are kept for good.
+type Activity struct {
+	Comment
+	Keep         Duration `json:"keep"` // intervals and hours
+	PerMachineMB int      `json:"per_machine_mb"`
+}
+
 // Advertise is how machines are advertised to HTCondor's collectors.
 type Advertise struct {
 	// Collectors are those of COLLECTOR_HOST, as Collector.String writes
@@ -330,6 +339,8 @@ func (c *Config) Finish() error {
 	setDefault(&c.Logs.Keep, Duration(14*day))
 	setDefault(&c.Logs.PerMachineMB, 50)
 	setDefault(&c.Logs.TotalMB, 20_000)
+	setDefault(&c.Activity.Keep, Duration(90*day))
+	setDefault(&c.Activity.PerMachineMB, 10)
 	if c.OIDC.Scopes == nil {
 		c.OIDC.Scopes = []string{"openid", "profile", "email"}
 	}
@@ -561,6 +572,9 @@ func (c *Config) checkRest() error {
 	}
 	if a.MachinesMB < a.PerMachineMB || l.TotalMB < l.PerMachineMB {
 		errs = append(errs, fmt.Errorf("%s and %s must be at least as much as one machine may have", n("audit.machines_mb"), n("logs.total_mb")))
+	}
+	if c.Activity.Keep.D() < 24*time.Hour || c.Activity.PerMachineMB < 1 {
+		errs = append(errs, fmt.Errorf("%s must be at least 1d, and %s positive", n("activity.keep"), n("activity.per_machine_mb")))
 	}
 	if a.ReadAddress != "" {
 		if _, _, err := net.SplitHostPort(a.ReadAddress); err != nil {

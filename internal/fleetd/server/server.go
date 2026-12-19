@@ -152,6 +152,7 @@ type Server struct {
 
 	intakes                 chan struct{} // holds one for each batch being taken
 	trailIntake, logsIntake *intake
+	activityIntake          *intake
 	reading                 chan struct{} // holds one for each reader of logs
 	exporting               chan struct{} // holds one for each export of the audit log
 
@@ -227,6 +228,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	s.revokedLimit.limit = rate.Every(revokedEvery)
 	s.trailIntake = newIntake(s.intakes, trailPerMinute, trailBurst)
 	s.logsIntake = newIntake(s.intakes, logsPerMinute, logsBurst)
+	s.activityIntake = newIntake(s.intakes, activityPerMinute, activityBurst)
 	if cfg.PoolTokens.Enabled {
 		s.minter = cfg.Minter()
 	}
@@ -410,7 +412,7 @@ func (s *Server) pruneOnce(ctx context.Context) error {
 		s.noteOmitted(ctx),
 		s.store.Prune(ctx, store.Lifetimes{SessionIdle: o.SessionIdle.D(), Session: o.SessionLifetime.D(),
 			Approval: s.cfg.Enrollment.ApprovalLifetime.D(), RoutineAudit: a.KeepRoutine.D(), Trail: a.KeepMachines.D(),
-			People: a.KeepPeople.D(), Login: loginLife}),
+			People: a.KeepPeople.D(), Login: loginLife, Activity: s.activityLimits().Keep}),
 		s.logs.Prune())
 }
 

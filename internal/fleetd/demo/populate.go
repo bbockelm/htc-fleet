@@ -93,6 +93,9 @@ func (f *fleet) populate(ctx context.Context, dbPath, repo string, n int) error 
 		}
 	}
 	clock = start
+	if err := pretendActive(ctx, db, start); err != nil {
+		return err
+	}
 	if listed == 0 {
 		return nil
 	}
@@ -266,7 +269,7 @@ func (f *fleet) keepInTouch(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+	return pretendActive(ctx, f.db, now)
 }
 
 // run plays the machines until ctx ends.
