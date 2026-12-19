@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/isolation"
+	"github.com/bbockelm/htc-fleet/internal/panics"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -69,6 +70,7 @@ type isolator struct {
 	marker   string // tableMarker
 	stateDir string
 	wake     func() // the engine, when ready changes
+	panics   panics.Limiter
 
 	changed chan struct{}
 
@@ -147,23 +149,33 @@ type netResolver interface {
 func lookupFamilies(ctx context.Context, r netResolver, host string) []netip.Addr {
 	networks := []string{"ip4", "ip6"}
 	found := make([][]netip.Addr, len(networks))
+	panicked := make([]error, len(networks))
 	var wg sync.WaitGroup
 	for n, network := range networks {
 		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, lookupLimit)
-			defer cancel()
-			addrs, err := r.LookupNetIP(ctx, network, host)
-			if err != nil || ctx.Err() != nil {
-				return
-			}
-			for _, a := range addrs {
-				if a = a.Unmap(); a.Is4() == (network == "ip4") && a.Zone() == "" {
-					found[n] = append(found[n], a)
+			panicked[n] = panics.Catch("a lookup", func() error {
+				ctx, cancel := context.WithTimeout(ctx, lookupLimit)
+				defer cancel()
+				addrs, err := r.LookupNetIP(ctx, network, host)
+				if err != nil || ctx.Err() != nil {
+					return nil
 				}
-			}
+				for _, a := range addrs {
+					if a = a.Unmap(); a.Is4() == (network == "ip4") && a.Zone() == "" {
+						found[n] = append(found[n], a)
+					}
+				}
+				return nil
+			})
 		})
 	}
 	wg.Wait()
+	// Not in a goroutine of its own, where nothing would catch it.
+	for _, err := range panicked {
+		if err != nil {
+			panic(err)
+		}
+	}
 	out := slices.Concat(found...)
 	if len(out) == 0 {
 		return nil
@@ -239,8 +251,41 @@ func (i *isolator) current() bool {
 	return i.looked != nil && i.looked == i.want
 }
 
-// run keeps the rules while something is to be isolated, until ctx ends.
+// run keeps the rules while something is to be isolated, until ctx ends. A
+// panic in it withdraws the report, is the problem, and it starts again a
+// little later.
 func (i *isolator) run(ctx context.Context) {
+	for ctx.Err() == nil {
+		err := panics.Catch("the isolation", func() error {
+			i.loop(ctx)
+			return nil
+		})
+		if err == nil {
+			return
+		}
+		i.broke(err)
+		if !sleep(ctx, isolation.Check) {
+			return
+		}
+	}
+}
+
+// broke notes a panic that ended a goroutine of the isolation: the report is
+// withdrawn, and the panic is the problem until a pass succeeds.
+func (i *isolator) broke(err error) {
+	i.panics.Log(i.log, err)
+	i.withdraw()
+	problem := err.Error()
+	i.mu.Lock()
+	if i.problem == "" {
+		i.since = time.Now()
+	}
+	i.ready, i.problem, i.impossible = "", problem, false
+	i.mu.Unlock()
+	i.wake()
+}
+
+func (i *isolator) loop(ctx context.Context) {
 	for {
 		for i.wanted() == nil {
 			var again <-chan time.Time
@@ -264,10 +309,18 @@ func (i *isolator) run(ctx context.Context) {
 // keep runs a Keeper until nothing is to be isolated or ctx ends.
 func (i *isolator) keep(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var wg sync.WaitGroup
+	// Also after a panic: no pass is under way once this returns.
+	defer func() {
+		cancel()
+		wg.Wait()
+		i.mu.Lock()
+		i.ready, i.problem, i.impossible, i.looked = "", "", false, nil
+		i.mu.Unlock()
+		i.wake()
+	}()
 	k := isolation.NewKeeper(marking{i}, i.inputs)
 	k.Watch, k.Every, k.Report, k.Fail = i.follow, i.every, i.reported, i.failed
-	var wg sync.WaitGroup
 	started := false
 	for i.wanted() != nil && ctx.Err() == nil {
 		// The hosts first, so that no rules are made without their addresses.
@@ -279,20 +332,39 @@ func (i *isolator) keep(ctx context.Context) {
 			k.Poke()
 		default:
 			started = true
-			wg.Go(func() { _ = k.Run(ctx) })
-			wg.Go(func() { i.lookups(ctx, k.Poke) })
+			// A Keeper that panics fails, as a pass does; the lookups only
+			// log it.
+			wg.Go(func() { i.again(ctx, "the isolation keeper", k.Run, i.broke) })
+			wg.Go(func() {
+				i.again(ctx, "the lookups of the zones' hosts", func(ctx context.Context) error {
+					i.lookups(ctx, k.Poke)
+					return nil
+				}, func(err error) { i.panics.Log(i.log, err) })
+			})
 		}
 		select {
 		case <-ctx.Done():
 		case <-i.changed:
 		}
 	}
-	cancel()
-	wg.Wait()
-	i.mu.Lock()
-	i.ready, i.problem, i.impossible, i.looked = "", "", false, nil
-	i.mu.Unlock()
-	i.wake()
+}
+
+// again runs f until it returns, and again a little later each time it
+// panics, after it has told failed.
+func (i *isolator) again(ctx context.Context, what string, f func(context.Context) error, failed func(error)) {
+	for ctx.Err() == nil {
+		err := panics.Catch(what, func() error {
+			_ = f(ctx)
+			return nil
+		})
+		if err == nil {
+			return
+		}
+		failed(err)
+		if !sleep(ctx, isolation.Check) {
+			return
+		}
+	}
 }
 
 // clearTable withdraws the report and deletes the table, if it may be in the
@@ -396,7 +468,7 @@ func (i *isolator) lookUp(ctx context.Context) bool {
 		for _, z := range r.rel.Isolation.Zones {
 			for _, x := range z.Reach {
 				if _, done := found[x.Host]; x.Host != "" && !done {
-					found[x.Host] = i.lookup(ctx, x.Host)
+					found[x.Host] = i.look(ctx, x.Host)
 				}
 			}
 		}
@@ -415,6 +487,20 @@ func (i *isolator) lookUp(ctx context.Context) bool {
 	}
 	i.names, i.looked = found, want
 	return changed
+}
+
+// look looks a name up. If that panics, the name has no address, as when it
+// cannot be looked up.
+func (i *isolator) look(ctx context.Context, host string) (addrs []netip.Addr) {
+	err := panics.Catch("looking up a zone's host", func() error {
+		addrs = i.lookup(ctx, host)
+		return nil
+	})
+	if err != nil {
+		i.panics.Log(i.log, err)
+		return nil
+	}
+	return addrs
 }
 
 // inputs is the Keeper's: the spec of the rules wanted now.
@@ -521,14 +607,8 @@ func uniqueZone(name string, taken map[string]bool) string {
 
 // reported is the Keeper's: the kernel has the rules.
 func (i *isolator) reported(st isolation.Status) {
-	i.mu.Lock()
-	key := i.passKey
-	became := i.ready != key || i.problem != ""
-	i.ready, i.problem, i.impossible = key, "", false
-	if i.said != "" {
-		i.log.Info("the isolation of the release's networks is in place again")
-		i.said = ""
-	}
+	// Nothing that could panic while i.mu is held, which would stop the
+	// engine for good.
 	gateways := make([]string, len(st.Rules.Gateways))
 	for n, g := range st.Rules.Gateways {
 		gateways[n] = g.String()
@@ -537,7 +617,16 @@ func (i *isolator) reported(st isolation.Status) {
 	for n, g := range st.Rules.Gateways6 {
 		gateways6[n] = g.String()
 	}
+	i.mu.Lock()
+	key := i.passKey
+	became := i.ready != key || i.problem != ""
+	i.ready, i.problem, i.impossible = key, "", false
+	again := i.said != ""
+	i.said = ""
 	i.mu.Unlock()
+	if again {
+		i.log.Info("the isolation of the release's networks is in place again")
+	}
 	text := fmt.Sprintf("Time = %.2f\nBlockedNets = %q\nGateways = %q\nBlockedNets6 = %q\nGateways6 = %q\n",
 		i.uptime().Seconds(), st.Rules.BlockedText(), strings.Join(gateways, ","),
 		st.Rules.BlockedText6(), strings.Join(gateways6, ","))
@@ -553,24 +642,30 @@ func (i *isolator) reported(st isolation.Status) {
 	}
 }
 
-// failed is the Keeper's: the kernel may not have the rules.
+// failed is the Keeper's: the kernel may not have the rules. A panic is
+// logged with its stack.
 func (i *isolator) failed(err error) {
 	i.withdraw()
+	i.panics.Log(i.log, err)
+	problem, impossible := err.Error(), errors.Is(err, isolation.ErrUnsupported)
 	i.mu.Lock()
 	if i.want == nil { // on its way out
 		i.mu.Unlock()
 		return
 	}
-	news := i.ready != "" || i.problem != err.Error()
+	news := i.ready != "" || i.problem != problem
 	if i.problem == "" {
 		i.since = time.Now()
 	}
-	i.ready, i.problem, i.impossible = "", err.Error(), errors.Is(err, isolation.ErrUnsupported)
-	if i.problem != i.said || time.Since(i.saidAt) >= isolationQuiet {
-		i.log.Error("the isolation of the release's networks is not in place", "error", err)
+	i.ready, i.problem, i.impossible = "", problem, impossible
+	say := i.problem != i.said || time.Since(i.saidAt) >= isolationQuiet
+	if say {
 		i.said, i.saidAt = i.problem, time.Now()
 	}
 	i.mu.Unlock()
+	if say {
+		i.log.Error("the isolation of the release's networks is not in place", "error", err)
+	}
 	if news {
 		i.wake()
 	}

@@ -44,10 +44,11 @@
 //	POST PoolTokenPath -> PoolToken, or 404 if the service issues none
 //	POST AuditPath  AuditBatch -> Ack
 //	POST LogPath  LogBatch -> Ack
+//	POST ActivityPath  ActivityBatch -> Ack
 //
-// A host keeps its audit trail and its logs itself and pushes them, because
-// nobody may be able to connect to it. Both are sent until acknowledged, so the
-// service may see a batch twice. When the answer is 429 or 503 the host waits as
+// A host keeps its audit trail, its logs and its activity itself and pushes
+// them, because nobody may be able to connect to it. They are sent until
+// acknowledged, so the service may see a batch twice. When the answer is 429 or 503 the host waits as
 // long as Retry-After says. Neither may delay anything else a host does.
 //
 // A host that gets "host_revoked" from any of these stops its components. A
@@ -74,6 +75,7 @@ const (
 	PoolTokenPath = "/api/v1/host/pool-token" //nolint:gosec // a path, not a credential
 	AuditPath     = "/api/v1/host/audit"
 	LogPath       = "/api/v1/host/logs"
+	ActivityPath  = "/api/v1/host/activity"
 
 	// DownloadPath is followed by a build's name: "htc-zygote-linux-arm64".
 	DownloadPath = "/download/"
@@ -150,6 +152,7 @@ type Machine struct {
 	CPUs     int    `json:"cpus"`
 	MemoryMB int    `json:"memory_mb"`
 	GPU      string `json:"gpu,omitempty"`
+	GPUs     int    `json:"gpus,omitempty"` // how many; an older host sends none
 	Zygote   string `json:"zygote_version"`
 }
 
@@ -273,7 +276,8 @@ type PoolToken struct {
 	Expires time.Time `json:"expires"`
 }
 
-// MaxBatchBytes is the largest body that AuditPath and LogPath accept.
+// MaxBatchBytes is the largest body that AuditPath, LogPath and ActivityPath
+// accept.
 const MaxBatchBytes = 1 << 20
 
 // AuditBatch is a run of records from a host's audit journal, which is in the
@@ -301,6 +305,80 @@ type LogLine struct {
 	Time time.Time `json:"time"`
 	Text string    `json:"text"` // at most 8 KiB; a longer line is cut
 }
+
+// The states of a machine in ActivityInterval. When more than one holds, the
+// first wins.
+const (
+	ActivityWorking  = "working"  // jobs have processor cores or GPUs
+	ActivityPaused   = "paused"   // by the owner, or suspended by staff
+	ActivityProblem  = "problem"  // something keeps jobs off that needs fixing
+	ActivityUpdating = "updating" // a release or htc-zygote is changing
+	ActivityOwner    = "owner"    // jobs are kept off for the owner's sake
+	ActivityReady    = "ready"    // jobs may start; none runs
+)
+
+// ActivityStates are the states, in the order in which they win.
+var ActivityStates = []string{ActivityWorking, ActivityPaused, ActivityProblem, ActivityUpdating, ActivityOwner, ActivityReady}
+
+// ActivityBatch is a run of records of what a machine did. Records are
+// numbered from 1 within a stream, as log lines are. A batch holds at most
+// MaxActivityRecords records. The service may take only the first part of a
+// batch that is much work; the Ack says where to go on.
+type ActivityBatch struct {
+	StreamID string           `json:"stream_id"`
+	First    int64            `json:"first"`
+	Records  []ActivityRecord `json:"records"`
+}
+
+// MaxActivityRecords is the most records an ActivityBatch holds.
+const MaxActivityRecords = 2000
+
+// ActivityRecord holds one of Interval and Hour.
+type ActivityRecord struct {
+	Interval *ActivityInterval `json:"interval,omitempty"`
+	Hour     *ActivityHour     `json:"hour,omitempty"`
+}
+
+// ActivityInterval is a time in one state, at most MaxActivityInterval long.
+// Intervals do not overlap; intervals of the same state and why that meet
+// become one. Time that an interval kept before covers is not taken again,
+// nor time before the host joined. A time shorter than 10 seconds that meets
+// no interval of its state is left out.
+type ActivityInterval struct {
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+	State string    `json:"state"`
+	Why   string    `json:"why,omitempty"` // for people; it names no job and no person
+}
+
+// MaxActivityInterval is the longest an ActivityInterval may be. A host
+// splits a longer time in one state.
+const MaxActivityInterval = 24 * time.Hour
+
+// ActivityHour is what jobs did in the hour that begins at Start, as one
+// source counted it: its totals from the start of the hour until it sent
+// the record. Source names the counter, such as one run of a sampler. A
+// later record of the same source and hour holds the totals so far; the
+// service keeps the largest of each count, so a record may be sent again.
+// The counts of different sources add up. A host that restarts and keeps
+// its totals goes on with the same source; one that lost them takes a new
+// one. The service keeps at most MaxActivitySources sources for an hour and
+// leaves out the records of more, and of hours before the host joined or of
+// days that ended more than two days ago.
+type ActivityHour struct {
+	Start          time.Time `json:"start"`  // a whole hour
+	Source         string    `json:"source"` // at most 64 bytes
+	CPUCoreSeconds int64     `json:"cpu_core_s"`
+	GPUSeconds     int64     `json:"gpu_s"`
+	JobsDone       int64     `json:"jobs_done"`
+	JobsCut        int64     `json:"jobs_cut"`
+	BytesIn        int64     `json:"bytes_in"`
+	BytesOut       int64     `json:"bytes_out"`
+}
+
+// MaxActivitySources is the most sources the service keeps for one hour of
+// a host.
+const MaxActivitySources = 8
 
 // Ack says where to go on. A host that is asked for lines it no longer has
 // sends the next that it has.

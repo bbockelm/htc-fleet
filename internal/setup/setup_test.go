@@ -170,3 +170,17 @@ func TestInstallWithoutAPackage(t *testing.T) {
 		t.Errorf("systemctl %v", f.calls)
 	}
 }
+
+// After every stop, systemd runs stop-jobs, which counts an end without a
+// clean exit; an older program, without the command, does not fail the unit,
+// and an update on trial is not run.
+func TestUnitStopsJobsAfterACrash(t *testing.T) {
+	for unit, want := range map[string]string{
+		localFiles(false)[filepath.Join(localUnits, serviceUnit)]: "\nExecStopPost=-/bin/sh -c 'test -e " + localDir + "/update/trial || exec " + localBinary + " stop-jobs'\n",
+		units(PackagedBinary, "", "")[serviceUnit]:                "\nExecStopPost=-" + PackagedBinary + " stop-jobs\n",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("no %q in:\n%s", want, unit)
+		}
+	}
+}

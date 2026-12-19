@@ -17,6 +17,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/panics"
 )
 
 const (
@@ -60,6 +61,7 @@ type sender struct {
 
 	mu      sync.Mutex
 	problem string // for the owner
+	panics  panics.Limiter
 }
 
 // lane is the way for one kind of data.
@@ -89,9 +91,13 @@ func (s *sender) run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	wg.Go(func() {
-		for seen := int64(0); s.trail.journal.Wait(ctx, seen) == nil; s.wake() {
-			seen = s.trail.journal.Stats().Seq
-		}
+		// If this panics, rounds go on, and come later.
+		s.panics.Log(s.log, panics.Catch("waiting for the audit trail", func() error {
+			for seen := int64(0); s.trail.journal.Wait(ctx, seen) == nil; s.wake() {
+				seen = s.trail.journal.Stats().Seq
+			}
+			return nil
+		}))
 	})
 	for ctx.Err() == nil {
 		ending := false
@@ -149,7 +155,13 @@ func (s *sender) round(ctx context.Context, ending bool) time.Duration {
 			next = min(next, wait)
 			continue
 		}
-		more, err := l.send(ctx)
+		var more bool
+		// A panic is a failure to send, which is tried again later.
+		err := panics.Catch("sending", func() (err error) {
+			more, err = l.send(ctx)
+			return err
+		})
+		s.panics.Log(s.log, err)
 		if ctx.Err() != nil {
 			return time.Hour
 		}

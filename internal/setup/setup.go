@@ -142,10 +142,16 @@ func Stale() string {
 	return ""
 }
 
-// units returns the content of the unit files.
+// units returns the content of the unit files. With the guard, an update may
+// be on trial, and stop-jobs is not run from a program that has yet to prove
+// itself.
 func units(binary, guardLine, writable string) map[string]string {
+	stopJobs := binary + " stop-jobs"
+	if guardLine != "" {
+		stopJobs = "/bin/sh -c 'test -e " + filepath.Join(filepath.Dir(binary), "update", "trial") + " || exec " + stopJobs + "'"
+	}
 	return map[string]string{
-		serviceUnit: strings.NewReplacer("@BINARY@", binary, "@GUARD@", guardLine, "@WRITABLE@", writable).Replace(service),
+		serviceUnit: strings.NewReplacer("@BINARY@", binary, "@GUARD@", guardLine, "@WRITABLE@", writable, "@STOPJOBS@", stopJobs).Replace(service),
 		sliceUnit:   slice,
 	}
 }

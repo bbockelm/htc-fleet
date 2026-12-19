@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,39 @@ func TestCheckSelf(t *testing.T) {
 		if err := checkSelf("darwin", mine, agent.CheckOwnedByRoot); err == nil {
 			t.Error("a program of the user's own was accepted")
 		}
+	}
+}
+
+// stop-jobs does nothing after a clean exit, or while an update is on trial,
+// which the guard looks after; it touches neither Docker nor the state then.
+func TestStopJobsLeavesCleanEnds(t *testing.T) {
+	env := func(vars map[string]string) func(string) string {
+		return func(name string) string { return vars[name] }
+	}
+	type call struct {
+		why     string
+		crashed bool
+	}
+	var calls []call
+	stop := func(_ context.Context, why string, crashed bool) (bool, error) {
+		calls = append(calls, call{why, crashed})
+		return false, nil
+	}
+	for _, vars := range []map[string]string{
+		{"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"},
+		{"SERVICE_RESULT": "signal", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL"},
+		{},
+	} {
+		if err := stopJobs(t.Context(), env(vars), stop); err != nil {
+			t.Error(err)
+		}
+	}
+	want := []call{
+		{"htc-zygote ended without exiting cleanly (signal: killed KILL)", true},
+		{"htc-zygote stop-jobs was run", false},
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls %+v, want %+v", calls, want)
 	}
 }
 

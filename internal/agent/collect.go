@@ -13,6 +13,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/bbockelm/htc-fleet/internal/panics"
 )
 
 const (
@@ -50,6 +51,8 @@ type collector struct {
 	ctx    context.Context //nolint:containedctx // ends with Run, not with a call
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	panics panics.Limiter
 
 	mu        sync.Mutex
 	followers map[string]*follower // by container
@@ -119,7 +122,21 @@ func newCollector(cfg *Config, d dockerAPI, hidden *secrets, t *trail, log *slog
 	var err error
 	c.spool, err = openSpool(cfg, func(source string, lines int64) { c.losses.add(source, "no room was left to keep them", lines) })
 	c.ctx, c.cancel = context.WithCancel(context.Background())
-	c.wg.Go(c.keepOwn)
+	c.wg.Go(func() {
+		// One that panics starts again: the agent's own lines wait meanwhile,
+		// or are counted as lost.
+		for c.ctx.Err() == nil {
+			err := panics.Catch("keeping the agent's log", func() error {
+				c.keepOwn()
+				return nil
+			})
+			if err == nil {
+				return
+			}
+			c.panics.Log(c.log, err)
+			sleep(c.ctx, quietAfter)
+		}
+	})
 	return c, err
 }
 
@@ -164,17 +181,7 @@ func (c *collector) keepOwn() {
 		case line := <-c.own:
 			c.take(agentSource, "", docker.LogLine{Time: line.at, Text: line.text})
 		case <-tick.C:
-			c.mu.Lock()
-			for source, g := range c.gates {
-				if time.Since(g.noticed) >= quietAfter {
-					c.admit(source)
-				}
-			}
-			keep := func(name string) bool { return name == agentSource || c.present[name] }
-			if err := c.spool.forget(keep); err != nil {
-				c.log.Error("could not delete old logs", "error", err)
-			}
-			c.mu.Unlock()
+			c.tidy()
 			if lost := c.ownLost.Swap(0); lost > 0 {
 				c.losses.add(agentSource, "there were too many", lost)
 			}
@@ -189,6 +196,22 @@ func (c *collector) keepOwn() {
 				}
 			}
 		}
+	}
+}
+
+// tidy writes down the lines that quiet sources dropped, and deletes the logs
+// of components that are gone.
+func (c *collector) tidy() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for source, g := range c.gates {
+		if time.Since(g.noticed) >= quietAfter {
+			c.admit(source)
+		}
+	}
+	keep := func(name string) bool { return name == agentSource || c.present[name] }
+	if err := c.spool.forget(keep); err != nil {
+		c.log.Error("could not delete old logs", "error", err)
 	}
 }
 
@@ -319,7 +342,11 @@ func (c *collector) follow(b *box) *follower {
 	c.wg.Go(func() {
 		defer cancel()
 		defer close(f.done)
-		err := c.docker.Follow(ctx, b.ID, c.spool.resume(b.name, b.ID), func(l docker.LogLine) { c.take(b.name, b.ID, l) })
+		// A panic loses the connection, as an error does.
+		err := panics.Catch("reading a log", func() error {
+			return c.docker.Follow(ctx, b.ID, c.spool.resume(b.name, b.ID), func(l docker.LogLine) { c.take(b.name, b.ID, l) })
+		})
+		c.panics.Log(c.log, err)
 		if err != nil && !docker.IsNotFound(err) && ctx.Err() == nil {
 			f.err = err
 			c.log.Warn("lost the connection to a log", "component", b.name, "error", err)
@@ -335,13 +362,17 @@ func (c *collector) finish(ctx context.Context, b *box) {
 	if c == nil || b.State == "created" {
 		return
 	}
-	c.mu.Lock()
-	if c.ctx.Err() != nil {
-		c.mu.Unlock()
+	f := func() *follower {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.ctx.Err() != nil {
+			return nil
+		}
+		return c.follow(b)
+	}()
+	if f == nil {
 		return
 	}
-	f := c.follow(b)
-	c.mu.Unlock()
 	limit := time.NewTimer(lastWords)
 	defer limit.Stop()
 	select {
