@@ -309,7 +309,7 @@ func (p *browser) do(method, path string, body any) (int, string, http.Header) {
 		p.f.t.Fatal(err)
 	}
 	if p.cookie != "" {
-		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: p.cookie}) //nolint:gosec // a request's cookie
+		req.AddCookie(&http.Cookie{Name: p.f.srv.cookieName(sessionCookie), Value: p.cookie}) //nolint:gosec // a request's cookie
 	}
 	if method != http.MethodGet {
 		req.Header.Set("Content-Type", "application/json")

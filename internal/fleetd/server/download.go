@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/installer"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
 	"github.com/bbockelm/htc-fleet/release"
 )
@@ -64,6 +65,36 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request, _ *reques
 		return
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(script))
+}
+
+// windowsScript is the script that installs a Windows PC, or why there is none.
+func (s *Server) windowsScript() (script []byte, why string) {
+	if s.windows == nil {
+		return nil, "This service was set up without a package for Windows."
+	}
+	p := installer.WindowsParams{ServiceURL: s.cfg.PublicURL, MSI: installer.Build{URL: s.windows.URL, SHA256: s.windows.SHA256}}
+	for _, k := range s.cfg.Keys() {
+		p.ReleaseKeys = append(p.ReleaseKeys, release.FormatPublicKey(k))
+	}
+	script, err := installer.RenderWindows(p)
+	if err != nil {
+		return nil, "An install script cannot be made with this service's settings: " + err.Error()
+	}
+	return script, ""
+}
+
+// installWindows serves the script that a person pipes into PowerShell.
+func (s *Server) installWindows(w http.ResponseWriter, r *http.Request, _ *request) {
+	if !s.downloadAllowed(w, r) {
+		return
+	}
+	script, why := s.windowsScript()
+	if why != "" {
+		http.Error(w, why, http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(script))
 }
 

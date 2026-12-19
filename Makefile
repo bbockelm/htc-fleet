@@ -7,15 +7,20 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 MODULE  := $(shell $(GO) list -m)
 LDFLAGS := -s -w -X $(MODULE)/version.Version=$(VERSION) -X $(MODULE)/version.Commit=$(COMMIT)
 GOBUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)"
-# The release's Mac package, which htc-fleetd's install page offers: its
-# address, its SHA-256, and true if it is signed. The release workflow sets
-# them.
+# The release's Mac package and its MSI for Windows, which htc-fleetd's install
+# page offers: their addresses, their SHA-256, and true if they are signed. The
+# release workflow sets them.
 MAC_PACKAGE_URL    ?=
 MAC_PACKAGE_SHA256 ?=
 MAC_PACKAGE_SIGNED ?=
 MAC_LDFLAGS := $(if $(MAC_PACKAGE_URL),-X $(MODULE)/internal/fleetd/builds.MacURL=$(MAC_PACKAGE_URL) \
 	-X $(MODULE)/internal/fleetd/builds.MacSHA256=$(MAC_PACKAGE_SHA256) -X $(MODULE)/internal/fleetd/builds.MacSigned=$(MAC_PACKAGE_SIGNED))
-FLEETD_BUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS) $(MAC_LDFLAGS)"
+WINDOWS_PACKAGE_URL    ?=
+WINDOWS_PACKAGE_SHA256 ?=
+WINDOWS_PACKAGE_SIGNED ?=
+WINDOWS_LDFLAGS := $(if $(WINDOWS_PACKAGE_URL),-X $(MODULE)/internal/fleetd/builds.WindowsURL=$(WINDOWS_PACKAGE_URL) \
+	-X $(MODULE)/internal/fleetd/builds.WindowsSHA256=$(WINDOWS_PACKAGE_SHA256) -X $(MODULE)/internal/fleetd/builds.WindowsSigned=$(WINDOWS_PACKAGE_SIGNED))
+FLEETD_BUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS) $(MAC_LDFLAGS) $(WINDOWS_LDFLAGS)"
 # For programs that run during the build, whatever GOOS and GOARCH say.
 HOSTGO  := env -u GOOS -u GOARCH
 

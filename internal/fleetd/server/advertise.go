@@ -51,7 +51,7 @@ const (
 
 // hostStates are the keys of describe, which the self ad counts.
 var hostStates = []string{"running", "updating", "unassigned", "paused", "suspended", "failed", "rolled-back", "refused",
-	"offline", "new", "attention", "unknown", "awaiting", "revoked"}
+	"offline", "new", "attention", "distress", "unknown", "awaiting", "revoked"}
 
 // sendAds sends ads to one collector with one command, and returns an error
 // for each ad that did not go.

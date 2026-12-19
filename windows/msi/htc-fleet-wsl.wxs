@@ -2,7 +2,7 @@
   htc-fleet for Windows: htc-wsl.exe, its service, and the distribution's
   root file system. build.ps1 builds it with WiX 5:
 
-    msiexec /i htc-fleet-wsl-1.2.3-x64.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...
+    msiexec /i htc-fleet-wsl-v1.2.3-x64.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...
 
   The two properties go to C:\ProgramData\htc-fleet\config.d\00-install.conf
   through "htc-wsl setup"; every other setting is in that directory.

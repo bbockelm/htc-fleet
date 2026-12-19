@@ -120,13 +120,18 @@
     $deadline = (Get-Date).AddMinutes(10)
     do {
         Start-Sleep -Seconds 5
-        $status = Invoke-Program $htcWsl 'status'
-    } until (($status -join "`n") -match 'Distribution: running' -or (Get-Date) -gt $deadline)
-    if (($status -join "`n") -notmatch 'Distribution: running') {
-        Say ($status -join "`n")
-        Fail "the distribution did not start; see C:\ProgramData\htc-fleet\log\htc-wsl.log"
+        # It succeeds once htc-zygote answers. The distribution may start again
+        # for its settings, but not while jobs run, as after an upgrade.
+        $status = (Invoke-Program $htcWsl 'status') -join "`n"
+        $ready = $LASTEXITCODE -eq 0 -and -not ($status -match '(?m)^Restart: ' -and $status -match '(?m)^Jobs running: 0')
+    } until ($ready -or (Get-Date) -gt $deadline)
+    if (-not $ready) {
+        Say $status
+        Fail "htc-zygote did not start in the distribution; see C:\ProgramData\htc-fleet\log\htc-wsl.log"
     }
-    if (Test-Console) {
+    if ($status -notmatch '(?m)^Not enrolled yet') {
+        Say "Installed."
+    } elseif (Test-Console) {
         & $htcWsl enroll
         if ($LASTEXITCODE -ne 0) { Say "To connect this PC later: htc-wsl enroll" }
     } else {

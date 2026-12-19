@@ -108,11 +108,11 @@ jobs:
       - name: Serve the MSI and install.ps1 from this machine
         shell: pwsh
         run: |
-          $msi = 'bin/windows/htc-fleet-wsl-0.0.1-x64.msi'
+          $msi = 'bin/windows/htc-fleet-wsl-0.0.1-x64-unsigned.msi'
           $sum = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
           Get-Content keys/ci.pub, keys/offline.pub | Set-Content -Encoding ascii bin/windows/release-keys
           go run ./windows/tools/render-installer -service https://fleet.invalid -keys bin/windows/release-keys `
-            -msi http://127.0.0.1:8765/htc-fleet-wsl-0.0.1-x64.msi -sha256 $sum -loopback-msi |
+            -msi http://127.0.0.1:8765/htc-fleet-wsl-0.0.1-x64-unsigned.msi -sha256 $sum -loopback-msi |
             Set-Content -Encoding utf8 bin/windows/install.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $errors = $null
@@ -179,7 +179,7 @@ jobs:
       - name: Uninstall
         shell: pwsh
         run: |
-          $msi = (Resolve-Path 'bin\windows\htc-fleet-wsl-0.0.1-x64.msi').Path
+          $msi = (Resolve-Path 'bin\windows\htc-fleet-wsl-0.0.1-x64-unsigned.msi').Path
           $data = "$env:ProgramData\htc-fleet"
           $sid = (Get-LocalUser htc-fleet).SID.Value
           $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"

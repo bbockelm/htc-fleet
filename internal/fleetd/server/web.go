@@ -115,12 +115,25 @@ type webSessionInfo struct {
 	Repository map[string]string `json:"repository,omitempty"`
 	// Mac is the package for Macs. Only staff are told of one that is not
 	// signed.
-	Mac      *webMacPackage `json:"mac,omitempty"`
-	Awaiting int            `json:"awaiting,omitempty"` // for staff
+	Mac *webMacPackage `json:"mac,omitempty"`
+	// Windows is the installation of Windows PCs. Only staff are told of one
+	// whose MSI is not signed.
+	Windows  *webWindows `json:"windows,omitempty"`
+	Awaiting int         `json:"awaiting,omitempty"` // for staff
 }
 
 // webMacPackage is htc-zygote, htc-mac and HTCondor in one package for Macs.
 type webMacPackage struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
+	URL     string `json:"url"`
+	Signed  bool   `json:"signed"`
+}
+
+// webWindows is htc-fleet for Windows, and the command that installs it.
+type webWindows struct {
+	Install string `json:"install"`
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	SHA256  string `json:"sha256"`
@@ -170,6 +183,12 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 	}
 	if m := s.mac; m != nil && (m.Signed || q.staff) {
 		out.Mac = &webMacPackage{Name: m.Name, Version: version.Version, SHA256: m.SHA256, URL: m.URL, Signed: m.Signed}
+	}
+	if m := s.windows; m != nil && (m.Signed || q.staff) {
+		if _, why := s.windowsScript(); why == "" {
+			out.Windows = &webWindows{Install: "irm " + s.cfg.PublicURL + "/install.ps1 | iex", Name: m.Name, Version: version.Version,
+				SHA256: m.SHA256, URL: m.URL, Signed: m.Signed}
+		}
 	}
 	if q.staff {
 		waiting, err := s.store.HostsAwaiting(r.Context(), s.cfg.Enrollment.ApprovalLifetime.D())

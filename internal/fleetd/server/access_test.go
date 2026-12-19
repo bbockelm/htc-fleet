@@ -28,6 +28,7 @@ var rules = map[string]access{
 	"GET /login":                              anyone,
 	"GET /login/callback":                     visitor,
 	"GET /install.sh":                         anyone,
+	"GET /install.ps1":                        anyone,
 	"GET /download/{file}":                    anyone,
 	"GET /download/packages/{file}":           anyone,
 	"GET /release-keys":                       anyone,

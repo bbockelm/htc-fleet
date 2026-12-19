@@ -1,4 +1,4 @@
-# Builds htc-fleet-wsl-VERSION-x64.msi from what "make windows" put in
+# Builds htc-fleet-wsl-VERSION-x64-unsigned.msi from what "make windows" put in
 # bin\windows: htc-wsl.exe and htc-fleet-wsl.tar.gz. Needs WiX 5:
 #   dotnet tool install --global wix --version 5.0.2
 #
@@ -22,10 +22,10 @@ $Out = (Resolve-Path $Out).Path
 Copy-Item -Force (Join-Path $here '..\..\LICENSE') (Join-Path $BinDir 'LICENSE.txt')
 
 # Signing goes here, once there is a certificate: htc-wsl.exe before it goes
-# into the MSI, then the MSI.
+# into the MSI, then the MSI, whose name then loses "-unsigned".
 #   signtool sign /fd SHA256 /tr <timestamp URL> /td SHA256 ... "$BinDir\htc-wsl.exe"
 
-$msi = Join-Path $Out "htc-fleet-wsl-$Version-x64.msi"
+$msi = Join-Path $Out "htc-fleet-wsl-$Version-x64-unsigned.msi"
 wix build -arch x64 -d "Version=$msiVersion" -d "BinDir=$BinDir" -o $msi (Join-Path $here 'htc-fleet-wsl.wxs')
 if ($LASTEXITCODE -ne 0) { throw "wix build failed with $LASTEXITCODE" }
 
