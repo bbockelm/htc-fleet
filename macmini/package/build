@@ -3,8 +3,8 @@
 #
 #   package/build HTCONDOR VERSION OUT.pkg
 #
-# HTCONDOR is a release directory built for arm64 macOS. make-pkg says which
-# settings sign and notarize the package; without them it is unsigned.
+# HTCONDOR is a release directory as build-htcondor makes it. make-pkg says
+# which settings sign and notarize the package; without them it is unsigned.
 set -euo pipefail
 [ $# = 3 ] || { sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
