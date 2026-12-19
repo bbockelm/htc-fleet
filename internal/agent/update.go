@@ -371,7 +371,7 @@ func (a *Agent) Prove(ctx context.Context) error {
 	if err := errors.Join(err, p.endTrial()); err != nil {
 		return err
 	}
-	if err := changeRuns(a.cfg.stateDir, func(r *runs) {
+	if err := changeRuns(a.cfg, func(r *runs) {
 		if r.Running != nil {
 			m := *r.Running
 			m.Trial = false

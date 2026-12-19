@@ -74,6 +74,8 @@ type Options struct {
 	hasGPU func() bool
 	// boot replaces bootID, for tests.
 	boot func() string
+	// invocation replaces systemd's ID of this run of the unit, for tests.
+	invocation func() string
 	// makePlan replaces makePlan, for tests.
 	makePlan func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform string) (*plan, error)
 }
@@ -98,8 +100,12 @@ func New(cfg *Config, opts Options) (*Agent, func(), error) {
 	if opts.boot == nil {
 		opts.boot = func() string { return bootID(cfg.runDir) }
 	}
+	if opts.invocation == nil {
+		opts.invocation = func() string { return os.Getenv("INVOCATION_ID") }
+	}
 	early := cmp.Or(opts.Log, slog.Default())
-	hold, stoppedBy := heldBack(cfg, opts.Docker, opts.boot(), opts.Program.onTrial(), early.Warn)
+	hold, stoppedBy := heldBack(cfg, opts.Docker, runMark{Boot: opts.boot(), Since: time.Now(),
+		Trial: opts.Program.onTrial(), Invocation: opts.invocation()}, early.Warn)
 	a, err := open(cfg, opts)
 	if err != nil {
 		unlock()
@@ -214,7 +220,7 @@ func (a *Agent) tell(hold *held, s *stopped) {
 			"components", strings.Join(s.Components, ","), "error", s.Error)
 		a.trail.record(auditJobsStopped, audit.AppEvent{Subject: "agent", Reason: s.Why, Error: s.Error,
 			Details: map[string]any{"Components": s.Components, "At": s.At}})
-		if err := changeRuns(a.cfg.stateDir, func(r *runs) { r.Stopped = nil }); err != nil {
+		if err := changeRuns(a.cfg, func(r *runs) { r.Stopped = nil }); err != nil {
 			a.log.Error("could not note that the stop was reported", "error", err)
 		}
 	}
@@ -225,9 +231,10 @@ func (a *Agent) tell(hold *held, s *stopped) {
 	}
 }
 
-// lock keeps two agents from using one state directory.
+// lock keeps two agents from using one state directory. Opened for reading, it
+// also works while the disk is read-only.
 func lock(dir string) (func(), error) {
-	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // our own directory
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDONLY, 0o600) //nolint:gosec // our own directory
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +246,8 @@ func lock(dir string) (func(), error) {
 
 // Run works until ctx ends and then stops all components. If leave is closed, or
 // this program has been replaced, it returns at once, and the components go on
-// until an agent runs again.
+// until an agent runs again. Whichever it is, this run did not crash. The lock
+// must be held until it returns.
 func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	a.trail.started(a.engine.program.Sum)
 	side, cancel := context.WithCancel(ctx)
@@ -273,6 +281,7 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	<-sent
 	cancel()
 	wg.Wait()
+	a.ended()
 }
 
 // keepUp runs a part of the agent that goes on until ctx ends. If it panics,

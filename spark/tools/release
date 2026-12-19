@@ -86,6 +86,10 @@ def add_vpn(release):
     variables["CCB_OUTBOUND_NEXT_HOP"] = {
         "type": "string", "pattern": r"wss://[A-Za-z0-9._:/-]+",
         "description": "The broker at the other end of the tunnel, such as wss://ccb.example.org/ccb/tunnel"}
+    variables["USE_OUTBOUND_CCB"] = {
+        "type": "bool", "default": "false",
+        "description": "Whether HTCondor's own connections, to the pool and to access points, go through the tunnel too. "
+                       "Images and files that jobs name by URL are still fetched directly."}
     parts = {c["name"]: c for c in release["components"]}
     sockets = {"type": "bind", "source": "/run/htc-ccb", "target": "/run/htc-ccb", "create": True}
     plugins = {"type": "bind", "source": "/run/docker/plugins", "target": "/run/docker/plugins", "create": True}
@@ -103,6 +107,9 @@ def add_vpn(release):
     ep["mounts"] += [sockets, dict(plugins, read_only=True)]
     files = ep["files"]
     files.insert(next(i for i, f in enumerate(files) if "layer" in f), {"path": "condor.d/15-vpn.conf", "template": "@ep.vpn.conf"})
+    # After the last layer, whose USE_OUTBOUND_CCB it reads
+    files.insert(max(i for i, f in enumerate(files) if "layer" in f) + 1,
+                 {"path": "condor.d/85-outbound.conf", "template": "@ep.outbound.conf"})
 
 
 def main():

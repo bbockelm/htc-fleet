@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -373,5 +374,10 @@ func RefuseConfig(ctx context.Context, cfg *Config, d dockerAPI, why error) erro
 		}
 		t.close()
 	}
-	return errors.Join(err, StopAll(ctx, cfg, d, false))
+	if stop := StopAll(ctx, cfg, d, false); stop != nil {
+		return errors.Join(err, stop)
+	}
+	// Nothing is left that would go on without an agent, so this end is none
+	// to count.
+	return errors.Join(err, changeRuns(cfg, func(r *runs) { r.Running, r.Counted = nil, os.Getenv("INVOCATION_ID") }))
 }

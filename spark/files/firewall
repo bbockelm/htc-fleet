@@ -6,9 +6,9 @@
     firewall --blocked   print the networks they block
 
 Jobs never reach this machine's networks, its own VPNs included. The exceptions: the
-pool on port 9618 at any address; the broker on its port at its public addresses, or
-at those in ALLOW_NETS; the networks of ALLOW_NETS; and the machine's resolvers on
-port 53.
+pool on port 9618 at any address, unless HTCondor reaches it through the broker; the
+broker on its port at its public addresses, or at those in ALLOW_NETS; the networks of
+ALLOW_NETS; and the machine's resolvers on port 53.
 
 The rules decide each packet as it comes, without a list of this machine's networks:
 a packet from the jobs or the execution point is let out only if the route it takes
@@ -296,6 +296,9 @@ def lookup(name, family=socket.AF_INET, timeout=5.0):
 
 
 def pool_name():
+    """The pool that the execution point reaches directly, or "" if it goes through the broker."""
+    if setting("OUTBOUND_CCB") == ["true"]:
+        return ""
     found = setting("POOL")
     return found[0] if found else ""
 
