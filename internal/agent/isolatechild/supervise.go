@@ -140,15 +140,13 @@ func (s *Supervisor) serve(ctx context.Context) (why string) {
 		return why
 	}
 	// Once it has ended, since it may write until then.
-	quit := make(chan struct{})
 	defer func() {
-		close(quit)
 		if closer, ok := c.Out.(io.Closer); ok {
 			_ = closer.Close()
 		}
 	}()
 	if err := s.catch("following the isolation's process", func() error {
-		why = s.follow(ctx, c, quit)
+		why = s.follow(ctx, c)
 		return nil
 	}); err != nil {
 		why = "could not be followed: " + err.Error()
@@ -175,9 +173,12 @@ func (s *Supervisor) down(why string) {
 	})
 }
 
-// follow serves a process until it fails, and says why, or ctx ends. What it
-// starts goes on until quit is closed.
-func (s *Supervisor) follow(ctx context.Context, c *Child, quit <-chan struct{}) string {
+// follow serves a process until it fails, and says why, or ctx ends. What the
+// process says after that is still read, until its output ends, so that it
+// does not wait for a reader before it ends; only its log is kept.
+func (s *Supervisor) follow(ctx context.Context, c *Child) string {
+	over := make(chan struct{})
+	defer close(over)
 	msgs := make(chan *Message)
 	failed := make(chan error, 2)
 	go func() {
@@ -190,15 +191,17 @@ func (s *Supervisor) follow(ctx context.Context, c *Child, quit <-chan struct{})
 				}
 				select {
 				case msgs <- m:
-				case <-quit:
-					return nil
+				case <-over:
+					if m.Log != nil {
+						s.forward(m.Log)
+					}
 				}
 			}
 		})
 	}()
 	sends := make(chan sent)
 	go func() {
-		failed <- s.catch("writing to the isolation's process", func() error { return s.write(c, quit, sends) })
+		failed <- s.catch("writing to the isolation's process", func() error { return s.write(c, over, sends) })
 	}()
 
 	st := &serving{start: time.Now()}

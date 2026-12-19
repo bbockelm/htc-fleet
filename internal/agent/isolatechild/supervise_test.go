@@ -264,6 +264,28 @@ func TestSupervisorStopsChildAtEnd(t *testing.T) {
 	}
 }
 
+// TestSupervisorReadsToTheEnd: a child that says much while it ends is not
+// kept waiting, and its log is kept.
+func TestSupervisorReadsToTheEnd(t *testing.T) {
+	ended := make(chan struct{})
+	l := &launcher{scripts: []func(context.Context, *fake){func(ctx context.Context, f *fake) {
+		defer close(ended)
+		healthy(ctx, f)
+		for range 10 {
+			f.send(Message{Status: &Status{Passes: 1}})
+			f.send(Message{Log: &Log{Msg: "ending"}})
+		}
+		if ctx.Err() != nil {
+			t.Error("killed rather than asked")
+		}
+	}}}
+	supervise(t, l, func(*watcher) {
+		time.Sleep(time.Minute)
+		synctest.Wait()
+	})
+	<-ended
+}
+
 // TestSupervisorForwardsLogs: the child's records are in the agent's log,
 // at their level, with what they say.
 func TestSupervisorForwardsLogs(t *testing.T) {
