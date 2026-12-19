@@ -1,4 +1,5 @@
-package agent
+// Package acl reads access control lists.
+package acl
 
 import (
 	"encoding/binary"
@@ -32,9 +33,9 @@ const (
 // rootGUID is root's in access control entries.
 var rootGUID = [16]byte{0xff, 0xff, 0xee, 0xee, 0xdd, 0xdd, 0xcc, 0xcc, 0xbb, 0xbb, 0xaa, 0xaa, 0, 0, 0, 0}
 
-// checkACL refuses a file or directory with an access control entry that
-// lets anybody but root change it, or what it holds.
-func checkACL(path string) error {
+// Check refuses a file or directory with an access control entry that lets
+// anybody but root change it, or what it holds.
+func Check(path string) error {
 	filesec, err := extendedSecurity(path)
 	if err != nil || filesec == nil {
 		return err
