@@ -205,6 +205,8 @@ jobs:
               if (Test-Path $dir) { "== $dir"; Get-ChildItem $dir -Recurse -Force -ErrorAction Continue | Select-Object -First 200 -ExpandProperty FullName }
             }
             if (Test-Path "$data\log\remove.log") { "== remove.log"; Get-Content "$data\log\remove.log" }
+            '== the event log'
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'htc-wsl' } -MaxEvents 3 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
             '== processes'
             Get-Process -IncludeUserName | Where-Object { $_.UserName -match 'htc-fleet' -or $_.Name -match 'wsl|vmmem|vmwp' } | Format-Table Id, Name, UserName
             throw "still there: $($left -join ', ')"

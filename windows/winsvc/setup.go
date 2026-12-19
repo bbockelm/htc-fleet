@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/windows/svc/eventlog"
+
 	"github.com/bbockelm/htc-fleet/windows/service"
 	"github.com/bbockelm/htc-fleet/windows/wsl"
 )
@@ -71,7 +73,9 @@ const removeWait = time.Minute
 // Remove is the command "remove", which the installer runs as SYSTEM when
 // it uninstalls, after stopping the service: htc-zygote leaves the fleet,
 // and the distribution, htc-fleet and htc-wsl's data go. If something stays,
-// remove.log in htc-wsl's log directory says what and why.
+// remove.log in htc-wsl's log directory says what and why, and so does an
+// error in the Application event log, from the source htc-wsl. The uninstall
+// goes on either way.
 func Remove(ctx context.Context, out io.Writer) error {
 	p, err := DefaultPaths()
 	if err != nil {
@@ -85,6 +89,7 @@ func Remove(ctx context.Context, out io.Writer) error {
 	}
 	_, _ = fmt.Fprintln(&said, err)
 	dir := filepath.Dir(p.Log)
+	err = errors.Join(err, reportLeft(filepath.Join(dir, "remove.log"), said.String()))
 	for _, d := range []string{p.Data, dir} {
 		if merr := mkdirACL(d, sddlAdmins); merr != nil {
 			return errors.Join(err, merr)
@@ -107,6 +112,24 @@ func remove(ctx context.Context, p Paths, out io.Writer) error {
 	}
 	errs = append(errs, until(ctx, removeWait, func() error { return os.RemoveAll(p.Data) }))
 	return errors.Join(errs...)
+}
+
+// eventSource is the source of htc-wsl's events in the Application log.
+const eventSource = "htc-wsl"
+
+// reportLeft puts what remove said into the Application event log, where
+// whoever uninstalled will see it.
+func reportLeft(file, said string) error {
+	if err := eventlog.InstallAsEventCreate(eventSource, eventlog.Error); err != nil && !strings.HasSuffix(err.Error(), "already exists") {
+		return fmt.Errorf("the event source: %w", err)
+	}
+	l, err := eventlog.Open(eventSource)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = l.Close() }()
+	return l.Error(1, "Uninstalling HTC Fleet left some of it on this PC; "+file+" has this:\r\n"+
+		strings.ReplaceAll(said, "\n", "\r\n"))
 }
 
 // unregister has htc-zygote leave the fleet, and deletes the distribution and

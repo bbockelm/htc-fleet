@@ -22,7 +22,8 @@ func wslExe() string {
 	return filepath.Join(os.Getenv("SystemRoot"), "System32", "wsl.exe")
 }
 
-// Command is a program that runs as htc-fleet.
+// Command is a program that runs as htc-fleet, with pipes of its own: the
+// service runs the link so.
 func (s *Session) Command(ctx context.Context, program string, args ...string) (*exec.Cmd, error) {
 	env, err := s.Token.Environ(false)
 	if err != nil {
@@ -37,18 +38,21 @@ func (s *Session) Command(ctx context.Context, program string, args ...string) (
 
 // WSL runs wsl.exe as htc-fleet and returns what it printed.
 func (s *Session) WSL(ctx context.Context, args ...string) (string, error) {
-	cmd, err := s.Command(ctx, wslExe(), args...)
-	if err != nil {
-		return "", err
-	}
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err = cmd.Run()
-	text := strings.TrimSpace(strings.ReplaceAll(out.String(), "\x00", ""))
+	out, err := s.run(ctx, append([]string{wslExe()}, args...))
+	text := strings.TrimSpace(strings.ReplaceAll(string(out), "\x00", ""))
 	if err != nil {
 		return text, fmt.Errorf("wsl %s: %w: %s", strings.Join(args, " "), err, text)
 	}
 	return text, nil
+}
+
+// run runs a program as htc-fleet, in its profile, until it ends.
+func (s *Session) run(ctx context.Context, argv []string) ([]byte, error) {
+	env, err := s.Token.Environ(false)
+	if err != nil {
+		return nil, err
+	}
+	return runAs(ctx, s.Token, s.Profile, append(env, "WSL_UTF8=1"), argv)
 }
 
 // Registered says whether htc-fleet has its distribution.
@@ -78,11 +82,7 @@ func (s *Session) Configure(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cmd, err := s.Command(ctx, exe, "wsl-flags")
-	if err != nil {
-		return err
-	}
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := s.run(ctx, []string{exe, "wsl-flags"}); err != nil {
 		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
 	}
 	return nil

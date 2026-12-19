@@ -550,7 +550,9 @@ func TestServiceCommandWhenDown(t *testing.T) {
 	f.get(func() { _ = f.current.Close() })
 	select {
 	case err := <-done:
-		t.Logf("the command ended: %v", err)
+		if err == nil {
+			t.Error("a command whose link ended was answered as done")
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the command was not answered")
 	}

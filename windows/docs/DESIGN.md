@@ -227,7 +227,7 @@ It runs `htc-wsl setup`, which makes the directories, `htc-fleet` (with a new pa
 
 ### Removing
 
-Uninstalling, but not upgrading, runs `htc-wsl remove` after the service stops: `htc-zygote remove` in the distribution, `wsl --unregister htc-fleet`, `wsl --shutdown` as `htc-fleet`, then it deletes `htc-fleet`, its profile and `C:\ProgramData\htc-fleet`. What Windows still has in use it tries again for a minute; what stays is listed in `C:\ProgramData\htc-fleet\log\remove.log`.
+Uninstalling, but not upgrading, runs `htc-wsl remove` after the service stops: `htc-zygote remove` in the distribution, `wsl --unregister htc-fleet`, `wsl --shutdown` as `htc-fleet`, then it deletes `htc-fleet`, its profile and `C:\ProgramData\htc-fleet`. What Windows still has in use it tries again for a minute; what stays is listed in `C:\ProgramData\htc-fleet\log\remove.log` and in an error from the source `htc-wsl` in the Application event log, and the uninstall ends all the same. Each `wsl.exe` command that `htc-wsl` runs as `htc-fleet`, all but the link, starts with an empty `lpDesktop`, and so gets the window station of `htc-fleet`'s logon session and not that of the process that runs it.
 
 ## Owner controls
 

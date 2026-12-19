@@ -61,8 +61,9 @@ administrators may pause and resume. Administrators may run all of them.
 
 Remove "HTC Fleet" in Settings, Apps, Installed apps, or run `msiexec /x` with
 the package. This removes the distribution, the `htc-fleet` account and
-`C:\ProgramData\htc-fleet`. If something cannot be removed,
-`C:\ProgramData\htc-fleet\log\remove.log` says what.
+`C:\ProgramData\htc-fleet`. If something cannot be removed, the uninstall
+still ends, and `C:\ProgramData\htc-fleet\log\remove.log` and an error from
+`htc-wsl` in the Application event log say what stays.
 
 ## For IT
 

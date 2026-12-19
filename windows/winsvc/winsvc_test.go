@@ -3,6 +3,7 @@
 package winsvc
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -274,5 +275,43 @@ func TestProgramOf(t *testing.T) {
 	}
 	if !samePath(`C:\Program Files\X.exe`, `c:\program files\x.exe`) || samePath(`C:\a.exe`, `C:\b.exe`) {
 		t.Error("samePath")
+	}
+}
+
+// runAs with this process's own token: output, exit status, environment, a
+// cancelled context.
+func TestRunAs(t *testing.T) {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ALL_ACCESS, &token); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = token.Close() }()
+	cmd := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
+	dir := t.TempDir()
+	env := append(os.Environ(), "HTC_RUNAS=here")
+	out, err := runAs(t.Context(), token, dir, env, []string{cmd, "/c", "echo %HTC_RUNAS% & cd & exit 3"})
+	if err == nil || err.Error() != "exit status 3" {
+		t.Errorf("err = %v", err)
+	}
+	if text := string(out); !strings.Contains(text, "here") || !strings.Contains(strings.ToLower(text), strings.ToLower(dir)) {
+		t.Errorf("out = %q", text)
+	}
+	if out, err := runAs(t.Context(), token, dir, env, []string{cmd, "/c", "echo ok"}); err != nil || strings.TrimSpace(string(out)) != "ok" {
+		t.Errorf("out = %q, err = %v", out, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := runAs(ctx, token, dir, env, []string{cmd, "/c", "ping -n 600 127.0.0.1"})
+		done <- err
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a cancelled program ended well")
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("a cancelled program went on")
 	}
 }
