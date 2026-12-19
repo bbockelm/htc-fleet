@@ -28,6 +28,6 @@ func describePlatform(m *api.Machine) {
 		m.OS = "macOS " + strings.TrimSpace(string(out))
 	}
 	if chip, err := unix.Sysctl("machdep.cpu.brand_string"); err == nil {
-		m.GPU = chip
+		m.GPU, m.GPUs = chip, 1
 	}
 }

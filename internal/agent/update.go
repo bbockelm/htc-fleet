@@ -87,6 +87,16 @@ func SumOf(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), err
 }
 
+// onTrial reports whether an update is on trial, as the guard sees it: until
+// it proves itself, the guard takes it back if it fails.
+func (p *Program) onTrial() bool {
+	if p == nil {
+		return false
+	}
+	_, err := os.Stat(p.file("trial"))
+	return err == nil
+}
+
 func (p *Program) file(name string) string {
 	return filepath.Join(filepath.Dir(p.Path), "update", name)
 }
@@ -360,6 +370,15 @@ func (a *Agent) Prove(ctx context.Context) error {
 	})
 	if err := errors.Join(err, p.endTrial()); err != nil {
 		return err
+	}
+	if err := changeRuns(a.cfg.stateDir, func(r *runs) {
+		if r.Running != nil {
+			m := *r.Running
+			m.Trial = false
+			r.Running = &m
+		}
+	}); err != nil {
+		a.log.Error("could not note that this version works", "error", err)
 	}
 	a.log.Info("this version works")
 	a.trail.record(auditUpdateProven, audit.AppEvent{Subject: p.Sum, Details: map[string]any{"Version": p.trial.Version, "Epoch": p.trial.Epoch}})

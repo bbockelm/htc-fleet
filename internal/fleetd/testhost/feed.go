@@ -39,6 +39,14 @@ func (h *Host) SendLogs(ctx context.Context, b api.LogBatch) (int64, error) {
 	return a.Next, err
 }
 
+// SendActivity sends records of what the host did and returns which the
+// service wants next.
+func (h *Host) SendActivity(ctx context.Context, b api.ActivityBatch) (int64, error) {
+	var a api.Ack
+	err := h.post(ctx, api.ActivityPath, b, &a)
+	return a.Next, err
+}
+
 // Trail is an audit journal of a host.
 type Trail struct {
 	journal *audit.Journal

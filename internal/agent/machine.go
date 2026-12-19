@@ -32,8 +32,10 @@ func describeMachine() api.Machine {
 	gpus, _ := filepath.Glob("/proc/driver/nvidia/gpus/*/information")
 	for _, g := range gpus {
 		if model := field(g, "Model:"); model != "" {
-			m.GPU = model
-			break
+			if m.GPU == "" {
+				m.GPU = model
+			}
+			m.GPUs++
 		}
 	}
 	m.Platform = runtime.GOOS + "/" + runtime.GOARCH

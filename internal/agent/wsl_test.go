@@ -52,11 +52,13 @@ func TestWindowsPC(t *testing.T) {
 		logs := w.inWindows(m)
 		logs("one", "two")
 		w.start(0)
-		has := func(want ...string) func() bool { return func() bool { return slices.Equal(w.sentLogs(windowsSource), want) } }
+		has := func(want ...string) func() bool {
+			return func() bool { return slices.Equal(w.sentLogs(windowsSource), want) }
+		}
 		w.until("the first lines", time.Minute, has("one", "two"))
 		got := w.fleet.Status().Machine
 		want := api.Machine{Hostname: "PC-1", Product: "Acme Desk 1", Serial: "S1", Host: release.HostWSL, WindowsBuild: "26100.1", ReportingKey: "ml-dsa-87:AAAA",
-			Platform: got.Platform, Arch: got.Arch, OS: got.OS, CPUs: got.CPUs, MemoryMB: got.MemoryMB, GPU: got.GPU, Zygote: got.Zygote}
+			Platform: got.Platform, Arch: got.Arch, OS: got.OS, CPUs: got.CPUs, MemoryMB: got.MemoryMB, GPU: got.GPU, GPUs: got.GPUs, Zygote: got.Zygote}
 		if got != want {
 			t.Errorf("reported %+v", got)
 		}

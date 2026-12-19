@@ -18,6 +18,9 @@ machine joins is out of reach before this hears of it. What this follows:
 Each time, it compares the table as the kernel lists it with what it loaded, and loads
 the rules again if they differ; the report is written only when they match. One guard
 works at a time: another waits for its lock.
+
+A guard that is stopped leaves its report to go stale, which takes 15 seconds; one that
+fails withdraws it at once.
 """
 
 import collections
@@ -52,6 +55,14 @@ NFTA_TABLE_NAME, NFTA_TABLE_USERDATA = 1, 6   # every object's message names its
 
 def say(text):
     print(f"guard: {text}", flush=True)
+
+
+def withdraw():
+    """Remove the report: no job may run."""
+    try:
+        os.unlink(REPORT)
+    except OSError:
+        pass
 
 
 def subscribe(protocol, groups):
@@ -130,7 +141,11 @@ class Guard:
         while True:
             self.look.wait(LOOKUP)
             self.look.clear()
-            pool, broker = firewall.lookup(firewall.pool_name()), firewall.broker_state()
+            try:
+                pool, broker = firewall.lookup(firewall.pool_name()), firewall.broker_state()
+            except Exception as e:  # pylint: disable=broad-except
+                self.complain("lookup", f"the pool and the broker could not be looked up: {type(e).__name__}: {e}")
+                continue
             with self.lock:
                 changed = (pool, broker) != (self.pool, self.broker)
                 self.pool, self.broker = pool, broker
@@ -204,10 +219,7 @@ class Guard:
     def fail(self, e):
         """Withdraw the report: until a pass succeeds, no job may run."""
         self.state = self.listing = self.news = None
-        try:
-            os.unlink(REPORT)
-        except OSError:
-            pass
+        withdraw()
         what = str(e) if isinstance(e, (OSError, ValueError)) else f"{type(e).__name__}: {e}"
         self.complain("failed", f"the rules could not be loaded; no job may run: {what}")
 
@@ -265,8 +277,13 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
     lock = take_over()
-    Guard().run()
-    lock.close()
+    try:
+        Guard().run()
+    except Exception:
+        withdraw()
+        raise
+    finally:
+        lock.close()
 
 
 if __name__ == "__main__":
