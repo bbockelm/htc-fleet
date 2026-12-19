@@ -230,38 +230,3 @@ func TestOnlyTheProxyCanBeReached(t *testing.T) {
 		t.Error("the job cannot talk to itself on its own port:", err, out)
 	}
 }
-
-// settings runs the program as HTCondor does when it reads its configuration.
-func (b *bench) settings() (string, error) {
-	cmd := exec.Command(filepath.Join(b.dir, "bin", "htc-mac"), "settings")
-	cmd.Env = bare()
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-}
-
-func TestAllowedUsers(t *testing.T) {
-	b := newBench(t, config{})
-	for text, want := range map[string]string{
-		`{"execute": "/x"}`:                                         "UserListed = False\nMEMORY = 0\n",
-		`{"execute": "/x", "allowed_users": []}`:                    "UserListed = False\nMEMORY = 0\n",
-		`{"execute": "/x", "memory_mb": 5, "allowed_users": ["*"]}`: "UserListed = True\nMEMORY = 5\n",
-		`{"execute": "/x", "allowed_users": ["a@x.edu", "b@y"]}`:    "UserListed = stringListIMember(TARGET.User, \"a@x.edu, b@y\")\nMEMORY = 0\n",
-
-		// HTCondor does not start when the command fails.
-		`{"execute": "/x", "allowed_users": ["alice"]}`:                         "",
-		`{"execute": "/x", "allowed_users": ["*", "a@x.edu"]}`:                  "",
-		`{"execute": "/x", "allowed_users": ["a@x\") || (True == True"]}`:       "",
-		`{"execute": "/x", "allowed_users": ["a@x\nSTART = True"]}`:             "",
-		`{"execute": "/x", "allowed_users": ["$(FULL_HOSTNAME)@x"]}`:            "",
-		`{"execute": "/x", "allowed_user": ["a@x.edu"]}`:                        "",
-		`{"execute": "/x", "allowed_users": ["a@x.edu"], "while_logged_in": 1}`: "",
-	} {
-		if err := os.WriteFile(filepath.Join(b.dir, "etc", "htc-mac.json"), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		out, err := b.settings()
-		if want == "" && err == nil || want != "" && out != want {
-			t.Errorf("%s: %v\n%s", text, err, out)
-		}
-	}
-}

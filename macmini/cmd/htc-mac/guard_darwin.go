@@ -29,6 +29,11 @@ func runGuard(c *config) error {
 	if err != nil {
 		return err
 	}
+	if _, etc, err := programAndEtc(); err == nil {
+		if why := ignoredSettings(etc); why != "" {
+			log.Print(why)
+		}
+	}
 	// The wrapper is this program. A Mac where it is not protected takes no jobs.
 	if err := checkWrapper(self); err != nil {
 		return err
@@ -41,7 +46,7 @@ func runGuard(c *config) error {
 		}
 		g.family.UID, _ = strconv.Atoi(u.Uid)
 		if g.family.UID == 0 || os.Geteuid() != 0 {
-			return errors.New("with job_user the guard runs as root, and job_user is not root")
+			return errors.New("with SLOT1_USER the guard runs as root, and SLOT1_USER is not root")
 		}
 	}
 	_ = os.Remove(c.GuardSocket)

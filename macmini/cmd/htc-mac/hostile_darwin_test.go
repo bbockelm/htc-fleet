@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -14,6 +13,15 @@ import (
 	"strings"
 	"testing"
 )
+
+// confText is a file with every setting of c.
+func confText(c *config) string {
+	var b strings.Builder
+	for _, kv := range c.conf() {
+		fmt.Fprintf(&b, "%s = %s\n", kv[0], kv[1])
+	}
+	return b.String()
+}
 
 // bench is a pool's directories with a built wrapper, but without HTCondor.
 type bench struct {
@@ -36,7 +44,7 @@ func newBench(t *testing.T, c config) *bench {
 		t.Fatal(err)
 	}
 	b := &bench{dir: dir, wrapper: filepath.Join(dir, "bin", "job-wrapper"), job: filepath.Join(dir, "execute", "dir_1")}
-	for _, d := range []string{"bin", "etc", "execute/dir_1"} {
+	for _, d := range []string{"bin", "etc/config.d", "execute/dir_1"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -49,11 +57,7 @@ func newBench(t *testing.T, c config) *bench {
 		t.Fatal(err)
 	}
 	c.Execute = filepath.Join(dir, "execute")
-	text, err := json.Marshal(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "etc", "htc-mac.json"), text, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "etc", packageConf), []byte(confText(&c)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b.probe = filepath.Join(b.job, "probe")

@@ -38,7 +38,7 @@ cat "$repo/keys/ci.pub" "$repo/keys/offline.pub" > "$zygote/release-keys"
 ln -s htc-mac "$opt/bin/job-wrapper"
 ln -s htc-mac "$opt/bin/prepare-job"
 cp "$here/../condor/"*.conf "$opt/etc/condor/"
-cp "$here/condor_config" "$opt/etc/"
+cp "$here/condor_config" "$here/htc-mac.conf" "$opt/etc/"
 cp "$here/start-condor" "$here/reload-condor" "$here/check-pool" "$here/remove" "$opt/libexec/"
 for d in bin sbin lib libexec; do cp -R "$condor/$d" "$opt/condor/"; done
 

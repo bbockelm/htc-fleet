@@ -259,7 +259,7 @@ jobs:
           (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/golangci/golangci-lint/v2/cmd/golangci-lint)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Test what has code for macOS
-        run: go test -race -count=1 ./internal/agent/... ./internal/setup/... ./cmd/htc-zygote/... ./release/... ./policy/... ./macmini/...
+        run: go test -race -count=1 ./internal/acl/... ./internal/agent/... ./internal/setup/... ./cmd/htc-zygote/... ./release/... ./policy/... ./macmini/...
       # Without macmini, whose findings on macOS predate this job.
       - name: Lint for macOS
         run: go list -f '{{.Dir}}' ./... | grep -v /macmini/ | xargs golangci-lint run
@@ -271,9 +271,17 @@ jobs:
           make mac-pkg HTCONDOR="$condor" MAC_PKG=dist/htc-mac.pkg
           pkgutil --payload-files dist/htc-mac.pkg > "$RUNNER_TEMP/payload"
           for f in opt/htc-zygote/htc-zygote usr/local/bin/htc-zygote Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist \
-            opt/htc-zygote/release-keys opt/htc-mac/bin/htc-mac opt/htc-mac/condor/sbin/condor_master; do
+            opt/htc-zygote/release-keys opt/htc-mac/bin/htc-mac opt/htc-mac/etc/htc-mac.conf opt/htc-mac/condor/sbin/condor_master; do
             grep -qx "./$f" "$RUNNER_TEMP/payload" || { echo "::error::the package lacks /$f"; exit 1; }
           done
+          if grep -E '^\./opt/htc-mac/etc/(config\.d|htc-mac\.json)' "$RUNNER_TEMP/payload"; then
+            echo "::error::the package would replace the lab's settings"; exit 1
+          fi
+      - name: As installed, the package lets nobody's jobs run
+        run: |
+          pkgutil --expand-full dist/htc-mac.pkg "$RUNNER_TEMP/package"
+          "$RUNNER_TEMP/package/Payload/opt/htc-mac/bin/htc-mac" settings | tee "$RUNNER_TEMP/settings"
+          grep -qx 'UserListed = False' "$RUNNER_TEMP/settings"
 
   # The one check that a branch rule needs to require.
   ok:

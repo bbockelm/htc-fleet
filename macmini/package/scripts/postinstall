@@ -5,6 +5,8 @@
 set -euo pipefail
 var=/private/var/htc-mac
 etc=/opt/htc-mac/etc
+# shellcheck disable=SC1091 # root_only and zygote
+. "$(dirname "$0")/root-only"
 
 # Prints a number that no account and no group has.
 free_id() {
@@ -42,26 +44,28 @@ install -d -o _htcondor -g _htcondor -m 700 "$var/log" "$var/spool" "$var/lock"
 install -d -o root -g wheel -m 700 "$var/passwords.d"
 install -d -o root -g wheel -m 755 "$var/run"
 
-# The settings, unless somebody has decided already: no users, no jobs while
-# anybody is logged in, no network, and five eighths of the memory.
-if [ ! -e "$etc/htc-mac.json" ]; then
-    cat > "$etc/htc-mac.json" <<EOF
-{
-  "allowed_users": [],
-  "while_logged_in": false,
-  "proxy": 0,
-  "execute": "$var/execute",
-  "job_user": "_htcjob1",
-  "gpu": true,
-  "memory_mb": $(($(sysctl -n hw.memsize) * 5 / 8 / 1048576)),
-  "max_processes": 512,
-  "guard_socket": "$var/run/guard",
-  "owner_file": "$var/run/owner",
-  "idle_seconds": 900,
-  "leave_seconds": 10,
-  "free_disk_mb": 10000
-}
+# The settings of a version that kept them in JSON, once. If they cannot be
+# converted, the file stays and htc-mac refuses to start.
+install -d -o root -g wheel -m 755 "$etc/config.d"
+old=$etc/htc-mac.json
+if [ -e "$old" ] || [ -L "$old" ]; then
+    if root_only /opt/htc-mac/bin/htc-mac; then
+        /opt/htc-mac/bin/htc-mac convert || true
+    else
+        echo "$old was not converted: /opt/htc-mac/bin/htc-mac, or a directory above it, can be changed by users other than root" >&2
+    fi
+fi
+# The lab's file, unless it is there. It lets nobody's jobs run.
+site=$etc/config.d/50-site.conf
+if [ ! -e "$site" ] && [ ! -L "$site" ] && [ ! -e "$old" ] && [ ! -L "$old" ]; then
+    cat > "$etc/50-site.conf.new" <<EOF
+# This Mac's settings. An upgrade does not change this file.
+# ../htc-mac.conf describes every setting. For example:
+# HTC_MAC_ALLOWED_USERS = alice@example.edu, bob@example.edu
 EOF
+    chown root:wheel "$etc/50-site.conf.new"
+    chmod 644 "$etc/50-site.conf.new"
+    mv -f "$etc/50-site.conf.new" "$site"
 fi
 printf 'CONDOR_IDS = %s.%s\n' "$uid" "$uid" > "$etc/installed.conf"
 
@@ -101,8 +105,6 @@ done
 
 # Neither this script nor launchd, at the next boot, runs the program from a
 # path that others can change.
-# shellcheck disable=SC1091 # root_only and zygote
-. "$(dirname "$0")/root-only"
 # shellcheck disable=SC2154 # root-only sets zygote
 if ! root_only "$zygote"; then
     unsafe
