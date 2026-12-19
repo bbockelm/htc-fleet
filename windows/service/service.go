@@ -180,6 +180,9 @@ func (s *Service) WaitReported(ctx context.Context, d time.Duration) {
 	}
 }
 
+// errRestarted ends a link whose distribution the service restarted.
+var errRestarted = errors.New("the distribution is restarting")
+
 // Run keeps the link running until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	wait := s.Timing.Backoff
@@ -189,21 +192,23 @@ func (s *Service) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err == nil {
-			err = errors.New("the link ended")
-		}
-		s.mu.Lock()
-		s.lastErr = err.Error()
-		if s.downSince.IsZero() {
-			s.downSince = time.Now()
-		}
-		s.mu.Unlock()
-		s.logf("link: %v", err)
-		s.P.KeepAwake(false)
 		if time.Since(started) >= s.Timing.Steady {
 			wait = s.Timing.Backoff
 		}
-		s.maybeDistress(ctx, err)
+		s.P.KeepAwake(false)
+		if !errors.Is(err, errRestarted) {
+			if err == nil {
+				err = errors.New("the link ended")
+			}
+			s.mu.Lock()
+			s.lastErr = err.Error()
+			if s.downSince.IsZero() {
+				s.downSince = time.Now()
+			}
+			s.mu.Unlock()
+			s.logf("link: %v", err)
+			s.maybeDistress(ctx, err)
+		}
 		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -321,7 +326,11 @@ func (s *Service) runLink(ctx context.Context) error {
 		case <-report.C:
 		case <-s.poke:
 		case st := <-states:
-			s.onState(lctx, settings, st)
+			if s.onState(lctx, settings, st) {
+				// What the link still says is about the distribution that was
+				// stopped.
+				return errors.Join(errRestarted, s.end(conn, cancel, readErr, nil))
+			}
 		case <-reload.C:
 			ns, nf, err := s.load(ctx)
 			if err != nil {
@@ -365,15 +374,16 @@ func (s *Service) reports(settings *wsl.Settings) []*wsl.Report {
 }
 
 // onState acts on the link's state: Windows stays awake while jobs run, and
-// the distribution starts again, once none runs, when its settings changed.
-func (s *Service) onState(ctx context.Context, settings *wsl.Settings, st linkState) {
+// the distribution starts again, once none runs, when its settings changed. It
+// says whether it stopped the distribution.
+func (s *Service) onState(ctx context.Context, settings *wsl.Settings, st linkState) bool {
 	s.mu.Lock()
 	s.state = st
 	vmStale := s.vmStale
 	s.mu.Unlock()
 	s.P.KeepAwake(settings.KeepAwake && st.jobs > 0)
 	if st.jobs > 0 || (!vmStale && st.wslConfCurrent) {
-		return
+		return false
 	}
 	what := "the distribution"
 	if vmStale {
@@ -382,11 +392,12 @@ func (s *Service) onState(ctx context.Context, settings *wsl.Settings, st linkSt
 	s.logf("restarting %s for its new settings", what)
 	if err := s.P.Restart(ctx, vmStale); err != nil {
 		s.logf("restarting %s: %v", what, err)
-		return
+		return false
 	}
 	s.mu.Lock()
 	s.vmStale = s.vmStale && !vmStale
 	s.mu.Unlock()
+	return true
 }
 
 // end closes the link and waits for it.

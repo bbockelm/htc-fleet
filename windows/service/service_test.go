@@ -32,6 +32,7 @@ type fake struct {
 	linkErr   error
 	links     int
 	restarts  []bool
+	stopped   bool // the distribution is stopped, so the next link starts a new boot
 	awake     bool
 	inputs    map[uint32]time.Duration
 	current   *fakeConn
@@ -100,6 +101,12 @@ func (f *fake) Link(ctx context.Context) (Conn, error) {
 	if f.linkErr != nil {
 		return nil, f.linkErr
 	}
+	if f.stopped {
+		if err := os.RemoveAll(f.lp.Run); err != nil {
+			return nil, err
+		}
+		f.stopped = false
+	}
 	f.links++
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
@@ -137,19 +144,18 @@ func (f *fake) Link(ctx context.Context) (Conn, error) {
 	return c, nil
 }
 
-// Restart ends the link and starts a new boot, as wsl --terminate would.
+// Restart stops the distribution, as wsl --terminate would. The link goes on
+// as a wsl.exe does that has not noticed yet: it sends the state of the
+// stopped distribution until the service closes it.
 func (f *fake) Restart(_ context.Context, vm bool) error {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.restarts = append(f.restarts, vm)
+	f.stopped = true
 	if vm {
 		f.vmStale = false
 	}
-	c := f.current
-	f.mu.Unlock()
-	if err := os.RemoveAll(f.lp.Run); err != nil {
-		return err
-	}
-	return c.Close()
+	return nil
 }
 
 func (f *fake) Places() wsl.Places { return f.places }
@@ -286,7 +292,7 @@ func TestServiceRestart(t *testing.T) {
 	if err := os.Mkdir(job, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, logs := start(t, f)
+	s, logs := start(t, f)
 	eventually(t, "the new wsl.conf written", fileHas(f.lp.WSLConf, "[interop]"))
 	// Windows stays awake once a state with the job came: that state did
 	// not restart the distribution.
@@ -326,6 +332,10 @@ func TestServiceRestart(t *testing.T) {
 	if !strings.Contains(logs.String(), "restarting WSL's virtual machine") ||
 		!strings.Contains(logs.String(), "restarting the distribution") {
 		t.Errorf("log:\n%s", logs)
+	}
+	// It is no problem of the link's.
+	if strings.Contains(logs.String(), "link: ") || strings.Contains(strings.Join(s.status(), "\n"), "Problem: ") {
+		t.Errorf("status %q, log:\n%s", s.status(), logs)
 	}
 }
 
