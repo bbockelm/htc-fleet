@@ -2,6 +2,7 @@ package pkgrepo
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"os"
 	"testing"
@@ -71,6 +72,62 @@ func TestRPMSignedHeaderChanged(t *testing.T) {
 	if got, err := RPMSigned(bytes.NewReader(data), keys, time.Now()); !got || err != nil {
 		t.Errorf("unchanged: %v, %v", got, err)
 	}
+}
+
+// The signature can be in RPMSIGTAG_OPENPGP, in base64, as rpm 6 writes it,
+// rather than in RPMSIGTAG_RSA.
+func TestRPMSignedOpenPGPTag(t *testing.T) {
+	keys := releaseKey(t)
+	data := testdata(t, "signed.rpm")
+	entries, store, raw, err := rpmHeader(bytes.NewReader(data[rpmLeadSize:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sig []byte
+	for _, e := range entries {
+		if e.tag == rpmSigRSA {
+			sig = store[e.offset : e.offset+e.count]
+		}
+	}
+	if sig == nil {
+		t.Fatal("signed.rpm has no RPMSIGTAG_RSA")
+	}
+	main := data[rpmLeadSize+len(raw)+(8-len(raw)%8)%8:]
+	for name, c := range map[string]struct {
+		values []string
+		want   bool
+	}{
+		"the signature":                 {[]string{base64.StdEncoding.EncodeToString(sig)}, true},
+		"the signature after another":   {[]string{"not base64", base64.StdEncoding.EncodeToString(sig)}, true},
+		"a signature of something else": {[]string{base64.StdEncoding.EncodeToString(sig[:len(sig)-1])}, false},
+	} {
+		var values []byte
+		for _, v := range c.values {
+			values = append(append(values, v...), 0)
+		}
+		rpm := withSignatures(data[:rpmLeadSize], []rpmEntry{{rpmSigOpenPGP, rpmTypeStringArray, 0, uint32(len(c.values))}}, values, main) //nolint:gosec // a few
+		if got, err := RPMSigned(bytes.NewReader(rpm), keys, time.Now()); got != c.want || err != nil {
+			t.Errorf("%s: %v, %v; want %v", name, got, err, c.want)
+		}
+	}
+}
+
+// withSignatures makes an RPM of a lead, a signature header of entries and
+// their data, and the rest of an RPM.
+func withSignatures(lead []byte, entries []rpmEntry, store, rest []byte) []byte {
+	out := append(bytes.Clone(lead), rpmHeaderMagic...)
+	out = binary.BigEndian.AppendUint32(out, uint32(len(entries))) //nolint:gosec // a test's few
+	out = binary.BigEndian.AppendUint32(out, uint32(len(store)))   //nolint:gosec // a test's few
+	for _, e := range entries {
+		for _, v := range []uint32{e.tag, e.typ, e.offset, e.count} {
+			out = binary.BigEndian.AppendUint32(out, v)
+		}
+	}
+	out = append(out, store...)
+	for (len(out)-len(lead))%8 != 0 {
+		out = append(out, 0)
+	}
+	return append(out, rest...)
 }
 
 func TestRPMSignedRefusesOtherFiles(t *testing.T) {

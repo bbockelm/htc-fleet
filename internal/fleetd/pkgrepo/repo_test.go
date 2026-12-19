@@ -166,6 +166,20 @@ func TestBuildNeverReplacesAPackage(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(x.Dir, DebDir, deb2)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the link is in the index: %v", err)
 	}
+	// Even to a file of the same contents.
+	same := filepath.Join(t.TempDir(), deb2)
+	if err := os.WriteFile(same, []byte("deb 2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(r.Dir, packagesDir, deb2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(same, filepath.Join(r.Dir, packagesDir, deb2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.Build(ctx, []Source{source(deb2, []byte("deb 2"))}); err == nil || !strings.Contains(err.Error(), deb2+" is refused") {
+		t.Errorf("a link to the same contents: err %v", err)
+	}
 	// A package that changes while it is copied is not kept.
 	src := source(rpm2, []byte("rpm 2"))
 	src.SHA256 = strings.Repeat("0", 64)
@@ -177,6 +191,29 @@ func TestBuildNeverReplacesAPackage(t *testing.T) {
 	}
 	if _, err := r.Build(ctx, []Source{source("../htc-zygote_1.0.0-1_amd64.deb", nil)}); err == nil {
 		t.Error("a name with a directory is taken")
+	}
+}
+
+// A package of the same name that another writes into the pool while one is
+// copied is kept, and the copy refused.
+func TestBuildKeepsAPackageWrittenMeanwhile(t *testing.T) {
+	r := fakeRepo(t)
+	if _, err := r.Build(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	src := source(deb1, []byte("deb 1"))
+	open := src.Open
+	src.Open = func() (io.ReadCloser, error) {
+		if err := os.WriteFile(filepath.Join(r.Dir, packagesDir, deb1), []byte("another"), 0o600); err != nil {
+			return nil, err
+		}
+		return open()
+	}
+	if _, err := r.Build(t.Context(), []Source{src}); err == nil || !strings.Contains(err.Error(), deb1+" is refused") {
+		t.Errorf("err %v", err)
+	}
+	if got := read(t, r.Dir, packagesDir, deb1); got != "another" {
+		t.Errorf("the package was replaced: %q", got)
 	}
 }
 
