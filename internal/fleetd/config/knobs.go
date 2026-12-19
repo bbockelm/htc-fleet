@@ -127,6 +127,11 @@ var (
 		"Logs of one machine, in MB.")
 	knobLogsTotalMB = condorconfig.DefineInt("FLEETD_MACHINE_LOGS_TOTAL_MB", 20_000, condorconfig.Startup,
 		"Logs of all machines, in MB.")
+
+	knobActivityKeep = condorconfig.DefineDuration("FLEETD_ACTIVITY_KEEP", 90*day, condorconfig.Startup,
+		"How long what machines did is kept by the minute and by the hour. Totals by the day are kept for good.")
+	knobActivityMachineMB = condorconfig.DefineInt("FLEETD_ACTIVITY_MACHINE_MB", 10, condorconfig.Startup,
+		"What one machine did by the minute, in MB.")
 )
 
 // knob is what every typed knob has.
@@ -149,4 +154,5 @@ var knobs = []knob{
 	knobAuditKeepRoutine, knobAuditKeepPeople, knobAuditKeepMachines, knobAuditMachineMB, knobAuditTotalMB, knobCommandListen,
 	knobAdvertise, knobCollectorHost, knobUpdateInterval, knobTokenDirectory,
 	knobLogsKeep, knobLogsMachineMB, knobLogsTotalMB,
+	knobActivityKeep, knobActivityMachineMB,
 }

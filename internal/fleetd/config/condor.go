@@ -199,6 +199,10 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 			PerMachineMB: r.mb(knobLogsMachineMB),
 			TotalMB:      r.mb(knobLogsTotalMB),
 		},
+		Activity: Activity{
+			Keep:         r.duration(knobActivityKeep),
+			PerMachineMB: r.mb(knobActivityMachineMB),
+		},
 		condor: cc,
 	}
 	r.poolTokens(c)
@@ -400,6 +404,8 @@ var knobNames = map[string]string{
 	"audit.machines_mb": knobAuditTotalMB.Name(), "audit.read_address": knobCommandListen.Name(),
 
 	"logs.keep": knobLogsKeep.Name(), "logs.per_machine_mb": knobLogsMachineMB.Name(), "logs.total_mb": knobLogsTotalMB.Name(),
+
+	"activity.keep": knobActivityKeep.Name(), "activity.per_machine_mb": knobActivityMachineMB.Name(),
 }
 
 // Setting is the name of the setting that the JSON form calls name, in the

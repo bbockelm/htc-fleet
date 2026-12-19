@@ -306,6 +306,83 @@ CREATE TABLE IF NOT EXISTS trail_usage (
 	host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
 	bytes   INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS activity_streams (
+	host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	stream  TEXT NOT NULL,
+	next    INTEGER NOT NULL,
+	used_at INTEGER NOT NULL,
+	PRIMARY KEY (host_id, stream)
+);
+CREATE TABLE IF NOT EXISTS activity_intervals (
+	host_id  TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	start_ms INTEGER NOT NULL,
+	end_ms   INTEGER NOT NULL,
+	state    TEXT NOT NULL,
+	why      TEXT NOT NULL,
+	PRIMARY KEY (host_id, start_ms)
+);
+CREATE INDEX IF NOT EXISTS activity_intervals_end ON activity_intervals(end_ms);
+-- covered_to is the end of the intervals removed to keep within the limit:
+-- the time before it is not taken again.
+CREATE TABLE IF NOT EXISTS activity_usage (
+	host_id    TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+	intervals  INTEGER NOT NULL,
+	covered_to INTEGER NOT NULL DEFAULT 0
+);
+-- The largest counts of each source for an hour, which activity_hourly sums.
+CREATE TABLE IF NOT EXISTS activity_sources (
+	host_id    TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	hour_ms    INTEGER NOT NULL,
+	source     TEXT NOT NULL,
+	cpu_core_s INTEGER NOT NULL,
+	gpu_s      INTEGER NOT NULL,
+	jobs_done  INTEGER NOT NULL,
+	jobs_cut   INTEGER NOT NULL,
+	bytes_in   INTEGER NOT NULL,
+	bytes_out  INTEGER NOT NULL,
+	PRIMARY KEY (host_id, hour_ms, source)
+);
+CREATE INDEX IF NOT EXISTS activity_sources_at ON activity_sources(hour_ms);
+CREATE TABLE IF NOT EXISTS activity_hourly (
+	host_id     TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	hour_ms     INTEGER NOT NULL,
+	working_ms  INTEGER NOT NULL DEFAULT 0,
+	paused_ms   INTEGER NOT NULL DEFAULT 0,
+	problem_ms  INTEGER NOT NULL DEFAULT 0,
+	updating_ms INTEGER NOT NULL DEFAULT 0,
+	owner_ms    INTEGER NOT NULL DEFAULT 0,
+	ready_ms    INTEGER NOT NULL DEFAULT 0,
+	cpu_core_s  INTEGER NOT NULL DEFAULT 0,
+	gpu_s       INTEGER NOT NULL DEFAULT 0,
+	jobs_done   INTEGER NOT NULL DEFAULT 0,
+	jobs_cut    INTEGER NOT NULL DEFAULT 0,
+	bytes_in    INTEGER NOT NULL DEFAULT 0,
+	bytes_out   INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (host_id, hour_ms)
+);
+CREATE INDEX IF NOT EXISTS activity_hourly_at ON activity_hourly(hour_ms);
+-- Kept for good, also once the machine is gone. owner is emptied when the
+-- person is forgotten.
+CREATE TABLE IF NOT EXISTS activity_daily (
+	host_id     TEXT NOT NULL,
+	day_ms      INTEGER NOT NULL,
+	owner       TEXT NOT NULL,
+	working_ms  INTEGER NOT NULL DEFAULT 0,
+	paused_ms   INTEGER NOT NULL DEFAULT 0,
+	problem_ms  INTEGER NOT NULL DEFAULT 0,
+	updating_ms INTEGER NOT NULL DEFAULT 0,
+	owner_ms    INTEGER NOT NULL DEFAULT 0,
+	ready_ms    INTEGER NOT NULL DEFAULT 0,
+	cpu_core_s  INTEGER NOT NULL DEFAULT 0,
+	gpu_s       INTEGER NOT NULL DEFAULT 0,
+	jobs_done   INTEGER NOT NULL DEFAULT 0,
+	jobs_cut    INTEGER NOT NULL DEFAULT 0,
+	bytes_in    INTEGER NOT NULL DEFAULT 0,
+	bytes_out   INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (host_id, day_ms)
+);
+CREATE INDEX IF NOT EXISTS activity_daily_at ON activity_daily(day_ms);
+CREATE INDEX IF NOT EXISTS activity_daily_owner ON activity_daily(owner, day_ms);
 CREATE INDEX IF NOT EXISTS audit_host ON audit(host_id, id);
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at, id);
 CREATE INDEX IF NOT EXISTS audit_event ON audit(event, id);
@@ -527,6 +604,9 @@ func isUnique(err error) bool {
 type Lifetimes struct {
 	SessionIdle, Session, Approval time.Duration
 	RoutineAudit, Trail            time.Duration
+	// Activity is how long machines' intervals and hours are kept. Their
+	// days are kept for good.
+	Activity time.Duration
 	// People is how long the names of a person who has not signed in are
 	// kept, unless a host or a grant is about them. They are kept at least
 	// as long as a session lasts.
@@ -548,6 +628,11 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 		}
 		if err := pruneTrail(ctx, t, now.Add(-keep.Trail)); err != nil {
 			return err
+		}
+		if keep.Activity > 0 {
+			if err := pruneActivity(ctx, t, now.Add(-keep.Activity)); err != nil {
+				return err
+			}
 		}
 		for _, q := range []struct {
 			query string
@@ -571,15 +656,6 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			{`DELETE FROM team_requests WHERE asked_at < ?`, now.Add(-RequestLifetime)},
 			{`DELETE FROM institution_requests WHERE asked_at < ?`, now.Add(-RequestLifetime)},
 			{`DELETE FROM asks WHERE at < ?`, now.Add(-24 * time.Hour)},
-			// After what is about them. The audit log keeps the principal. A
-			// session's principal is encrypted, but each sign-in sets last_at,
-			// so somebody with a session signed in within keep.Session.
-			{`DELETE FROM people WHERE last_at < ? AND principal NOT IN (SELECT owner FROM hosts)
-				AND principal NOT IN (SELECT principal FROM enroll_grants)
-				AND principal NOT IN (SELECT by FROM enroll_grants)
-				AND principal NOT IN (SELECT principal FROM team_members)
-				AND principal NOT IN (SELECT principal FROM team_requests)
-				AND principal NOT IN (SELECT value FROM institution_admins WHERE kind = 'person')`, now.Add(-max(keep.People, keep.Session))},
 			// What the journal does not have yet stays.
 			{`DELETE FROM audit WHERE routine = 1 AND at < ? AND id <= (SELECT COALESCE(MAX(entry), 0) FROM journaled)`, now.Add(-keep.RoutineAudit)},
 		} {
@@ -587,8 +663,43 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 				return err
 			}
 		}
-		return nil
+		// After what is about them.
+		return forgetPeople(ctx, t, now.Add(-max(keep.People, keep.Session)))
 	})
+}
+
+// forgetPeople deletes the people who have not signed in since before and
+// whom nothing needs, and empties the owner of their machines' days. The
+// audit log keeps the principal. A session's principal is encrypted, but
+// each sign-in sets last_at, so somebody with a session signed in within
+// Lifetimes.Session.
+func forgetPeople(ctx context.Context, t *sql.Tx, before time.Time) error {
+	rows, err := t.QueryContext(ctx, `DELETE FROM people WHERE last_at < ? AND principal NOT IN (SELECT owner FROM hosts)
+		AND principal NOT IN (SELECT principal FROM enroll_grants)
+		AND principal NOT IN (SELECT by FROM enroll_grants)
+		AND principal NOT IN (SELECT principal FROM team_members)
+		AND principal NOT IN (SELECT principal FROM team_requests)
+		AND principal NOT IN (SELECT value FROM institution_admins WHERE kind = 'person') RETURNING principal`, millis(before))
+	if err != nil {
+		return err
+	}
+	var gone []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		gone = append(gone, p)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, p := range gone {
+		if _, err := t.ExecContext(ctx, `UPDATE activity_daily SET owner = '' WHERE owner = ?`, p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // auditLapsed notes the requests and claims that Prune is about to delete.
