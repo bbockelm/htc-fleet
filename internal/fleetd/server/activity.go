@@ -406,13 +406,20 @@ type webChange struct {
 }
 
 // changeOf compares the last whole hours of h, as many as are in long, with
-// as many before. It returns nil if h was not in the fleet for all of them.
+// as many before. It returns nil if h was not in the fleet for all of them,
+// or sent nothing of their first day.
 func (s *Server) changeOf(ctx context.Context, h *store.Host, long time.Duration, now time.Time) (*webChange, error) {
 	to := now.Truncate(time.Hour)
 	mid := to.Add(-long)
 	from := mid.Add(-long)
 	if h.CreatedAt.After(from) || h.State != store.StateActive {
 		return nil, nil //nolint:nilnil // there is none
+	}
+	// Without a report in the first day of the period before, that period
+	// is not known in full.
+	first, err := s.store.Intervals(ctx, h.ID, from, from.Add(min(long, 24*time.Hour)))
+	if err != nil || len(first) == 0 {
+		return nil, err
 	}
 	get := func(from, to time.Time) (*store.ActivityTotals, error) {
 		sums, err := s.store.HostSums(ctx, []string{h.ID}, from, to)

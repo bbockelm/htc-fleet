@@ -635,7 +635,8 @@ hours stay. Records from before `FLEETD_ACTIVITY_KEEP` are dropped.
 
 A machine's owner and staff read its activity for the last 24 hours or 7 days,
 with the updates, rollbacks, drains and pauses from its audit trail, and
-compared with the 24 hours or 7 days before. Owners see the data that jobs
+compared with the 24 hours or 7 days before when the machine reported in
+the first day of those. Owners see the data that jobs
 moved only by whole days (UTC) that are over: the totals say which days they
 count. Staff see it by the hour, today's too.
 Staff read the hours of any set of machines, summed.

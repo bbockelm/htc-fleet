@@ -257,8 +257,8 @@ func testActivityDays(t *testing.T) {
 	olive, stan := f.owner(), f.staff()
 	var m machineActivity
 	olive.expect(http.StatusOK, "GET", path, nil, &m)
-	if m.Change == nil || m.Change.Working != nil || m.Change.GPU != nil {
-		t.Errorf("nothing done: %+v", m.Change)
+	if m.Change != nil {
+		t.Errorf("nothing reported: %+v", m.Change)
 	}
 	m = machineActivity{}
 	olive.expect(http.StatusOK, "GET", "/machines/"+id+"/activity?period=7d", nil, &m)
