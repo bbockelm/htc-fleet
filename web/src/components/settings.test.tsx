@@ -199,6 +199,81 @@ describe('SettingsForm', () => {
     expect(saved()).toEqual({ NETS: '192.168.1.5,172.16.0.0/12' });
   });
 
+  it('refuses a duration that gives more than the profile', () => {
+    const s: Setting = { ...base, name: 'StartIdleTime', kind: 'duration', inherited: '120', from: 'profile', min: 60, max: undefined, limit: { way: 'at_least', value: '120', binds: true } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    const field = screen.getByLabelText('StartIdleTime');
+    expect(field).toHaveAccessibleDescription(/Profile: 2m. You may choose 2m or longer./);
+    type('StartIdleTime', '1m');
+    expect(field).toBeInvalid();
+    expect(field).toHaveAccessibleDescription(/The profile's value is 2m. You can only choose a value that gives the same or less: 2m or longer./);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    type('StartIdleTime', '10m');
+    save();
+    expect(saved()).toEqual({ StartIdleTime: '600' });
+  });
+
+  it('refuses a size that keeps less for the owner than the default', () => {
+    const s: Setting = { ...base, name: 'RESERVED_MEMORY', kind: 'megabytes', inherited: '24576', from: 'release', min: 1024, max: undefined, limit: { way: 'at_least', value: '24576', binds: true } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    type('RESERVED_MEMORY', '16');
+    expect(screen.getByLabelText('RESERVED_MEMORY')).toHaveAccessibleDescription(/The default is 24 GB. You can only choose a value that gives the same or less: 24 GB or more./);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  });
+
+  it('lets staff choose anything, and says what the owner may', () => {
+    const s: Setting = { ...base, name: 'StartIdleTime', kind: 'duration', inherited: '120', from: 'profile', min: 60, max: undefined, limit: { way: 'at_least', value: '120', binds: false } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    expect(screen.getByLabelText('StartIdleTime')).toHaveAccessibleDescription(/Profile: 2m. The owner may choose 2m or longer./);
+    type('StartIdleTime', '1m');
+    save();
+    expect(saved()).toEqual({ StartIdleTime: '60' });
+  });
+
+  it('offers only the choices that give the same or less', () => {
+    const s: Setting = { ...base, name: 'HTC_EP_JOB_NETWORK', type: 'enum', enum: ['nat', 'vpn', 'none'], inherited: 'vpn', from: 'profile',
+      limit: { way: 'order', value: 'vpn', order: ['none', 'vpn', 'nat'], binds: true } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    const options = within(screen.getByLabelText('HTC_EP_JOB_NETWORK')).getAllByRole('option') as HTMLOptionElement[];
+    expect(options.filter((o) => o.disabled).map((o) => o.value)).toEqual(['nat']);
+    expect(screen.getByLabelText('HTC_EP_JOB_NETWORK')).toHaveAccessibleDescription(/Profile: vpn. You may choose vpn or none./);
+  });
+
+  it('adds only networks within those the profile allows', () => {
+    const s: Setting = { ...base, name: 'ALLOWED', type: 'string', kind: 'networks', inherited: '10.0.0.0/8', from: 'profile', limit: { way: 'subset', value: '10.0.0.0/8', binds: true } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    const field = screen.getByLabelText('ALLOWED');
+    type('ALLOWED', '8.0.0.0/6');
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(field).toHaveAccessibleDescription(/You can only choose a value that gives the same or less: networks within these. 8.0.0.0\/6 is not within it./);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove 10.0.0.0/8' }));
+    type('ALLOWED', '10.1.0.0/16');
+    fireEvent.keyDown(field, { key: 'Enter' });
+    save();
+    expect(saved()).toEqual({ ALLOWED: '10.1.0.0/16' });
+  });
+
+  it('keeps the networks that the profile blocks', () => {
+    const s: Setting = { ...base, name: 'BLOCKED', type: 'string', kind: 'networks', inherited: '192.168.0.0/16', from: 'profile', limit: { way: 'superset', value: '192.168.0.0/16', binds: true } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    type('BLOCKED', 'fd00::/8');
+    fireEvent.keyDown(screen.getByLabelText('BLOCKED'), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove 192.168.0.0/16' }));
+    expect(screen.getByLabelText('BLOCKED')).toHaveAccessibleDescription(/192.168.0.0\/16 is missing./);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  });
+
+  it('says when the profile limits the machine\'s own value', () => {
+    const s: Setting = { ...base, name: 'StartIdleTime', kind: 'duration', inherited: '900', from: 'profile', own: '600', set_by: 'Olive', effective: '900',
+      limit: { way: 'at_least', value: '900', binds: true } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    expect(screen.getByText('Limited by the profile')).toBeInTheDocument();
+    const field = screen.getByLabelText('StartIdleTime');
+    expect(field).toHaveValue('10m');
+    expect(field).toHaveAccessibleDescription(/In effect: 15m, the profile's value. This machine's value, 10m, gives more than the profile allows./);
+    expect(field).toHaveAccessibleDescription(/Without it: 15m, the profile's value./);
+  });
+
   it('offers IPv6 when the release takes it', () => {
     render(<SettingsForm {...props} settings={[{ ...base, name: 'NETS', type: 'string', kind: 'networks', inherited: '' }]} />);
     expect(screen.queryByText('IPv4 networks only.')).toBeNull();

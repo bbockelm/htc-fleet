@@ -160,6 +160,24 @@ export interface Setting {
   owner_may_set: boolean;
   problem?: string;
   unused?: string;
+  // limit is the value that an owner's may give the fleet no more than.
+  limit?: SettingLimit;
+  // effective is the value in effect when the machine's own gives more than
+  // limit allows.
+  effective?: string;
+}
+
+// SettingLimit is what the profile allows an owner to choose: a value that
+// gives the same as its own, or less.
+export interface SettingLimit {
+  // way is how values compare: at_least, as a higher value gives less;
+  // at_most; subset, as fewer networks give less; superset; or order.
+  way: 'at_least' | 'at_most' | 'subset' | 'superset' | 'order';
+  value: string;
+  // order, for way order, are the values from the one that gives least.
+  order?: string[];
+  // binds says that the limit holds for what this person chooses.
+  binds: boolean;
 }
 
 // TestResult is what a test of a setting's value found, from the service.
