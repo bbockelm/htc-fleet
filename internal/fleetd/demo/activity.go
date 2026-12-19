@@ -25,8 +25,10 @@ func roll(seed string, at time.Time, salt string) float64 {
 
 // pretendActivity makes up what a machine did from from to to, the same way
 // every time: its owner by day, jobs now and then, an update on some days.
-func pretendActivity(h *store.Host, from, to time.Time) []api.ActivityRecord {
+// Its hours are counted by source.
+func pretendActivity(h *store.Host, from, to time.Time, source string) []api.ActivityRecord {
 	var out []api.ActivityRecord
+	var hours []*api.ActivityHour
 	paused, failed := false, false
 	if h.Status != nil {
 		paused = h.Status.OwnerPaused
@@ -62,13 +64,21 @@ func pretendActivity(h *store.Host, from, to time.Time) []api.ActivityRecord {
 		out = append(out, api.ActivityRecord{Interval: &iv})
 		if iv.State == api.ActivityWorking {
 			seconds := int64(end.Sub(start) / time.Second)
-			hr := &api.ActivityHour{Start: start.Truncate(time.Hour), CPUCoreSeconds: cores * seconds,
-				JobsDone: int64(roll(h.ID, at, "done") * 3), BytesIn: int64(roll(h.ID, at, "in") * 2e9), BytesOut: int64(roll(h.ID, at, "out") * 2e8)}
-			if gpu {
-				hr.GPUSeconds = seconds
+			if n := len(hours); n == 0 || !hours[n-1].Start.Equal(start.Truncate(time.Hour)) {
+				hours = append(hours, &api.ActivityHour{Start: start.Truncate(time.Hour), Source: source})
 			}
-			out = append(out, api.ActivityRecord{Hour: hr})
+			hr := hours[len(hours)-1]
+			hr.CPUCoreSeconds += cores * seconds
+			hr.JobsDone += int64(roll(h.ID, at, "done") * 3)
+			hr.BytesIn += int64(roll(h.ID, at, "in") * 2e9)
+			hr.BytesOut += int64(roll(h.ID, at, "out") * 2e8)
+			if gpu {
+				hr.GPUSeconds += seconds
+			}
 		}
+	}
+	for _, hr := range hours {
+		out = append(out, api.ActivityRecord{Hour: hr})
 	}
 	return out
 }
@@ -107,11 +117,11 @@ func pretendActive(ctx context.Context, db *store.Store, now time.Time) error {
 		if iv, ok := last[h.ID]; ok {
 			from = iv.End
 		}
-		records := pretendActivity(h, from, now)
+		stream := fmt.Sprintf("demo-%d", now.UnixNano())
+		records := pretendActivity(h, from, now, stream)
 		if len(records) == 0 {
 			continue
 		}
-		stream := fmt.Sprintf("demo-%d", now.UnixNano())
 		if _, err := db.TakeActivity(ctx, h.ID, stream, 1, records, lim, func(s string, _ int) string { return s }); err != nil {
 			return fmt.Errorf("machine %s: %w", h.ID, err)
 		}

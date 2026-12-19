@@ -14,9 +14,6 @@ import (
 )
 
 const (
-	// maxActivityRecords is more than a host sends in a day.
-	maxActivityRecords = 20_000
-
 	activityPerMinute, activityBurst = 1 << 20, 4 << 20
 
 	// stateOff is the state of a time that no record of the machine covers.
@@ -49,8 +46,8 @@ func (s *Server) apiActivity(w http.ResponseWriter, r *http.Request, q *request)
 	case b.First < 1:
 		apiError(w, http.StatusBadRequest, errInvalidRequest, "first must be 1 or more")
 		return
-	case len(b.Records) > maxActivityRecords:
-		apiError(w, http.StatusBadRequest, errInvalidRequest, "a batch has at most "+strconv.Itoa(maxActivityRecords)+" records")
+	case len(b.Records) > api.MaxActivityRecords:
+		apiError(w, http.StatusBadRequest, errInvalidRequest, "a batch has at most "+strconv.Itoa(api.MaxActivityRecords)+" records")
 		return
 	}
 	next, err := s.store.TakeActivity(r.Context(), q.host.ID, b.StreamID, b.First, b.Records, s.activityLimits(), cleanText)
@@ -95,8 +92,28 @@ type webTotals struct {
 	GPUSeconds     int64            `json:"gpu_s"`
 	JobsDone       int64            `json:"jobs_done"`
 	JobsCut        int64            `json:"jobs_cut"`
-	BytesIn        *int64           `json:"bytes_in,omitempty"` // not for each hour, to owners
-	BytesOut       *int64           `json:"bytes_out,omitempty"`
+	// Owners read bytes only of whole days, in UTC, that are over: not for
+	// each hour, nor for today.
+	BytesIn  *int64 `json:"bytes_in,omitempty"`
+	BytesOut *int64 `json:"bytes_out,omitempty"`
+	// BytesFrom and BytesTo are there when the bytes are those of the days
+	// from BytesFrom to BytesTo, the end of yesterday, and not of the
+	// period.
+	BytesFrom *time.Time `json:"bytes_from,omitempty"`
+	BytesTo   *time.Time `json:"bytes_to,omitempty"`
+}
+
+// wholeDays sets the bytes of t to those of days, which are what hosts did
+// from from to to.
+func (t *webTotals) wholeDays(days *store.ActivityTotals, from, to time.Time) {
+	in, sent := days.BytesIn, days.BytesOut
+	t.BytesIn, t.BytesOut, t.BytesFrom, t.BytesTo = &in, &sent, &from, &to
+}
+
+// byDays are the days whose bytes owners read in a period from from: from
+// the day from is in to the start of today, now.
+func byDays(from, now time.Time) (time.Time, time.Time) {
+	return from.Truncate(24 * time.Hour), now.Truncate(24 * time.Hour)
 }
 
 // webBucket is what machines did in an hour or a day.
@@ -190,8 +207,8 @@ func totals(t *store.ActivityTotals, off time.Duration, bytes bool) webTotals {
 	return out
 }
 
-// hourly sums hours into a bucket for each hour from from to to, with off
-// for the hosts' windows that nothing covers.
+// hourly puts the hours of hosts, summed, into a bucket for each hour from
+// from to to, with off for the hosts' windows that nothing covers.
 func hourly(hours []store.ActivityHour, windows map[string]window, from, to time.Time, bytes bool) ([]webBucket, store.ActivityTotals, time.Duration) {
 	type sum struct {
 		t   store.ActivityTotals
@@ -209,7 +226,7 @@ func hourly(hours []store.ActivityHour, windows map[string]window, from, to time
 	for i := range hours {
 		h := &hours[i]
 		k := int(h.Start.Sub(first) / time.Hour)
-		if _, known := windows[h.Host]; !known || k < 0 || k >= len(buckets) {
+		if k < 0 || k >= len(buckets) {
 			continue
 		}
 		buckets[k].t.Add(&h.ActivityTotals)
@@ -272,10 +289,10 @@ func (s *Server) webMachineActivity(w http.ResponseWriter, r *http.Request, q *r
 	var hours, days []store.ActivityHour
 	var markers []store.Marker
 	if err == nil {
-		hours, err = s.store.ActivityHours(ctx, []string{h.ID}, from.Truncate(time.Hour), to, false)
+		hours, err = s.store.ActivitySums(ctx, []string{h.ID}, from.Truncate(time.Hour), to, false, false)
 	}
 	if err == nil {
-		days, err = s.store.ActivityHours(ctx, []string{h.ID}, from.Truncate(24*time.Hour), to, true)
+		days, err = s.store.ActivitySums(ctx, []string{h.ID}, from.Truncate(24*time.Hour), to, true, false)
 	}
 	if err == nil {
 		markers, err = s.store.Markers(ctx, h.ID, from, to)
@@ -284,9 +301,10 @@ func (s *Server) webMachineActivity(w http.ResponseWriter, r *http.Request, q *r
 		s.webFail(w, r, err)
 		return
 	}
-	// Owners see what jobs moved by the day: in an hour with one job, it is
-	// that job's.
+	// Owners see what jobs moved by the whole day: in an hour with one job,
+	// it is that job's, and so is what today's grew by between two reads.
 	buckets, all, off := hourly(hours, map[string]window{h.ID: win}, from, to, q.staff)
+	dayFrom, today := byDays(from, to)
 	out := struct {
 		From    time.Time   `json:"from"`
 		To      time.Time   `json:"to"`
@@ -304,9 +322,17 @@ func (s *Server) webMachineActivity(w http.ResponseWriter, r *http.Request, q *r
 		last := out.Spans[n-1]
 		out.Now = webNow{State: last.State, Why: last.Why, Since: &last.Start}
 	}
+	var whole store.ActivityTotals
 	for i := range days {
 		d := &days[i]
-		out.Days = append(out.Days, webBucket{Start: d.Start, webTotals: totals(&d.ActivityTotals, 0, true)})
+		over := d.Start.Before(today)
+		if over {
+			whole.Add(&d.ActivityTotals)
+		}
+		out.Days = append(out.Days, webBucket{Start: d.Start, webTotals: totals(&d.ActivityTotals, 0, q.staff || over)})
+	}
+	if !q.staff {
+		out.Totals.wholeDays(&whole, dayFrom, today)
 	}
 	for _, m := range markers {
 		out.Markers = append(out.Markers, webMarker{At: m.At, Kind: markerKinds[m.Event], Detail: cleanText(m.Detail, maxMessage)})
@@ -327,7 +353,8 @@ type webActivityMachine struct {
 }
 
 // activityOf sums what hosts did in the period, by the hour and by machine.
-func (s *Server) activityOf(ctx context.Context, q *request, hosts []*store.Host, from, to time.Time, bytes bool) ([]webBucket, []webActivityMachine, error) {
+// Staff read bytes by the hour; others, of whole days.
+func (s *Server) activityOf(ctx context.Context, q *request, hosts []*store.Host, from, to time.Time) ([]webBucket, []webActivityMachine, error) {
 	ids := make([]string, 0, len(hosts))
 	windows := map[string]window{}
 	for _, h := range hosts {
@@ -336,12 +363,19 @@ func (s *Server) activityOf(ctx context.Context, q *request, hosts []*store.Host
 			windows[h.ID] = hostWindow(h, from, to)
 		}
 	}
-	var hours []store.ActivityHour
+	var hours, perHost, perHostDays []store.ActivityHour
 	var last map[string]store.ActivityInterval
 	var who people
 	var err error
+	dayFrom, today := byDays(from, to)
 	if len(ids) > 0 {
-		hours, err = s.store.ActivityHours(ctx, ids, from.Truncate(time.Hour), to, false)
+		hours, err = s.store.ActivitySums(ctx, ids, from.Truncate(time.Hour), to, false, false)
+		if err == nil {
+			perHost, err = s.store.ActivitySums(ctx, ids, from.Truncate(time.Hour), to, false, true)
+		}
+		if err == nil && !q.staff {
+			perHostDays, err = s.store.ActivitySums(ctx, ids, dayFrom, today, true, true)
+		}
 	}
 	if err == nil {
 		last, err = s.store.ActivityNow(ctx, to.Add(-nowWithin))
@@ -352,14 +386,13 @@ func (s *Server) activityOf(ctx context.Context, q *request, hosts []*store.Host
 	if err != nil {
 		return nil, nil, err
 	}
-	buckets, _, _ := hourly(hours, windows, from, to, bytes)
-	byHost := map[string]*store.ActivityTotals{}
-	for i := range hours {
-		h := &hours[i]
-		if byHost[h.Host] == nil {
-			byHost[h.Host] = &store.ActivityTotals{}
-		}
-		byHost[h.Host].Add(&h.ActivityTotals)
+	buckets, _, _ := hourly(hours, windows, from, to, q.staff)
+	byHost, byHostDays := map[string]*store.ActivityTotals{}, map[string]*store.ActivityTotals{}
+	for i := range perHost {
+		byHost[perHost[i].Host] = &perHost[i].ActivityTotals
+	}
+	for i := range perHostDays {
+		byHostDays[perHostDays[i].Host] = &perHostDays[i].ActivityTotals
 	}
 	machines := []webActivityMachine{}
 	for _, h := range hosts {
@@ -371,9 +404,17 @@ func (s *Server) activityOf(ctx context.Context, q *request, hosts []*store.Host
 		if t == nil {
 			t = &store.ActivityTotals{}
 		}
-		machines = append(machines, webActivityMachine{ID: h.ID, Label: h.Label, Owner: display(h.OwnerName, h.Owner),
+		m := webActivityMachine{ID: h.ID, Label: h.Label, Owner: display(h.OwnerName, h.Owner),
 			OwnerWho: who.show(q, h.Owner, h.OwnerName), Product: h.Machine.Product, GPUs: h.Machine.GPU != "", Now: nowOf(last, h),
-			Totals: totals(t, win.overlap(win.from, win.to), true)})
+			Totals: totals(t, win.overlap(win.from, win.to), true)}
+		if !q.staff {
+			d := byHostDays[h.ID]
+			if d == nil {
+				d = &store.ActivityTotals{}
+			}
+			m.Totals.wholeDays(d, dayFrom, today)
+		}
+		machines = append(machines, m)
 	}
 	return buckets, machines, nil
 }
@@ -389,7 +430,7 @@ func (s *Server) webMyActivity(w http.ResponseWriter, r *http.Request, q *reques
 	hosts, err := s.store.HostsOwnedBy(r.Context(), q.session.Principal)
 	var machines []webActivityMachine
 	if err == nil {
-		_, machines, err = s.activityOf(r.Context(), q, hosts, from, to, true)
+		_, machines, err = s.activityOf(r.Context(), q, hosts, from, to)
 	}
 	if err != nil {
 		s.webFail(w, r, err)
@@ -433,7 +474,7 @@ func (s *Server) webFleetActivity(w http.ResponseWriter, r *http.Request, q *req
 		}
 		hosts = slices.DeleteFunc(hosts, func(h *store.Host) bool { return !want[h.ID] })
 	}
-	buckets, machines, err := s.activityOf(r.Context(), q, hosts, from, to, true)
+	buckets, machines, err := s.activityOf(r.Context(), q, hosts, from, to)
 	if err != nil {
 		s.webFail(w, r, err)
 		return

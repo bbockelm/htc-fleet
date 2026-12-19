@@ -3,8 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,25 +31,67 @@ type ActivityLimits struct {
 // intervalBytes is about what an interval takes up.
 const intervalBytes = 120
 
-// Limits on what one record may say.
+// Limits on what one record may say, and on what an hour or a day of one
+// machine adds up to.
 const (
-	maxWhy         = 200
-	maxFuture      = 5 * time.Minute // clocks differ
-	maxCoreSeconds = 4096 * 3600
-	maxGPUSeconds  = 256 * 3600
-	maxJobs        = 1_000_000
-	maxBytes       = 1 << 50
+	maxWhy    = 200
+	maxSource = 64
+	maxFuture = 5 * time.Minute // clocks differ
+
+	hourMS = int64(time.Hour / time.Millisecond)
+	dayMS  = 24 * hourMS
+
+	// A machine that says how many cores it has has no more than maxCores;
+	// one that does not, defaultCores.
+	maxCores, defaultCores = 4096, 1024
+	maxGPUs                = 64
+	maxJobsPerHour         = 100_000
+	maxBytesPerHour        = 100_000_000_000 / 8 * 3600 // 100 Gbit/s
 )
 
-// activityColumns are the columns of activity_hourly and activity_daily that
-// add up, by state and then by counter.
+// The columns of activity_hourly and activity_daily that add up: the states
+// in the order of api.ActivityStates, then the counts.
 var (
 	stateColumns = map[string]string{
 		api.ActivityWorking: "working_ms", api.ActivityPaused: "paused_ms", api.ActivityProblem: "problem_ms",
 		api.ActivityUpdating: "updating_ms", api.ActivityOwner: "owner_ms", api.ActivityReady: "ready_ms",
 	}
 	countColumns = []string{"cpu_core_s", "gpu_s", "jobs_done", "jobs_cut", "bytes_in", "bytes_out"}
+	sumColumns   = func() []string {
+		var out []string
+		for _, s := range api.ActivityStates {
+			out = append(out, stateColumns[s])
+		}
+		return append(out, countColumns...)
+	}()
+	stateIndex = func() map[string]int {
+		out := map[string]int{}
+		for i, s := range api.ActivityStates {
+			out[s] = i
+		}
+		return out
+	}()
 )
+
+const nStates, nCounts = 6, 6
+
+// sums are the values of sumColumns.
+type sums [nStates + nCounts]int64
+
+// counts are the values of countColumns.
+type counts [nCounts]int64
+
+func countsOf(h *api.ActivityHour) counts {
+	return counts{h.CPUCoreSeconds, h.GPUSeconds, h.JobsDone, h.JobsCut, h.BytesIn, h.BytesOut}
+}
+
+// hourCaps are the most that a machine with cores cores does in an hour.
+func hourCaps(cores int64) counts {
+	return counts{3600 * cores, 3600 * maxGPUs, maxJobsPerHour, maxJobsPerHour, maxBytesPerHour, maxBytesPerHour}
+}
+
+// recordCaps are the most that one record may say.
+var recordCaps = hourCaps(maxCores)
 
 // CheckActivity refuses records that cannot be true.
 func CheckActivity(records []api.ActivityRecord, now time.Time) error {
@@ -65,15 +111,19 @@ func CheckActivity(records []api.ActivityRecord, now time.Time) error {
 			if !iv.Start.Before(iv.End) || iv.End.After(late) {
 				return bad(i, "the interval ends before it starts, or in the future")
 			}
+			if iv.End.Sub(iv.Start) > api.MaxActivityInterval {
+				return bad(i, "the interval is longer than %s", api.MaxActivityInterval)
+			}
 		default:
 			h := r.Hour
 			if h.Start.IsZero() || !h.Start.Equal(h.Start.Truncate(time.Hour)) || h.Start.After(late) {
 				return bad(i, "the hour does not begin at a whole hour, or is in the future")
 			}
-			counts := []int64{h.CPUCoreSeconds, h.GPUSeconds, h.JobsDone, h.JobsCut, h.BytesIn, h.BytesOut}
-			limits := []int64{maxCoreSeconds, maxGPUSeconds, maxJobs, maxJobs, maxBytes, maxBytes}
-			for k, n := range counts {
-				if n < 0 || n > limits[k] {
+			if h.Source == "" || len(h.Source) > maxSource {
+				return bad(i, "the source is empty or longer than %d bytes", maxSource)
+			}
+			for k, n := range countsOf(h) {
+				if n < 0 || n > recordCaps[k] {
 					return bad(i, "%s = %d cannot be", countColumns[k], n)
 				}
 			}
@@ -95,10 +145,16 @@ func (s *Store) TakeActivity(ctx context.Context, id, stream string, first int64
 		if err := mustBeActive(ctx, t, id); err != nil {
 			return err
 		}
-		var owner string
-		if err := t.QueryRowContext(ctx, `SELECT owner FROM hosts WHERE id = ?`, id).Scan(&owner); err != nil {
+		a := &adder{t: t, host: id, pending: map[int64]*sums{}}
+		var cores int64
+		if err := t.QueryRowContext(ctx, `SELECT owner, CASE WHEN json_valid(machine) THEN CAST(COALESCE(json_extract(machine, '$.cpus'), 0) AS INTEGER)
+			ELSE 0 END FROM hosts WHERE id = ?`, id).Scan(&a.owner, &cores); err != nil {
 			return err
 		}
+		if cores <= 0 {
+			cores = defaultCores
+		}
+		a.caps = hourCaps(min(cores, maxCores))
 		next = first
 		err := t.QueryRowContext(ctx, `SELECT next FROM activity_streams WHERE host_id = ? AND stream = ?`, id, stream).Scan(&next)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -112,22 +168,31 @@ func (s *Store) TakeActivity(ctx context.Context, id, stream string, first int64
 		}
 		now := s.now()
 		oldest := now.Add(-lim.Keep)
-		a := &adder{t: t, host: id, owner: owner}
+		// Time before what the limit removed is not taken again.
+		var covered int64
+		err = t.QueryRowContext(ctx, `SELECT covered_to FROM activity_usage WHERE host_id = ?`, id).Scan(&covered)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		from, to := max(millis(oldest), covered), millis(now)
 		var added int64
 		for _, r := range records[skip:] {
 			if r.Interval != nil {
 				iv := *r.Interval
 				iv.Why = clean(iv.Why, maxWhy)
-				n, err := a.interval(ctx, iv, oldest)
+				n, err := a.interval(ctx, iv, from, to)
 				if err != nil {
 					return err
 				}
 				added += n
 			} else if !r.Hour.Start.Before(oldest.Truncate(time.Hour)) {
-				if err := a.hour(ctx, r.Hour); err != nil {
+				if err := a.hour(ctx, r.Hour, clean(r.Hour.Source, maxSource)); err != nil {
 					return err
 				}
 			}
+		}
+		if err := a.flush(ctx); err != nil {
+			return err
 		}
 		next = first + int64(len(records))
 		if _, err := t.ExecContext(ctx, `INSERT INTO activity_streams (host_id, stream, next, used_at) VALUES (?,?,?,?)
@@ -143,18 +208,20 @@ func (s *Store) TakeActivity(ctx context.Context, id, stream string, first int64
 	return next, err
 }
 
-// adder adds what records say to a host's tables.
+// adder adds what records say to a host's tables. What they add to each
+// hour waits in pending until flush, which writes each hour and day once.
 type adder struct {
-	t     *sql.Tx
-	host  string
-	owner string
+	t       *sql.Tx
+	host    string
+	owner   string
+	caps    counts
+	pending map[int64]*sums // by the hour's start
 }
 
-// interval keeps the parts of an interval that no interval kept before
-// covers, and returns how many rows it added.
-func (a *adder) interval(ctx context.Context, iv api.ActivityInterval, oldest time.Time) (int64, error) {
-	start, end := millis(iv.Start), millis(iv.End)
-	start = max(start, millis(oldest))
+// interval keeps the parts of an interval within [from, to) that no
+// interval kept before covers, and returns how many rows it added.
+func (a *adder) interval(ctx context.Context, iv api.ActivityInterval, from, to int64) (int64, error) {
+	start, end := max(millis(iv.Start), from), min(millis(iv.End), to)
 	if start >= end {
 		return 0, nil
 	}
@@ -188,9 +255,7 @@ func (a *adder) interval(ctx context.Context, iv api.ActivityInterval, oldest ti
 			}
 			added++
 		}
-		if err := a.spread(ctx, p[0], p[1], stateColumns[iv.State]); err != nil {
-			return 0, err
-		}
+		a.spread(p[0], p[1], stateIndex[iv.State])
 	}
 	return added, nil
 }
@@ -210,55 +275,204 @@ func uncovered(start, end int64, taken [][2]int64) (out [][2]int64) {
 	return append(out, [2]int64{start, end})
 }
 
-// spread adds the milliseconds from start to end to the hours and days they
-// fall in.
-func (a *adder) spread(ctx context.Context, start, end int64, column string) error {
-	const hour = int64(time.Hour / time.Millisecond)
+// at returns what waits to be added to the hour that begins at h.
+func (a *adder) at(h int64) *sums {
+	p := a.pending[h]
+	if p == nil {
+		p = &sums{}
+		a.pending[h] = p
+	}
+	return p
+}
+
+// spread adds the milliseconds from start to end to the hours they fall in,
+// in the state with index state.
+func (a *adder) spread(start, end int64, state int) {
 	for at := start; at < end; {
-		h := at - at%hour
-		upTo := min(end, h+hour)
-		if err := a.add(ctx, h, []string{column}, []int64{upTo - at}); err != nil {
+		h := at - at%hourMS
+		upTo := min(end, h+hourMS)
+		a.at(h)[state] += upTo - at
+		at = upTo
+	}
+}
+
+// hour keeps the largest counts that the source of h has sent for its hour,
+// and adds what they grew by to the hour. Past api.MaxActivitySources
+// sources in an hour, it keeps nothing.
+func (a *adder) hour(ctx context.Context, h *api.ActivityHour, source string) error {
+	at, got := millis(h.Start), countsOf(h)
+	var had counts
+	err := a.t.QueryRowContext(ctx, `SELECT `+castColumns(countColumns)+` FROM activity_sources WHERE host_id = ? AND hour_ms = ? AND source = ?`,
+		a.host, at, source).Scan(had.dest()...)
+	known := err == nil
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		var n int
+		if err := a.t.QueryRowContext(ctx, `SELECT COUNT(*) FROM activity_sources WHERE host_id = ? AND hour_ms = ?`, a.host, at).Scan(&n); err != nil {
 			return err
 		}
-		at = upTo
+		if n >= api.MaxActivitySources {
+			return nil
+		}
+	case err != nil:
+		return err
+	}
+	keep, grew := had, false
+	for k := range keep {
+		had[k] = max(had[k], 0)
+		if got[k] > keep[k] {
+			keep[k], grew = got[k], true
+		}
+	}
+	if known && !grew {
+		return nil
+	}
+	args := []any{a.host, at, source}
+	for _, n := range keep {
+		args = append(args, n)
+	}
+	//nolint:gosec // columns of this package
+	if _, err := a.t.ExecContext(ctx, `INSERT INTO activity_sources (host_id, hour_ms, source, `+strings.Join(countColumns, ", ")+`)
+		VALUES (?,?,?`+strings.Repeat(",?", nCounts)+`) ON CONFLICT (host_id, hour_ms, source) DO UPDATE SET `+setColumns(countColumns),
+		args...); err != nil {
+		return err
+	}
+	p := a.at(at)
+	for k := range keep {
+		p[nStates+k] += keep[k] - had[k]
 	}
 	return nil
 }
 
-// hour adds what jobs did in an hour.
-func (a *adder) hour(ctx context.Context, h *api.ActivityHour) error {
-	return a.add(ctx, millis(h.Start), countColumns, []int64{h.CPUCoreSeconds, h.GPUSeconds, h.JobsDone, h.JobsCut, h.BytesIn, h.BytesOut})
+// flush adds what waits to the hours and to their days, no more than fits
+// in each.
+func (a *adder) flush(ctx context.Context) error {
+	days := map[int64]*sums{}
+	for _, h := range slices.Sorted(maps.Keys(a.pending)) {
+		added, err := a.addTo(ctx, "activity_hourly", "hour_ms", h, a.pending[h], hourMS, a.caps, false)
+		if err != nil {
+			return err
+		}
+		d := days[h-h%dayMS]
+		if d == nil {
+			d = &sums{}
+			days[h-h%dayMS] = d
+		}
+		for i, n := range added {
+			d[i] += n
+		}
+	}
+	clear(a.pending)
+	var caps counts
+	for k, n := range a.caps {
+		caps[k] = 24 * n
+	}
+	for _, d := range slices.Sorted(maps.Keys(days)) {
+		if _, err := a.addTo(ctx, "activity_daily", "day_ms", d, days[d], dayMS, caps, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// add adds values to columns of the hour that begins at hourMS and of its
-// day.
-func (a *adder) add(ctx context.Context, hourMS int64, columns []string, values []int64) error {
-	const day = int64(24 * time.Hour / time.Millisecond)
-	set := make([]string, len(columns))
-	marks := strings.Repeat(",?", len(columns))
+// addTo adds add to the row of table whose key is at, no more than fits:
+// room milliseconds of states in all, and caps of each count. It returns
+// what it added. With owner, the row is the owner's.
+func (a *adder) addTo(ctx context.Context, table, key string, at int64, add *sums, room int64, caps counts, owner bool) (sums, error) {
+	var had sums
+	//nolint:gosec // tables and columns of this package
+	err := a.t.QueryRowContext(ctx, `SELECT `+castColumns(sumColumns)+` FROM `+table+` WHERE host_id = ? AND `+key+` = ?`,
+		a.host, at).Scan(had.dest()...)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return sums{}, err
+	}
+	for i := range had {
+		had[i] = max(had[i], 0)
+	}
+	added := fit(&had, add, room, caps)
+	if added == (sums{}) {
+		return added, nil
+	}
+	columns := sumColumns
+	args := []any{a.host, at}
+	for i := range had {
+		args = append(args, had[i]+added[i])
+	}
+	if owner {
+		columns = append(slices.Clone(sumColumns), "owner")
+		args = append(args, a.owner)
+	}
+	//nolint:gosec // tables and columns of this package
+	_, err = a.t.ExecContext(ctx, `INSERT INTO `+table+` (host_id, `+key+`, `+strings.Join(columns, ", ")+`) VALUES (?,?`+
+		strings.Repeat(",?", len(columns))+`) ON CONFLICT (host_id, `+key+`) DO UPDATE SET `+setColumns(columns), args...)
+	return added, err
+}
+
+// fit returns how much of add fits on top of had, which is not negative:
+// room milliseconds of states in all, given first to the states that win,
+// and caps of each count.
+func fit(had, add *sums, room int64, caps counts) (out sums) {
+	var used int64
+	for i := range nStates {
+		used = satAdd(used, had[i])
+	}
+	room = max(room-used, 0)
+	for i := range nStates {
+		out[i] = min(max(add[i], 0), room)
+		room -= out[i]
+	}
+	for k := range nCounts {
+		i := nStates + k
+		out[i] = min(max(add[i], 0), max(caps[k]-had[i], 0))
+	}
+	return out
+}
+
+// satAdd adds two numbers that are not negative, up to the largest there is.
+func satAdd(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+// castColumns selects columns as integers. SQLite turns a REAL too large
+// for one into the largest.
+func castColumns(columns []string) string {
+	out := make([]string, len(columns))
 	for i, c := range columns {
-		set[i] = c + " = " + c + " + excluded." + c
+		out[i] = "CAST(" + c + " AS INTEGER)"
 	}
-	args := make([]any, 0, len(values)+3)
-	args = append(args, a.host, hourMS)
-	for _, v := range values {
-		args = append(args, v)
+	return strings.Join(out, ", ")
+}
+
+// setColumns sets columns to those of the row that conflicts.
+func setColumns(columns []string) string {
+	out := make([]string, len(columns))
+	for i, c := range columns {
+		out[i] = c + " = excluded." + c
 	}
-	//nolint:gosec // columns of this package
-	if _, err := a.t.ExecContext(ctx, `INSERT INTO activity_hourly (host_id, hour_ms, `+strings.Join(columns, ", ")+`) VALUES (?,?`+marks+`)
-		ON CONFLICT (host_id, hour_ms) DO UPDATE SET `+strings.Join(set, ", "), args...); err != nil {
-		return err
+	return strings.Join(out, ", ")
+}
+
+func (c *counts) dest() []any {
+	out := make([]any, len(c))
+	for i := range c {
+		out[i] = &c[i]
 	}
-	args[1] = hourMS - hourMS%day
-	args = append(args, a.owner)
-	//nolint:gosec // columns of this package
-	_, err := a.t.ExecContext(ctx, `INSERT INTO activity_daily (host_id, day_ms, `+strings.Join(columns, ", ")+`, owner) VALUES (?,?`+marks+`,?)
-		ON CONFLICT (host_id, day_ms) DO UPDATE SET `+strings.Join(set, ", "), args...)
-	return err
+	return out
+}
+
+func (s *sums) dest() []any {
+	out := make([]any, len(s))
+	for i := range s {
+		out[i] = &s[i]
+	}
+	return out
 }
 
 // limitActivity counts the intervals added for a host, and removes its oldest
-// if it has more than it may.
+// if it has more than it may. The time they covered is not taken again.
 func limitActivity(ctx context.Context, t *sql.Tx, id string, added, most int64) error {
 	if _, err := t.ExecContext(ctx, `INSERT INTO activity_usage (host_id, intervals) VALUES (?,?)
 		ON CONFLICT (host_id) DO UPDATE SET intervals = intervals + excluded.intervals`, id, added); err != nil {
@@ -269,6 +483,11 @@ func limitActivity(ctx context.Context, t *sql.Tx, id string, added, most int64)
 		return err
 	}
 	over := n - most + most/20
+	var upTo sql.NullInt64
+	if err := t.QueryRowContext(ctx, `SELECT MAX(end_ms) FROM (SELECT end_ms FROM activity_intervals WHERE host_id = ? ORDER BY start_ms LIMIT ?)`,
+		id, over).Scan(&upTo); err != nil {
+		return err
+	}
 	res, err := t.ExecContext(ctx, `DELETE FROM activity_intervals WHERE host_id = ?1 AND start_ms IN
 		(SELECT start_ms FROM activity_intervals WHERE host_id = ?1 ORDER BY start_ms LIMIT ?2)`, id, over)
 	if err != nil {
@@ -278,7 +497,8 @@ func limitActivity(ctx context.Context, t *sql.Tx, id string, added, most int64)
 	if err != nil {
 		return err
 	}
-	_, err = t.ExecContext(ctx, `UPDATE activity_usage SET intervals = MAX(intervals - ?, 0) WHERE host_id = ?`, gone, id)
+	_, err = t.ExecContext(ctx, `UPDATE activity_usage SET intervals = MAX(intervals - ?, 0), covered_to = MAX(covered_to, ?) WHERE host_id = ?`,
+		gone, upTo.Int64, id)
 	return err
 }
 
@@ -292,6 +512,7 @@ func pruneActivity(ctx context.Context, t *sql.Tx, before time.Time) error {
 			WHERE old.host_id = activity_usage.host_id`,
 		`DELETE FROM activity_intervals WHERE end_ms < ?1`,
 		`DELETE FROM activity_hourly WHERE hour_ms < ?1`,
+		`DELETE FROM activity_sources WHERE hour_ms < ?1`,
 		`DELETE FROM activity_streams WHERE used_at < ?1`,
 	} {
 		if _, err := t.ExecContext(ctx, q, at); err != nil {
@@ -316,23 +537,24 @@ type ActivityTotals struct {
 	BytesIn, BytesOut                             int64
 }
 
-// Add adds b to a.
+// Add adds b to a, up to the largest numbers there are.
 func (a *ActivityTotals) Add(b *ActivityTotals) {
 	if a.States == nil {
 		a.States = map[string]time.Duration{}
 	}
 	for k, v := range b.States {
-		a.States[k] += v
+		a.States[k] = time.Duration(satAdd(int64(a.States[k]), int64(v)))
 	}
-	a.CPUCoreSeconds += b.CPUCoreSeconds
-	a.GPUSeconds += b.GPUSeconds
-	a.JobsDone += b.JobsDone
-	a.JobsCut += b.JobsCut
-	a.BytesIn += b.BytesIn
-	a.BytesOut += b.BytesOut
+	a.CPUCoreSeconds = satAdd(a.CPUCoreSeconds, b.CPUCoreSeconds)
+	a.GPUSeconds = satAdd(a.GPUSeconds, b.GPUSeconds)
+	a.JobsDone = satAdd(a.JobsDone, b.JobsDone)
+	a.JobsCut = satAdd(a.JobsCut, b.JobsCut)
+	a.BytesIn = satAdd(a.BytesIn, b.BytesIn)
+	a.BytesOut = satAdd(a.BytesOut, b.BytesOut)
 }
 
-// ActivityHour is what a machine did in an hour, or a day.
+// ActivityHour is what a machine did in an hour, or a day; or what machines
+// did in one, or what one did in a period.
 type ActivityHour struct {
 	Host  string
 	Start time.Time
@@ -359,53 +581,84 @@ func (s *Store) Intervals(ctx context.Context, id string, from, to time.Time) ([
 	return out, errors.Join(rows.Err(), rows.Close())
 }
 
-// ActivityHours returns what hosts did in each hour from from to to, or in
-// each day with days. With no hosts, all of them.
-func (s *Store) ActivityHours(ctx context.Context, hosts []string, from, to time.Time, days bool) ([]ActivityHour, error) {
+// ActivitySums returns what hosts did from from to to: in each hour, or in
+// each day with days, summed over the hosts; or with byHost, what each host
+// did in all that time. With no hosts, all of them. A count that cannot be
+// read is none, and one too large is the largest there is.
+func (s *Store) ActivitySums(ctx context.Context, hosts []string, from, to time.Time, days, byHost bool) ([]ActivityHour, error) {
 	table, at := "activity_hourly", "hour_ms"
 	if days {
 		table, at = "activity_daily", "day_ms"
 	}
-	columns := make([]string, 0, len(stateColumns)+len(countColumns))
-	for _, state := range api.ActivityStates {
-		columns = append(columns, stateColumns[state])
+	key := at
+	if byHost {
+		key = "host_id"
 	}
-	columns = append(columns, countColumns...)
+	where, args := at+` >= ? AND `+at+` < ?`, []any{millis(from), millis(to)}
+	switch len(hosts) {
+	case 0:
+	case 1:
+		where += ` AND host_id = ?`
+		args = append(args, hosts[0])
+	default:
+		ids, err := json.Marshal(hosts)
+		if err != nil {
+			return nil, err
+		}
+		where += ` AND host_id IN (SELECT value FROM json_each(?))`
+		args = append(args, string(ids))
+	}
+	totals := make([]string, len(sumColumns))
+	for i, c := range sumColumns {
+		totals[i] = "TOTAL(" + c + ")"
+	}
 	//nolint:gosec // tables and columns of this package
-	rows, err := s.read.QueryContext(ctx, `SELECT host_id, `+at+`, `+strings.Join(columns, ", ")+` FROM `+table+`
-		WHERE `+at+` >= ? AND `+at+` < ? ORDER BY `+at+`, host_id`, millis(from), millis(to))
+	rows, err := s.read.QueryContext(ctx, `SELECT `+key+`, `+strings.Join(totals, ", ")+` FROM `+table+` WHERE `+where+`
+		GROUP BY `+key+` ORDER BY `+key, args...)
 	if err != nil {
 		return nil, err
-	}
-	want := map[string]bool{}
-	for _, h := range hosts {
-		want[h] = true
 	}
 	var out []ActivityHour
 	for rows.Next() {
 		var h ActivityHour
 		var start int64
-		ms := make([]int64, len(api.ActivityStates))
-		dest := []any{&h.Host, &start}
-		for i := range ms {
-			dest = append(dest, &ms[i])
+		var f [nStates + nCounts]float64
+		dest := []any{&start}
+		if byHost {
+			dest[0] = &h.Host
 		}
-		dest = append(dest, &h.CPUCoreSeconds, &h.GPUSeconds, &h.JobsDone, &h.JobsCut, &h.BytesIn, &h.BytesOut)
+		for i := range f {
+			dest = append(dest, &f[i])
+		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
-		if len(hosts) > 0 && !want[h.Host] {
-			continue
+		if !byHost {
+			h.Start = fromMillis(start)
 		}
-		h.Start, h.States = fromMillis(start), map[string]time.Duration{}
+		h.States = map[string]time.Duration{}
 		for i, state := range api.ActivityStates {
-			if ms[i] > 0 {
-				h.States[state] = time.Duration(ms[i]) * time.Millisecond
+			if ms := toCount(f[i]); ms > 0 {
+				h.States[state] = time.Duration(min(ms, math.MaxInt64/int64(time.Millisecond))) * time.Millisecond
 			}
 		}
+		h.CPUCoreSeconds, h.GPUSeconds, h.JobsDone = toCount(f[nStates]), toCount(f[nStates+1]), toCount(f[nStates+2])
+		h.JobsCut, h.BytesIn, h.BytesOut = toCount(f[nStates+3]), toCount(f[nStates+4]), toCount(f[nStates+5])
 		out = append(out, h)
 	}
 	return out, errors.Join(rows.Err(), rows.Close())
+}
+
+// toCount turns a sum into a count: none if it is not positive, and the
+// largest there is if it is too large.
+func toCount(f float64) int64 {
+	switch {
+	case !(f > 0):
+		return 0
+	case f >= math.MaxInt64:
+		return math.MaxInt64
+	}
+	return int64(f)
 }
 
 // ActivityNow returns the last interval of each host that ended after since.

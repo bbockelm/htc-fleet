@@ -547,15 +547,26 @@ to stop, and the data that jobs moved. The states are `working` (jobs run),
 kept off for the owner) and `ready`. A time that no machine's record covers is
 `off`.
 
+A batch holds at most 2000 records, and an interval is at most a day long.
+Time that the service already has, or that is after its clock, is not taken
+again. A machine counts an hour by source, such as one run of its sampler, and
+sends each source's totals for the hour so far; the service keeps the largest
+of each, so a record sent twice counts once. An hour adds up to no more than a
+machine can do: an hour of states, 3600 core-seconds for each processor core
+it reports (at most 4096, or 1024 if it reports none), 64 GPUs, 100,000 jobs
+and 100 Gbit/s each way.
+
 The service keeps the states and the hours for `FLEETD_ACTIVITY_KEEP`, and
-totals by the day for good, also once a machine is removed. The intervals of a
-machine past `FLEETD_ACTIVITY_MACHINE_MB` are removed oldest first; its hours
-stay. Records from before `FLEETD_ACTIVITY_KEEP` are dropped.
+totals by the day for good, also once a machine is removed. A day's totals
+name the machine's owner until the service forgets the person. The intervals
+of a machine past `FLEETD_ACTIVITY_MACHINE_MB` are removed oldest first; its
+hours stay. Records from before `FLEETD_ACTIVITY_KEEP` are dropped.
 
 A machine's owner and staff read its activity for the last 24 hours or 7 days,
 with the updates, rollbacks, drains and pauses from its audit trail. Owners
-see the data that jobs moved by the day; staff, by the hour. Staff read the
-hours of any set of machines, summed.
+see the data that jobs moved only by whole days (UTC) that are over: the
+totals say which days they count. Staff see it by the hour, today's too.
+Staff read the hours of any set of machines, summed.
 
 ## Reading from the command line
 

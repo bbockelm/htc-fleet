@@ -320,12 +320,16 @@ const (
 var ActivityStates = []string{ActivityWorking, ActivityPaused, ActivityProblem, ActivityUpdating, ActivityOwner, ActivityReady}
 
 // ActivityBatch is a run of records of what a machine did. Records are
-// numbered from 1 within a stream, as log lines are.
+// numbered from 1 within a stream, as log lines are. A batch holds at most
+// MaxActivityRecords records.
 type ActivityBatch struct {
 	StreamID string           `json:"stream_id"`
 	First    int64            `json:"first"`
 	Records  []ActivityRecord `json:"records"`
 }
+
+// MaxActivityRecords is the most records an ActivityBatch holds.
+const MaxActivityRecords = 2000
 
 // ActivityRecord holds one of Interval and Hour.
 type ActivityRecord struct {
@@ -333,8 +337,10 @@ type ActivityRecord struct {
 	Hour     *ActivityHour     `json:"hour,omitempty"`
 }
 
-// ActivityInterval is a time in one state. Intervals do not overlap; one
-// that starts where one before ended in the same state and why continues it.
+// ActivityInterval is a time in one state, at most MaxActivityInterval long.
+// Intervals do not overlap; one that starts where one before ended in the
+// same state and why continues it. Time that an interval kept before covers
+// is not taken again, nor is time after the service's clock.
 type ActivityInterval struct {
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`
@@ -342,10 +348,22 @@ type ActivityInterval struct {
 	Why   string    `json:"why,omitempty"` // for people; it names no job and no person
 }
 
-// ActivityHour is what jobs did in part of the hour that begins at Start.
-// The records of one hour add up.
+// MaxActivityInterval is the longest an ActivityInterval may be. A host
+// splits a longer time in one state.
+const MaxActivityInterval = 24 * time.Hour
+
+// ActivityHour is what jobs did in the hour that begins at Start, as one
+// source counted it: its totals from the start of the hour until it sent
+// the record. Source names the counter, such as one run of a sampler. A
+// later record of the same source and hour holds the totals so far; the
+// service keeps the largest of each count, so a record may be sent again.
+// The counts of different sources add up. A host that restarts and keeps
+// its totals goes on with the same source; one that lost them takes a new
+// one. The service keeps at most MaxActivitySources sources for an hour and
+// leaves out the records of more.
 type ActivityHour struct {
-	Start          time.Time `json:"start"` // a whole hour
+	Start          time.Time `json:"start"`  // a whole hour
+	Source         string    `json:"source"` // at most 64 bytes
 	CPUCoreSeconds int64     `json:"cpu_core_s"`
 	GPUSeconds     int64     `json:"gpu_s"`
 	JobsDone       int64     `json:"jobs_done"`
@@ -353,6 +371,10 @@ type ActivityHour struct {
 	BytesIn        int64     `json:"bytes_in"`
 	BytesOut       int64     `json:"bytes_out"`
 }
+
+// MaxActivitySources is the most sources the service keeps for one hour of
+// a host.
+const MaxActivitySources = 8
 
 // Ack says where to go on. A host that is asked for lines it no longer has
 // sends the next that it has.
