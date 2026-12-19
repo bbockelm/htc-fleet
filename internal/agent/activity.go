@@ -67,6 +67,9 @@ type Activity struct {
 	// Reports are the last reports of the running components that have a
 	// report command.
 	Reports []ComponentReport `json:"reports,omitempty"`
+
+	doing doing // what the service is told
+	at    time.Time
 }
 
 // ComponentReport is the last report from a component's container. The
@@ -181,6 +184,7 @@ func (e *engine) reported(b *box, rec *record, got release.Report, err error) {
 		rec.unsaved = true
 	}
 	rec.Report, rec.ReportAt = &got, time.Now()
+	e.heard(b, &got)
 	if rec.unsaved && time.Since(rec.savedAt) >= saveReports {
 		e.saveReport(b.name, rec)
 	}
@@ -204,14 +208,40 @@ func (e *engine) activity(s *State, r *report, v *view) Activity {
 		}
 		a.Reports = append(a.Reports, cr)
 	}
-	a.State, a.Why = classify(e.facts(s, r), fresh)
+	f := e.facts(s, r)
+	a.State, a.Why = classify(f, fresh)
+	a.doing, a.at = f.doing(fresh), time.Now()
+	if e.stopping && a.doing.state != StateWorking {
+		a.doing = doing{} // it is about to be off
+	}
 	return a
+}
+
+// lastReport takes a container's report once more before it is stopped, for
+// the jobs that ended since the one before.
+func (e *engine) lastReport(ctx context.Context, b *box) {
+	if len(b.meta.Report) == 0 || e.goal.prompt || e.busy["report "+b.name] != nil {
+		e.stop(ctx, b)
+		return
+	}
+	rec := e.record(b)
+	var got release.Report
+	e.start(ctx, b.name, "last report", reportLimit, func(ctx context.Context) (err error) {
+		got, err = e.report(ctx, b)
+		return err
+	}, func(err error) {
+		e.reported(b, rec, got, err)
+		e.stop(ctx, b)
+	})
 }
 
 // facts are what the agent knows of the machine's state apart from the
 // reports. Each is empty, or says why it holds.
 type facts struct {
 	paused, problem, updating string
+	// plain is problem without what programs said of it, which may be
+	// anything.
+	plain string
 }
 
 func (e *engine) facts(s *State, r *report) (f facts) {
@@ -224,19 +254,22 @@ func (e *engine) facts(s *State, r *report) (f facts) {
 	}
 	switch {
 	case r.docker != "":
-		f.problem = "the container runtime cannot be used: " + r.docker
+		f.plain = "the container runtime cannot be used"
+		f.problem = f.plain + ": " + r.docker
 	case r.isolation != "":
-		f.problem = "the isolation of the release's networks is not in place: " + r.isolation
+		f.plain = "the isolation of the release's networks is not in place"
+		f.problem = f.plain + ": " + r.isolation
 	case g.plan == nil && strings.HasPrefix(g.key, "nothing before "):
 		f.updating = g.why
 	case g.plan == nil:
-		f.problem = g.why
+		f.problem, f.plain = g.why, g.why
 	}
 	for _, c := range r.status.Components {
 		switch c.State {
 		case "failed":
 			if f.problem == "" {
-				f.problem = strings.TrimSuffix(c.Name+" failed: "+c.Error, ": ")
+				f.plain = c.Name + " failed"
+				f.problem = strings.TrimSuffix(f.plain+": "+c.Error, ": ")
 			}
 		case "draining", "starting", "waiting":
 			if f.updating == "" {

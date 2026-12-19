@@ -41,6 +41,7 @@ type Agent struct {
 	sender  *sender
 	engine  *engine
 	logs    *collector // nil if the owner forbids it
+	sampler *sampler   // nil if it has nowhere to keep anything
 	// settings are reported with each status. They change only when the
 	// agent starts again.
 	settings *api.Settings
@@ -186,6 +187,7 @@ func (a *Agent) build(opts Options) error {
 	}
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.stateDir, "apparmor"))
 	a.engine.publish = a.publish
+	a.measure(quiet)
 	if opts.isolation != nil {
 		opts.isolation(a.engine.iso)
 	}
@@ -245,6 +247,7 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	wg.Go(func() { a.keepUp(side, "asking the service", a.log, a.sync) })
 	wg.Go(func() { a.keepUp(side, "reporting", a.log, a.reportLoop) })
 	wg.Go(func() { a.keepUp(side, "judging an update", a.log, a.judgeUpdate) })
+	wg.Go(func() { a.keepUp(side, "measuring", a.log, a.sampler.run) })
 	// Sending goes on while everything is being stopped.
 	sending, cancelSending := context.WithCancel(context.WithoutCancel(ctx))
 	sent := make(chan struct{})
@@ -254,6 +257,7 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 		a.keepUp(sending, "sending", a.sender.log, a.sender.run)
 	}()
 	a.engine.run(ctx, leave)
+	a.sampler.finish()
 	a.trail.record(auditAgentStopped, audit.AppEvent{Subject: "agent", Reason: a.whyStopped(ctx)})
 	a.logs.close()
 	if ctx.Err() != nil && !a.engine.replaced {
@@ -319,6 +323,9 @@ func (a *Agent) publish(r report) {
 	// attempt, goes with the next report.
 	if (r.docker != "") != (a.last.docker != "") || (r.isolation != "") != (a.last.isolation != "") {
 		notify(a.problems)
+	}
+	if a.sampler != nil && r.activity.doing != a.last.activity.doing {
+		notify(a.sampler.awake)
 	}
 	a.last = r
 }

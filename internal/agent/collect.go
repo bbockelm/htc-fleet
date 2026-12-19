@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -268,6 +269,9 @@ func (c *collector) store(source string, l storedLine) {
 type tally struct {
 	mu   sync.Mutex
 	list map[string]*loss
+	// event is recorded, with their number as unit: auditLogsLost and Lines if
+	// empty.
+	event, unit string
 }
 
 func (t *tally) add(source, why string, lines int64) {
@@ -290,7 +294,7 @@ func (t *tally) tell(trail *trail, end bool) {
 		if l.lines == 0 || !end && !l.told.IsZero() && time.Since(l.told) < lossPause {
 			continue
 		}
-		trail.record(auditLogsLost, audit.AppEvent{Subject: l.source, Error: l.why, Details: map[string]any{"Lines": l.lines}})
+		trail.record(cmp.Or(t.event, auditLogsLost), audit.AppEvent{Subject: l.source, Error: l.why, Details: map[string]any{cmp.Or(t.unit, "Lines"): l.lines}})
 		l.lines, l.told = 0, time.Now()
 	}
 }

@@ -156,6 +156,8 @@ type engine struct {
 	hasGPU  func() bool
 	gpus    bool
 	publish func(report)
+	// heard is told of each report of a container.
+	heard func(*box, *release.Report)
 	// panics spaces out the reports of panics in the engine's other
 	// goroutines.
 	panics panics.Limiter
@@ -214,7 +216,7 @@ type report struct {
 func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, files *shared, log *slog.Logger, trail *trail) *engine {
 	e := &engine{
 		cfg: cfg, docker: d, fleet: f, store: st, offline: off, files: files, log: log, trail: trail,
-		program: &Program{mode: api.SelfUpdateOff}, loadProfile: noProfiles, hasGPU: hostHasGPU, publish: func(report) {},
+		program: &Program{mode: api.SelfUpdateOff}, loadProfile: noProfiles, hasGPU: hostHasGPU, publish: func(report) {}, heard: func(*box, *release.Report) {},
 		wakeup: make(chan struct{}, 1), results: make(chan func()), ended: make(chan struct{}),
 		plans: map[*api.Desired]planned{}, busy: map[string]*work{}, records: map[string]*record{},
 		leaving:  map[string]time.Time{},
@@ -979,7 +981,7 @@ func (e *engine) drain(ctx context.Context, b *box, v *view) {
 	}, func(err error) {
 		if err == nil {
 			e.log.Info("idle", "component", b.name)
-			e.stop(ctx, b)
+			e.lastReport(ctx, b)
 			return
 		}
 		e.troubles[about] = &trouble{next: time.Now().Add(idlePoll)}

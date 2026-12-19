@@ -42,9 +42,12 @@ type world struct {
 	mac     *fakeLaunchd // runs the components instead of docker, if set
 	host    *fakeHost
 	fleet   *fleettest.Server
+	service http.Handler // in the place of fleet, if set
 	signer  *mldsa.PrivateKey
 	offline bool // the service cannot be reached
 	hangs   bool // the service never answers to the audit trail and logs
+	stalls  bool // nor to activity
+	stalled int  // requests that wait for that
 	boot    time.Time
 	boots   int      // counts reboots
 	program *Program // nil if it may not update itself
@@ -66,6 +69,7 @@ func (w *world) RoundTrip(r *http.Request) (*http.Response, error) {
 	w.mu.Lock()
 	offline := w.offline
 	hangs := w.hangs && (r.URL.Path == api.AuditPath || r.URL.Path == api.LogPath)
+	stalls := w.stalls && r.URL.Path == api.ActivityPath
 	panics := w.panics[r.URL.Path] > 0
 	if panics {
 		w.panics[r.URL.Path]--
@@ -74,7 +78,11 @@ func (w *world) RoundTrip(r *http.Request) (*http.Response, error) {
 	if panics {
 		panic("the network panics at " + r.URL.Path)
 	}
-	if hangs {
+	if stalls {
+		w.stall(1)
+		defer w.stall(-1)
+	}
+	if hangs || stalls {
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	}
@@ -82,13 +90,23 @@ func (w *world) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("no route to host")
 	}
 	rec := httptest.NewRecorder()
-	w.fleet.ServeHTTP(rec, r)
+	if w.service != nil {
+		w.service.ServeHTTP(rec, r)
+	} else {
+		w.fleet.ServeHTTP(rec, r)
+	}
 	if err := r.Context().Err(); err != nil {
 		return nil, err
 	}
 	resp := rec.Result()
 	resp.Header.Set("Date", time.Now().UTC().Format(http.TimeFormat))
 	return resp, nil
+}
+
+func (w *world) stall(n int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stalled += n
 }
 
 func (w *world) setOffline(yes bool) {
