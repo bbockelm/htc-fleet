@@ -55,7 +55,7 @@ func ServePipe(ctx context.Context, s *service.Service, logf func(string, ...any
 			_ = windows.CloseHandle(h)
 			return nil
 		}
-		if err != nil && !errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
+		if err != nil {
 			_ = windows.CloseHandle(h)
 			continue
 		}
@@ -87,6 +87,9 @@ func connect(h windows.Handle) error {
 	defer func() { _ = windows.CloseHandle(ev) }()
 	o := windows.Overlapped{HEvent: ev}
 	err = windows.ConnectNamedPipe(h, &o)
+	if errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
+		return nil // the client came first
+	}
 	if !errors.Is(err, windows.ERROR_IO_PENDING) {
 		return err
 	}
