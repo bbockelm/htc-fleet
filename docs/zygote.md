@@ -11,7 +11,7 @@ curl -fsSL https://fleet.example.org/install.sh | sh
 ```
 
 This needs Linux with systemd and Docker 25 or later; for a Mac, see
-[macOS](#macos). It shows an address and a
+[macOS](#macos), and for Windows, [Windows PCs](windows.md). It shows an address and a
 code: open the address on any device, sign in, and check that the code and the
 machine are yours. If staff have to approve machines that you add, it says so
 and waits for them; it starts by itself once they do, also if you close it.

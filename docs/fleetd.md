@@ -800,6 +800,7 @@ Settings for the whole fleet:
 | Setting | Default | |
 |---|---|---|
 | `FLEET_DEFAULT_PROFILE` | none | The profile of a new machine; a profile of the same commit. Without it, a new machine has no profile until staff choose one |
+| `FLEET_DEFAULT_PROFILE_WSL` | `FLEET_DEFAULT_PROFILE` | The profile of a new Windows PC |
 | `FLEET_UPDATE_OFFER` | `true` | Offer machines newer builds of `htc-zygote` |
 | `FLEET_UPDATE_PROFILES` | every profile | Offer them only to machines with these profiles. An empty value is refused |
 | `FLEET_UPDATE_SPREAD` | `24h` | Offer an update to machines in turn over this time, between `1h` and `720h` |
@@ -935,6 +936,29 @@ version that the service has, and connect the machine; without a repository,
 the commands that download a package, check it against its sum, and install
 it. For Macs it links to the package attached to the service's GitHub release;
 an unsigned one only staff see. See [macOS](zygote.md#macos).
+
+### Windows PCs
+
+With a Windows package, the service serves `/install.ps1` without a sign-in,
+and the Add a machine page shows the line that runs it,
+`irm https://fleet.example.org/install.ps1 | iex`. The script holds the
+service's address, its release keys, and the address and SHA-256 of the MSI
+attached to the service's GitHub release. The page shows an unsigned package
+to staff alone. See [Windows PCs](windows.md).
+
+A Windows PC is offered only profiles whose release is for Windows PCs
+(`host` `wsl`), and other machines only the others. A new PC gets
+`FLEET_DEFAULT_PROFILE_WSL`, and no profile if that release is not for Windows
+PCs.
+
+When the distribution on a PC has not run for 15 minutes, the PC's Windows
+service posts a report to `/api/v1/distress`, signed with the key that the
+machine gave when it enrolled; that key is good for nothing else. The service
+takes at most one an hour from a machine, keeps the last 10, and refuses one
+whose time is no later than the last one's, more than an hour ahead, or
+more than a day behind. Until the machine
+itself reports again, its state is "Windows problem". The machine's page
+shows the reports, with the end of the Windows service's log.
 
 ## Development
 

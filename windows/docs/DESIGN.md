@@ -2,7 +2,7 @@
 
 A Windows PC that nobody is using runs HTCondor jobs in a Linux virtual machine of WSL 2. When somebody comes back, the jobs leave. This is the Linux execution point of the Spark release, inside a WSL distribution of its own, with a small Windows service beside it. GPUs are not lent.
 
-Status: built, not yet run on Windows. [Facts and guesses](#facts-and-guesses) says which statements about Windows and WSL come from Microsoft's documentation and which are still guesses; [Tests](#tests) says what has run where.
+Status: built; runs in CI on Windows Server 2025, not yet on Windows 11. [Facts and guesses](#facts-and-guesses) says which statements about Windows and WSL come from Microsoft's documentation and which are still guesses; [Tests](#tests) says what has run where.
 
 ## What a Windows PC runs
 
@@ -108,7 +108,7 @@ The lines without a setting are fixed. Once no job runs, a changed `wsl.conf` re
 
 ## The distribution
 
-`htc-fleet` is imported, the first time the service starts, from a root file system that the package carries (`windows/distro/Dockerfile`, built by `make windows`): Debian 13 with systemd, Docker, nftables, `unattended-upgrades`, `htc-wsl-link` and a copy of htc-zygote. It lives in `C:\ProgramData\htc-fleet\wsl`, which only SYSTEM, Administrators and `htc-fleet` can read. Its `/etc/htc-zygote/config.d/10-wsl.conf` allows the binds of `/run/htc-wsl` and no GPUs. When the settings from Windows first arrive, the link runs `htc-zygote install` from the copy; after that htc-zygote updates itself as on Linux.
+`htc-fleet` is imported, the first time the service starts, from a root file system that the package carries (`windows/distro/Dockerfile`, built by `make windows`): Debian 13 with systemd, Docker, nftables, `unattended-upgrades`, `htc-wsl-link` and a copy of htc-zygote. It lives in `C:\ProgramData\htc-fleet\wsl`, which only SYSTEM, Administrators and `htc-fleet` can read. Its `/etc/htc-zygote/config.d/10-wsl.conf` allows the binds of `/run/htc-wsl` and no GPUs, and `/etc/htc-zygote/htc-zygote.conf` is the root configuration. When the settings from Windows first arrive, the link runs `htc-zygote install` from the copy, and `htc-zygote reload` when they change; if that fails it tries again, 2 seconds later at first and at most a minute apart, and `htc-wsl status` shows the problem. After that htc-zygote updates itself as on Linux.
 
 `htc-wsl` is an automatic service. At boot it starts `wsl.exe` as `htc-fleet` and keeps it running: when it exits, it starts it again after 5 seconds, then 10, up to 5 minutes. The running `wsl.exe` and `instanceIdleTimeout=-1` keep the distribution up while nobody is signed in.
 
@@ -181,7 +181,7 @@ Hyper-V firewall rules apply to every WSL virtual machine on the PC, the owner's
 
 ## Reporting when the distribution fails
 
-The service has an ML-DSA-87 key of its own, `C:\ProgramData\htc-fleet\state\reporting.key`, made at installation; only SYSTEM can read it. Its public key goes into `/run/htc-wsl/machine` as `ReportingKey`, for htc-zygote to give fleetd. When the link has not run for 15 minutes, the service posts a report to `FLEETD_URL/api/v1/distress`, at most once in 6 hours: the key, the time, a nonce, the host name, serial number, model and Windows build, what failed and the last 50 lines of its log, signed with the key (`windows/service/distress.go`, which also has the check for fleetd). fleetd should accept such reports from a machine's key into its log and give the key no other use.
+The service has an ML-DSA-87 key of its own, `C:\ProgramData\htc-fleet\state\reporting.key`, made at installation; only SYSTEM can read it. Its public key goes into `/run/htc-wsl/machine` as `ReportingKey`, for htc-zygote to give fleetd. When the link has not run for 15 minutes, the service posts a report to `FLEETD_URL/api/v1/distress`, at most once in 6 hours, and again 15 minutes later if it could not: the key, the time, a nonce, the host name, serial number, model and Windows build, what failed and the last 50 lines of its log, signed with the key (`windows/service/distress.go`, which also has the check for fleetd). fleetd takes them from the key that the machine gave when it enrolled, and gives the key no other use ([fleetd](../../docs/fleetd.md#windows-pcs)).
 
 ## Enrolling
 
@@ -211,23 +211,23 @@ fleetd serves `install.ps1` (`installer/install.ps1.in`, filled in by `installer
 1. checks that it runs as an administrator, on Windows build 22621 or later, x64;
 2. installs WSL with `wsl.exe --install --no-distribution` when `wsl --version` does not answer, and runs `wsl --update` when it is older than 2.0.9; if Windows must restart (`VirtualMachinePlatform` is `EnablePending`), it registers a task that runs it again, elevated, at the person's next sign-in, asks, and restarts;
 3. downloads the MSI, checks its SHA-256, and installs it with `FLEETD_URL` and `FLEET_RELEASE_KEYS`;
-4. waits up to 10 minutes for the distribution, then runs `htc-wsl enroll` when it has a console.
+4. waits up to 10 minutes until `htc-wsl status` answers and no restart of the distribution is due, then runs `htc-wsl enroll` if the PC is not enrolled and it has a console.
 
 Running it again upgrades.
 
 ### The package
 
-`htc-fleet-wsl-VERSION-x64.msi`, built with WiX 5 (`windows/msi`), holds `htc-wsl.exe` and the distribution's root file system in `C:\Program Files\htc-fleet`, and adds that directory to `PATH`. It is not signed yet; `windows/msi/build.ps1` and the release workflow's job `windows-msi` mark where signing goes. Silently:
+`htc-fleet-wsl-VERSION-x64-unsigned.msi`, built with WiX 5 (`windows/msi`), holds `htc-wsl.exe` and the distribution's root file system in `C:\Program Files\htc-fleet`, and adds that directory to `PATH`. It is not signed yet; `windows/msi/build.ps1` and the release workflow's job `windows-msi` mark where signing goes. Silently:
 
 ```
-msiexec /i htc-fleet-wsl-1.2.3-x64.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...
+msiexec /i htc-fleet-wsl-1.2.3-x64-unsigned.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...
 ```
 
 It runs `htc-wsl setup`, which makes the directories, `htc-fleet` (with a new password each time), the reporting key and `00-install.conf`, then installs and starts the service, which imports the distribution. A newer MSI replaces `htc-wsl.exe` and keeps the distribution, its enrollment and its state. htc-zygote in the distribution updates itself as on Linux, and Debian's security updates come through `unattended-upgrades`.
 
 ### Removing
 
-Uninstalling, but not upgrading, runs `htc-wsl remove` after the service stops: `htc-zygote remove` in the distribution, `wsl --unregister htc-fleet`, then it deletes `htc-fleet`, its profile and `C:\ProgramData\htc-fleet`.
+Uninstalling, but not upgrading, runs `htc-wsl remove` after the service stops: `htc-zygote remove` in the distribution, `wsl --unregister htc-fleet`, `wsl --shutdown` as `htc-fleet`, then it deletes `htc-fleet`, its profile and `C:\ProgramData\htc-fleet`. What Windows still has in use it tries again for a minute; what stays is listed in `C:\ProgramData\htc-fleet\log\remove.log`.
 
 ## Owner controls
 
@@ -238,7 +238,7 @@ Uninstalling, but not upgrading, runs `htc-wsl remove` after the service stops: 
 | `logs` | The last 200 lines of `htc-wsl`'s log |
 | `enroll`, `key` | As htc-zygote's |
 
-Administrators may run all of them; other signed-in users `status`, and `pause` and `resume` while `ZYGOTE_WSL_USERS_MAY_PAUSE` is `True`. There is no tray icon.
+Administrators may run all of them; other signed-in users `status`, and `pause` and `resume` while `ZYGOTE_WSL_USERS_MAY_PAUSE` is `True`. There is no tray icon. One command runs at a time; a second gets "one command at a time". A command that is stopped, or whose console closes, stops in the distribution too. Owners' documentation: [Windows PCs](../../docs/windows.md).
 
 The service makes `\\.\pipe\htc-wsl` as its first instance, owned by SYSTEM, and stops if another process has made it. The commands and the session helpers send nothing until they have checked the pipe's owner is SYSTEM and, where Windows lets them look at the server's process, that it runs as SYSTEM from the service's `htc-wsl.exe`. Only SYSTEM, or a process with the privilege to restore files, can give an object to another account ([privilege constants](https://learn.microsoft.com/en-us/windows/win32/secauthz/privilege-constants)).
 
@@ -248,13 +248,9 @@ The service makes `\\.\pipe\htc-wsl` as its first instance, owned by SYSTEM, and
 
 ## What the other parts need
 
-Built: `tools/release --wsl` (with `--vpn`) makes `chtc-wsl` and `chtc-wsl-vpn`, and `watch`, `firewall`, `guard` and `owner-probe` read `/run/htc-wsl`. Not built yet:
-
-**htc-zygote:** report `Host = wsl`, and the serial number, model, host name and reporting key of `/run/htc-wsl/machine`; send `/run/htc-wsl/log` as the log of `windows`.
-
-**The release:** scale `RESERVED_MEMORY` and the `*FreeMemory` settings to the virtual machine.
-
-**fleetd:** serve `install.ps1` and the MSI; show `Host = wsl`; offer only `chtc-wsl` releases to such a machine; accept distress reports.
+- `tools/release --wsl` (with `--vpn`) makes `chtc-wsl` and `chtc-wsl-vpn`; `watch`, `firewall`, `guard` and `owner-probe` read `/run/htc-wsl`; `ep.wsl.conf` sizes `RESERVED_MEMORY` and the `*FreeMemory` settings to the virtual machine.
+- htc-zygote reports `Host = wsl`, and the serial number, model, host name, Windows build and reporting key of `/run/htc-wsl/machine`; it sends `/run/htc-wsl/log` as the log of `windows`.
+- fleetd serves `install.ps1` with the release's MSI, offers a Windows PC only releases for Windows PCs and `FLEET_DEFAULT_PROFILE_WSL` as its first profile, takes distress reports, and shows the reports and the Windows build on the machine's page.
 
 ## Facts and guesses
 
@@ -288,8 +284,7 @@ To find out on a Windows 11 PC, in this order:
 7. Whether `GetLastInputInfo` in a locked session sees input at the lock screen.
 8. Which processes hold the virtual machine's processor time on Windows 11 (the list above is a guess).
 9. Whether the helper starts in a signed-in session from session 0 on `winsta0\default`.
-10. Whether `htc-zygote install` works under WSL's systemd, from the link.
-11. A test job, as `macmini/probe`, that tries interop, DrvFs, the LAN and the host from root in the distribution.
+10. A test job, as `macmini/probe`, that tries interop, DrvFs, the LAN and the host from root in the distribution.
 
 ## Tests
 
@@ -298,6 +293,6 @@ To find out on a Windows 11 PC, in this order:
 | `go test ./windows/... ./installer/` | any machine | settings, the files `htc-wsl` writes, the report format, the owner, Windows' routes, the link, the service against the real link over pipes (restarts, commands, distress), `install.ps1`'s filling in |
 | `python3 -m unittest discover tests` in `spark` | any machine | `watch`, `firewall`, `guard`, `owner-probe` and `tools/release` with `/run/htc-wsl` |
 | `GOOS=windows` vet and golangci-lint | any machine | that the Windows code builds and lints |
-| `.github/workflows/windows.yml` | `windows-2025` | the Go tests on Windows, `winsvc`'s calls into Windows among them; `make windows`; the MSI; `irm .../install.ps1 \| iex` from a local server with WSL already there; the service importing the distribution and starting `wsl.exe` as `htc-fleet`; the link's reports; restarting the service; uninstalling |
+| `.github/workflows/windows.yml` | `windows-2025` | the Go tests on Windows, `winsvc`'s calls into Windows among them; `make windows`; the MSI; `irm .../install.ps1 \| iex` from a local server with WSL already there; the service importing the distribution and starting `wsl.exe` as `htc-fleet`; the link's reports; htc-zygote installed in the distribution, running, with the service's address; `htc-wsl enroll` started and stopped twice; restarting the service; uninstalling, and that nothing stays |
 
 CI does not cover: installing WSL where it is missing and the restart (a hosted runner cannot restart within a job); Windows 11 itself; signed-in users, input, locking and Remote Desktop; sleep and battery; a pool and a release in the distribution; fleetd.
