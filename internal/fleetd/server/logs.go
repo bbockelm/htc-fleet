@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/logstore"
@@ -62,19 +63,59 @@ func logQuery(w http.ResponseWriter, r *http.Request) (logstore.Query, bool) {
 }
 
 // jobOwner is each form in which HTCondor's logs name the user whose job it
-// is, with what the machine's owner sees in its place. Staff see the lines as
+// is. The machine's owner sees someUser in its place; staff see the lines as
 // they came.
 var jobOwner = []struct {
 	re   *regexp.Regexp
-	with string
+	with func(m []string) string
 }{
-	{regexp.MustCompile(`(Remote owner is ).*`), "${1}" + someUser},
-	{regexp.MustCompile(`\(owner: '.*?'\)`), "(owner: '" + someUser + "')"},
-	{regexp.MustCompile(`htcondor\.org/[^/\s'"]+/`), "htcondor.org/a-user/"},
-	{regexp.MustCompile(`(?i)(\b\w*(?:user|owner)\s*(?:=\?=|==|=)\s*)(?:"(?:[^"\\]|\\.)*"?|'[^']*'?|[^\s,;)\]]+)`), `${1}"` + someUser + `"`},
+	{regexp.MustCompile(`(Remote owner is ).*`), func(m []string) string { return m[1] + someUser }},
+	{regexp.MustCompile(`\(owner: '.*?'\)`), func([]string) string { return "(owner: '" + someUser + "')" }},
+	{regexp.MustCompile(`htcondor\.org/[^/\s'"]+/`), func([]string) string { return "htcondor.org/a-user/" }},
+	// A name that ends in User or Owner, also as a JSON key, and its value
+	{regexp.MustCompile(`(?i)(\b\w*(?:user|owner)"?\s*` + compared + `\s*)` + ownerValue), func(m []string) string { return m[1] + asValue(m[2], "") }},
+	// ClassAd's is and isnt, only with a string: in prose they are words
+	{regexp.MustCompile(`(\b\w*(?:User|Owner)\s+(?i:is|isnt)\s+)("(?:[^"\\]|\\.)*"?)`), func(m []string) string { return m[1] + asValue(m[2], "") }},
+	// An accounting group, which ends with the user
+	{regexp.MustCompile(`(?i)(\b\w*(?:accountinggroup|remotegroup)"?\s*` + compared + `\s*)` + ownerValue), func(m []string) string {
+		return m[1] + asValue(m[2], groupOf(m[2]))
+	}},
 }
 
-const someUser = "a user"
+const (
+	someUser = "a user"
+	// compared is how a value follows a name: as an attribute's, in a ClassAd
+	// comparison, as key=value or as key: value.
+	compared   = `(?:=\?=|=!=|==|!=|=|:)`
+	ownerValue = `("(?:[^"\\]|\\.)*"?|'[^']*'?|[^\s,;)\]}]+)`
+)
+
+// mayNameOwner says whether a line may hold one of the forms of jobOwner.
+func mayNameOwner(text string) bool {
+	low := strings.ToLower(text)
+	return strings.Contains(low, "user") || strings.Contains(low, "owner") || strings.Contains(low, "group") ||
+		strings.Contains(low, "htcondor.org/")
+}
+
+// asValue is someUser after group, quoted as value is: in double quotes if it
+// is not quoted.
+func asValue(value, group string) string {
+	if strings.HasPrefix(value, "'") {
+		return "'" + group + someUser + "'"
+	}
+	return `"` + group + someUser + `"`
+}
+
+// groupOf is the groups of an accounting group, which ends with the user
+// after a dot, with the dot: "" if it is no more than the user.
+func groupOf(value string) string {
+	value = strings.Trim(value, `"'`)
+	name, _, _ := strings.Cut(value, "@")
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		return name[:i+1]
+	}
+	return ""
+}
 
 // shownTo says how a viewer sees the lines of a machine's logs.
 func shownTo(q *request) func(string) string {
@@ -82,21 +123,34 @@ func shownTo(q *request) func(string) string {
 		return nil
 	}
 	return func(text string) string {
+		if !mayNameOwner(text) {
+			return text
+		}
 		for _, o := range jobOwner {
-			text = o.re.ReplaceAllString(text, o.with)
+			text = o.re.ReplaceAllStringFunc(text, func(match string) string { return o.with(o.re.FindStringSubmatch(match)) })
 		}
 		return text
 	}
 }
 
-// readLogs reads a page, after waiting for others that read.
-func (s *Server) readLogs(ctx context.Context, id string, q logstore.Query) (*logstore.Page, error) {
+// logReader waits for a place among those that read logs, and returns how to
+// give it up.
+func (s *Server) logReader(ctx context.Context) (func(), error) {
 	select {
 	case s.reading <- struct{}{}:
+		return func() { <-s.reading }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	defer func() { <-s.reading }()
+}
+
+// readLogs reads a page, after waiting for others that read.
+func (s *Server) readLogs(ctx context.Context, id string, q logstore.Query) (*logstore.Page, error) {
+	done, err := s.logReader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	return s.logs.Read(id, q)
 }
 
@@ -160,6 +214,11 @@ func (s *Server) webLogDownload(w http.ResponseWriter, r *http.Request, q *reque
 		return
 	}
 	query.Shown = shownTo(q)
+	done, err := s.logReader(r.Context())
+	if err != nil {
+		return
+	}
+	defer done()
 	attach(w, "text/plain; charset=utf-8", q.host.ID+"-"+query.Source+"-"+time.Now().UTC().Format("20060102-150405")+".log")
 	if err := s.logs.Write(w, q.host.ID, query, func() error { return s.moreTime(w) }); err != nil {
 		s.cutOff(r, err)

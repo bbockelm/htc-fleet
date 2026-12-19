@@ -471,7 +471,7 @@ func TestLogsNameNoJobOwner(t *testing.T) {
 		"Unable to docker rmi htcondor.org/alice_at_chtc.wisc.edu/chtc-job/alpine-3":                "Unable to docker rmi htcondor.org/a-user/chtc-job/alpine-3",
 		`Owner = "alice"`: `Owner = "a user"`,
 		`time=2026-12-19T10:00:00Z level=INFO msg="job started" job=27.0 user=alice@chtc.wisc.edu slot=1`: `time=2026-12-19T10:00:00Z level=INFO msg="job started" job=27.0 user="a user" slot=1`,
-		`RemoteUser = "alice \"al\" smith@chtc.wisc.edu"; AcctGroupUser='alice'`:                          `RemoteUser = "a user"; AcctGroupUser="a user"`,
+		`RemoteUser = "alice \"al\" smith@chtc.wisc.edu"; AcctGroupUser='alice'`:                          `RemoteUser = "a user"; AcctGroupUser='a user'`,
 		"requirements: (TARGET.Owner == \"alice\")":                                                       "requirements: (TARGET.Owner == \"a user\")",
 		"OwnerIdleSeconds = 70 from /home/alice/x":                                                        "OwnerIdleSeconds = 70 from /home/alice/x",
 	}

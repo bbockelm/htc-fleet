@@ -585,9 +585,12 @@ the owner can read, search, follow and download them on the machine's page.
 The owner does not see who ran a job on the machine. Where HTCondor's lines
 name the job's user in a known form, the owner sees `a user` instead, also in
 searches, downloads and the API: the startd's `Remote owner is` and
-`(owner: '...')`, attributes and `key=value` pairs whose names end in `User` or
-`Owner`, and HTCondor's per-user image tag `htcondor.org/<user>/`. Paths, URLs,
-image names and other text are shown as sent. Staff see every line as sent.
+`(owner: '...')`; values of names that end in `User` or `Owner`, as
+attributes, `key=value`, `key: value`, JSON and ClassAd comparisons
+(`==`, `!=`, `=?=`, `=!=`, and `is` and `isnt` with a string); the user at the
+end of `AccountingGroup` and `RemoteGroup`; and HTCondor's per-user image tag
+`htcondor.org/<user>/`. Paths, URLs, image names and other text are shown as
+sent. Staff see every line as sent.
 
 They are kept as files in `logs/` in `FLEETD_DATA_DIR`. Lines are cut at 8 KiB, and
 control characters are removed. Where a machine dropped lines, the log says how
