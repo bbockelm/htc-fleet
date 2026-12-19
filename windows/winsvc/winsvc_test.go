@@ -185,7 +185,7 @@ func TestClientsRefuseAnotherServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = windows.CloseHandle(h) }()
-	go func() { _ = windows.ConnectNamedPipe(h, nil) }()
+	go func() { _ = connect(h) }()
 	c, err := dialPipe(name)
 	if err != nil {
 		t.Fatal(err)
@@ -194,6 +194,53 @@ func TestClientsRefuseAnotherServer(t *testing.T) {
 	err = checkServer(c)
 	if err == nil || !strings.Contains(err.Error(), "not to the system account") {
 		t.Errorf("checkServer = %v", err)
+	}
+}
+
+// A client's command answers while the next request is read.
+func TestPipeReadsAndWritesAtOnce(t *testing.T) {
+	name := fmt.Sprintf(`\\.\pipe\htc-wsl-test-%d-both`, os.Getpid())
+	h, err := makePipe(name, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected := make(chan error, 1)
+	go func() { connected <- connect(h) }()
+	c, err := dialPipe(name)
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		t.Fatal(err)
+	}
+	client := os.NewFile(uintptr(c), name)
+	defer func() { _ = client.Close() }()
+	if err := <-connected; err != nil {
+		t.Fatal(err)
+	}
+	server := os.NewFile(uintptr(h), name)
+	defer func() { _ = server.Close() }()
+	go func() { _, _ = server.Read(make([]byte, 1)) }() // a request that does not come
+	done := make(chan error, 1)
+	go func() {
+		got := make([]byte, 1)
+		for i := range 100 {
+			if _, err := server.Write([]byte{byte(i)}); err != nil {
+				done <- err
+				return
+			}
+			if _, err := client.Read(got); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the replies waited for the read")
 	}
 }
 

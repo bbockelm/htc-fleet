@@ -190,6 +190,9 @@ func RemoveAccount(ctx context.Context, p Paths) error {
 		if err := until(ctx, removeWait, func() error { return deleteProfile(sid.String()) }); err != nil {
 			errs = append(errs, fmt.Errorf("its profile: %w", err))
 		}
+		if err := removeRights(sid); err != nil {
+			errs = append(errs, fmt.Errorf("its rights: %w", err))
+		}
 	}
 	errs = append(errs, deleteUser(wsl.Distribution))
 	if k, err := registry.OpenKey(registry.LOCAL_MACHINE,

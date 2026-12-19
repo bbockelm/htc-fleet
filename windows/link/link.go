@@ -93,7 +93,7 @@ const maxOutput = 1000
 
 // New makes a link that writes reports to out.
 func New(p Paths, out io.Writer) *Link {
-	return &Link{P: p, out: out, Run: runProgram, Retry: 2 * time.Second, written: make(chan bool)}
+	return &Link{P: p, out: out, Run: runProgram, Retry: 2 * time.Second, written: make(chan bool, 1)}
 }
 
 // Serve reads reports from in until it ends, and sends the state every
@@ -154,7 +154,7 @@ func (l *Link) handle(ctx context.Context, r *wsl.Report, commands *sync.WaitGro
 	case wsl.KindMachine:
 		return writeFile(filepath.Join(l.P.Run, r.Kind), r.Text())
 	case wsl.KindFiles:
-		return l.files(ctx, r)
+		return l.files(r)
 	case wsl.KindLog:
 		line, _ := r.Get("Line")
 		return l.appendLog(line)
@@ -206,7 +206,7 @@ func (l *Link) handle(ctx context.Context, r *wsl.Report, commands *sync.WaitGro
 
 // files writes wsl.conf and htc-zygote's files from Windows, deletes the
 // files of htc-wsl that Windows no longer has, and leaves the rest to zygote.
-func (l *Link) files(ctx context.Context, r *wsl.Report) error {
+func (l *Link) files(r *wsl.Report) error {
 	conf, zygote, err := wsl.ParseFiles(r)
 	if err != nil {
 		return err
@@ -239,11 +239,15 @@ func (l *Link) files(ctx context.Context, r *wsl.Report) error {
 			changed = true
 		}
 	}
-	select {
-	case l.written <- changed:
-	case <-ctx.Done():
+	// Never wait for zygote, which may be installing: fold this into what waits.
+	for {
+		select {
+		case l.written <- changed:
+			return nil
+		case c := <-l.written:
+			changed = changed || c
+		}
 	}
-	return nil
 }
 
 // zygote installs htc-zygote each time that files were written and it is not

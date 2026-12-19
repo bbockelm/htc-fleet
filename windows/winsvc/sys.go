@@ -26,6 +26,7 @@ var (
 	procLogonUserW                  = advapi32.NewProc("LogonUserW")
 	procLsaOpenPolicy               = advapi32.NewProc("LsaOpenPolicy")
 	procLsaAddAccountRights         = advapi32.NewProc("LsaAddAccountRights")
+	procLsaRemoveAccountRights      = advapi32.NewProc("LsaRemoveAccountRights")
 	procLsaClose                    = advapi32.NewProc("LsaClose")
 	procLsaNtStatusToWinError       = advapi32.NewProc("LsaNtStatusToWinError")
 	procGetSystemTimes              = kernel32.NewProc("GetSystemTimes")
@@ -417,6 +418,24 @@ func addRights(sid *windows.SID, rights ...string) error {
 		uintptr(unsafe.Pointer(&list[0])), uintptr(len(list)))
 	if err := lsaErr(st); err != nil {
 		return fmt.Errorf("LsaAddAccountRights: %w", err)
+	}
+	return nil
+}
+
+// removeRights takes every right from an account.
+func removeRights(sid *windows.SID) error {
+	var attrs lsaObjectAttributes
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	var policy windows.Handle
+	st, _, _ := procLsaOpenPolicy.Call(0, uintptr(unsafe.Pointer(&attrs)), policyCreateAccount|policyLookupNames,
+		uintptr(unsafe.Pointer(&policy)))
+	if err := lsaErr(st); err != nil {
+		return fmt.Errorf("LsaOpenPolicy: %w", err)
+	}
+	defer func() { _, _, _ = procLsaClose.Call(uintptr(policy)) }()
+	st, _, _ = procLsaRemoveAccountRights.Call(uintptr(policy), uintptr(unsafe.Pointer(sid)), 1, 0, 0)
+	if err := lsaErr(st); err != nil && !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return fmt.Errorf("LsaRemoveAccountRights: %w", err)
 	}
 	return nil
 }

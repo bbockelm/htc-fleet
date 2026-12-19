@@ -50,7 +50,7 @@ func ServePipe(ctx context.Context, s *service.Service, logf func(string, ...any
 			}()
 		}
 		first = false
-		err = windows.ConnectNamedPipe(h, nil)
+		err = connect(h)
 		if ctx.Err() != nil {
 			_ = windows.CloseHandle(h)
 			return nil
@@ -78,6 +78,22 @@ func ServePipe(ctx context.Context, s *service.Service, logf func(string, ...any
 	}
 }
 
+// connect waits for a client of an instance of the pipe.
+func connect(h windows.Handle) error {
+	ev, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = windows.CloseHandle(ev) }()
+	o := windows.Overlapped{HEvent: ev}
+	err = windows.ConnectNamedPipe(h, &o)
+	if !errors.Is(err, windows.ERROR_IO_PENDING) {
+		return err
+	}
+	var n uint32
+	return windows.GetOverlappedResult(h, &o, &n, true)
+}
+
 // makePipe makes an instance of the pipe. The first must be the pipe's
 // first: if another process has made the pipe, this fails.
 func makePipe(pipe string, first bool, sa *windows.SecurityAttributes) (windows.Handle, error) {
@@ -85,7 +101,9 @@ func makePipe(pipe string, first bool, sa *windows.SecurityAttributes) (windows.
 	if err != nil {
 		return 0, err
 	}
-	flags := uint32(windows.PIPE_ACCESS_DUPLEX)
+	// Overlapped, so that a client's command answers while the next request
+	// is read: on a handle without it, Windows does one at a time.
+	flags := uint32(windows.PIPE_ACCESS_DUPLEX | windows.FILE_FLAG_OVERLAPPED)
 	if first {
 		flags |= windows.FILE_FLAG_FIRST_PIPE_INSTANCE
 	}

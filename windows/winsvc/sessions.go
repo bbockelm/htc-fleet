@@ -43,8 +43,11 @@ func (t *tracker) refresh(now time.Time) ([]wsl.Session, error) {
 		if si.State != windows.WTSActive && si.State != windows.WTSDisconnected {
 			continue
 		}
+		if si.SessionID == 0 { // the services'
+			continue
+		}
 		user, domain, locked, err := sessionInfo(si.SessionID)
-		if err != nil || user == "" {
+		if err == nil && user == "" { // nobody signed in to it
 			continue
 		}
 		seen[si.SessionID] = true
@@ -53,8 +56,12 @@ func (t *tracker) refresh(now time.Time) ([]wsl.Session, error) {
 			s = &wsl.Session{ID: si.SessionID, Arrived: now}
 			t.sessions[si.SessionID] = s
 		}
-		s.User = domain + `\` + user
-		s.Locked = locked
+		if err != nil {
+			// Who it is, and whether it is locked, are not known: someone at work.
+			s.User, s.Locked = fmt.Sprintf("session %d", si.SessionID), false
+		} else {
+			s.User, s.Locked = domain+`\`+user, locked
+		}
 		s.Disconnected = si.State == windows.WTSDisconnected
 	}
 	for id := range t.sessions {

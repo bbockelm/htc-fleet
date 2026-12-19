@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -350,6 +351,67 @@ func TestCommands(t *testing.T) {
 	want := []string{"Id = 7; Exit = 0; ", "Id = 7; Line = ran htc-zygote pause; ", "Id = 8; Exit = 127; Line = no such command: rm -rf /; "}
 	if !slices.Equal(results, want) {
 		t.Errorf("%q", results)
+	}
+}
+
+// While htc-zygote installs, new files from Windows and the owner's reports
+// are still taken.
+func TestReadsWhileInstalling(t *testing.T) {
+	w := newWorld(t)
+	release := make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	var installs atomic.Int32
+	w.l.Run = func(ctx context.Context, args []string, _ func(string)) (int, error) {
+		switch strings.Join(args, " ") {
+		case "systemctl cat htc-zygote.service":
+			if installs.Load() == 0 {
+				return 1, nil
+			}
+		case "/usr/lib/htc-wsl/htc-zygote install":
+			installs.Add(1)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return 0, nil
+	}
+	files := func(text string) *wsl.Report {
+		return wsl.FilesReport(wsl.DistroConf(), [][2]string{{"20-windows-00-htc-fleet.conf", text}})
+	}
+	pr, pw := io.Pipe()
+	ended := make(chan error, 1)
+	go func() { ended <- w.l.Serve(context.Background(), pr, time.Hour) }()
+	t.Cleanup(func() { _ = pw.Close() })
+	// Written aside: a link that stops reading would hold up the writer.
+	go func() {
+		for _, r := range []*wsl.Report{files("FLEETD_URL = https://a.example.org\n"), files("FLEETD_URL = https://b.example.org\n"),
+			wsl.Owner{IdleSeconds: 7, Sessions: 1}.Report()} {
+			if r.Encode(pw) != nil {
+				return
+			}
+		}
+	}()
+	owner := filepath.Join(w.l.P.Run, "owner")
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(owner); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the owner's report waited for the installation")
+		}
+	}
+	if installs.Load() != 1 {
+		t.Errorf("%d installations", installs.Load())
+	}
+	if got := read(t, filepath.Join(w.l.P.ZygoteDir, "20-windows-00-htc-fleet.conf")); got != "FLEETD_URL = https://b.example.org\n" {
+		t.Errorf("%q", got)
+	}
+	free()
+	_ = pw.Close()
+	if err := <-ended; err != nil {
+		t.Fatal(err)
 	}
 }
 
