@@ -460,7 +460,22 @@ func TestLaunchctlRun(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	start = time.Now()
-	if _, _, err := l.Run(ctx, "", []string{"sh", "-c", "sleep 60 & sleep 60"}, nil); err == nil || time.Since(start) > 10*time.Second {
+	if _, _, err := l.Run(ctx, "", []string{"sh", "-c", "sleep 60 & sleep 60"}, nil); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 10*time.Second {
 		t.Errorf("one that runs on: %v after %v", err, time.Since(start))
+	}
+	// So is one that exits with a code of its own when ctx ends: this one
+	// leaves the group that is killed, and then waits for a child in it.
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Skip("no perl")
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	code, _, err = l.Run(ctx, "", []string{"perl", "-e", `
+		my $in = fork; if (!$in) { sleep 60; exit }
+		my $out = fork; if (!$out) { setpgrp(0, 0); sleep 60; exit }
+		setpgrp($out, $out); setpgrp(0, $out);
+		waitpid($in, 0); kill 9, $out; exit 7`}, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("one with a code of its own: %d, %v", code, err)
 	}
 }

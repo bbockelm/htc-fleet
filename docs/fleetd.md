@@ -416,6 +416,8 @@ version has used, so nobody can sign in to it.
 | `FLEETD_MACHINE_LOGS_KEEP` | `336h` | Machines' logs |
 | `FLEETD_MACHINE_LOGS_MACHINE_MB` | `50` | Logs of one machine |
 | `FLEETD_MACHINE_LOGS_TOTAL_MB` | `20000` | Logs of all machines |
+| `FLEETD_ACTIVITY_KEEP` | `2160h` | What machines did, by the minute and by the hour. Totals by the day are kept for good |
+| `FLEETD_ACTIVITY_MACHINE_MB` | `10` | What one machine did by the minute |
 
 A code that a machine shows is good for 15 minutes. One network may make 20
 new requests a minute and have 50 open; all together may have 2000 open.
@@ -601,6 +603,41 @@ its page lists, with the machine's identifier, name and host name: a warning
 when it refused its configuration, rolled back, could not update htc-zygote,
 or a component failed. Past 20 lines at once, a machine gets 6 a minute; the
 next line says how many were left out.
+
+## Activity
+
+Machines send what they did: when they were in which state, and by the hour
+the processor core-hours and GPU-hours of jobs, the jobs that finished or had
+to stop, and the data that jobs moved. The states are `working` (jobs run),
+`paused` (by the owner or by staff), `problem`, `updating`, `owner` (jobs are
+kept off for the owner) and `ready`. A time that no machine's record covers is
+`off`.
+
+A batch holds at most 2000 records, and an interval is at most a day long.
+A batch that is much work is taken in part, and the machine sends the rest
+again; each record counts against the machine's share as 256 bytes. Time that
+the service already has, from before the machine joined, or more than 5
+minutes after the service's clock is not taken. Intervals of one state that
+meet become one; a time shorter than 10 seconds that meets none of its state
+is left out. A machine counts an hour by source, such as one run of its
+sampler, and sends each source's totals for the hour so far; the service keeps
+the largest of each, so a record sent twice counts once. Hours of days that
+ended more than two days ago are not taken. An hour adds up to no more than
+the machine says it can do: an hour of states, 3600 core-seconds for each
+processor core it reports (at most 512, or 8 if it reports none), 3600
+GPU-seconds for each GPU (at most 64), 100,000 jobs and 100 Gbit/s each way.
+
+The service keeps the states and the hours for `FLEETD_ACTIVITY_KEEP`, and
+totals by the day for good, also once a machine is removed. A day's totals
+name the machine's owner until the service forgets the person. The intervals
+of a machine past `FLEETD_ACTIVITY_MACHINE_MB` are removed oldest first; its
+hours stay. Records from before `FLEETD_ACTIVITY_KEEP` are dropped.
+
+A machine's owner and staff read its activity for the last 24 hours or 7 days,
+with the updates, rollbacks, drains and pauses from its audit trail. Owners
+see the data that jobs moved only by whole days (UTC) that are over: the
+totals say which days they count. Staff see it by the hour, today's too.
+Staff read the hours of any set of machines, summed.
 
 ## Reading from the command line
 

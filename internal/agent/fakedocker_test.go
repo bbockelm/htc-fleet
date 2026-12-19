@@ -50,6 +50,21 @@ type fakeDocker struct {
 	reportHangs chan struct{}
 	log         []string // every change, in order
 	problems    []string
+	// panics counts the calls, by name, that are to panic.
+	panics map[string]int
+}
+
+// maybePanic panics if a call is to. f.mu is not held.
+func (f *fakeDocker) maybePanic(call string) {
+	f.mu.Lock()
+	n := f.panics[call]
+	if n > 0 {
+		f.panics[call] = n - 1
+	}
+	f.mu.Unlock()
+	if n > 0 {
+		panic("the fake Docker panics in " + call)
+	}
 }
 
 type fakeContainer struct {
@@ -66,7 +81,7 @@ func newFakeDocker() *fakeDocker {
 	return &fakeDocker{
 		images: map[string]bool{}, noPull: map[string]string{}, dies: map[string]time.Duration{}, stuck: map[string]bool{},
 		containers: map[string]*fakeContainer{}, networks: map[string]docker.Network{}, bridges: map[string]string{}, volumes: map[string]docker.Volume{},
-		watchers: map[int]func(docker.Event){}, spoke: make(chan struct{}),
+		watchers: map[int]func(docker.Event){}, spoke: make(chan struct{}), panics: map[string]int{},
 	}
 }
 
@@ -249,6 +264,7 @@ func (s *session) Containers(_ context.Context, label string) (out []docker.Cont
 }
 
 func (s *session) Create(_ context.Context, name string, cfg *docker.ContainerConfig) (id string, err error) {
+	s.maybePanic("create")
 	s.mu.Lock()
 	wait := s.createTime
 	s.mu.Unlock()
@@ -455,6 +471,9 @@ func (s *session) Follow(ctx context.Context, id string, since time.Time, f func
 				return notFound("container")
 			}
 		}
+		if len(lines) > 0 {
+			s.maybePanic("follow")
+		}
 		for _, l := range lines {
 			f(l)
 		}
@@ -549,6 +568,7 @@ func (s *session) RemoveVolume(_ context.Context, name string) error {
 }
 
 func (s *session) Watch(ctx context.Context, _ string, f func(docker.Event)) error {
+	s.maybePanic("watch")
 	s.mu.Lock()
 	s.n++
 	id := s.n

@@ -170,3 +170,29 @@ func TestInstallWithoutAPackage(t *testing.T) {
 		t.Errorf("systemctl %v", f.calls)
 	}
 }
+
+// The agent starts the process that keeps the isolation, with CAP_NET_ADMIN.
+// A stop is for the agent alone, which needs that process until everything has
+// stopped; what is left once the agent has ended goes before the next start.
+func TestUnitSuitsTheIsolationProcess(t *testing.T) {
+	unit := localFiles(false)[filepath.Join(localUnits, serviceUnit)]
+	for _, line := range []string{"\nKillMode=mixed\n", "\nCapabilityBoundingSet=CAP_MAC_ADMIN CAP_NET_ADMIN\n"} {
+		if !strings.Contains(unit, line) {
+			t.Errorf("no %q", strings.TrimSpace(line))
+		}
+	}
+}
+
+// After every stop, systemd runs stop-jobs, which counts an end without a
+// clean exit; an older program, without the command, does not fail the unit,
+// and an update on trial is not run.
+func TestUnitStopsJobsAfterACrash(t *testing.T) {
+	for unit, want := range map[string]string{
+		localFiles(false)[filepath.Join(localUnits, serviceUnit)]: "\nExecStopPost=-/bin/sh -c 'test -e " + localDir + "/update/trial || exec " + localBinary + " stop-jobs'\n",
+		units(PackagedBinary, "", "")[serviceUnit]:                "\nExecStopPost=-" + PackagedBinary + " stop-jobs\n",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("no %q in:\n%s", want, unit)
+		}
+	}
+}

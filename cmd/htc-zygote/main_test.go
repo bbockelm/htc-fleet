@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,13 +27,29 @@ func TestSettingsFor(t *testing.T) {
 		for i, loaded := range []error{moved, errors.New("bad")} {
 			isMoved := i == 0
 			refused := false
-			cfg, err := settingsFor(command, func() (*agent.Config, error) { return nil, loaded },
+			cfg, err := settingsFor(command, "linux", func() { t.Error("noted the start") }, func() (*agent.Config, error) { return nil, loaded },
 				func(error) error { refused = true; return nil })
 			wantRefused := command == "run" && !isMoved
 			goesOn := !isMoved && command != "run" && command != "enroll"
 			if refused != wantRefused || (err == nil) != goesOn || (cfg != nil) != goesOn {
 				t.Errorf("%s, %v: refused %v, %v %v", command, loaded, refused, cfg, err)
 			}
+		}
+	}
+}
+
+// On a Mac the agent notes its start before it reads the settings.
+func TestSettingsOnAMac(t *testing.T) {
+	for _, command := range []string{"run", "status"} {
+		var did []string
+		_, err := settingsFor(command, "darwin", func() { did = append(did, "start") },
+			func() (*agent.Config, error) { did = append(did, "load"); return &agent.Config{}, nil }, nil)
+		want := []string{"start", "load"}
+		if command != "run" {
+			want = want[1:]
+		}
+		if err != nil || !slices.Equal(did, want) {
+			t.Errorf("%s: %v, %v; want %v", command, did, err, want)
 		}
 	}
 }
@@ -165,6 +182,40 @@ func TestCheckSelf(t *testing.T) {
 		if err := checkSelf("darwin", mine, agent.CheckOwnedByRoot); err == nil {
 			t.Error("a program of the user's own was accepted")
 		}
+	}
+}
+
+// stop-jobs does nothing after a clean exit, or while an update is on trial,
+// which the guard looks after; it touches neither Docker nor the state then.
+func TestStopJobsLeavesCleanEnds(t *testing.T) {
+	env := func(vars map[string]string) func(string) string {
+		return func(name string) string { return vars[name] }
+	}
+	type call struct {
+		why        string
+		crashed    bool
+		invocation string
+	}
+	var calls []call
+	stop := func(_ context.Context, why string, crashed bool, invocation string) (bool, error) {
+		calls = append(calls, call{why, crashed, invocation})
+		return false, nil
+	}
+	for _, vars := range []map[string]string{
+		{"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"},
+		{"SERVICE_RESULT": "signal", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL", "INVOCATION_ID": "7"},
+		{},
+	} {
+		if err := stopJobs(t.Context(), env(vars), stop); err != nil {
+			t.Error(err)
+		}
+	}
+	want := []call{
+		{"htc-zygote ended without exiting cleanly (signal: killed KILL)", true, "7"},
+		{"htc-zygote stop-jobs was run", false, ""},
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls %+v, want %+v", calls, want)
 	}
 }
 

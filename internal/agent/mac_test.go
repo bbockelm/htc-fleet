@@ -304,7 +304,7 @@ func TestMacTokenOfAnAccount(t *testing.T) {
 		}
 		return int(account), gid, nil
 	}
-	inMacWorld(t, func(t *testing.T, m *macWorld) {
+	inMacWorldAlone(t, func(t *testing.T, m *macWorld) {
 		m.fleet.PoolTokens(func() *api.PoolToken {
 			return &api.PoolToken{Token: "secret", Expires: time.Now().Add(10 * time.Hour)}
 		})

@@ -7,14 +7,15 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
 	"github.com/bbockelm/htc-fleet/internal/isolation"
+	"github.com/bbockelm/htc-fleet/internal/panics"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -41,17 +42,10 @@ type tableKernel interface {
 
 // isolator keeps the isolation of what runs, with an isolation.Keeper, while
 // anything is isolated. When nothing is isolated any more, it deletes the
-// table; when it stops because the program does, the rules and the report
-// stay.
-//
-// It writes the report run/host/isolation after each pass that leaves the
-// kernel with the rules, and deletes it when a pass does not:
-//
-//	Time = <seconds since boot>
-//	BlockedNets = "<the IPv4 networks a zone never reaches, as isolation.Rules.BlockedText>"
-//	Gateways = "<the host's IPv4 gateways>"
-//	BlockedNets6 = "<the IPv6 networks, as isolation.Rules.BlockedText6>"
-//	Gateways6 = "<the host's IPv6 gateways, as ADDRESS%INTERFACE>"
+// table; when it stops because the program does, the rules stay. It runs in
+// the process that keeps the isolation, which tells the agent what it does,
+// as status says: the report after each pass that leaves the kernel with the
+// rules, and its withdrawal after each that does not.
 type isolator struct {
 	log    *slog.Logger
 	kernel tableKernel
@@ -61,14 +55,10 @@ type isolator struct {
 	network   func() (isolation.Network, error)
 	resolvers func() []netip.Addr
 	// lookup gives a name's IPv4 and IPv6 addresses, or none.
-	lookup   func(ctx context.Context, host string) []netip.Addr
-	every    time.Duration        // between passes; isolation.Check if zero
-	uptime   func() time.Duration // for the report's Time, as /proc/uptime
-	report   string               // the report's path
-	tmpDir   string
-	marker   string // tableMarker
-	stateDir string
-	wake     func() // the engine, when ready changes
+	lookup func(ctx context.Context, host string) []netip.Addr
+	every  time.Duration // between passes; isolation.Check if zero
+	wake   func()        // the agent, when anything that status says changes
+	panics panics.Limiter
 
 	changed chan struct{}
 
@@ -87,6 +77,14 @@ type isolator struct {
 	said       string
 	saidAt     time.Time
 	passKey    string // of the goal's plan, in the pass under way
+
+	// What the agent sees, as status says.
+	order     uint64 // isolatechild.Want.Gen of want
+	table     bool   // the table may be in the kernel
+	passes    uint64
+	finished  uint64               // lookups of single hosts
+	shown     *isolatechild.Report // of the last pass, if it left the rules
+	withdrawn bool                 // a pass did not, after shown
 }
 
 // isolated is what is to be isolated: the isolation of the goal, if it has
@@ -115,17 +113,12 @@ func (a *isolated) same(b *isolated) bool {
 		slices.EqualFunc(a.releases, b.releases, func(x, y isolatedRelease) bool { return x.key == y.key })
 }
 
-func newIsolator(files *shared, log *slog.Logger, wake func()) *isolator {
+func newIsolator(log *slog.Logger, wake func()) *isolator {
 	return &isolator{
 		log: log, kernel: &isolation.NFTables{}, follow: isolation.Follow(0),
 		network:   func() (isolation.Network, error) { return isolation.ReadNetwork(0) },
 		resolvers: func() []netip.Addr { return isolation.ReadResolvers(isolation.ResolvConfs...) },
 		lookup:    lookupHost,
-		uptime:    sinceBoot,
-		report:    filepath.Join(files.run, "host", "isolation"),
-		tmpDir:    files.run,
-		marker:    tableMarker(files.state),
-		stateDir:  files.state,
 		wake:      wake,
 		changed:   make(chan struct{}, 1),
 		names:     map[string][]netip.Addr{},
@@ -147,23 +140,33 @@ type netResolver interface {
 func lookupFamilies(ctx context.Context, r netResolver, host string) []netip.Addr {
 	networks := []string{"ip4", "ip6"}
 	found := make([][]netip.Addr, len(networks))
+	panicked := make([]error, len(networks))
 	var wg sync.WaitGroup
 	for n, network := range networks {
 		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, lookupLimit)
-			defer cancel()
-			addrs, err := r.LookupNetIP(ctx, network, host)
-			if err != nil || ctx.Err() != nil {
-				return
-			}
-			for _, a := range addrs {
-				if a = a.Unmap(); a.Is4() == (network == "ip4") && a.Zone() == "" {
-					found[n] = append(found[n], a)
+			panicked[n] = panics.Catch("a lookup", func() error {
+				ctx, cancel := context.WithTimeout(ctx, lookupLimit)
+				defer cancel()
+				addrs, err := r.LookupNetIP(ctx, network, host)
+				if err != nil || ctx.Err() != nil {
+					return nil
 				}
-			}
+				for _, a := range addrs {
+					if a = a.Unmap(); a.Is4() == (network == "ip4") && a.Zone() == "" {
+						found[n] = append(found[n], a)
+					}
+				}
+				return nil
+			})
 		})
 	}
 	wg.Wait()
+	// Not in a goroutine of its own, where nothing would catch it.
+	for _, err := range panicked {
+		if err != nil {
+			panic(err)
+		}
+	}
 	out := slices.Concat(found...)
 	if len(out) == 0 {
 		return nil
@@ -192,40 +195,6 @@ func (i *isolator) set(want *isolated) {
 	notify(i.changed)
 }
 
-// inEffect says whether the kernel has rules made with the zones of the
-// goal's plan, and if not, why.
-func (i *isolator) inEffect(key string) (bool, string) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.ready == key {
-		return true, ""
-	}
-	if i.problem != "" {
-		return false, "the isolation of its networks is not in place: " + i.problem
-	}
-	return false, "waiting for the isolation of its networks"
-}
-
-// trouble is why the rules that are wanted are not in the kernel, or the
-// table that is not wanted is, if so, and whether that is because this host
-// cannot have them at all.
-func (i *isolator) trouble() (problem string, impossible bool) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.want == nil && !i.clear {
-		return "", false
-	}
-	return i.problem, i.impossible
-}
-
-// troubledSince is when the problem began: no pass has left the kernel with
-// the rules since.
-func (i *isolator) troubledSince() time.Time {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	return i.since
-}
-
 func (i *isolator) wanted() *isolated {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -239,8 +208,42 @@ func (i *isolator) current() bool {
 	return i.looked != nil && i.looked == i.want
 }
 
-// run keeps the rules while something is to be isolated, until ctx ends.
+// run keeps the rules while something is to be isolated, until ctx ends. A
+// panic in it withdraws the report, is the problem, and it starts again a
+// little later.
 func (i *isolator) run(ctx context.Context) {
+	for ctx.Err() == nil {
+		err := panics.Catch("the isolation", func() error {
+			i.loop(ctx)
+			return nil
+		})
+		if err == nil {
+			return
+		}
+		i.broke(err)
+		if !sleep(ctx, isolation.Check) {
+			return
+		}
+	}
+}
+
+// broke notes a panic that ended a goroutine of the isolation: the report is
+// withdrawn, and the panic is the problem until a pass succeeds.
+func (i *isolator) broke(err error) {
+	i.panics.Log(i.log, err)
+	i.withdraw()
+	problem := err.Error()
+	i.mu.Lock()
+	i.passes++ // which the agent is told of, as of one that fails
+	if i.problem == "" {
+		i.since = time.Now()
+	}
+	i.ready, i.problem, i.impossible = "", problem, false
+	i.mu.Unlock()
+	i.wake()
+}
+
+func (i *isolator) loop(ctx context.Context) {
 	for {
 		for i.wanted() == nil {
 			var again <-chan time.Time
@@ -264,10 +267,19 @@ func (i *isolator) run(ctx context.Context) {
 // keep runs a Keeper until nothing is to be isolated or ctx ends.
 func (i *isolator) keep(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	k := isolation.NewKeeper(marking{i}, i.inputs)
-	k.Watch, k.Every, k.Report, k.Fail = i.follow, i.every, i.reported, i.failed
 	var wg sync.WaitGroup
+	// Also after a panic: no pass is under way once this returns.
+	defer func() {
+		cancel()
+		wg.Wait()
+		i.mu.Lock()
+		i.ready, i.problem, i.impossible, i.looked = "", "", false, nil
+		i.mu.Unlock()
+		i.wake()
+	}()
+	// The agent notes that the table may be loaded before it asks for it.
+	k := isolation.NewKeeper(i.kernel, i.inputs)
+	k.Watch, k.Every, k.Report, k.Fail = i.follow, i.every, i.reported, i.failed
 	started := false
 	for i.wanted() != nil && ctx.Err() == nil {
 		// The hosts first, so that no rules are made without their addresses.
@@ -279,20 +291,39 @@ func (i *isolator) keep(ctx context.Context) {
 			k.Poke()
 		default:
 			started = true
-			wg.Go(func() { _ = k.Run(ctx) })
-			wg.Go(func() { i.lookups(ctx, k.Poke) })
+			// A Keeper that panics fails, as a pass does; the lookups only
+			// log it.
+			wg.Go(func() { i.again(ctx, "the isolation keeper", k.Run, i.broke) })
+			wg.Go(func() {
+				i.again(ctx, "the lookups of the zones' hosts", func(ctx context.Context) error {
+					i.lookups(ctx, k.Poke)
+					return nil
+				}, func(err error) { i.panics.Log(i.log, err) })
+			})
 		}
 		select {
 		case <-ctx.Done():
 		case <-i.changed:
 		}
 	}
-	cancel()
-	wg.Wait()
-	i.mu.Lock()
-	i.ready, i.problem, i.impossible, i.looked = "", "", false, nil
-	i.mu.Unlock()
-	i.wake()
+}
+
+// again runs f until it returns, and again a little later each time it
+// panics, after it has told failed.
+func (i *isolator) again(ctx context.Context, what string, f func(context.Context) error, failed func(error)) {
+	for ctx.Err() == nil {
+		err := panics.Catch(what, func() error {
+			_ = f(ctx)
+			return nil
+		})
+		if err == nil {
+			return
+		}
+		failed(err)
+		if !sleep(ctx, isolation.Check) {
+			return
+		}
+	}
 }
 
 // clearTable withdraws the report and deletes the table, if it may be in the
@@ -310,13 +341,12 @@ func (i *isolator) clearTable() (again bool) {
 	var err error
 	if i.marked() {
 		if err = i.kernel.Remove(nil); err == nil {
-			if err := os.Remove(i.marker); err != nil && !errors.Is(err, os.ErrNotExist) {
-				i.log.Error("could not delete the isolation table's marker", "error", err)
-			}
 			i.log.Info("deleted the isolation table: nothing is isolated any more")
 		}
 	}
 	i.mu.Lock()
+	i.passes++
+	i.table = i.table && err != nil
 	if i.want != nil { // wanted again meanwhile: the table is loaded anew
 		i.mu.Unlock()
 		return false
@@ -335,34 +365,17 @@ func (i *isolator) clearTable() (again bool) {
 	} else {
 		i.said = ""
 	}
-	news := had != i.problem
 	i.mu.Unlock()
-	if news {
-		i.wake()
-	}
+	i.wake() // a pass
 	return err != nil
 }
 
-// marked says whether the table may be in the kernel.
+// marked says whether the table may be in the kernel, as the agent says.
 func (i *isolator) marked() bool {
-	_, err := os.Stat(i.marker)
-	return !errors.Is(err, os.ErrNotExist)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.table
 }
-
-// marking is the kernel as the Keeper has it: the marker is written before
-// anything is loaded.
-type marking struct{ i *isolator }
-
-func (m marking) Load(r *isolation.Rules) error {
-	if !m.i.marked() {
-		if err := writeFile(m.i.stateDir, m.i.marker, []byte("inet "+isolation.Table+"\n"), 0o600); err != nil {
-			return fmt.Errorf("could not note that the table is loaded: %w", err)
-		}
-	}
-	return m.i.kernel.Load(r)
-}
-
-func (m marking) Has(r *isolation.Rules) (bool, error) { return m.i.kernel.Has(r) }
 
 // lookups looks the zones' hosts up every lookupEvery, and pokes when their
 // addresses change.
@@ -396,7 +409,8 @@ func (i *isolator) lookUp(ctx context.Context) bool {
 		for _, z := range r.rel.Isolation.Zones {
 			for _, x := range z.Reach {
 				if _, done := found[x.Host]; x.Host != "" && !done {
-					found[x.Host] = i.lookup(ctx, x.Host)
+					found[x.Host] = i.look(ctx, x.Host)
+					i.looked1()
 				}
 			}
 		}
@@ -415,6 +429,20 @@ func (i *isolator) lookUp(ctx context.Context) bool {
 	}
 	i.names, i.looked = found, want
 	return changed
+}
+
+// look looks a name up. If that panics, the name has no address, as when it
+// cannot be looked up.
+func (i *isolator) look(ctx context.Context, host string) (addrs []netip.Addr) {
+	err := panics.Catch("looking up a zone's host", func() error {
+		addrs = i.lookup(ctx, host)
+		return nil
+	})
+	if err != nil {
+		i.panics.Log(i.log, err)
+		return nil
+	}
+	return addrs
 }
 
 // inputs is the Keeper's: the spec of the rules wanted now.
@@ -521,14 +549,8 @@ func uniqueZone(name string, taken map[string]bool) string {
 
 // reported is the Keeper's: the kernel has the rules.
 func (i *isolator) reported(st isolation.Status) {
-	i.mu.Lock()
-	key := i.passKey
-	became := i.ready != key || i.problem != ""
-	i.ready, i.problem, i.impossible = key, "", false
-	if i.said != "" {
-		i.log.Info("the isolation of the release's networks is in place again")
-		i.said = ""
-	}
+	// Nothing that could panic while i.mu is held, which would stop the
+	// process for good.
 	gateways := make([]string, len(st.Rules.Gateways))
 	for n, g := range st.Rules.Gateways {
 		gateways[n] = g.String()
@@ -537,47 +559,55 @@ func (i *isolator) reported(st isolation.Status) {
 	for n, g := range st.Rules.Gateways6 {
 		gateways6[n] = g.String()
 	}
+	shown := &isolatechild.Report{BlockedNets: st.Rules.BlockedText(), Gateways: strings.Join(gateways, ","),
+		BlockedNets6: st.Rules.BlockedText6(), Gateways6: strings.Join(gateways6, ",")}
+	i.mu.Lock()
+	i.ready, i.problem, i.impossible = i.passKey, "", false
+	again := i.said != ""
+	i.said = ""
+	i.passes++
+	i.shown, i.withdrawn = shown, false
 	i.mu.Unlock()
-	text := fmt.Sprintf("Time = %.2f\nBlockedNets = %q\nGateways = %q\nBlockedNets6 = %q\nGateways6 = %q\n",
-		i.uptime().Seconds(), st.Rules.BlockedText(), strings.Join(gateways, ","),
-		st.Rules.BlockedText6(), strings.Join(gateways6, ","))
-	if err := writeFile(i.tmpDir, i.report, []byte(text), 0o644); err != nil {
-		i.log.Error("could not write the isolation report", "error", err)
+	if again {
+		i.log.Info("the isolation of the release's networks is in place again")
 	}
 	if st.Loaded {
 		i.log.Info("loaded the isolation of the release's networks", "blocked", st.Rules.BlockedText(),
 			"point_to_point", strings.Join(st.Rules.PointToPoint, ","), "left_out", strings.Join(st.Rules.Dropped, "; "))
 	}
-	if became {
-		i.wake()
-	}
+	i.wake() // a pass
 }
 
-// failed is the Keeper's: the kernel may not have the rules.
+// failed is the Keeper's: the kernel may not have the rules. A panic is
+// logged with its stack.
 func (i *isolator) failed(err error) {
 	i.withdraw()
+	i.panics.Log(i.log, err)
+	problem, impossible := err.Error(), errors.Is(err, isolation.ErrUnsupported)
 	i.mu.Lock()
+	i.passes++
 	if i.want == nil { // on its way out
 		i.mu.Unlock()
 		return
 	}
-	news := i.ready != "" || i.problem != err.Error()
 	if i.problem == "" {
 		i.since = time.Now()
 	}
-	i.ready, i.problem, i.impossible = "", err.Error(), errors.Is(err, isolation.ErrUnsupported)
-	if i.problem != i.said || time.Since(i.saidAt) >= isolationQuiet {
-		i.log.Error("the isolation of the release's networks is not in place", "error", err)
+	i.ready, i.problem, i.impossible = "", problem, impossible
+	say := i.problem != i.said || time.Since(i.saidAt) >= isolationQuiet
+	if say {
 		i.said, i.saidAt = i.problem, time.Now()
 	}
 	i.mu.Unlock()
-	if news {
-		i.wake()
+	if say {
+		i.log.Error("the isolation of the release's networks is not in place", "error", err)
 	}
+	i.wake() // a pass
 }
 
+// withdraw takes back the report of the last pass.
 func (i *isolator) withdraw() {
-	if err := os.Remove(i.report); err != nil && !errors.Is(err, os.ErrNotExist) {
-		i.log.Error("could not delete the isolation report", "error", err)
-	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.shown, i.withdrawn = nil, true
 }

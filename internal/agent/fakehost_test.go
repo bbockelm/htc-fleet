@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
 	"github.com/bbockelm/htc-fleet/internal/isolation"
 )
 
@@ -33,6 +35,73 @@ type fakeHost struct {
 	names    map[string][]netip.Addr  // what lookups give
 	looked   map[string]int           // lookups made, by name
 	slow     map[string]time.Duration // how long a lookup of a name takes
+	// panics makes loads and deletions panic; panicLookups is how many
+	// lookups are to.
+	panics       bool
+	panicLookups int
+	// news, if set before the agent starts, is what the isolator follows.
+	news isolation.Changes
+	// noStart, if set, is why the process that keeps the isolation cannot
+	// be started; child is the last one started.
+	noStart string
+	child   *isolatechild.Child
+	out     *hangingReader // the last one's output
+	started int
+	// holdLoad, if set, holds every look at the table until it is closed.
+	holdLoad chan struct{}
+}
+
+// launch starts the process that keeps the isolation, in a goroutine that
+// uses h.
+func (h *fakeHost) launch(ctx context.Context) (*isolatechild.Child, error) {
+	h.docker.mu.Lock()
+	defer h.docker.mu.Unlock()
+	if h.noStart != "" {
+		return nil, errors.New(h.noStart)
+	}
+	if h.child != nil {
+		select {
+		case <-h.child.Done:
+		default:
+			h.docker.problems = append(h.docker.problems, "two processes keep the isolation at once")
+		}
+	}
+	c, err := inProcess(h.use)(ctx)
+	h.out = &hangingReader{r: c.Out, hung: make(chan struct{}), ended: c.Done}
+	c.Out = h.out
+	h.child = c
+	h.started++
+	return c, err
+}
+
+// hang makes the process that keeps the isolation say nothing more.
+// h.docker.mu is held.
+func (h *fakeHost) hang() { close(h.out.hung) }
+
+// hangingReader is what the process says, until it hangs.
+type hangingReader struct {
+	r     io.Reader
+	hung  chan struct{}
+	ended <-chan struct{}
+}
+
+func (h *hangingReader) Read(p []byte) (int, error) {
+	n, err := h.r.Read(p)
+	select {
+	case <-h.hung:
+		<-h.ended
+		return 0, io.EOF
+	default:
+		return n, err
+	}
+}
+
+// crash ends the process that keeps the isolation at once. h.docker.mu is
+// held.
+func (h *fakeHost) crash() {
+	if h.child != nil {
+		h.child.Kill()
+	}
 }
 
 // fakeLoad is one load, and the components that ran during it, as
@@ -50,8 +119,9 @@ func newFakeHost(d *fakeDocker) *fakeHost {
 // use makes the isolator use h.
 func (h *fakeHost) use(i *isolator) {
 	i.kernel, i.follow = h, nil
-	began := time.Now()
-	i.uptime = func() time.Duration { return time.Since(began) }
+	if h.news != nil {
+		i.follow = func(context.Context) (isolation.Changes, error) { return h.news, nil }
+	}
 	i.network = func() (isolation.Network, error) {
 		return isolation.Network{
 			Gateways:  []isolation.Gateway{{Interface: "eth0", Addr: netip.MustParseAddr("192.168.1.1")}},
@@ -66,6 +136,10 @@ func (h *fakeHost) use(i *isolator) {
 		time.Sleep(slow) // on the clock of the fake world
 		h.docker.mu.Lock()
 		defer h.docker.mu.Unlock()
+		if h.panicLookups > 0 {
+			h.panicLookups--
+			panic("the fake resolver panics")
+		}
 		h.looked[name]++
 		return slices.Clone(h.names[name])
 	}
@@ -74,6 +148,9 @@ func (h *fakeHost) use(i *isolator) {
 func (h *fakeHost) Load(r *isolation.Rules) error {
 	h.docker.mu.Lock()
 	defer h.docker.mu.Unlock()
+	if h.panics {
+		panic("the fake kernel panics")
+	}
 	if h.noLoadErr != nil {
 		return h.noLoadErr
 	}
@@ -112,6 +189,9 @@ func (h *fakeHost) Remove(supersede []string) error {
 	}
 	h.docker.mu.Lock()
 	defer h.docker.mu.Unlock()
+	if h.panics {
+		panic("the fake kernel panics")
+	}
 	if len(supersede) != 0 {
 		h.docker.problems = append(h.docker.problems, "removed other tables too: "+strings.Join(supersede, ", "))
 	}
@@ -125,6 +205,12 @@ func (h *fakeHost) Remove(supersede []string) error {
 }
 
 func (h *fakeHost) Has(r *isolation.Rules) (bool, error) {
+	h.docker.mu.Lock()
+	hold := h.holdLoad
+	h.docker.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
 	h.docker.mu.Lock()
 	defer h.docker.mu.Unlock()
 	return h.rules != nil && reflect.DeepEqual(h.rules, r), nil

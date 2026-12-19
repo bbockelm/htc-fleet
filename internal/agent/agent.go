@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/mldsa"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,8 +23,10 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/internal/isolation"
+	"github.com/bbockelm/htc-fleet/internal/panics"
 )
 
 // Agent is the running program.
@@ -46,6 +50,7 @@ type Agent struct {
 	changed  chan struct{} // the status is worth reporting
 	problems chan struct{} // DockerProblem, SendProblem or IsolationProblem came or went
 	enrolled sync.Mutex    // held during an interactive enrollment
+	panics   panics.Limiter
 
 	mu      sync.Mutex
 	last    report
@@ -63,10 +68,21 @@ type Options struct {
 	// Program allows updates of the running program; nil forbids them.
 	Program *Program
 
-	// isolation replaces what the isolator uses of the host, for tests.
-	isolation func(*isolator)
+	// IsolationCommand is the program, its name and its arguments, that
+	// keeps the isolation, as htc-zygote isolate; nil: a goroutine of this
+	// process keeps it.
+	IsolationCommand []string
+
+	// isolationLaunch replaces how the isolation is started, for tests.
+	isolationLaunch isolatechild.Launch
 	// hasGPU replaces the look for the host's GPUs, for tests.
 	hasGPU func() bool
+	// boot replaces bootID, for tests.
+	boot func() string
+	// invocation replaces systemd's ID of this run of the unit, for tests.
+	invocation func() string
+	// makePlan replaces makePlan, for tests.
+	makePlan func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform string) (*plan, error)
 }
 
 // ErrRunning means that another agent has the state directory.
@@ -82,11 +98,26 @@ func New(cfg *Config, opts Options) (*Agent, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// Before anything that may be what keeps failing.
+	if opts.Docker == nil {
+		opts.Docker = NewRuntime(cfg)
+	}
+	if opts.boot == nil {
+		opts.boot = func() string { return bootID(cfg.runDir) }
+	}
+	if opts.invocation == nil {
+		opts.invocation = func() string { return os.Getenv("INVOCATION_ID") }
+	}
+	early := cmp.Or(opts.Log, slog.Default())
+	hold, stoppedBy := heldBack(cfg, opts.Docker, runMark{Boot: opts.boot(), Since: time.Now(),
+		Trial: opts.Program.onTrial(), Invocation: opts.invocation()}, early.Warn)
 	a, err := open(cfg, opts)
 	if err != nil {
 		unlock()
 		return nil, nil, err
 	}
+	a.engine.held = hold
+	a.tell(hold, stoppedBy)
 	return a, func() {
 		a.logs.close()
 		a.trail.close()
@@ -167,11 +198,18 @@ func (a *Agent) build(opts Options) error {
 	}
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.stateDir, "apparmor"))
 	a.engine.publish = a.publish
-	if opts.isolation != nil {
-		opts.isolation(a.engine.iso)
+	a.engine.iso.uptime = opts.Clock
+	switch {
+	case opts.isolationLaunch != nil:
+		a.engine.iso.sup.Launch = opts.isolationLaunch
+	case len(opts.IsolationCommand) > 0:
+		a.engine.iso.sup.Launch = isolatechild.Command(opts.IsolationCommand[0], opts.IsolationCommand[1:]...)
 	}
 	if opts.hasGPU != nil {
 		a.engine.hasGPU = opts.hasGPU
+	}
+	if opts.makePlan != nil {
+		a.engine.makePlan = opts.makePlan
 	}
 	if opts.Program != nil {
 		a.engine.program = opts.Program
@@ -182,34 +220,61 @@ func (a *Agent) build(opts Options) error {
 	return a.files.setOwner(a.store.get().Paused)
 }
 
-// lock keeps two agents from using one state directory.
+// tell reports what happened to the components that run jobs while no agent
+// ran, and that they stay stopped, if they do.
+func (a *Agent) tell(hold *held, s *stopped) {
+	if s != nil {
+		a.log.Warn("the components that run jobs were stopped after the agent ended", "why", s.Why,
+			"components", strings.Join(s.Components, ","), "error", s.Error)
+		a.trail.record(auditJobsStopped, audit.AppEvent{Subject: "agent", Reason: s.Why, Error: s.Error,
+			Details: map[string]any{"Components": s.Components, "At": s.At}})
+		if err := changeRuns(a.cfg, func(r *runs) { r.Stopped = nil }); err != nil {
+			a.log.Error("could not note that the stop was reported", "error", err)
+		}
+	}
+	if hold != nil {
+		a.log.Error("the components that run jobs stay stopped until htc-zygote has run cleanly for "+calmFor.String(),
+			"why", hold.Reason, "since", hold.Since)
+		a.trail.record(auditJobsHeld, audit.AppEvent{Subject: "agent", Reason: hold.Reason})
+	}
+}
+
+// lock keeps two agents from using one state directory. Opened for reading, it
+// also works while the disk is read-only.
 func lock(dir string) (func(), error) {
-	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // our own directory
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDONLY, 0o600) //nolint:gosec // our own directory
 	if err != nil {
 		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a small number
 		return nil, errors.Join(ErrRunning, f.Close())
 	}
-	return func() { _ = f.Close() }, nil
+	return func() {
+		// Closing it would not do while a process that is just being started
+		// still has it open.
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) //nolint:gosec // a small number
+		_ = f.Close()
+	}, nil
 }
 
 // Run works until ctx ends and then stops all components. If leave is closed, or
 // this program has been replaced, it returns at once, and the components go on
-// until an agent runs again.
+// until an agent runs again. Whichever it is, this run did not crash. The lock
+// must be held until it returns.
 func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	a.trail.started(a.engine.program.Sum)
 	side, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	wg.Go(func() { a.sync(side) })
-	wg.Go(func() { a.reportLoop(side) })
-	wg.Go(func() { a.judgeUpdate(side) })
+	wg.Go(func() { a.keepUp(side, "asking the service", a.log, a.sync) })
+	wg.Go(func() { a.keepUp(side, "reporting", a.log, a.reportLoop) })
+	wg.Go(func() { a.keepUp(side, "judging an update", a.log, a.judgeUpdate) })
 	// Sending goes on while everything is being stopped.
 	sending, cancelSending := context.WithCancel(context.WithoutCancel(ctx))
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		a.sender.run(sending)
+		// Its own log is not sent, so that it does not feed itself.
+		a.keepUp(sending, "sending", a.sender.log, a.sender.run)
 	}()
 	a.engine.run(ctx, leave)
 	a.trail.record(auditAgentStopped, audit.AppEvent{Subject: "agent", Reason: a.whyStopped(ctx)})
@@ -227,6 +292,31 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	<-sent
 	cancel()
 	wg.Wait()
+	a.ended()
+}
+
+// keepUp runs a part of the agent that goes on until ctx ends. If it panics,
+// the panic is logged, with its stack, and the part starts again after a
+// pause, as after a failure of its own; one that returns is done.
+//
+// Only parts whose state stays whole when they stop at any point run so:
+// what they share is changed under a lock that a deferred call releases, or
+// replaced whole, as State is. The engine is not one of them.
+func (a *Agent) keepUp(ctx context.Context, what string, log *slog.Logger, f func(context.Context)) {
+	var b backoff
+	for ctx.Err() == nil {
+		err := panics.Catch(what, func() error {
+			f(ctx)
+			return nil
+		})
+		if err == nil {
+			return
+		}
+		a.panics.Log(log, err)
+		if !b.wait(ctx) {
+			return
+		}
+	}
 }
 
 // Log is the program's log, which goes to the service too if the owner allows

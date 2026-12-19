@@ -41,7 +41,7 @@ func runGuard(c *config) error {
 		}
 		g.family.UID, _ = strconv.Atoi(u.Uid)
 		if g.family.UID == 0 || os.Geteuid() != 0 {
-			return errors.New("with job_user the guard runs as root, and job_user is not root")
+			return errors.New("with SLOT1_USER the guard runs as root, and SLOT1_USER is not root")
 		}
 	}
 	_ = os.Remove(c.GuardSocket)
@@ -91,6 +91,14 @@ type keeper struct {
 	awake     *os.Process // holds off sleep while a job runs
 }
 
+// judge says whether the owner is away, and whether the machine has been
+// unused for the wanted seconds, so that a job may start. An idle time of 0 is
+// somebody being there, whatever is wanted.
+func judge(idle, wanted int) (away, unused bool) {
+	unused = idle > 0 && idle >= wanted
+	return unused || idle >= 60, unused
+}
+
 func (g *keeper) look() {
 	var seen owner.Presence
 	if g.c.SimulateIdle != "" {
@@ -103,7 +111,8 @@ func (g *keeper) look() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	if idle >= 60 || idle >= g.c.IdleSeconds {
+	away, unused := judge(idle, g.c.IdleSeconds)
+	if away {
 		g.ownerBack = time.Time{}
 	} else if g.ownerBack.IsZero() {
 		g.ownerBack = now
@@ -119,7 +128,7 @@ func (g *keeper) look() {
 		memory += p.Memory()
 	}
 	report := fmt.Sprintf("OwnerIdleSeconds = %d\nOwnerBack = %v\nOwnerLoggedIn = %v\nMacReady = %v\nJobMemoryMb = %d\nGuardTime = %d\n",
-		idle, !g.ownerBack.IsZero(), seen.LoggedIn, idle >= g.c.IdleSeconds && freeMB(g.c.Execute) >= g.c.FreeDiskMB, memory>>20, now.Unix())
+		idle, !g.ownerBack.IsZero(), seen.LoggedIn, unused && freeMB(g.c.Execute) >= g.c.FreeDiskMB, memory>>20, now.Unix())
 	if err := replace(g.c.OwnerFile, report); err != nil {
 		log.Print(err)
 	}

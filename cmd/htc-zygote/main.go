@@ -25,6 +25,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/agent"
+	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/internal/setup"
 	"github.com/bbockelm/htc-fleet/release"
@@ -48,6 +49,7 @@ Used by the installer, packages, systemd and launchd:
   package-files DIR                          Write the files a package needs
   enrolled                                   Exit with status 0 if this machine is enrolled
   run                                        Be the agent
+  stop-jobs                                  Stop what runs jobs, after the agent failed
   version
 `
 
@@ -89,11 +91,25 @@ func run(args []string) error {
 	case "version":
 		fmt.Println(strings.TrimSpace(version.Version + " " + version.Commit))
 		return nil
+	case "isolate":
+		// Not listed: the process that keeps the isolation, which the agent
+		// starts. Standard output is the agent's; nothing else may write to it.
+		out := os.Stdout
+		os.Stdout = os.Stderr
+		return agent.RunIsolation(ctx, os.Stdin, out)
 	case "package-files":
 		if fs.NArg() != 1 {
 			return errors.New("want a directory")
 		}
 		return setup.PackageFiles(fs.Arg(0))
+	case "stop-jobs":
+		// Without the settings, or anything else that may be what failed.
+		if os.Geteuid() != 0 {
+			return errors.New("run this as root: sudo htc-zygote stop-jobs")
+		}
+		return stopJobs(ctx, os.Getenv, func(ctx context.Context, why string, crashed bool, invocation string) (bool, error) {
+			return agent.StopJobs(ctx, agent.DefaultPaths(), why, crashed, invocation)
+		})
 	}
 	command, ok := map[string]func(context.Context, *agent.Config, flags, []string) error{
 		"run": runAgent, "status": status, "enrolled": enrolled, "pause": pause, "resume": resume, "enroll": enroll,
@@ -109,15 +125,17 @@ func run(args []string) error {
 	if args[0] == "install" {
 		return install(ctx, f)
 	}
-	if args[0] == "run" && f.config == agent.ConfigFile {
-		// From what an earlier version of install kept.
-		if done, err := agent.ConvertInstalled(); err != nil {
-			fmt.Fprintln(os.Stderr, "htc-zygote: warning: the settings of htc-zygote install could not be written to", agent.InstallConf+":", err)
-		} else if done != "" {
-			fmt.Fprintln(os.Stderr, "htc-zygote: warning:", done)
+	cfg, err := settingsFor(args[0], runtime.GOOS, func() { agent.Starting(agent.DefaultPaths()) }, func() (*agent.Config, error) {
+		if args[0] == "run" && f.config == agent.ConfigFile {
+			// From what an earlier version of install kept.
+			if done, err := agent.ConvertInstalled(); err != nil {
+				fmt.Fprintln(os.Stderr, "htc-zygote: warning: the settings of htc-zygote install could not be written to", agent.InstallConf+":", err)
+			} else if done != "" {
+				fmt.Fprintln(os.Stderr, "htc-zygote: warning:", done)
+			}
 		}
-	}
-	cfg, err := settingsFor(args[0], func() (*agent.Config, error) { return agent.LoadConfig(f.config) }, func(err error) error {
+		return agent.LoadConfig(f.config)
+	}, func(err error) error {
 		return agent.RefuseConfig(ctx, agent.DefaultPaths(), agent.NewRuntime(agent.DefaultPaths()), err)
 	})
 	if err != nil {
@@ -131,10 +149,14 @@ func run(args []string) error {
 	return command(ctx, cfg, f, fs.Args())
 }
 
-// settingsFor loads the settings for a command. If they cannot be used, run
-// calls refuse, which stops what runs, and some commands go on with the
-// default paths.
-func settingsFor(command string, load func() (*agent.Config, error), refuse func(error) error) (*agent.Config, error) {
+// settingsFor loads the settings for a command. On a Mac, where nothing
+// reports how the agent ended, run calls starting first. If the settings
+// cannot be used, run calls refuse, which stops what runs, and some commands go
+// on with the default paths.
+func settingsFor(command, goos string, starting func(), load func() (*agent.Config, error), refuse func(error) error) (*agent.Config, error) {
+	if command == "run" && goos == "darwin" {
+		starting()
+	}
 	cfg, err := load()
 	if moved := (*agent.MovedError)(nil); errors.As(err, &moved) {
 		// The agent's files and containers are elsewhere: touch nothing.
@@ -177,6 +199,10 @@ func checkSelf(goos, self string, rootOnly func(string) error) error {
 }
 
 func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	// Before the run is noted: a reload while it starts waits, and does not
+	// end it.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
 	// Found before the program on disk is replaced.
 	self, err := os.Executable()
 	if err != nil {
@@ -195,16 +221,27 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	if err != nil {
 		return err
 	}
+	var isolate []string
+	if runtime.GOOS == "linux" && running == "/proc/self/exe" {
+		// This very program, even after an update replaced the file.
+		isolate = []string{running, "htc-zygote", "isolate"}
+	}
 	a, unlock, err := agent.New(cfg, agent.Options{Program: &agent.Program{
 		Path: self, Sum: sum, Notice: setup.Stale(),
 		Mode: func(ctx context.Context) string { return setup.SelfUpdate(ctx, cfg) },
-	}})
+	}, IsolationCommand: isolate})
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	for _, w := range cfg.Warnings() {
 		a.Log().Warn(w)
+	}
+	if isolate != nil {
+		// Only the process that keeps the isolation uses CAP_NET_ADMIN.
+		if err := isolatechild.SetAside(); err != nil {
+			a.Log().Warn("could not set CAP_NET_ADMIN aside for the process that keeps the isolation", "error", err)
+		}
 	}
 	if a.OnTrial() {
 		// Until this is done a signal ends the program and nothing else.
@@ -216,13 +253,14 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: a.Control(stop), ReadHeaderTimeout: 10 * time.Second}
+	// net/http recovers a handler that panics; the stack goes to the agent's
+	// log.
+	server := &http.Server{Handler: a.Control(stop), ReadHeaderTimeout: 10 * time.Second,
+		ErrorLog: slog.NewLogLogger(a.Log().Handler(), slog.LevelError)}
 	go func() { _ = server.Serve(listener) }()
 	defer func() { _ = server.Close() }()
 
 	leave := make(chan struct{})
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
 	go func() {
 		<-hup
 		close(leave)
@@ -245,6 +283,26 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	default:
 		return nil
 	}
+}
+
+// stopJobs is what systemd runs after the agent stops. If it did not exit
+// cleanly, the end counts, and the components that run jobs stop only if the
+// agent keeps failing; the end of an update on trial does not count. Run by
+// hand, it stops them at once.
+func stopJobs(ctx context.Context, getenv func(string) string, stop func(ctx context.Context, why string, crashed bool, invocation string) (bool, error)) error {
+	why, act := agent.WhyStopJobs(getenv("SERVICE_RESULT"), getenv("EXIT_CODE"), getenv("EXIT_STATUS"))
+	if !act {
+		return nil
+	}
+	crashed := getenv("SERVICE_RESULT") != ""
+	stopped, err := stop(ctx, why, crashed, getenv("INVOCATION_ID"))
+	switch {
+	case stopped:
+		fmt.Fprintln(os.Stderr, "htc-zygote: stopped the components that run jobs:", why)
+	case crashed && err == nil:
+		fmt.Fprintln(os.Stderr, "htc-zygote: what runs jobs goes on until the agent keeps failing:", why)
+	}
+	return err
 }
 
 // started tells systemd that the agent is at work.

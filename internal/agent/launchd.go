@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -122,7 +123,11 @@ func (launchctl) Run(ctx context.Context, _ string, cmd, env []string) (int, str
 	w := &cutter{Limited: out, kill: kill}
 	c.Stdout, c.Stderr = w, w
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	c.Cancel = kill
+	var ended atomic.Bool // by ctx
+	c.Cancel = func() error {
+		ended.Store(true)
+		return kill()
+	}
 	c.WaitDelay = runWaitDelay
 	err := c.Run()
 	if c.Process != nil {
@@ -130,6 +135,11 @@ func (launchctl) Run(ctx context.Context, _ string, cmd, env []string) (int, str
 	}
 	if w.cut {
 		return 0, out.String(), docker.ErrLongOutput
+	}
+	if err != nil && ended.Load() {
+		// A shell may see its child killed, and exit with a code of its own,
+		// before the signal reaches it.
+		return 0, out.String(), ctx.Err()
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() >= 0 {

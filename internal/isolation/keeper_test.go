@@ -3,6 +3,7 @@ package isolation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"strings"
@@ -10,6 +11,11 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/mdlayher/netlink"
+	"golang.org/x/sys/unix"
+
+	"github.com/bbockelm/htc-fleet/internal/panics"
 )
 
 // fakeKernel keeps the last rules loaded, as the kernel keeps its table.
@@ -20,11 +26,15 @@ type fakeKernel struct {
 	loadErr error
 	hasErr  error
 	lose    bool // a load leaves nothing, as if something deleted it at once
+	panics  bool // a load panics
 }
 
 func (k *fakeKernel) Load(r *Rules) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.panics {
+		panic("the kernel's answer made no sense")
+	}
 	if k.loadErr != nil {
 		return k.loadErr
 	}
@@ -58,13 +68,20 @@ type inputs struct {
 	mu      sync.Mutex
 	gateway string
 	err     error
+	panics  bool
 	calls   int
 }
+
+// element is s[i], for a panic of the runtime's own.
+func element(s []Gateway, i int) Gateway { return s[i] }
 
 func (in *inputs) spec(context.Context) (*Spec, error) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	in.calls++
+	if in.panics {
+		_ = element(nil, 3) // index out of range
+	}
 	if in.err != nil {
 		return nil, in.err
 	}
@@ -82,14 +99,16 @@ func (in *inputs) set(f func(*inputs)) {
 
 // run is a Keeper running in a bubble, with what it reported.
 type run struct {
-	k       *Keeper
-	kernel  *fakeKernel
-	in      *inputs
-	changes chan struct{} // the current subscription's
-	subs    int           // how many subscriptions were made
-	subErr  error         // what the next subscription fails with
-	stop    context.CancelFunc
-	done    chan error
+	k            *Keeper
+	kernel       *fakeKernel
+	in           *inputs
+	changes      chan struct{} // the current subscription's
+	subs         int           // how many subscriptions were made
+	subErr       error         // what the next subscription fails with
+	subPanic     bool          // the next subscription panics
+	reportPanics bool          // Report panics
+	stop         context.CancelFunc
+	done         chan error
 
 	mu      sync.Mutex
 	reports []Status
@@ -103,6 +122,10 @@ func start(t *testing.T, kernel *fakeKernel) *run {
 	r.k.Watch = func(context.Context) (Changes, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		if r.subPanic {
+			r.subPanic = false
+			panic("no socket")
+		}
 		if r.subErr != nil {
 			return nil, r.subErr
 		}
@@ -113,6 +136,9 @@ func start(t *testing.T, kernel *fakeKernel) *run {
 	r.k.Report = func(s Status) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		if r.reportPanics {
+			panic("cannot report")
+		}
 		r.reports = append(r.reports, s)
 	}
 	r.k.Fail = func(err error) {
@@ -408,5 +434,116 @@ func TestKeeperWithoutWatch(t *testing.T) {
 func TestKeeperNeedsNewKeeper(t *testing.T) {
 	if err := (&Keeper{}).Run(t.Context()); err == nil {
 		t.Error("a Keeper not made with NewKeeper ran")
+	}
+}
+
+// lastFail is the last failure, which must be a panic.
+func (r *run) lastPanic(t *testing.T) *panics.Error {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.fails) == 0 {
+		t.Fatal("no failure")
+	}
+	last := r.fails[len(r.fails)-1]
+	p := panics.As(last)
+	if p == nil {
+		t.Fatalf("not a panic: %v", last)
+	}
+	return p
+}
+
+func TestKeeperPanicsFailThePass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kernel := &fakeKernel{}
+		r := start(t, kernel)
+		defer r.end(t)
+		check := func(what, part string) {
+			t.Helper()
+			time.Sleep(Check)
+			synctest.Wait()
+			if p := r.lastPanic(t); p.What != "a pass of the isolation" || !strings.Contains(fmt.Sprint(p.Value), part) || p.Stack == "" {
+				t.Errorf("%s: %+v", what, p)
+			}
+		}
+		r.in.set(func(in *inputs) { in.panics = true })
+		check("a panic in the inputs", "index out of range")
+		r.in.set(func(in *inputs) { in.panics, in.gateway = false, "192.0.2.9" }) // to be loaded
+		kernel.set(func(k *fakeKernel) { k.panics = true })
+		check("a panic in the kernel", "made no sense")
+		kernel.set(func(k *fakeKernel) { k.panics = false })
+		r.mu.Lock()
+		r.reportPanics = true
+		r.mu.Unlock()
+		check("a panic in the report", "cannot report")
+		r.mu.Lock()
+		r.reportPanics = false
+		r.mu.Unlock()
+
+		// Then it works again.
+		before, fails := r.counts()
+		time.Sleep(Check)
+		synctest.Wait()
+		if after, failsAfter := r.counts(); after != before+1 || failsAfter != fails {
+			t.Errorf("after the panics: %d reports, %d failures", after-before, failsAfter-fails)
+		}
+	})
+}
+
+func TestKeeperSubscriptionThatPanics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kernel := &fakeKernel{}
+		r := start(t, kernel)
+		defer r.end(t)
+		r.mu.Lock()
+		close(r.changes) // following stops
+		r.subPanic = true
+		r.mu.Unlock()
+		synctest.Wait()
+		time.Sleep(Check)
+		synctest.Wait()
+		if p := r.lastPanic(t); p.What != "following changes" {
+			t.Errorf("got %+v", p)
+		}
+		time.Sleep(Check)
+		synctest.Wait()
+		r.mu.Lock()
+		subs := r.subs
+		r.mu.Unlock()
+		if subs != 2 {
+			t.Errorf("it did not subscribe again: %d subscriptions", subs)
+		}
+	})
+}
+
+func TestReceive(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	news := 0
+	reads := []error{nil, unix.ENOBUFS, nil}
+	read := func() ([]netlink.Message, error) {
+		if len(reads) == 0 {
+			return nil, errors.New("EBADF")
+		}
+		err := reads[0]
+		reads = reads[1:]
+		return []netlink.Message{{}}, err
+	}
+	err := receive(ctx, read, func([]netlink.Message) bool { return true }, func() { news++ })
+	if err == nil || err.Error() != "EBADF" || news != 3 {
+		t.Errorf("got %v after %d news", err, news)
+	}
+
+	// A panic is a failure.
+	err = receive(ctx, func() ([]netlink.Message, error) { return []netlink.Message{{}}, nil },
+		func([]netlink.Message) bool { panic("a message that makes no sense") }, func() {})
+	if p := panics.As(err); p == nil || p.What != "following the kernel's notifications" {
+		t.Errorf("got %v", err)
+	}
+
+	// After the end, nothing is a failure.
+	cancel()
+	if err := receive(ctx, func() ([]netlink.Message, error) { return nil, errors.New("closed") }, nil, nil); err != nil {
+		t.Errorf("got %v", err)
 	}
 }

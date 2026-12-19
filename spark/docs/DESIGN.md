@@ -122,7 +122,7 @@ and reserved ranges, to the host's gateways and the far ends of its
 point-to-point links, to the other bridge and to port 25, and everything over
 IPv6. Before those refusals, DNS to the host's resolvers on port 53 is allowed
 wherever they are, and so are `HTC_EP_ALLOWED_NETWORKS`, the pool's port 9618
-from `htc-ep` at any address, and, with `vpn`, the broker's port of
+from `htc-ep` at any address unless `USE_OUTBOUND_CCB` is on, and, with `vpn`, the broker's port of
 `CCB_OUTBOUND_NEXT_HOP` from `htc-ep` at the broker's public addresses and at
 those in `HTC_EP_ALLOWED_NETWORKS`. Nothing outside can open a connection to
 them. The pool reaches the startd through CCB.
@@ -158,6 +158,14 @@ gateway. When the plugin or the broker in `ep` is missing, a job has no network
 and leaves. When the other end is missing, a job has no network until it
 returns, and the startd takes no new one. HTCondor's own traffic, with the images and URLs that it downloads for
 a job, uses `htc-ep` in both releases.
+
+With `USE_OUTBOUND_CCB`, HTCondor's own connections go through `htc-ccb` and its
+tunnel instead; images and URLs still use `htc-ep`. `OUTBOUND_CCB_ADDRESS` names
+`htc-ccb` behind the container's shared port, and `CCB_ADDRESS` stays the pool's
+collector. The machine's address then has one CCB in it, as without the setting.
+`vpn-check` reads from the shared port's log
+which address the pool's CCB gave, and has the shared port publish it at once
+to the other daemons. The startd starts after that.
 
 There are two releases because a component cannot depend on a variable: an idle
 `vpn` component would still hold the host's network and `NET_ADMIN`, and Docker
