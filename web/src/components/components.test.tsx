@@ -115,6 +115,8 @@ describe('AppShell', () => {
   it('asks a visitor to sign in, and brings them back', async () => {
     show(out, '/authorize', 'code=BCDF-GHJK');
     expect(await screen.findByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login?return_to=%2Fauthorize%3Fcode%3DBCDF-GHJK');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Contribute your machine to an HTCondor pool');
+    expect(screen.getByRole('img', { name: 'HTCondor' })).toHaveAttribute('src', '/htcondor.svg');
     expect(screen.queryByText('the page')).toBeNull();
   });
   it.each(['https://evil.example', '//evil.example', '/\\evil.example'])('does not send anybody to %s', async (to) => {
