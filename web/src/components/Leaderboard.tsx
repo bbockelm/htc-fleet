@@ -132,7 +132,7 @@ function People({ period, by, staff, choices }: { period: BoardPeriod; by: Board
             small={0}
             wide
             rows={b.entries}
-            rowKey={(e) => (e.you ? 'you' : (e.person?.principal ?? '')) + (e.name ?? '') + e.rank + e.gpu_hours + e.core_hours}
+            rowKey={(e) => String(b.entries.indexOf(e))}
             rowClass={(e) => (e.you ? 'bg-busy-bg' : '')}
             view={view}
             extra={choices}

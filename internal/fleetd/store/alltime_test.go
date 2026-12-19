@@ -14,7 +14,8 @@ func TestAllTime(t *testing.T) {
 	t0 := x.at
 	olive, pat := Actor{Principal: "olive", Name: "Olive"}, Actor{Principal: "pat", Name: "Pat"}
 	one, two, three := x.ownedHost(olive, "a"), x.ownedHost(olive, "b"), x.ownedHost(pat, "c")
-	x.at = t0.Add(30 * time.Hour)
+	at := func(d time.Duration) time.Time { return t0.Add(d + 123456789) } // not on a millisecond, as time.Now is
+	x.at = at(30*time.Hour + 10*time.Minute)
 	x.busy(one, t0, 30)
 	x.busy(three, t0, 5)
 	hour := func(h float64) time.Time { return t0.Add(time.Duration(h * float64(time.Hour))) }
@@ -24,6 +25,7 @@ func TestAllTime(t *testing.T) {
 			{HostID: one, TeamID: "u", From: hour(-10), To: hour(2.5)},
 			{HostID: two, TeamID: "t", InstitutionID: "i", From: hour(10.25), To: x.at},
 			{HostID: three, TeamID: "u", From: t0, To: hour(20)},
+			{HostID: one, TeamID: "v", From: hour(100).Add(30 * time.Second), To: x.at},
 		}
 	}
 	near := func(a, b Contribution) bool {
@@ -58,7 +60,7 @@ func TestAllTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 2 {
-			got, err := x.SpanTotals(t.Context(), sp, time.Time{}, x.at)
+			got, err := x.SpanTotals(t.Context(), sp, time.Time{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -83,7 +85,7 @@ func TestAllTime(t *testing.T) {
 		}
 	}
 	check("first")
-	x.at = t0.Add(80 * time.Hour)
+	x.at = at(80 * time.Hour)
 	x.busy(two, hour(70), 9)
 	check("days over")
 	// Late, to days that are over.
@@ -107,9 +109,13 @@ func TestAllTime(t *testing.T) {
 	}
 	check("forgotten")
 	// Within the minute after a day ends, it is not over yet.
-	x.at = t0.Add(96*time.Hour + 30*time.Second)
+	x.at = at(96*time.Hour + 30*time.Second)
 	x.take(one, "now", 2, span(hour(95.75), 15, "working", ""))
 	check("as the day ends")
-	x.at = t0.Add(96*time.Hour + 2*time.Minute)
+	x.at = at(96*time.Hour + 2*time.Minute)
 	check("the day over")
+	// A span that starts within the hour that is not over.
+	x.at = at(100*time.Hour + 10*time.Minute)
+	x.take(one, "now", 3, span(hour(100), 10, "ready", ""))
+	check("within the hour")
 }

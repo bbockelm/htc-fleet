@@ -213,7 +213,7 @@ func (s *Server) spanSums(ctx context.Context, from, to time.Time, byInstitution
 	var sums []store.Contribution
 	if from.IsZero() {
 		// Of all spans, so that boards that show other teams keep the same.
-		sums, err = s.store.SpanTotals(ctx, spans, kept, to)
+		sums, err = s.store.SpanTotals(ctx, spans, kept)
 	} else {
 		spans = slices.DeleteFunc(spans, func(sp store.CountingSpan) bool { return !shown[sp.TeamID] })
 		sums, err = s.store.SpanSums(ctx, spans, kept)

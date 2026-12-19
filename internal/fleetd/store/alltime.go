@@ -175,9 +175,8 @@ type spanTotal struct {
 	sum  Contribution
 }
 
-// SpanTotals is SpanSums of spans that end at now or before, kept for the
-// days that are over. Those that end at now go on.
-func (s *Store) SpanTotals(ctx context.Context, spans []CountingSpan, kept, now time.Time) ([]Contribution, error) {
+// SpanTotals is SpanSums of spans, kept for the days that are over.
+func (s *Store) SpanTotals(ctx context.Context, spans []CountingSpan, kept time.Time) ([]Contribution, error) {
 	c := &s.spans
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -209,10 +208,6 @@ func (s *Store) SpanTotals(ctx context.Context, spans []CountingSpan, kept, now 
 		if from = max(from, upto); from < to {
 			piece := sp
 			piece.From = fromMillis(from)
-			if sp.To.Equal(now) {
-				// The rows of the days, which hold all of their hours so far.
-				piece.To = fromMillis(to - to%dayMS + dayMS)
-			}
 			ask, into, of = append(ask, piece), append(into, nil), append(of, i)
 		}
 	}
