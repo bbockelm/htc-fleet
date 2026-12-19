@@ -133,7 +133,7 @@ func parseLink(b []byte) (int32, string, error) {
 	var name string
 	for ad.Next() {
 		if ad.Type() == iflaIfname {
-			name = ad.String()
+			name, _, _ = strings.Cut(ad.String(), "\x00")
 		}
 	}
 	return index, name, ad.Err()

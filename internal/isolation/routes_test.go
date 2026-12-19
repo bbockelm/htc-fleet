@@ -12,7 +12,7 @@ import (
 )
 
 // routeMsg makes an RTM_NEWROUTE payload.
-func routeMsg(t *testing.T, family, dstLen, scope, kind uint8, attrs []netlink.Attribute) []byte {
+func routeMsg(t testing.TB, family, dstLen, scope, kind uint8, attrs []netlink.Attribute) []byte {
 	t.Helper()
 	b := []byte{family, dstLen, 0, 0, 254, 0, scope, kind, 0, 0, 0, 0}
 	if len(attrs) > 0 {
@@ -29,7 +29,7 @@ func ipBytes(s string) []byte { return addr(s).AsSlice() }
 
 // multipath makes RTA_MULTIPATH with a gateway on each hop, each on the
 // interface whose index is the hop's place plus 2.
-func multipath(t *testing.T, gateways ...string) []byte {
+func multipath(t testing.TB, gateways ...string) []byte {
 	t.Helper()
 	var out []byte
 	for i, g := range gateways {
