@@ -233,6 +233,11 @@ jobs:
           go test -c -tags kernel -o "$RUNNER_TEMP/isolation.test" ./internal/isolation
           cd internal/isolation
           ../../.github/scripts/no-skips.sh sudo "$RUNNER_TEMP/isolation.test" -test.v -test.count=1
+      - name: htc-zygote's isolation process in the kernel
+        run: |
+          CGO_ENABLED=0 go test -c -tags kernel -o "$RUNNER_TEMP/agent.test" ./internal/agent
+          cd internal/agent
+          ../../.github/scripts/no-skips.sh sudo "$RUNNER_TEMP/agent.test" -test.v -test.count=1 -test.run Kernel
       - name: Get htc-ccb and htc-ccb-vpn
         env:
           ARCH: ${{ matrix.arch }}

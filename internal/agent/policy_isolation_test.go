@@ -550,7 +550,7 @@ func TestIsolationFirstRulesHaveTheirHosts(t *testing.T) {
 func TestIsolationLookupOfAnotherWant(t *testing.T) {
 	a := &isolated{key: "a", releases: []isolatedRelease{{key: "a", rel: isolatedSample("1")}}}
 	b := &isolated{key: "b", releases: []isolatedRelease{{key: "b", rel: isolatedSample("2")}}}
-	i := &isolator{names: map[string][]netip.Addr{}, changed: make(chan struct{}, 1)}
+	i := &isolator{names: map[string][]netip.Addr{}, changed: make(chan struct{}, 1), wake: func() {}}
 	i.lookup = func(context.Context, string) []netip.Addr {
 		i.set(b) // while a's lookup is under way
 		return []netip.Addr{netip.MustParseAddr("10.0.0.5")}

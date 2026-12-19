@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"time"
+
+	"github.com/bbockelm/htc-fleet/internal/panics"
 )
 
 // HeartbeatEvery is how often the process says it is alive.
@@ -17,6 +19,7 @@ const (
 	defaultHello      = 10 * time.Second
 	defaultSilence    = 30 * time.Second
 	defaultStall      = 5 * time.Minute
+	defaultPause      = time.Minute
 	defaultHealthy    = 2 * time.Minute
 	defaultBackoff    = time.Second
 	defaultMaxBackoff = time.Minute
@@ -62,14 +65,16 @@ type Supervisor struct {
 	Down   func(why string)
 
 	// HelloLimit is the time a process has to send its Hello; Silence the
-	// longest time without a message from it; Stall, while something is to be
-	// isolated, the longest time without a pass or a lookup after what is
-	// wanted changed. A process that has run for Healthy starts the backoff anew;
+	// longest time without a message from it. While something is to be
+	// isolated, Pause is the longest time between two passes, and Stall that
+	// before the first pass since what is wanted changed, without a lookup
+	// either. A process that has run for Healthy starts the backoff anew;
 	// Backoff is the first wait before a new process, doubled after each
 	// to MaxBackoff. The zero value of each is its default.
-	HelloLimit, Silence, Stall, Healthy, Backoff, MaxBackoff time.Duration
+	HelloLimit, Silence, Stall, Pause, Healthy, Backoff, MaxBackoff time.Duration
 
 	changed chan struct{}
+	panics  panics.Limiter
 }
 
 // NewSupervisor makes a Supervisor; set its other fields before Run.
@@ -122,14 +127,19 @@ func (s *Supervisor) Run(ctx context.Context) {
 type sent struct{ isolating bool }
 
 // serve starts a process and serves it until it fails or ctx ends. It says
-// why the process failed.
-func (s *Supervisor) serve(ctx context.Context) string {
-	c, err := s.Launch(ctx)
-	if err != nil {
-		why := "could not be started: " + err.Error()
-		s.Down(why)
+// why the process failed. The process has ended when it returns, also after a
+// panic, which is a failure of the process.
+func (s *Supervisor) serve(ctx context.Context) (why string) {
+	var c *Child
+	if err := s.catch("starting the isolation's process", func() (err error) {
+		c, err = s.Launch(ctx)
+		return err
+	}); err != nil {
+		why = "could not be started: " + err.Error()
+		s.down(why)
 		return why
 	}
+	// Once it has ended, since it may write until then.
 	quit := make(chan struct{})
 	defer func() {
 		close(quit)
@@ -137,25 +147,59 @@ func (s *Supervisor) serve(ctx context.Context) string {
 			_ = closer.Close()
 		}
 	}()
+	if err := s.catch("following the isolation's process", func() error {
+		why = s.follow(ctx, c, quit)
+		return nil
+	}); err != nil {
+		why = "could not be followed: " + err.Error()
+	}
+	if why == "" {
+		s.stop(c, false)
+		return ""
+	}
+	return s.end(c, why)
+}
+
+// catch runs f, logs a panic in it and returns it as an error.
+func (s *Supervisor) catch(what string, f func() error) error {
+	err := panics.Catch(what, f)
+	s.panics.Log(s.Log, err)
+	return err
+}
+
+// down calls Down.
+func (s *Supervisor) down(why string) {
+	_ = s.catch("noting the end of the isolation's process", func() error {
+		s.Down(why)
+		return nil
+	})
+}
+
+// follow serves a process until it fails, and says why, or ctx ends. What it
+// starts goes on until quit is closed.
+func (s *Supervisor) follow(ctx context.Context, c *Child, quit <-chan struct{}) string {
 	msgs := make(chan *Message)
 	failed := make(chan error, 2)
 	go func() {
 		r := NewReader(c.Out, MaxMessage)
-		for {
-			m, err := r.Message()
-			if err != nil {
-				failed <- err
-				return
+		failed <- s.catch("reading from the isolation's process", func() error {
+			for {
+				m, err := r.Message()
+				if err != nil {
+					return err
+				}
+				select {
+				case msgs <- m:
+				case <-quit:
+					return nil
+				}
 			}
-			select {
-			case msgs <- m:
-			case <-quit:
-				return
-			}
-		}
+		})
 	}()
 	sends := make(chan sent)
-	go s.write(c, quit, sends, failed)
+	go func() {
+		failed <- s.catch("writing to the isolation's process", func() error { return s.write(c, quit, sends) })
+	}()
 
 	st := &serving{start: time.Now()}
 	st.last, st.progress = st.start, st.start
@@ -165,13 +209,12 @@ func (s *Supervisor) serve(ctx context.Context) string {
 		why := ""
 		select {
 		case <-ctx.Done():
-			s.stop(c, false)
 			return ""
 		case m := <-msgs:
 			why = s.take(st, m)
 		case w := <-sends:
 			if w.isolating {
-				st.progress = time.Now()
+				st.progress, st.passed = time.Now(), false
 			}
 			st.isolating = w.isolating
 		case err := <-failed:
@@ -183,7 +226,7 @@ func (s *Supervisor) serve(ctx context.Context) string {
 			why = s.overdue(st, time.Now())
 		}
 		if why != "" {
-			return s.end(c, why)
+			return why
 		}
 	}
 }
@@ -192,6 +235,7 @@ func (s *Supervisor) serve(ctx context.Context) string {
 type serving struct {
 	start, last, progress time.Time
 	greeted, isolating    bool
+	passed                bool // since what is wanted changed
 	passes, lookups       uint64
 }
 
@@ -209,9 +253,14 @@ func (s *Supervisor) take(st *serving, m *Message) string {
 		st.greeted = true
 		s.Hello()
 	case m.Status != nil:
-		if m.Status.Passes != st.passes || m.Status.Lookups != st.lookups {
-			st.passes, st.lookups, st.progress = m.Status.Passes, m.Status.Lookups, st.last
+		// Passes go on every few seconds, so that lookups, which go on
+		// beside them, do not show that they do.
+		pass, lookup := m.Status.Passes != st.passes, m.Status.Lookups != st.lookups
+		if pass || lookup && !st.passed {
+			st.progress = st.last
 		}
+		st.passed = st.passed || pass
+		st.passes, st.lookups = m.Status.Passes, m.Status.Lookups
 		s.Status(m.Status)
 	case m.Log != nil:
 		s.forward(m.Log)
@@ -237,14 +286,16 @@ func (s *Supervisor) overdue(st *serving, now time.Time) string {
 		return "did not start in time"
 	case now.Sub(st.last) > or(s.Silence, defaultSilence):
 		return "stopped answering"
-	case st.isolating && now.Sub(st.progress) > or(s.Stall, defaultStall):
+	case st.isolating && (now.Sub(st.progress) > or(s.Stall, defaultStall) ||
+		st.passed && now.Sub(st.progress) > or(s.Pause, defaultPause)):
 		return "made no progress"
 	}
 	return ""
 }
 
-// write sends Want to the process when it changes, and the first time.
-func (s *Supervisor) write(c *Child, quit <-chan struct{}, sends chan<- sent, failed chan<- error) {
+// write sends Want to the process when it changes, and the first time, until
+// quit is closed.
+func (s *Supervisor) write(c *Child, quit <-chan struct{}, sends chan<- sent) error {
 	w := NewWriter(c.In, MaxWant)
 	tick := time.NewTicker(resend)
 	defer tick.Stop()
@@ -252,22 +303,18 @@ func (s *Supervisor) write(c *Child, quit <-chan struct{}, sends chan<- sent, fa
 	for {
 		if want, ok := s.Want(); ok && (first || want.Gen != gen) {
 			if err := w.Send(want); err != nil {
-				select {
-				case failed <- err:
-				default:
-				}
-				return
+				return err
 			}
 			first, gen = false, want.Gen
 			select {
 			case sends <- sent{isolating: want.Isolated != nil}:
 			case <-quit:
-				return
+				return nil
 			}
 		}
 		select {
 		case <-quit:
-			return
+			return nil
 		case <-s.changed:
 		case <-tick.C:
 		}
@@ -291,7 +338,7 @@ func (s *Supervisor) exit(c *Child) (string, bool) {
 
 // end tells Down why the process fails, kills it, and says why.
 func (s *Supervisor) end(c *Child, why string) string {
-	s.Down(why)
+	s.down(why)
 	s.stop(c, true)
 	if c.Stderr != nil {
 		if tail := c.Stderr(); tail != "" {

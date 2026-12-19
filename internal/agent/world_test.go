@@ -24,7 +24,14 @@ import (
 	"github.com/bbockelm/htc-fleet/release"
 )
 
+// beforeTests, if set, runs before the tests, as when this program is to be
+// another.
+var beforeTests func()
+
 func TestMain(m *testing.M) {
+	if beforeTests != nil {
+		beforeTests()
+	}
 	trustedUID = uint32(os.Getuid()) //nolint:gosec // never negative here
 	syncFile = func(*os.File) error { return nil }
 	auditFlush = 5 * time.Minute
@@ -43,8 +50,9 @@ type world struct {
 	host    *fakeHost
 	fleet   *fleettest.Server
 	signer  *mldsa.PrivateKey
-	offline bool // the service cannot be reached
-	hangs   bool // the service never answers to the audit trail and logs
+	uptime  func() time.Duration // for the isolation's report, if set
+	offline bool                 // the service cannot be reached
+	hangs   bool                 // the service never answers to the audit trail and logs
 	boot    time.Time
 	boots   int      // counts reboots
 	starts  int      // counts systemd's invocations: every start but a reload's
@@ -177,8 +185,8 @@ func (w *world) startAgain(crashAt int) {
 	}
 	a, unlock, err := New(w.cfg, Options{
 		Docker: d, Transport: w, Program: w.program, Clock: func() time.Duration { return time.Since(w.boot) },
-		isolation: w.host.use,
-		boot:      w.bootID, invocation: w.invocation,
+		isolationLaunch: w.host.launch,
+		boot:            w.bootID, invocation: w.invocation,
 		makePlan: func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform string) (*plan, error) {
 			w.mu.Lock()
 			n := w.panics["plan"]
@@ -205,6 +213,9 @@ func (w *world) startAgain(crashAt int) {
 	})
 	if err != nil {
 		w.t.Fatal(err)
+	}
+	if w.uptime != nil {
+		a.engine.iso.uptime = w.uptime
 	}
 	if w.prove {
 		if !a.OnTrial() {
