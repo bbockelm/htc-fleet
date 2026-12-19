@@ -106,11 +106,13 @@ back, the earlier `guard` loads `inet chtc_spark` again but leaves
 htc-zygote forwards each component's standard output. That is HTCondor's daemon
 logs, the firewall's and the VPN's messages, and a line for each of these: the
 owner comes or goes, jobs may start, must wait or must leave and why, a job's
-container ends, an image is downloaded. These name jobs, their owners, their
-executables and images, and give the machine's addresses and its idle time.
+container ends, an image is downloaded. These name jobs, their executables and
+images, and give the machine's addresses and its idle time.
 
-Jobs' arguments, environments, files and output are left out, as are the token
-and the query part of URLs.
+The machine's owner can read these lines, so who submitted a job is left out:
+the user's name and paths in home directories. A job's ID is kept, and the
+access point's history says whose it was. Jobs' arguments, environments, files
+and output are left out, as are the token and the query part of URLs.
 
 ## For CHTC staff
 

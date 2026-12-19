@@ -35,6 +35,19 @@ class Clean(unittest.TestCase):
             self.assertNotIn("SECRET", shown)
         self.assertIsNone(logs.clean("starter", "SECRET after a line break in a variable"))
 
+    def test_no_one_who_submitted_a_job(self):
+        for name, line, want in (
+                ("startd", "slot1_1: Remote owner is alice@chtc.wisc.edu", "slot1_1: Remote owner is ..."),
+                ("startd", "slot1_1: Finished releasing claim <1.2.3.4:9618>#1#1#... (owner: 'alice@chtc.wisc.edu')",
+                 "slot1_1: Finished releasing claim <1.2.3.4:9618>#1#1#... (owner: '...')"),
+                ("startd", "Unable to docker rmi htcondor.org/alice_at_chtc.wisc.edu/chtc-job/alpine-3",
+                 "Unable to docker rmi htcondor.org/.../chtc-job/alpine-3"),
+                ("starter", "SHADOW at 1.2.3.4 failed to send file(s): error reading from /home/alice/in.dat: permission denied",
+                 "SHADOW at 1.2.3.4 failed to send file(s): error reading from /home/.../in.dat: permission denied")):
+            shown = logs.clean(name, T + line)
+            self.assertEqual(shown, T + want)
+            self.assertNotIn("alice", shown)
+
     def test_the_rest_is_shown(self):
         for name, line in (("starter", T + "Job 27.0 set to execute immediately"), ("startd", T + "slot1: State change"),
                            ("ccb", 'time=2026-12-16T17:42:32Z level=INFO msg="carrier ready"')):
@@ -197,6 +210,10 @@ class Result(unittest.TestCase):
         self.assertEqual(docker.result({**state, "StartedAt": "0001-01-01T00:00:00Z", "Error": "no such file"}),
                          "did not start: no such file")
         self.assertEqual(docker.job_of("HTCJob27_0_slot1_1_PID244"), "job 27.0 slot1_1")
+
+    def test_the_image_without_its_user(self):
+        self.assertEqual(docker.unannotated("htcondor.org/alice_at_chtc.wisc.edu/chtc-job/alpine-3"), "chtc-job/alpine-3")
+        self.assertEqual(docker.unannotated("chtc-job/alpine-3"), "chtc-job/alpine-3")
 
 
 if __name__ == "__main__":
