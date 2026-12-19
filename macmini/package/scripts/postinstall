@@ -101,7 +101,9 @@ done
 
 # Neither this script nor launchd, at the next boot, runs the program from a
 # path that others can change.
+# shellcheck disable=SC1091 # root_only and zygote
 . "$(dirname "$0")/root-only"
+# shellcheck disable=SC2154 # root-only sets zygote
 if ! root_only "$zygote"; then
     unsafe
     launchctl bootout system/edu.wisc.chtc.htc-zygote 2> /dev/null || true
