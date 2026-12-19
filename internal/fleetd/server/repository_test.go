@@ -34,7 +34,7 @@ func fakeTools() *repoTools {
 	}
 	return &repoTools{
 		createRepo: func(_ context.Context, dir string) error {
-			if err := os.Mkdir(filepath.Join(dir, "repodata"), 0o755); err != nil {
+			if err := os.Mkdir(filepath.Join(dir, "repodata"), 0o750); err != nil {
 				return err
 			}
 			return os.WriteFile(filepath.Join(dir, "repodata", "repomd.xml"), list(dir, ".rpm"), 0o600)
@@ -271,7 +271,7 @@ func TestRepositoryGPGCheck(t *testing.T) {
 		f.opts.releasePackageKey = releaseKey
 		dir := filepath.Join(f.cfg.ZygoteDir, "packages")
 		for _, name := range []string{"htc-zygote-1.2.3-1.x86_64.rpm", "htc-zygote-1.2.3-1.aarch64.rpm"} {
-			if err := os.WriteFile(filepath.Join(dir, name), signed, 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, name), signed, 0o600); err != nil { //nolint:gosec // the test names it
 				t.Fatal(err)
 			}
 		}

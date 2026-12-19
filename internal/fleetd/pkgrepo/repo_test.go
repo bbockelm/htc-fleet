@@ -47,7 +47,7 @@ func fakeRepo(t *testing.T) *Repo {
 		Dir: t.TempDir(),
 		Key: newTestKey(t),
 		CreateRepo: func(_ context.Context, dir string) error {
-			if err := os.Mkdir(filepath.Join(dir, "repodata"), 0o755); err != nil {
+			if err := os.Mkdir(filepath.Join(dir, "repodata"), 0o750); err != nil {
 				return err
 			}
 			return os.WriteFile(filepath.Join(dir, "repodata", "repomd.xml"), []byte(listing(t, dir, ".rpm")), 0o600)
@@ -65,7 +65,7 @@ func fakeRepo(t *testing.T) *Repo {
 
 func read(t *testing.T, path ...string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(path...))
+	data, err := os.ReadFile(filepath.Join(path...)) //nolint:gosec // the test names it
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestBuildNeverReplacesAPackage(t *testing.T) {
 func TestBuildRemovesLeftovers(t *testing.T) {
 	r := fakeRepo(t)
 	for _, d := range []string{packagesDir, indexPrefix + "cut-short", tmpPrefix + "x"} {
-		if err := os.MkdirAll(filepath.Join(r.Dir, d), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(r.Dir, d), 0o750); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -265,7 +265,7 @@ func TestBuildWithoutTools(t *testing.T) {
 		return errors.Join(os.WriteFile(filepath.Join(dir, "Packages"), nil, 0o600), os.WriteFile(filepath.Join(dir, "Release"), nil, 0o600))
 	}
 	x, err = r.Build(t.Context(), pkgs)
-	if err == nil || !strings.Contains(err.Error(), "Packages lists 0 packages of the 1 there are") || x.Deb {
+	if err == nil || !strings.Contains(err.Error(), "the Packages index lists 0 packages of the 1 there are") || x.Deb {
 		t.Errorf("index %+v, %v", x, err)
 	}
 	// What failed is said, and the rest is served.

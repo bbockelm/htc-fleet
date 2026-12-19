@@ -12,7 +12,7 @@ import (
 
 func testdata(t *testing.T, name string) []byte {
 	t.Helper()
-	data, err := os.ReadFile("testdata/" + name)
+	data, err := os.ReadFile("testdata/" + name) //nolint:gosec // the test names it
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -89,7 +89,7 @@ func OpenPackages(f *UpdateFile, trusted []*mldsa.PublicKey) (*PackageList, erro
 	if err := l.Validate(); err != nil {
 		return nil, err
 	}
-	if l.Update != f.Envelope.Digest() {
+	if l.Update != f.Digest() {
 		return nil, errors.New("the package list belongs to another update")
 	}
 	return &l, nil

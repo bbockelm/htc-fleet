@@ -74,7 +74,7 @@ func Tools() (createRepo, ftpArchive func(context.Context, string) error, missin
 }
 
 func run(ctx context.Context, dir string, stdout io.Writer, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // the two tools Tools found
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	var stderr bytes.Buffer
@@ -369,7 +369,7 @@ func (r *Repo) indexDebs(ctx context.Context, pool, dir string, names []string) 
 		return err
 	}
 	if n := bytes.Count(append([]byte("\n"), packages...), []byte("\nFilename: ")); n != len(names) {
-		return fmt.Errorf("Packages lists %d packages of the %d there are", n, len(names))
+		return fmt.Errorf("the Packages index lists %d packages of the %d there are", n, len(names))
 	}
 	release, err := os.ReadFile(filepath.Join(dir, "Release")) //nolint:gosec // what apt-ftparchive wrote
 	if err != nil {

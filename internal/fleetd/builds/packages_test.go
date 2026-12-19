@@ -268,7 +268,7 @@ func TestPackagesListedInUpdate(t *testing.T) {
 		}
 	}
 	up, err := s.Update([]*mldsa.PublicKey{pub})
-	if err != nil || len(up.Packages) != 2 || up.Envelope.Digest() != f.Envelope.Digest() {
+	if err != nil || len(up.Packages) != 2 || up.Envelope.Digest() != f.Digest() {
 		t.Errorf("update: %+v, %v", up, err)
 	}
 	// The envelope that hosts are sent is the update alone.

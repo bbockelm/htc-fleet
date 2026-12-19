@@ -143,7 +143,7 @@ func (s *Server) repositoryKey(ctx context.Context) (*pkgrepo.Key, error) {
 		}
 	}
 	bits := cmp.Or(s.repoKeyBits, pkgrepo.KeyBits)
-	make := func() ([]byte, error) {
+	newKey := func() ([]byte, error) {
 		k, err := pkgrepo.NewKey("htc-fleet repository", s.serviceHost(), bits)
 		if err != nil {
 			return nil, err
@@ -157,11 +157,11 @@ func (s *Server) repositoryKey(ctx context.Context) (*pkgrepo.Key, error) {
 			s.log.Info("the repository's key is moved into the database", "file", file)
 		}
 		return data, err
-	}, make)
+	}, newKey)
 	if errors.Is(err, store.ErrNoKey) {
 		s.log.Warn("the repository's key is kept unencrypted, in a file: there is neither a signing key nor "+s.cfg.Setting("database.kek_file"), "file", file)
 		if data, err = readKeyFile(file, "the repository key file"); err == nil && data == nil {
-			if data, err = make(); err == nil {
+			if data, err = newKey(); err == nil {
 				err = writeKeyFile(file, data)
 			}
 		}

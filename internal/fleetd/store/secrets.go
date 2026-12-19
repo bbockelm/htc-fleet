@@ -61,9 +61,9 @@ func (s *Store) Secret(ctx context.Context, name string, size int, previous func
 
 // Blob returns the secret value with a name, encrypted in the database. If
 // there is none yet, it is the one that previous returns, or else the one
-// that make returns; make is called outside any transaction, as it may take
+// that create returns; create is called outside any transaction, as it may take
 // a while. It returns ErrNoKey if nothing is encrypted.
-func (s *Store) Blob(ctx context.Context, name string, previous, make func() ([]byte, error)) ([]byte, error) {
+func (s *Store) Blob(ctx context.Context, name string, previous, create func() ([]byte, error)) ([]byte, error) {
 	if s.sealer == nil {
 		return nil, ErrNoKey
 	}
@@ -94,7 +94,7 @@ func (s *Store) Blob(ctx context.Context, name string, previous, make func() ([]
 	}
 	value, err := previous()
 	if err == nil && value == nil {
-		value, err = make()
+		value, err = create()
 	}
 	if err != nil {
 		return nil, err

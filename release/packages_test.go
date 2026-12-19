@@ -54,7 +54,7 @@ func TestPackageListSignatures(t *testing.T) {
 		t.Errorf("mixed: %v", err)
 	}
 	// Signed by another trusted key, the list still has to name this update.
-	l2 := &PackageList{Format: Format, Update: f.Envelope.Digest(), Packages: packageSums()}
+	l2 := &PackageList{Format: Format, Update: f.Digest(), Packages: packageSums()}
 	byOther, err := sign(packagesContext, l2, otherKey)
 	if err != nil {
 		t.Fatal(err)
