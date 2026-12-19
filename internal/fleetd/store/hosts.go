@@ -43,6 +43,9 @@ type Host struct {
 	CreatedAt  time.Time
 	RevokedAt  time.Time
 	Values     map[string]Value
+	// Distress is the last report of its Windows side, without its log, or
+	// nil.
+	Distress *Distress
 }
 
 // Value is a value set for one host.
@@ -58,15 +61,16 @@ type Value struct {
 const hostColumns = `id, label, (SELECT public_key FROM clients WHERE clients.id = client_id), client_id, state, owner, owner_name, profile, suspended, machine, status,
 	status_at, seen_at, source_ip, offered, offered_at, created_at, revoked_at,
 	(SELECT json_group_array(json_object('name', name, 'value', value, 'by_staff', by_staff, 'by', set_by, 'at', set_at, 'principal', set_by_principal))
-		FROM host_values WHERE host_id = hosts.id)`
+		FROM host_values WHERE host_id = hosts.id),
+	COALESCE((SELECT json_object('at', at, 'claimed', claimed_at, 'problem', problem) FROM distress WHERE host_id = hosts.id ORDER BY id DESC LIMIT 1), '')`
 
 func scanHost(scan func(...any) error) (*Host, error) {
 	h := &Host{Values: map[string]Value{}}
 	var pub []byte
-	var machine, status, values string
+	var machine, status, values, distress string
 	var statusAt, seen, offered, created, revoked int64
 	if err := scan(&h.ID, &h.Label, &pub, &h.Thumbprint, &h.State, &h.Owner, &h.OwnerName, &h.Profile, &h.Suspended,
-		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked, &values); err != nil {
+		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked, &values, &distress); err != nil {
 		return nil, err
 	}
 	h.PublicKey = pub
@@ -84,6 +88,16 @@ func scanHost(scan func(...any) error) (*Host, error) {
 	}
 	for _, v := range set {
 		h.Values[v.Name] = Value{Value: v.Value, ByStaff: v.ByStaff != 0, SetBy: v.By, SetAt: fromMillis(v.At), SetByPrincipal: v.Principal}
+	}
+	if distress != "" {
+		var d struct {
+			At, Claimed int64
+			Problem     string
+		}
+		if err := json.Unmarshal([]byte(distress), &d); err != nil {
+			return nil, err
+		}
+		h.Distress = &Distress{At: fromMillis(d.At), Claimed: fromMillis(d.Claimed), Problem: d.Problem}
 	}
 	if status != "" {
 		h.Status = &api.Status{}
@@ -433,23 +447,35 @@ func (s *Store) SaveStatus(ctx context.Context, id string, st *api.Status, event
 		if err != nil {
 			return err
 		}
-		if _, err := t.ExecContext(ctx, `UPDATE hosts SET status = ?, status_at = ?, seen_at = ?, machine = ? WHERE id = ?`,
-			toJSON(st), millis(now), millis(now), toJSON(st.Machine), id); err != nil {
+		m, key := apart(st.Machine)
+		st.Machine = m
+		// For a host that staff registered by its key, this is the first that
+		// it says of itself.
+		if err := s.bindKey(ctx, t, id, key, false); err != nil {
 			return err
 		}
-		texts := events(h.Status)
-		for _, text := range texts {
-			if _, err := t.ExecContext(ctx, `INSERT INTO host_events (host_id, at, text) VALUES (?,?,?)`, id, millis(now), text); err != nil {
-				return err
-			}
+		if _, err := t.ExecContext(ctx, `UPDATE hosts SET status = ?, status_at = ?, seen_at = ?, machine = ? WHERE id = ?`,
+			toJSON(st), millis(now), millis(now), toJSON(m), id); err != nil {
+			return err
 		}
-		if len(texts) == 0 {
-			return nil
-		}
-		_, err = t.ExecContext(ctx, `DELETE FROM host_events WHERE host_id = ?1 AND id NOT IN
-			(SELECT id FROM host_events WHERE host_id = ?1 ORDER BY id DESC LIMIT ?2)`, id, maxEvents)
-		return err
+		return s.addEvents(ctx, t, id, now, events(h.Status))
 	})
+}
+
+// addEvents notes what happened to a host, and forgets the oldest beyond
+// maxEvents.
+func (s *Store) addEvents(ctx context.Context, t *sql.Tx, id string, at time.Time, texts []string) error {
+	for _, text := range texts {
+		if _, err := t.ExecContext(ctx, `INSERT INTO host_events (host_id, at, text) VALUES (?,?,?)`, id, millis(at), text); err != nil {
+			return err
+		}
+	}
+	if len(texts) == 0 {
+		return nil
+	}
+	_, err := t.ExecContext(ctx, `DELETE FROM host_events WHERE host_id = ?1 AND id NOT IN
+		(SELECT id FROM host_events WHERE host_id = ?1 ORDER BY id DESC LIMIT ?2)`, id, maxEvents)
+	return err
 }
 
 // Events returns a host's events, newest first.

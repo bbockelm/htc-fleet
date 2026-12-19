@@ -610,6 +610,30 @@ func TestServiceSilentLink(t *testing.T) {
 	}
 }
 
+// A report that did not reach fleetd is sent again soon, and one that did only
+// after the gap.
+func TestServiceDistressAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &bubble{fake: newFake(t, baseConf), run: func(int, *io.PipeWriter, <-chan struct{}) {}}
+		s := New(b, log.New(io.Discard, "", 0))
+		began := time.Now()
+		var at []time.Duration
+		s.Distress = func(context.Context, *wsl.Settings, string) error {
+			at = append(at, time.Since(began))
+			if len(at) < 3 {
+				return errors.New("no network")
+			}
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Hour)
+		defer cancel()
+		s.Run(ctx)
+		if len(at) != 4 || at[2] > 90*time.Minute || at[3]-at[2] < s.Timing.DistressGap {
+			t.Errorf("tries at %v", at)
+		}
+	})
+}
+
 func TestDistresser(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reporting.key")
 	key, err := ReportingKey(path)

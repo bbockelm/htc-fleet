@@ -84,6 +84,7 @@ func (s *Server) routes() []route {
 		{"POST", api.PoolTokenPath, machine, s.apiPoolToken},
 		{"POST", api.AuditPath, machine, s.apiAudit},
 		{"POST", api.LogPath, machine, s.apiLogs},
+		{"POST", api.DistressPath, anyone, s.apiDistress},
 		{"GET", api.MachinesPath, signedIn | byToken, s.apiMachines},
 		{"GET", api.MachinesPath + "/{id}", ownerOrStaff | byToken, s.apiMachine},
 		{"GET", api.MachinesPath + "/{id}/logs", ownerOrStaff | byToken, s.apiMachineLogs},

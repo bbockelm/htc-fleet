@@ -46,6 +46,7 @@ var rules = map[string]access{
 	"POST /api/v1/host/pool-token":            machine,
 	"POST /api/v1/host/audit":                 machine,
 	"POST /api/v1/host/logs":                  machine,
+	"POST /api/v1/distress":                   anyone,
 	"GET /api/v1/machines":                    signedIn | byToken,
 	"GET /api/v1/machines/{id}":               ownerOrStaff | byToken,
 	"GET /api/v1/machines/{id}/logs":          ownerOrStaff | byToken,

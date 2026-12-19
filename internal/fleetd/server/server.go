@@ -149,6 +149,7 @@ type Server struct {
 	// knownLimit instead.
 	enrollLimit, registerLimit, networkLimit, failLimit *limiter
 	webhookLimit, loginLimit, codeLimit, downloadLimit  *limiter
+	distressLimit                                       *limiter
 	knownLimit                                          *limiter // by host and network
 	testLimit                                           *limiter // by person
 	probe                                               *prober
@@ -226,6 +227,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		eventLogLimit: newLimiter(6, 20),
 		poolLimit:     newLimiter(1, 10),
 		downloadLimit: newLimiter(300, 300),
+		distressLimit: newLimiter(30, 30),
 		testLimit:     newLimiter(testsPerMinute, testsBurst),
 		probe:         newProber(),
 

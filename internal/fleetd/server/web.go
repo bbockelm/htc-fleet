@@ -213,6 +213,8 @@ func (s *Server) describe(h *store.Host, a *assignment) webState {
 		return webState{"revoked", "idle", "Revoked. It cannot rejoin with the same key."}
 	case h.State == store.StateAwaiting:
 		return webState{"awaiting", "busy", "Waiting for staff approval."}
+	case distressed(h) != nil:
+		return webState{"distress", "bad", "Windows reported a problem: " + distressed(h).Problem}
 	case a == nil:
 		return webState{"unknown", "busy", "There is no valid configuration yet. The machine keeps running its current software."}
 	case !a.fits():

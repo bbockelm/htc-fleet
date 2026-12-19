@@ -92,11 +92,11 @@ type Service struct {
 	lastErr   string
 	downSince time.Time
 	heard     time.Time // when a link last said something
-	reason    string // why the owner counts as here, as last logged
-	known     bool   // whether reason is known yet
+	reason    string    // why the owner counts as here, as last logged
+	known     bool      // whether reason is known yet
 	nextID    int
 	waiters   map[string]*waiter
-	distress  time.Time
+	distress  time.Time     // when fleetd may hear of the link again
 	sent      chan struct{} // closed when a round of reports has gone out
 	backlog   []string      // log lines from while the link was down
 }
@@ -228,24 +228,25 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // maybeDistress tells fleetd that the link stays down, at most once per
-// DistressGap.
+// DistressGap, and tries again after DistressAt if it could not.
 func (s *Service) maybeDistress(ctx context.Context, err error) {
 	s.mu.Lock()
-	down, last, settings := s.downSince, s.distress, s.settings
+	down, next, settings := s.downSince, s.distress, s.settings
 	s.mu.Unlock()
-	if s.Distress == nil || settings == nil || time.Since(down) < s.Timing.DistressAt ||
-		!last.IsZero() && time.Since(last) < s.Timing.DistressGap {
+	if s.Distress == nil || settings == nil || time.Since(down) < s.Timing.DistressAt || time.Now().Before(next) {
 		return
 	}
-	s.mu.Lock()
-	s.distress = time.Now()
-	s.mu.Unlock()
 	problem := fmt.Sprintf("the distribution has not run since %s: %v", down.UTC().Format(time.RFC3339), err)
+	wait := s.Timing.DistressGap
 	if derr := s.Distress(ctx, settings, problem); derr != nil {
+		wait = s.Timing.DistressAt
 		s.Log.Printf("could not tell fleetd: %v", derr)
 	} else {
 		s.Log.Printf("told fleetd: %s", problem)
 	}
+	s.mu.Lock()
+	s.distress = time.Now().Add(wait)
+	s.mu.Unlock()
 }
 
 // load reads the settings and readies the distribution for them.

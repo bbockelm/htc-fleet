@@ -32,10 +32,10 @@ func (f *fleet) withWindows() {
 
 // windowsPC is a PC that asked to join, and the key that its Windows side
 // signs reports with.
-func (f *fleet) windowsPC(name string) (*testhost.Host, *mldsa.PrivateKey) {
+func (f *fleet) windowsPC() (*testhost.Host, *mldsa.PrivateKey) {
 	f.t.Helper()
 	_, key := newKey(f.t)
-	h := f.newHost(name)
+	h := f.newHost("pc")
 	h.Machine.Host, h.Machine.WindowsBuild, h.Machine.ReportingKey = release.HostWSL, "26100.1", release.FormatPublicKey(key.PublicKey())
 	if err := h.Enroll(f.t.Context()); err != nil {
 		f.t.Fatal(err)
@@ -65,7 +65,7 @@ func TestWindowsReleases(t *testing.T) {
 	f := newFleet(t)
 	f.withWindows()
 	owner, staff := f.owner(), f.staff()
-	pc, _ := f.windowsPC("pc")
+	pc, _ := f.windowsPC()
 	f.accept(owner, pc)
 	linux := f.joined(owner, "linux")
 	if p := mustHost(f, pc).Profile; p != "wsl" {
@@ -133,7 +133,7 @@ func TestWindowsReleases(t *testing.T) {
 // other machines.
 func TestWindowsWithoutDefault(t *testing.T) {
 	f := newFleet(t)
-	pc, _ := f.windowsPC("pc")
+	pc, _ := f.windowsPC()
 	f.accept(f.owner(), pc)
 	if p := mustHost(f, pc).Profile; p != "" {
 		t.Errorf("it has the profile %q", p)

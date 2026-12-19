@@ -302,8 +302,10 @@ type webMachineInfo struct {
 	// said nothing.
 	HostSettings *webHostSettings `json:"host_settings"`
 	Events       []webEvent       `json:"events"`
-	Profiles     []string         `json:"profiles,omitempty"` // for staff
-	Staff        bool             `json:"staff"`
+	// Distress are the last reports of a Windows PC about its own part.
+	Distress []webDistress `json:"distress"`
+	Profiles []string      `json:"profiles,omitempty"` // for staff
+	Staff    bool          `json:"staff"`
 }
 
 const historyLength = 50
@@ -337,7 +339,7 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 	}
 	out := &webMachineInfo{webHost: s.summary(h, names, who, q), Principal: h.Owner, Key: h.Thumbprint, Fingerprint: release.Fingerprint(pub), SourceIP: h.SourceIP,
 		Suspended: h.Suspended, RevokedAt: timeOrNil(h.RevokedAt), Machine: h.Machine, Components: []api.ComponentStatus{},
-		Settings: []webSetting{}, Rendered: []webRendered{}, PoolTokens: []webPoolToken{}, Events: []webEvent{}, Staff: q.staff}
+		Settings: []webSetting{}, Rendered: []webRendered{}, PoolTokens: []webPoolToken{}, Events: []webEvent{}, Distress: []webDistress{}, Staff: q.staff}
 	if h.Status != nil {
 		out.Components = append(out.Components, h.Status.Components...)
 		out.ReportedAt = timeOrNil(h.StatusAt)
@@ -386,6 +388,13 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 	}
 	if trails > 0 {
 		out.TrailAt = timeOrNil(last)
+	}
+	reports, err := s.store.Distresses(ctx, h.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range reports {
+		out.Distress = append(out.Distress, webDistress{At: d.At, MadeAt: d.Claimed, Problem: d.Problem, Log: d.Log})
 	}
 	events, err := s.store.Events(ctx, h.ID, historyLength)
 	for _, e := range events {
