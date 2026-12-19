@@ -66,8 +66,9 @@ clean cmake -G Ninja -S "$tmp/src" -B "$tmp/build" "${options[@]}"
 clean cmake --build "$tmp/build" --parallel "${JOBS:-$(sysctl -n hw.ncpu)}"
 clean cmake --install "$tmp/build" --strip
 # What is there for developers, some of it tied to the build directory, and a
-# tool that needs the Python bindings.
-rm -r "$out"/bin/{classad_functional_tester,classad_version,condor_watch_q,pcre2-config} \
+# tool that needs the Python bindings. Not every version of cmake installs
+# PCRE2's files.
+rm -rf "$out"/bin/{classad_functional_tester,classad_version,condor_watch_q,pcre2-config} \
     "$out"/lib/{cmake,pkgconfig,*.a,libpcre2-*}
 
 "$here/check-htcondor" "$out"
