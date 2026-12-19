@@ -39,6 +39,7 @@ type meta struct {
 	DrainLimit  int               `json:"drain_limit,omitempty"`
 	StopTimeout int               `json:"stop_timeout,omitempty"`
 	JobLabel    string            `json:"job_label,omitempty"`
+	Report      []string          `json:"report,omitempty"`
 	// Dirs are the directories of the host that a process owns.
 	Dirs []string `json:"dirs,omitempty"`
 }
@@ -182,7 +183,7 @@ func (p *plan) hashAll() error {
 			hash: hash([]any{own, deps}),
 			meta: meta{
 				After: after, AfterSpecs: specs, Networks: p.needs[c.Name], Drain: c.Drain, Idle: c.Idle,
-				DrainLimit: c.DrainLimitSeconds, StopTimeout: c.StopTimeoutSeconds, JobLabel: c.JobLabel,
+				DrainLimit: c.DrainLimitSeconds, StopTimeout: c.StopTimeoutSeconds, JobLabel: c.JobLabel, Report: c.Report,
 			},
 		}
 		if c.IsProcess() {

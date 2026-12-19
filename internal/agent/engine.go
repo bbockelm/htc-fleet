@@ -99,9 +99,15 @@ type record struct {
 	// the host had none.
 	NoGPUs bool `json:"no_gpus,omitempty"`
 
-	seen    time.Time // running since, as far as this program saw
-	counted bool      // its exit is
-	box     *box      // as last seen, once this program is done making it
+	// Report is the last report of the container, from ReportAt.
+	Report   *release.Report `json:"report,omitempty"`
+	ReportAt time.Time       `json:"report_at,omitzero"`
+
+	reportErr   string    // why the last report failed
+	reportTried time.Time // when the last report began
+	seen        time.Time // running since, as far as this program saw
+	counted     bool      // its exit is
+	box         *box      // as last seen, once this program is done making it
 }
 
 // trouble counts failures of one component or network.
@@ -183,6 +189,7 @@ type report struct {
 	isolation string
 	limit     time.Duration
 	empty     bool // nothing of ours runs
+	activity  Activity
 }
 
 func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, files *shared, log *slog.Logger, trail *trail) *engine {
@@ -477,6 +484,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	if err != nil {
 		r.docker = err.Error()
 		r.status.Components = e.statuses(&d, look, r.docker)
+		r.activity = e.activity(&s, &r, look)
 		return 5 * time.Second, r
 	}
 	look.boxes, look.nets = boxes, nets
@@ -514,6 +522,8 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		}
 	}
 	r.status.Components = e.statuses(&d, look, "")
+	e.reports(ctx, look)
+	r.activity = e.activity(&s, &r, look)
 	return look.next, r
 }
 
@@ -937,12 +947,30 @@ func (e *engine) stop(ctx context.Context, b *box) {
 	e.log.Info("stopping", "component", b.name)
 	e.leave(b)
 	why := cmp.Or(e.goal.why, "to be replaced, or no longer needed")
-	e.start(ctx, b.name, "stop", timeout+time.Minute, func(ctx context.Context) error {
+	// The last report says what the container did since the one before.
+	rec, last := e.record(b), b.Running() && len(b.meta.Report) > 0
+	limit := reportLimit
+	if e.goal.prompt {
+		limit = promptReport
+	}
+	var got release.Report
+	var reportErr error
+	e.start(ctx, b.name, "stop", limit+timeout+time.Minute, func(ctx context.Context) error {
+		if last {
+			rctx, cancel := context.WithTimeout(ctx, limit)
+			got, reportErr = e.report(rctx, b)
+			cancel()
+		}
 		if err := e.docker.Stop(ctx, b.ID, timeout); err != nil && !docker.IsNotFound(err) {
 			e.log.Warn("could not stop a container; removing it", "component", b.name, "error", err)
 		}
 		return e.discard(ctx, b, why)
-	}, func(err error) { e.failed("removing "+b.name, err) })
+	}, func(err error) {
+		if last {
+			e.reported(b, rec, got, reportErr)
+		}
+		e.failed("removing "+b.name, err)
+	})
 }
 
 // discard removes a container and the files it was given.

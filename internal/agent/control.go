@@ -50,6 +50,8 @@ type Overview struct {
 	// AllowLacks says what allow in the settings file lacks of the built-in
 	// policy, if it lacks anything.
 	AllowLacks string `json:"allow_lacks,omitempty"`
+	// Activity is what the machine does at the moment, if that is known.
+	Activity *Activity `json:"activity,omitempty"`
 }
 
 func (a *Agent) overview() Overview {
@@ -69,6 +71,9 @@ func (a *Agent) overview() Overview {
 	}
 	if p := a.last.goal.plan; p != nil {
 		o.Release = p.rel.Name + " " + p.rel.Version
+	}
+	if act := a.last.activity; act.State != "" || len(act.Reports) > 0 {
+		o.Activity = &act
 	}
 	return o
 }

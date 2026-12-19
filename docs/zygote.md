@@ -263,6 +263,16 @@ line, each with the hash of the one before. Older files are compressed.
   replaced, even if it is wanted again. `drain_limit_seconds` of 0 does not wait.
 - Containers with the `job_label` are removed whenever the component is not
   running. It needs `docker_socket`.
+- `report` runs in the container every 30 seconds, and once more before the
+  container is stopped. It prints lines of `Name = Value`: `CpusBusy` and
+  `GpusBusy` (what running jobs have), `JobsDone`, `JobsCut`, `BytesIn` and
+  `BytesOut` (whole numbers since the container started), `JobsBlockedBy`
+  (why no job may start: any of `owner`, `memory`, `disk`, `load`, `draining`,
+  `fault`, `unseen`, `selftest` and `vpn`; empty when jobs may start) and
+  `JobsReason` (the same for people). Other names are ignored. Standard output
+  and standard error are read together; a report must fit in 4 KB. It has 20
+  seconds. `status` shows what the reports say. Hosts from before `report`
+  refuse a release that has it.
 - For a release with [`isolation`](../release/isolation.go), htc-zygote loads
   its rules, the nftables table `inet htc_zygote`, before it makes any of the
   release's networks or starts any of its components. It keeps them as the
@@ -367,8 +377,9 @@ On an Apple-silicon Mac, htc-zygote runs releases whose `platform` is
 A process component runs a `program` that is already installed, given by its
 absolute path, with `command` as its arguments, as `user` (root if empty). It
 has `after`, `env`, `files` in `config_dir`, `token_file`, `reload`, `drain`,
-`idle`, `drain_limit_seconds` and `stop_timeout_seconds` as a container has.
-The first word of `reload`, `drain` and `idle` is an absolute path.
+`idle`, `report`, `drain_limit_seconds` and `stop_timeout_seconds` as a
+container has. The first word of `reload`, `drain`, `idle` and `report` is an
+absolute path.
 
 - Each component is the launchd job `edu.wisc.chtc.htc-fleet.COMPONENT` in the
   system domain. Its plist is in `/private/var/db/htc-zygote/launchd`, not in
@@ -386,7 +397,7 @@ The first word of `reload`, `drain` and `idle` is an absolute path.
   them. Both belong to root. The directory of `token_file` has mode `0700`,
   or `0711` for a component with `user`, whose account owns the token, mode
   `0600`.
-- `reload`, `drain` and `idle` run on the host as root, with `env` and
+- `reload`, `drain`, `idle` and `report` run on the host as root, with `env` and
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
 - Output goes to `/private/var/run/htc-zygote/logs/edu.wisc.chtc.htc-fleet.COMPONENT.log`,
   which is cut short past 10 MB. `htc-zygote logs COMPONENT` shows it, and the
@@ -407,7 +418,7 @@ ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS = AllowedJobs
 ```
 
 - `ZYGOTE_ALLOWED_PROGRAMS` must hold each `program` and the first word of
-  each `reload`, `drain` and `idle`, spelled exactly. None may lie in a
+  each `reload`, `drain`, `idle` and `report`, spelled exactly. None may lie in a
   directory of `ZYGOTE_ALLOWED_CONFIG_DIRS` or of the release, in any case of
   its letters.
 - `ZYGOTE_ALLOWED_CONFIG_DIRS` must hold each `config_dir` and the directory of

@@ -42,8 +42,12 @@ type fakeDocker struct {
 	spoke      chan struct{} // closed when a container writes or ends
 	down       bool
 	execs      []string // "component: command"
-	log        []string // every change, in order
-	problems   []string
+	// reportOut is what the report command prints, if it is set. Otherwise
+	// it prints the cores of running jobs and how many reports there were.
+	reportOut string
+	reports   int
+	log       []string // every change, in order
+	problems  []string
 }
 
 type fakeContainer struct {
@@ -377,6 +381,13 @@ func (s *session) Exec(_ context.Context, id string, cmd []string) (code int, ou
 			}
 			if s.stuck[c.Image] || s.jobs() > 0 {
 				code = 1
+			}
+		case "report":
+			s.reports++
+			s.did("report %s", name)
+			out = s.reportOut
+			if out == "" {
+				out = fmt.Sprintf("CpusBusy = %d\nJobsDone = %d\n", s.jobs(), s.reports)
 			}
 		case "reload":
 			if s.noReload {
