@@ -9,7 +9,7 @@ import { useView } from '@/lib/useView';
 import type { Column, Filter, View } from '@/lib/table';
 import { MiniDays } from './charts';
 import { DataTable } from './DataTable';
-import { PersonName, personKey, personNames, personWords } from './Person';
+import { personKey, personNames, personWords } from './Person';
 import { Badge, StateBadge, stateName } from './ui';
 
 export interface Row {
@@ -71,7 +71,7 @@ export function columns(owners: boolean): Column<Row>[] {
       ),
     },
     ...(owners
-      ? [{ key: 'owner', head: 'Owner', sort: (r: Row) => r.m.owner, cell: (r: Row) => <PersonName person={r.m.owner_person} fallback={r.m.owner} /> }]
+      ? [{ key: 'owner', head: 'Owner', sort: (r: Row) => r.m.owner, cell: (r: Row) => <span className="wrap-anywhere">{r.m.owner_person?.name || r.m.owner}</span> }]
       : []),
     { key: 'now', head: 'Now', sort: (r) => nowOf(r, own).name, cell: (r) => <Now row={r} own={own} /> },
     { key: 'week', head: '7 day', cell: (r) => <Week row={r} own={own} /> },

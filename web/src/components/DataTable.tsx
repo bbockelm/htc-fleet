@@ -26,6 +26,7 @@ export function DataTable<T>({
   placeholder,
   extra,
   actions,
+  empty,
   ...rest
 }: Rules<T> &
   Looks<T> & {
@@ -38,6 +39,8 @@ export function DataTable<T>({
     extra?: React.ReactNode;
     // actions are what may be done with the rows that match, on all pages.
     actions?: (matching: T[]) => React.ReactNode;
+    // empty says what having no rows means.
+    empty?: string;
   }) {
   const { columns, filters = [], words, sort } = rest;
   const shown = choose(rows, { columns, filters, words, sort }, view, pageSize);
@@ -65,7 +68,7 @@ export function DataTable<T>({
       {actions?.(shown.all)}
       {tools && <Found shown={shown.matching} all={rows.length} onClear={active.length > 0 ? () => view.set(cleared(active)) : undefined} />}
       {shown.matching === 0 ? (
-        <Nothing filtered={active.length > 0} />
+        <Nothing filtered={active.length > 0} empty={empty} />
       ) : (
         <Table {...rest} rows={shown.rows} view={view} fallback={sort} />
       )}
@@ -101,8 +104,8 @@ export function Found({ shown, all, most = Infinity, onClear }: { shown: number;
   );
 }
 
-export function Nothing({ filtered }: { filtered: boolean }) {
-  return <p className="rounded-lg border border-line bg-card p-4 text-sm">{filtered ? 'Nothing matches these filters.' : 'There is nothing here yet.'}</p>;
+export function Nothing({ filtered, empty = 'There is nothing here yet.' }: { filtered: boolean; empty?: string }) {
+  return <p className="rounded-lg border border-line bg-card p-4 text-sm">{filtered ? 'Nothing matches these filters.' : empty}</p>;
 }
 
 // useDraft is what a field holds while a person types. It is reported once

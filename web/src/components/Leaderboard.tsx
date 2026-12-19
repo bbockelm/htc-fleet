@@ -146,8 +146,8 @@ function People({ period, by, staff, choices }: { period: BoardPeriod; by: Board
             words={(e) => [e.name ?? 'A contributor', ...(e.you ? ['you'] : []), ...(e.person ? [personText(e.person)] : [])]}
             placeholder="Name"
             sort="rank"
+            empty="Nobody’s machines have run jobs in this period yet."
           />
-          {b.entries.length === 0 && <p className="text-sm">Nobody&apos;s machines have run jobs in this period yet.</p>}
           <HowTo>
             the rank follows “Rank by” and “Period”; sorting by another column changes the order, not the rank. GPU-hours: hours a job had a GPU. CPU core-hours:
             processor cores in use by jobs, times hours. Offered: hours the machines were ready for jobs, with or without one running; it is shown, not ranked.
@@ -317,8 +317,8 @@ function Groups({ unit, period, by, staff, choices }: { unit: BoardUnit; period:
             words={(e) => [e.title, e.institution?.title ?? '']}
             placeholder={teams ? 'Team or institution' : 'Institution'}
             sort="rank"
+            empty={teams ? 'No team is visible yet.' : 'There are no institutions yet.'}
           />
-          {b.entries.length === 0 && <p className="text-sm">{teams ? 'No team is visible yet.' : 'There are no institutions yet.'}</p>}
           <HowTo>
             the rank follows “Rank by” and “Period”; sorting by another column changes the order, not the rank. Each machine counts toward one team, chosen by its
             owner, and a team toward one institution. Hours stay with the team a machine counted toward at the time.

@@ -83,7 +83,7 @@ function Selected({ all, summaries }: { all: FleetActivity; summaries?: MachineS
         <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold text-strong">Selected machines, hour by hour</h2>
           <p role="status" className="text-sm text-muted">
-            {`${number(picked.length)} of ${count(rows.length, 'machine')} selected`}
+            {`${number(picked.length)} of ${number(rows.length)} ${rows.length === 1 ? 'machine' : 'machines'} selected`}
           </p>
         </div>
         {picked.length === 0 ? (
@@ -93,7 +93,7 @@ function Selected({ all, summaries }: { all: FleetActivity; summaries?: MachineS
         ) : chart ? (
           <div className="space-y-2">
             <HourBars
-              label={`How the ${count(picked.length, 'selected machine')} spent each hour of the last 7 days`}
+              label={`How the ${number(picked.length)} selected ${picked.length === 1 ? 'machine' : 'machines'} spent each hour of the last 7 days`}
               buckets={chart.buckets}
               marks={chart.markers}
               machines={picked.length}

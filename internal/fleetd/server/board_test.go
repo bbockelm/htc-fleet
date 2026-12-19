@@ -84,7 +84,7 @@ func testBoard(t *testing.T) {
 	pat.expect(http.StatusOK, "GET", "/leaderboard", nil, nil)
 	_, raw := pat.request("GET", webPrefix+"/leaderboard", nil)
 	for _, secret := range []string{"idp.example.org", "olive", "mei", "Olive", "Mei"} {
-		if strings.Contains(string(raw), secret) {
+		if strings.Contains(raw, secret) {
 			t.Errorf("others read %q: %s", secret, raw)
 		}
 	}
@@ -98,20 +98,7 @@ func testBoard(t *testing.T) {
 		t.Errorf("%+v", mine)
 	}
 
-	olive.post("/me/leaderboard", map[string]any{"shown": true, "name": "  Ollie "})
-	want("a name", pat, "", `1 "" 1/9, 2 "Ollie" 1/4`)
-	_, raw = pat.request("GET", webPrefix+"/leaderboard", nil)
-	if strings.Contains(string(raw), "idp.example.org") {
-		t.Errorf("others read a principal: %s", raw)
-	}
-	if you := olive.board("").You; !you.Shown || you.Name != "Ollie" {
-		t.Errorf("%+v", you)
-	}
-	for _, bad := range []map[string]any{{"shown": true}, {"shown": true, "name": strings.Repeat("x", 41)}, {"shown": false, "name": "a\u202eb"}} {
-		olive.expect(http.StatusUnprocessableEntity, "POST", "/me/leaderboard", bad, nil)
-	}
-	olive.post("/me/leaderboard", map[string]any{"shown": false, "name": "Ollie"})
-	want("the name withdrawn", pat, "", `1 "" 1/9, 2 "" 1/4`)
+	boardNames(t, want, olive, pat)
 	if you := olive.board("").You; you.Shown || you.Name != "Ollie" {
 		t.Errorf("%+v", you)
 	}
@@ -150,4 +137,23 @@ func testBoard(t *testing.T) {
 	for _, bad := range []string{"by=x", "period=1d"} {
 		pat.expect(http.StatusBadRequest, "GET", "/leaderboard?"+bad, nil, nil)
 	}
+}
+
+// boardNames is a person choosing the name others see.
+func boardNames(t *testing.T, want func(string, *browser, string, string), olive, pat *browser) {
+	t.Helper()
+	olive.post("/me/leaderboard", map[string]any{"shown": true, "name": "  Ollie "})
+	want("a name", pat, "", `1 "" 1/9, 2 "Ollie" 1/4`)
+	_, raw := pat.request("GET", webPrefix+"/leaderboard", nil)
+	if strings.Contains(raw, "idp.example.org") {
+		t.Errorf("others read a principal: %s", raw)
+	}
+	if you := olive.board("").You; !you.Shown || you.Name != "Ollie" {
+		t.Errorf("%+v", you)
+	}
+	for _, bad := range []map[string]any{{"shown": true}, {"shown": true, "name": strings.Repeat("x", 41)}, {"shown": false, "name": "a\u202eb"}} {
+		olive.expect(http.StatusUnprocessableEntity, "POST", "/me/leaderboard", bad, nil)
+	}
+	olive.post("/me/leaderboard", map[string]any{"shown": false, "name": "Ollie"})
+	want("the name withdrawn", pat, "", `1 "" 1/9, 2 "" 1/4`)
 }
