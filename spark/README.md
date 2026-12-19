@@ -135,8 +135,11 @@ The pool token needs the identity `EP@POOL` and only the `ADVERTISE_STARTD`
 authorization.
 
 The machine advertises `IsDesktop`, `BackfillSlot`, `HasSIF`, `SifMethod`
-(`fuse` or `unpacked`), `JobNetwork` and `JobsReason`, which says why it takes
-jobs or does not. It runs jobs that set `+is_resumable = true` and request a
+(`fuse` or `unpacked`), `JobNetwork`, `JobsReason`, which says why it takes
+jobs or does not, and `JobsBlockedBy`, the same as categories: `owner`,
+`unseen`, `memory`, `disk`, `load`, `fault`, `vpn` and `draining`, and
+`JobsBlockedReason`, the reasons of those categories that come first: a
+problem, then draining, then the owner. It runs jobs that set `+is_resumable = true` and request a
 GPU, or, on a machine without a GPU, any jobs that set it. On a DGX Spark,
 jobs also need `requirements = (Arch == "aarch64")` and software built for
 ARM, and the GPU shares the machine's memory, so `request_memory` should cover

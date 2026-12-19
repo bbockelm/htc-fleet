@@ -173,6 +173,22 @@ or output, and leaves out the rest after 300 lines in a minute from one file.
 `owner-probe` decides whether jobs may start, must leave or must die, and the
 startd's policy only follows. The reason is in the machine's ad and in the log.
 
+`ep report` prints, for htc-zygote, the cores and GPUs of running jobs, the
+bytes that file transfer moved since the container started (the startd's
+`TotalTransferInputMB` and `TotalTransferOutputMB`, plus what it counted
+before it last started, kept in `/run/htc-ep-local`), and `JobsBlockedBy` and
+`JobsReason`. These are the categories that decide the machine's state (a
+problem, then draining, then the owner) and owner-probe's `JobsBlockedReason`
+for them; `starting` before owner-probe has run; before the startd runs,
+`selftest` or `vpn`.
+It also counts the jobs that ran and ended since the container started, from
+the startd's history: `JobsCut` if the startd preempted or drained the job,
+its starter failed (`StarterExitStatus`), or it had not ended when its starter
+did (no `JobDuration`); `JobsDone` if it ended on its own, whatever its exit
+status. A job that never ran (no `JobPid`) counts as neither. It keeps how far
+it has read each history file in `/run/htc-ep-local`, and tells a file by its
+inode and its first ad's banner line. The report takes at most 12 seconds.
+
 ## When the execution point dies
 
 Job containers outlive `ep`. They carry the label

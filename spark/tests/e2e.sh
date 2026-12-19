@@ -465,10 +465,16 @@ on_the_machine() { job_is "$long" JobStatus 2 && [[ -n $(containers) ]]; }
 left() { job_is "$long" JobStatus 1 && [[ -z $(containers) ]]; }
 comes() { wait_for "the job to start" 120 on_the_machine; sleep 3; }
 leaves() { wait_for "the job to leave: $1" "$2" left; }
+ep_report() { docker exec spark-ep /usr/local/lib/htc-ep/ep report; }
 gpu_procs ''
 comes
+ep_report | grep -qE '^CpusBusy = [1-9]' || die "the report shows no running job: $(ep_report)"
 [[ $(host 'cat /host/sys/fs/cgroup/htc.slice/htc-jobs.slice/*/cgroup.procs | wc -l') -ge 1 ]] || die "the job is not under htc.slice"
-desktop_idle 1000; leaves "a key was pressed" 60; desktop_idle 5000000; comes
+desktop_idle 1000; leaves "a key was pressed" 60
+ep_report | grep -q '^JobsBlockedBy = "owner' || die "the report does not say that the owner is here: $(ep_report)"
+ep_report | grep -qE '^JobsCut = [1-9]' || die "the report does not count the job that the owner cut short: $(ep_report)"
+ok "ep report says what jobs have, why none may start, and that one was cut short"
+desktop_idle 5000000; comes
 gpu_procs "$(pid spark-desktop)"; leaves "the owner uses the GPU" 60
 sleep 15; left || die "a job started while the owner was using the GPU"
 gpu_procs ''; comes
