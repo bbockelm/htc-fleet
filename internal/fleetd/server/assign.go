@@ -32,6 +32,9 @@ type assignment struct {
 	// Unused are values that an owner set for variables that the profile no
 	// longer leaves to owners. They have no effect.
 	Unused []string
+	// Limited are values that an owner set that give more than the profile
+	// now allows. The more conservative value is in effect.
+	Limited []limited
 	// Problems keep the release from running here.
 	Problems []fleetrepo.Problem
 	// ProfileGone is set if the profile is not in the configuration.
@@ -113,11 +116,19 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 			a.Unused = append(a.Unused, name)
 			continue
 		}
-		a.Values[name] = v.Value
+		value := v.Value
+		if l, ok := a.limitOf(name); ok && !v.ByStaff && !l.within(value) {
+			value = l.tighter(value)
+			a.Limited = append(a.Limited, limited{Name: name, Own: v.Value, Limit: l.value, Effective: value})
+			if value == l.value {
+				continue // the profile's, or the release's, is in effect
+			}
+		}
+		a.Values[name] = value
 		if a.Own == nil {
 			a.Own = map[string]string{}
 		}
-		a.Own[name] = v.Value
+		a.Own[name] = value
 	}
 	a.Problems = fleetrepo.Problems(a.Release.Release, a.Values)
 	if len(a.Problems) == 0 {
@@ -257,6 +268,9 @@ type impact struct {
 	To      string
 	Changed bool
 	Problem string // why it would keep its previous configuration
+	// Limited are the owner's values that it newly gives more than the
+	// profile allows.
+	Limited []limited
 }
 
 // impacts compares two snapshots over the active hosts. old may be nil.
@@ -267,21 +281,23 @@ func impacts(old, next *fleetrepo.Snapshot, hosts []*store.Host) (out []impact) 
 		}
 		i := impact{Host: h}
 		var before string
+		var was *assignment
 		if old != nil {
-			a := assign(old, h.Profile, h.Values, h.Status)
-			i.From = a.releaseName()
-			if a.ok() {
-				before = a.desired(false, nil).Generation
+			was = assign(old, h.Profile, h.Values, h.Status)
+			i.From = was.releaseName()
+			if was.ok() {
+				before = was.desired(false, nil).Generation
 			}
 		}
 		a := assign(next, h.Profile, h.Values, h.Status)
 		i.To = a.releaseName()
+		i.Limited = newlyLimited(was, a)
 		if a.ok() {
 			i.Changed = a.desired(false, nil).Generation != before
 		} else {
 			i.Problem = a.why()
 		}
-		if i.Changed || i.Problem != "" {
+		if i.Changed || i.Problem != "" { // a value newly limited changes it
 			out = append(out, i)
 		}
 	}

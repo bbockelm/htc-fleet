@@ -49,6 +49,26 @@ type webSetting struct {
 	Problem string `json:"problem,omitempty"`
 	// Unused is set for an own value that has no effect.
 	Unused string `json:"unused,omitempty"`
+	// Limit is what the profile allows an owner to choose, for a setting
+	// whose values give the fleet more or less.
+	Limit *webLimit `json:"limit,omitempty"`
+	// Effective is the value in effect, if the host's own gives more than
+	// Limit allows.
+	Effective *string `json:"effective,omitempty"`
+}
+
+// webLimit is the value that an owner's may give no more than.
+type webLimit struct {
+	// Way is how values compare: "at_least" (a higher value gives less),
+	// "at_most", "subset" (networks within the limit's), "superset" (the
+	// limit's networks and more) or "order".
+	Way   string `json:"way"`
+	Value string `json:"value"`
+	// Order, for "order", are the values from the one that gives least.
+	Order []string `json:"order,omitempty"`
+	// Binds says that the limit holds for the values that the person sets:
+	// it does not for staff.
+	Binds bool `json:"binds"`
 }
 
 func settings(a *assignment, own map[string]store.Value, who people, q *request) []webSetting {
@@ -85,6 +105,12 @@ func settings(a *assignment, own map[string]store.Value, who people, q *request)
 		v.Editable = staff || v.OwnerMaySet
 		if slices.Contains(a.Unused, name) {
 			v.Unused = "The profile no longer lets the owner set this."
+		}
+		if l, ok := a.limitOf(name); ok {
+			v.Limit = &webLimit{Way: string(l.way), Value: l.value, Order: l.order, Binds: !staff}
+		}
+		if i := slices.IndexFunc(a.Limited, func(l limited) bool { return l.Name == name }); i >= 0 {
+			v.Effective = &a.Limited[i].Effective
 		}
 		out = append(out, withOwn(v))
 	}
@@ -456,7 +482,8 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 			Problems: webProblems(bad)})
 		return
 	}
-	for name, value := range in.Changes {
+	for _, name := range slices.Sorted(maps.Keys(in.Changes)) {
+		value := in.Changes[name]
 		old, had := own[name]
 		mine := had && !old.ByStaff && value == nil // an owner may always take back a value
 		if !q.staff && !mine && !slices.Contains(before.Profile.OwnerMaySet, name) {
@@ -468,10 +495,19 @@ func (s *Server) webValues(w http.ResponseWriter, r *http.Request, q *request) {
 			delete(own, name)
 			continue
 		}
+		// An owner may only give the same as the profile, or less.
+		if l, ok := before.limitOf(name); ok && !q.staff && !l.within(*value) {
+			bad = append(bad, fleetrepo.Problem{Variable: name, Reason: l.refusal(*value)})
+		}
 		own[name] = store.Value{Value: *value, ByStaff: q.staff}
 	}
 	if len(in.Changes) == 0 {
 		webError(w, http.StatusUnprocessableEntity, "empty", "Nothing was changed.")
+		return
+	}
+	if len(bad) > 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, webFailure{Error: "invalid", Problems: webProblems(bad),
+			Message: "Not saved. You can only choose values that give the same as the profile or less."})
 		return
 	}
 	// The change must not bring a problem of its own. One that was there
@@ -660,6 +696,11 @@ func (s *Server) webProfile(w http.ResponseWriter, r *http.Request, q *request) 
 		s.webFail(w, r, err)
 		return
 	}
+	own := maps.Clone(h.Values)
+	for _, n := range in.Remove {
+		delete(own, n)
+	}
+	s.logLimited(h, in.Profile, snap.Commit, newlyLimited(assign(snap, h.Profile, h.Values, h.Status), assign(snap, in.Profile, own, h.Status)))
 	s.hub.changed(h.ID)
 	writeJSON(w, http.StatusOK, struct{}{})
 }

@@ -48,6 +48,11 @@ StartIdleTime = 2 * $(MINUTE)
 SETTABLE_ATTRS_OWNER = StartIdleTime
 ```
 
+With this profile a machine's owner may set `StartIdleTime` to 2 minutes or
+longer. An owner may only choose values that give the pool the same as the
+profile or less; [htc-fleetd's documentation](../docs/fleetd.md#the-repository)
+lists them.
+
 | | Default | |
 |---|---|---|
 | `CONDOR_HOST` | `cm.chtc.wisc.edu` | The central manager |
