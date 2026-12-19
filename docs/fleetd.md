@@ -747,7 +747,10 @@ is kept, the repository holds every version that the service has offered. A
 package already there is never replaced. One of the same name with other
 contents is refused, and logged; the repository's index for that format then
 does not hold this version, and the Add a machine page offers the download of
-it instead.
+it instead. The indexes hold no version newer than the one that the service
+offers, so after a rollback apt and dnf do not upgrade machines past it; the
+newer packages stay in `repo/packages`. A package of an earlier version that
+cannot be read or indexed is left out of the index, and logged.
 
 | Path | |
 |---|---|
@@ -764,7 +767,13 @@ OAuth codes: in the database, encrypted, or without a database key in
 `repository.key` in `SPOOL`. It signs `repomd.xml` and `Release`. The dnf
 repository file has `repo_gpgcheck=1`; it has `gpgcheck=1` and both files of keys if
 every RPM of the version that the service offers carries a valid signature of
-one of the release keys, and `gpgcheck=0` otherwise.
+one of the release keys, and `gpgcheck=0` otherwise. If the stored key is
+lost, the service makes a new one and logs a warning; machines that use the
+repository must add it again.
+
+`Release` has no `Valid-Until`, so apt takes an old copy of it as current. If
+the service's clock is ahead of a machine's, apt on that machine refuses
+`InRelease` as not valid yet.
 
 The indexes are written in a new directory, `repo/index-*`, and
 `repo/current` names the one in use. While the service runs it holds a lock

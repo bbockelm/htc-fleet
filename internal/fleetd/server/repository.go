@@ -172,6 +172,10 @@ func (s *Server) repositoryKey(ctx context.Context) (*pkgrepo.Key, error) {
 			return nil, err
 		}
 		s.log.Info("made the repository's key", "fingerprint", k.Fingerprint(), "user_id", k.UserID())
+		if _, err := os.Lstat(filepath.Join(s.cfg.DataDir, repoDir, "current")); err == nil {
+			s.log.Warn("the repository was signed with a key that is lost; machines that use the repository must add the new key "+
+				"from "+s.cfg.PublicURL+pkgrepo.Path+pkgrepo.KeyFile, "fingerprint", k.Fingerprint())
+		}
 		return k.Private()
 	}
 	data, err := s.store.Blob(ctx, repoKeyName, func() ([]byte, error) {

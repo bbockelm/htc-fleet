@@ -290,6 +290,28 @@ func TestRepositoryGPGCheck(t *testing.T) {
 
 }
 
+// A repository key that is lost is made again, and the log says that
+// machines must add it.
+func TestRepositoryKeyLost(t *testing.T) {
+	f, _, logs := packageFleet(t, withRepository)
+	before := repoKeyring(t, f)[0].PrimaryKey.Fingerprint
+	f.stop()
+	if strings.Contains(logs.String(), "lost") {
+		t.Errorf("a new repository's key is lost:\n%s", logs)
+	}
+	if err := os.Remove(filepath.Join(f.cfg.DataDir, repoKeyFile)); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	if after := repoKeyring(t, f)[0].PrimaryKey.Fingerprint; bytes.Equal(after, before) {
+		t.Error("the key is the same")
+	}
+	if !strings.Contains(logs.String(), "the repository was signed with a key that is lost; machines that use the repository must add the new key from "+
+		f.url+"/repo/htc-fleet-repository.asc") {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
 // While another process uses the repository, there is none, and that index
 // is left alone.
 func TestRepositoryInUse(t *testing.T) {
