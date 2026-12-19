@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/bbockelm/htc-fleet/internal/acl"
 )
 
 // trustedUID is the user, besides root, whose files are as good as root's.
@@ -141,7 +143,7 @@ func checkOwnedByRoot(path string, whole bool) error {
 		if info.Mode().Perm()&0o022 != 0 {
 			return fmt.Errorf("%s can be changed by users other than root", at)
 		}
-		if err := checkACL(at); err != nil {
+		if err := acl.Check(at); err != nil {
 			return err
 		}
 	}

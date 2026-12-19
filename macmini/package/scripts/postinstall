@@ -42,26 +42,18 @@ install -d -o _htcondor -g _htcondor -m 700 "$var/log" "$var/spool" "$var/lock"
 install -d -o root -g wheel -m 700 "$var/passwords.d"
 install -d -o root -g wheel -m 755 "$var/run"
 
-# The settings, unless somebody has decided already: no users, no jobs while
-# anybody is logged in, no network, and five eighths of the memory.
-if [ ! -e "$etc/htc-mac.json" ]; then
-    cat > "$etc/htc-mac.json" <<EOF
-{
-  "allowed_users": [],
-  "while_logged_in": false,
-  "proxy": 0,
-  "execute": "$var/execute",
-  "job_user": "_htcjob1",
-  "gpu": true,
-  "memory_mb": $(($(sysctl -n hw.memsize) * 5 / 8 / 1048576)),
-  "max_processes": 512,
-  "guard_socket": "$var/run/guard",
-  "owner_file": "$var/run/owner",
-  "idle_seconds": 900,
-  "leave_seconds": 10,
-  "free_disk_mb": 10000
-}
+install -d -o root -g wheel -m 755 "$etc/config.d"
+# The lab's file, unless it is there. It lets nobody's jobs run.
+site=$etc/config.d/50-site.conf
+if [ ! -e "$site" ] && [ ! -L "$site" ]; then
+    cat > "$etc/50-site.conf.new" <<EOF
+# This Mac's settings. An upgrade does not change this file.
+# ../htc-mac.conf describes every setting. For example:
+# HTC_MAC_ALLOWED_USERS = alice@example.edu, bob@example.edu
 EOF
+    chown root:wheel "$etc/50-site.conf.new"
+    chmod 644 "$etc/50-site.conf.new"
+    mv -f "$etc/50-site.conf.new" "$site"
 fi
 printf 'CONDOR_IDS = %s.%s\n' "$uid" "$uid" > "$etc/installed.conf"
 

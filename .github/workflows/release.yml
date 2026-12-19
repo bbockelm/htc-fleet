@@ -156,9 +156,7 @@ jobs:
 
   review:
     name: Show what would be signed
-    needs: [build, spark, mac-stage]
-    # The Mac package's staging does not hold up the rest.
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.spark.result == 'success' }}
+    needs: [build, spark]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -181,35 +179,6 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           EPOCH: ${{ needs.build.outputs.epoch }}
         run: .github/scripts/review.sh releases zygote zygote-packages >> "$GITHUB_STEP_SUMMARY"
-      - name: Write what the Mac package signs
-        env:
-          RESULT: ${{ needs.mac-stage.result }}
-          DIGESTS: ${{ needs.mac-stage.outputs.digests }}
-          ARTIFACT: ${{ needs.mac-stage.outputs.artifact-digest }}
-          UNSIGNED_NAME: ${{ needs.mac-stage.outputs.unsigned-name }}
-          UNSIGNED_SHA256: ${{ needs.mac-stage.outputs.unsigned-sha256 }}
-        run: |
-          {
-            echo "## The Mac package"
-            echo
-            if [ "$RESULT" != success ]; then
-              echo "Not staged: $RESULT."
-            elif [ -n "$UNSIGNED_NAME" ]; then
-              echo "Signing is not set up (the repository variable \`MACOS_SIGNING\`). The release gets"
-              echo "\`$UNSIGNED_NAME\`, not signed, SHA-256 \`$UNSIGNED_SHA256\`. It holds these programs:"
-              echo
-              echo '```'
-              printf '%s\n' "$DIGESTS"
-              echo '```'
-            else
-              echo "The programs of the \`mac-binaries\` artifact (its digest \`$ARTIFACT\`), which the package signs with the"
-              echo "Developer ID; the rest comes from this commit and from HTCondor's tarball:"
-              echo
-              echo '```'
-              printf '%s\n' "$DIGESTS"
-              echo '```'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
 
   # It checks out nothing. It installs rpm if the runner lacks it, and runs
   # gpg, rpmsign and htc-release. The environment holds the keys, and waits for
@@ -339,19 +308,21 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The Mac package, for releases once HTCONDOR_MACOS_URL and
-  # HTCONDOR_MACOS_SHA256 name a tarball of HTCondor built for arm64 macOS.
-  # This job builds the programs; mac-sign takes them alone from it. Until
-  # MACOS_SIGNING is true, it keeps the unsigned package for the release.
+  # The HTCondor of the Mac package, from the cache if it is there.
+  mac-htcondor:
+    name: HTCondor for macOS
+    uses: ./.github/workflows/htcondor-macos.yml
+
+  # This job builds the Mac package's programs; mac-sign takes them alone from
+  # it. Until MACOS_SIGNING is true, it keeps the unsigned package for the
+  # release.
   mac-stage:
     name: Build the Mac programs
-    if: vars.HTCONDOR_MACOS_URL != ''
-    needs: build
+    needs: [build, mac-htcondor]
     runs-on: macos-latest
     timeout-minutes: 30
     outputs:
       digests: ${{ steps.digests.outputs.digests }}
-      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
       unsigned-name: ${{ steps.unsigned.outputs.name }}
       unsigned-sha256: ${{ steps.unsigned.outputs.sha256 }}
     steps:
@@ -363,11 +334,14 @@ jobs:
           check-latest: true
           go-version-file: .go-version
           cache: false
-      - name: Get HTCondor for arm64 macOS
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: htcondor-macos
+          path: ${{ runner.temp }}
+      - name: Unpack HTCondor
         env:
-          URL: ${{ vars.HTCONDOR_MACOS_URL }}
-          SHA256: ${{ vars.HTCONDOR_MACOS_SHA256 }}
-        run: .github/scripts/get-htcondor-macos.sh "$RUNNER_TEMP/condor"
+          SHA256: ${{ needs.mac-htcondor.outputs.sha256 }}
+        run: .github/scripts/unpack-htcondor-macos.sh "$RUNNER_TEMP/htcondor-macos-arm64.tar.gz" "$RUNNER_TEMP/condor"
       - name: Build, and check that it packages
         env:
           VERSION: ${{ needs.build.outputs.version }}
@@ -411,6 +385,34 @@ jobs:
           path: mac-unsigned
           if-no-files-found: error
           retention-days: 30
+      - name: Write the summary
+        env:
+          DIGESTS: ${{ steps.digests.outputs.digests }}
+          ARTIFACT: ${{ steps.upload.outputs.artifact-digest }}
+          HTCONDOR_SHA256: ${{ needs.mac-htcondor.outputs.sha256 }}
+          UNSIGNED_NAME: ${{ steps.unsigned.outputs.name }}
+          UNSIGNED_SHA256: ${{ steps.unsigned.outputs.sha256 }}
+        run: |
+          # shellcheck disable=SC1091 # plain assignments
+          . macmini/htcondor.env
+          {
+            echo "## The Mac package"
+            echo
+            if [ -n "$UNSIGNED_NAME" ]; then
+              echo "Signing is not set up (the repository variable \`MACOS_SIGNING\`). The release gets"
+              echo "\`$UNSIGNED_NAME\`, not signed, SHA-256 \`$UNSIGNED_SHA256\`. It holds:"
+            else
+              echo "\`mac-sign\` signs these with the Developer ID. The programs are in the \`mac-binaries\` artifact"
+              echo "(its digest \`$ARTIFACT\`); the rest of the package comes from this commit."
+            fi
+            echo
+            echo '```'
+            printf '%s\n' "$DIGESTS"
+            echo "$HTCONDOR_SHA256  htcondor-macos-arm64.tar.gz"
+            echo '```'
+            echo
+            echo "HTCondor is $HTCONDOR_VERSION, commit \`$HTCONDOR_COMMIT\`."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   windows-stage:
     name: Build htc-wsl and the WSL distribution
@@ -481,15 +483,16 @@ jobs:
           retention-days: 30
 
   # It runs make-pkg and the package's scripts from the release's commit, and
-  # takes only the two programs from mac-stage, checked against the digests
-  # that review showed. The environment holds the Developer ID identities and
-  # the notarytool key; the step that has them makes the keychain and the key
-  # file, and the step that signs sees neither. It runs once MACOS_SIGNING is
-  # true, which says that release-signing holds them.
+  # takes only the two programs from mac-stage and HTCondor from mac-htcondor,
+  # checked against the digests that mac-stage's summary shows. The environment
+  # holds the Developer ID identities and the notarytool key; the step that has
+  # them makes the keychain and the key file, and the step that signs sees
+  # neither. It runs once MACOS_SIGNING is true, which says that
+  # release-signing holds them.
   mac-sign:
     name: Sign and notarize the Mac package
-    if: github.event_name == 'release' && vars.HTCONDOR_MACOS_URL != '' && vars.MACOS_SIGNING == 'true'
-    needs: [build, mac-stage, review]
+    if: github.event_name == 'release' && vars.MACOS_SIGNING == 'true'
+    needs: [build, mac-htcondor, mac-stage, review]
     runs-on: macos-latest
     timeout-minutes: 45
     environment: release-signing
@@ -507,7 +510,7 @@ jobs:
         with:
           name: mac-binaries
           path: ${{ runner.temp }}/mac-binaries
-      - name: Check the programs against what review showed
+      - name: Check the programs against what mac-stage showed
         env:
           DIGESTS: ${{ needs.mac-stage.outputs.digests }}
         run: |
@@ -515,11 +518,14 @@ jobs:
           cd "$RUNNER_TEMP/mac-binaries"
           [ "$(ls)" = "$(printf 'htc-mac\nhtc-zygote')" ]
           printf '%s\n' "$DIGESTS" | shasum -a 256 -c -
-      - name: Get HTCondor for arm64 macOS
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: htcondor-macos
+          path: ${{ runner.temp }}
+      - name: Unpack HTCondor
         env:
-          URL: ${{ vars.HTCONDOR_MACOS_URL }}
-          SHA256: ${{ vars.HTCONDOR_MACOS_SHA256 }}
-        run: .github/scripts/get-htcondor-macos.sh "$RUNNER_TEMP/condor"
+          SHA256: ${{ needs.mac-htcondor.outputs.sha256 }}
+        run: .github/scripts/unpack-htcondor-macos.sh "$RUNNER_TEMP/htcondor-macos-arm64.tar.gz" "$RUNNER_TEMP/condor"
       - name: Stage
         env:
           VERSION: ${{ needs.build.outputs.version }}
@@ -794,7 +800,7 @@ jobs:
 
   publish:
     name: Attach to the GitHub Release
-    needs: [package, container, mac-stage, mac-sign, windows-msi]
+    needs: [package, container, mac-htcondor, mac-stage, mac-sign, windows-msi]
     # The Mac package and the Windows MSI are attached when they were made;
     # without them the rest is attached, and the job then fails to say so. Until
     # MACOS_SIGNING is true, mac-sign is skipped and the unsigned package is
@@ -860,14 +866,13 @@ jobs:
             exit 1
           fi
       - name: Report a missing Mac package
-        if: >-
-          ${{ !contains(fromJSON('["success", "skipped"]'), needs.mac-stage.result) ||
-          !contains(fromJSON('["success", "skipped"]'), needs.mac-sign.result) }}
+        if: needs.package.outputs.mac-artifact == ''
         env:
+          HTCONDOR: ${{ needs.mac-htcondor.result }}
           STAGE: ${{ needs.mac-stage.result }}
           SIGN: ${{ needs.mac-sign.result }}
         run: |
-          echo "::error::the Mac package is not attached: building its programs ended in $STAGE, signing it in $SIGN"
+          echo "::error::the Mac package is not attached: building HTCondor ended in $HTCONDOR, building the package's programs in $STAGE, signing it in $SIGN"
           exit 1
       - name: Report a missing Windows MSI
         if: ${{ !cancelled() && needs.windows-msi.result != 'success' }}

@@ -56,21 +56,28 @@ the subkey in `PACKAGE_SIGNING_KEY` and its fingerprint in the `sign` job of
 file the first time an RPM is signed with it. dnf on Rocky 9 does not import a
 new subkey of a primary key that the machine has already imported.
 
-The Mac package is built only when the repository variables
-`HTCONDOR_MACOS_URL` and `HTCONDOR_MACOS_SHA256` name a tarball of HTCondor
-built for arm64 macOS, with `bin`, `lib`, `libexec` and `sbin` in one top
-directory. `mac-stage` builds `htc-mac` and `htc-zygote`, and the review
-shows their SHA-256 digests. The signing job runs in `release-signing` too. It
-checks out the release's commit, takes the two programs from `mac-stage` after
-checking them against those digests, downloads HTCondor again, and stages and
-signs with `macmini/package` of that commit. It runs only when the repository
-variable `MACOS_SIGNING` is `true`. Until then the release gets the package
-that `mac-stage` made, unsigned, as `htc-mac-VERSION-arm64-unsigned.pkg`, and
-the install page of `htc-fleetd` shows it to staff alone. With signing set up,
-the release gets the signed package and not the unsigned one. One step makes the keychain and
-the notarytool key file from the secrets; the step that runs `make-pkg` gets
-only the identities' names, the key file and its IDs. If the Mac package fails,
-the rest is attached to the release and the publishing job fails. The secrets:
+### The Mac package
+
+`mac-htcondor` builds HTCondor for arm64 macOS (see [below](#htcondor-for-the-mac-package)).
+`mac-stage` builds `htc-mac` and `htc-zygote`. Its summary shows their SHA-256
+digests and that of the HTCondor build.
+
+`mac-sign` runs only when the repository variable `MACOS_SIGNING` is `true`.
+Until then the release gets the package that `mac-stage` made, unsigned, as
+`htc-mac-VERSION-arm64-unsigned.pkg`, and the install page of `htc-fleetd`
+shows it to staff alone. With signing set up, the release gets the signed
+package and not the unsigned one.
+
+`mac-sign` runs in `release-signing` too, and waits for an approval. Read the
+summary of `mac-stage` first. The job checks out the release's commit,
+takes the two programs from `mac-stage` and HTCondor from `mac-htcondor` after
+checking them against those digests, and stages and signs with
+`macmini/package` of that commit. One step makes the keychain and the
+notarytool key file from the secrets; the step that runs `make-pkg` gets only
+the identities' names, the key file and its IDs.
+
+If the Mac package fails, the rest is attached to the release and the
+publishing job fails. The secrets:
 
 | Secret | |
 |---|---|
@@ -80,6 +87,31 @@ the rest is attached to the release and the publishing job fails. The secrets:
 | `NOTARY_KEY` | An App Store Connect API key for notarytool, the content of its .p8 file |
 | `NOTARY_KEY_ID` | Its key ID |
 | `NOTARY_ISSUER` | Its issuer ID |
+
+## HTCondor for the Mac package
+
+`macmini/htcondor.env` names the HTCondor release in the Mac package: its tag,
+the commit of the tag, and the SHA-256 of the libraries that HTCondor's build
+downloads. `macmini/package/build-htcondor` builds it from the unpatched source,
+and `macmini/package/check-htcondor` checks that the result loads nothing from
+outside macOS and its own directory, and runs on the oldest macOS that the
+package installs on.
+
+The workflow `HTCondor for macOS` runs the build. It keeps the result in the
+cache, under a key made of those files, that macOS and the version of Xcode. A release
+takes it from the cache of `main`, and builds it if it is not there. The
+workflow also runs on pull requests that change these files, on `main` after
+them, and twice a week.
+
+To change the version, put the new tag, its commit and any changed library in
+`macmini/htcondor.env`. This shows the commit, in the line that ends in `^{}`
+if there is one:
+
+```
+git ls-remote https://github.com/htcondor/htcondor 'refs/tags/TAG*'
+```
+
+Merge it, and let the workflow finish on `main` before the release.
 
 ## Building by hand
 
@@ -96,6 +128,12 @@ make stage-packages                            # bin/zygote/packages, for the co
 `stage-packages` wants them all. `dev-update` signs with a key made on the
 spot, which no host trusts, and leaves the RPMs unsigned.
 
-On a Mac, `make mac-pkg HTCONDOR=DIR` makes an unsigned `htc-mac-VERSION.pkg` in
-`dist/packages` from an HTCondor release directory for arm64 macOS. With the
-settings that `macmini/package/make-pkg` lists, it signs and notarizes it.
+On an arm64 Mac with Apple's command line tools, Go, `cmake` and `ninja`:
+
+```
+macmini/package/build-htcondor DIR             # DIR must not exist
+make mac-pkg HTCONDOR=DIR                      # an unsigned htc-mac-VERSION.pkg in dist/packages
+```
+
+With the settings that `macmini/package/make-pkg` lists, `make mac-pkg` signs
+and notarizes the package.
