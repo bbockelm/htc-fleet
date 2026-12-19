@@ -5,6 +5,7 @@ import { api, type AuditPage, type LogPage, type Machine, type MachineSummary } 
 import { AuditLog } from './AuditLog';
 import { addLines, LogViewer } from './LogViewer';
 import { MachineList } from './MachineList';
+import { WindowsReports } from './WindowsReports';
 import { Section } from './ui';
 
 // As Next does it: the parameters follow the address when a script changes it.
@@ -216,5 +217,32 @@ describe('LogViewer', () => {
     for (let i = 1; i <= 12; i++) s = addLines(s, { kind: 'newer', after: `1.${i}`, page: { lines: Array(500).fill(line('x')), newer: `1.${i + 1}` } });
     expect(s.parts).toHaveLength(10);
     expect(s.parts[0].before).toBe('1.3');
+  });
+});
+
+describe('WindowsReports', () => {
+  const reports: Machine['distress'] = Array.from({ length: 12 }, (_, i) => ({
+    at: new Date(Date.UTC(2026, 11, 1, 6) + i * 3 * 3600_000).toISOString(),
+    made_at: '',
+    problem: i === 11 ? 'The distribution does not start' : `problem ${i}`,
+    log: i === 11 ? ['wsl: error 1', 'wsl: error 2'] : [],
+  }));
+  const problems = () => screen.getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell')[1].lastChild?.textContent);
+
+  it('puts the newest first, and shows its log', () => {
+    show(<WindowsReports reports={reports} />);
+    expect(problems()[0]).toBe('The distribution does not start');
+    const row = screen.getAllByRole('row')[1];
+    expect(within(row).getByText('2 lines')).toBeInTheDocument();
+    expect(within(row).getByText(/wsl: error 1\s+wsl: error 2/)).toBeInTheDocument();
+  });
+  it('filters by day and finds words in the log', async () => {
+    show(<WindowsReports reports={reports} />);
+    fireEvent.change(screen.getByLabelText('Day'), { target: { value: '2026-12-01' } });
+    expect(screen.getByRole('status')).toHaveTextContent('6 of 12');
+    expect(window.location.search).toBe('?windows-day=2026-12-01');
+    fireEvent.change(screen.getByLabelText('Day'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Find'), { target: { value: 'error 2' } });
+    await waitFor(() => expect(problems()).toEqual(['The distribution does not start']));
   });
 });

@@ -85,6 +85,7 @@ const names: Record<string, string> = {
   awaiting: 'Awaiting approval',
   unknown: 'Unknown',
   attention: 'Needs attention',
+  distress: 'Windows problem',
   new: 'Not connected yet',
   offline: 'Offline',
   refused: 'Refused',
