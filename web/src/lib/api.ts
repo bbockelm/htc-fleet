@@ -515,6 +515,111 @@ export interface Updates {
   failing: Impact[];
 }
 
+// A team, as its viewer sees it. Others see only visible teams; a team's
+// members and staff see it before. member, lead and asked are the viewer's.
+export interface Ref {
+  id: string;
+  title: string;
+}
+
+export interface Team {
+  id: string;
+  title: string;
+  visible: boolean;
+  institution: Ref | null;
+  machines: number; // that count toward it
+  member: boolean;
+  lead: boolean;
+  asked: boolean;
+}
+
+// Only the team's members and staff see its members; others than staff see
+// only their names.
+export interface TeamMember {
+  id: number;
+  person: Person;
+  lead: boolean;
+  since: string;
+  machines: number;
+}
+
+export interface TeamRequest {
+  id: number;
+  person: Person;
+  note: string;
+  asked_at: string;
+}
+
+export interface InstitutionAsk {
+  team: Ref;
+  team_visible: boolean;
+  institution: Ref;
+  // Only staff and the team's members are told who asked.
+  asked_by?: Person;
+  note: string;
+  asked_at: string;
+}
+
+export interface TeamDetail {
+  team: Team;
+  members?: TeamMember[];
+  // for its leads and staff
+  requests?: TeamRequest[];
+  institution_request?: InstitutionAsk;
+  // for staff, of a team that is not visible: the visible teams whose names
+  // look the same, which keep it from being made visible
+  lookalikes?: Ref[];
+}
+
+// MachineTeam is what a machine counts toward, and what its owner may choose.
+export interface MachineTeam {
+  team: Ref | null;
+  since: string | null;
+  next_change: string | null; // null if it may change now
+  choices: Team[];
+}
+
+export interface Institution {
+  id: string;
+  title: string;
+  teams: number; // visible ones
+  admin: boolean; // whether the viewer is one of its admins
+}
+
+export interface InstitutionDetail {
+  institution: Institution;
+  teams: Team[];
+  // for its admins and staff
+  requests?: InstitutionAsk[];
+  admins?: { people: Person[]; groups: string[] };
+}
+
+export type BoardUnit = 'teams' | 'institutions';
+export type BoardPeriod = '7d' | 'all';
+export type BoardBy = 'gpu' | 'cpu';
+
+// BoardEntry is a team or an institution on the leaderboard. Without totals,
+// the hours and the rank are null.
+export interface BoardEntry {
+  id: string;
+  title: string;
+  institution?: Ref;
+  teams?: number;
+  machines: number;
+  rank: number | null;
+  gpu_hours: number | null;
+  core_hours: number | null;
+  hours: number | null;
+}
+
+export interface Board {
+  unit: BoardUnit;
+  period: BoardPeriod;
+  by: BoardBy;
+  totals: 'ready' | 'pending';
+  entries: BoardEntry[];
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -604,4 +709,30 @@ export const api = {
   resumeUpdate: (digest: string) => call('POST', '/updates/resume', { digest }),
   audit: (machine: string | undefined, query: URLSearchParams) => call<AuditPage>('GET', auditPath(machine, '', query)),
   logs: (machine: string, query: URLSearchParams, signal?: AbortSignal) => call<LogPage>('GET', `/machines/${id(machine)}/logs?${query}`, undefined, signal),
+  teams: () => call<{ teams: Team[] }>('GET', '/teams').then((r) => r.teams),
+  createTeam: (title: string) => call<{ team: Team }>('POST', '/teams', { title }).then((r) => r.team),
+  team: (t: string) => call<TeamDetail>('GET', `/teams/${id(t)}`),
+  askTeam: (t: string, note: string) => call('POST', `/teams/${id(t)}/ask`, { note }),
+  withdrawAsk: (t: string) => call('POST', `/teams/${id(t)}/ask`, { withdraw: true }),
+  decideTeam: (t: string, request: number, accept: boolean) => call('POST', `/teams/${id(t)}/decide`, { request, accept }),
+  leaveTeam: (t: string) => call('POST', `/teams/${id(t)}/leave`),
+  removeMember: (t: string, member: number) => call('POST', `/teams/${id(t)}/remove`, { member }),
+  setLead: (t: string, member: number, lead: boolean) => call('POST', `/teams/${id(t)}/lead`, { member, lead }),
+  setTeamVisible: (t: string, visible: boolean) => call('POST', `/teams/${id(t)}/visible`, { visible }),
+  renameTeam: (t: string, title: string) => call('POST', `/teams/${id(t)}/rename`, { title }),
+  deleteTeam: (t: string) => call('POST', `/teams/${id(t)}/delete`),
+  withdrawInstitutionAsk: (t: string) => call('POST', `/teams/${id(t)}/institution`, { withdraw: true }),
+  // An empty institution leaves the team's institution.
+  teamInstitution: (t: string, institution: string, note = '') => call('POST', `/teams/${id(t)}/institution`, { institution, note }),
+  machineTeam: (m: string) => call<MachineTeam>('GET', `/machines/${id(m)}/team`),
+  setMachineTeam: (m: string, team: string) => call('POST', `/machines/${id(m)}/team`, { team }),
+  institutions: () => call<{ institutions: Institution[] }>('GET', '/institutions').then((r) => r.institutions),
+  createInstitution: (title: string, people: string[], groups: string[]) => call('POST', '/institutions', { title, people, groups }),
+  institution: (i: string) => call<InstitutionDetail>('GET', `/institutions/${id(i)}`),
+  decideInstitution: (i: string, team: string, accept: boolean) => call('POST', `/institutions/${id(i)}/decide`, { team, accept }),
+  removeInstitutionTeam: (i: string, team: string) => call('POST', `/institutions/${id(i)}/remove`, { team }),
+  setInstitutionAdmins: (i: string, people: string[], groups: string[]) => call('POST', `/institutions/${id(i)}/admins`, { people, groups }),
+  renameInstitution: (i: string, title: string) => call('POST', `/institutions/${id(i)}/rename`, { title }),
+  deleteInstitution: (i: string) => call('POST', `/institutions/${id(i)}/delete`),
+  board: (unit: BoardUnit, period: BoardPeriod, by: BoardBy) => call<Board>('GET', `/leaderboard/teams?unit=${unit}&period=${period}&by=${by}`),
 };

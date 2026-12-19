@@ -10,6 +10,7 @@ import { HostProblems } from '@/components/HostProblems';
 import { HostSettings } from '@/components/HostSettings';
 import { LogViewer } from '@/components/LogViewer';
 import { MachineFactsList } from '@/components/MachineFactsList';
+import { MachineTeamChoice } from '@/components/MachineTeam';
 import { PersonName } from '@/components/Person';
 import { ProfileForm } from '@/components/ProfileForm';
 import { SettingsForm, type Changes as NewValues } from '@/components/SettingsForm';
@@ -88,6 +89,15 @@ function Details({ machine: m }: { machine: Machine }) {
               <p className="text-muted">Staff choose the profile.</p>
             </div>
           )}
+        </Section>
+      )}
+
+      {!revoked && !awaiting && (
+        <Section title="Team">
+          <p className="mb-2 text-sm text-muted">
+            The team this machine counts toward, among its owner&apos;s teams. A change applies from now; earlier hours stay with the team they counted toward.
+          </p>
+          <MachineTeamChoice machine={m.id} label={m.label || m.id} staff={m.staff} />
         </Section>
       )}
 
