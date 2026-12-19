@@ -110,28 +110,6 @@ func (s *Store) HostDays(ctx context.Context, hosts []string, from, to time.Time
 	return out, errors.Join(rows.Err(), rows.Close())
 }
 
-// OwnerSums returns what each person's machines did in all time, also those
-// that are gone.
-func (s *Store) OwnerSums(ctx context.Context) (map[string]Contribution, error) {
-	// The + keeps the rows in the order of the table: reading them by the
-	// index of owners takes twice as long.
-	//nolint:gosec // columns of this package
-	rows, err := s.read.QueryContext(ctx, `SELECT owner, `+contributed("")+` FROM activity_daily WHERE owner != '' GROUP BY +owner`)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]Contribution{}
-	for rows.Next() {
-		var owner string
-		var c Contribution
-		if err := c.scan(rows, &owner); err != nil {
-			return nil, errors.Join(err, rows.Close())
-		}
-		out[owner] = c
-	}
-	return out, errors.Join(rows.Err(), rows.Close())
-}
-
 // SpanSums adds up what each machine did in each span: one for each span, in
 // order. An hour that a span covers in part counts by the part. Hours from
 // before kept are no longer there; of a day with such hours, a span gets its

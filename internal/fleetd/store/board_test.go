@@ -52,7 +52,10 @@ func TestBoardNames(t *testing.T) {
 	}
 	// Who is forgotten leaves no name.
 	x.at = x.at.Add(1000 * 24 * time.Hour)
-	if err := x.tx(t.Context(), func(tx *sql.Tx) error { return forgetPeople(t.Context(), tx, x.at) }); err != nil {
+	if err := x.tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := forgetPeople(t.Context(), tx, x.at)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := x.BoardNames(t.Context()); err != nil || len(got) != 0 {

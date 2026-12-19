@@ -203,6 +203,7 @@ func (s *Store) takeActivity(ctx context.Context, id, stream string, first int64
 			return nil
 		}
 		now := s.now()
+		a.today = millis(now) - millis(now)%dayMS
 		// Nothing is taken from before the machine joined, from before what
 		// is kept, or from before what the limit removed. Hours are kept
 		// from the first whole hour that pruning keeps.
@@ -250,6 +251,9 @@ func (s *Store) takeActivity(ctx context.Context, id, stream string, first int64
 		}
 		return a.limit(ctx, added, lim.PerHost/intervalBytes)
 	})
+	if err == nil && a.past {
+		s.past.note(id)
+	}
 	return next, a.work, err
 }
 
@@ -270,6 +274,10 @@ type adder struct {
 	pending map[int64]*sums // by the hour's start
 	// work counts the rows read and written.
 	work int
+	// today is when the day of the batch begins; past says that a day
+	// before it changed.
+	today int64
+	past  bool
 }
 
 // stored is an interval kept before. One merged into another points to it.
@@ -495,6 +503,7 @@ func (a *adder) flush(ctx context.Context) error {
 		if _, err := a.addTo(ctx, sqlDay, sqlSetDay, d, days[d], dayMS, caps, a.owner); err != nil {
 			return err
 		}
+		a.past = a.past || d < a.today
 	}
 	return nil
 }

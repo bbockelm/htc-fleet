@@ -205,17 +205,27 @@ func (s *Server) teamEntries(ctx context.Context, q *request, byInstitution bool
 // institution, for the teams that are shown now. A team that staff hide
 // takes all it did off the board, and brings it back when shown again.
 func (s *Server) spanSums(ctx context.Context, from, to time.Time, byInstitution bool, shown map[string]bool) (map[string]store.Contribution, error) {
-	all, err := s.store.CountingSpans(ctx, from, to)
+	spans, err := s.store.CountingSpans(ctx, from, to)
 	if err != nil {
 		return nil, err
 	}
-	spans := slices.DeleteFunc(all, func(sp store.CountingSpan) bool { return !shown[sp.TeamID] })
-	sums, err := s.store.SpanSums(ctx, spans, to.Add(-s.activityLimits().Keep))
+	kept := to.Add(-s.activityLimits().Keep)
+	var sums []store.Contribution
+	if from.IsZero() {
+		// Of all spans, so that boards that show other teams keep the same.
+		sums, err = s.store.SpanTotals(ctx, spans, kept, to)
+	} else {
+		spans = slices.DeleteFunc(spans, func(sp store.CountingSpan) bool { return !shown[sp.TeamID] })
+		sums, err = s.store.SpanSums(ctx, spans, kept)
+	}
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]store.Contribution{}
 	for i, sp := range spans {
+		if !shown[sp.TeamID] {
+			continue
+		}
 		key := sp.TeamID
 		if byInstitution {
 			key = sp.InstitutionID
