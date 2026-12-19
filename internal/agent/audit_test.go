@@ -64,6 +64,29 @@ func (w *world) journal() (out []string) {
 	return out
 }
 
+// raw returns the records of one event as they are written.
+func (w *world) raw(event string) (out []string) {
+	w.t.Helper()
+	_ = w.agent.trail.journal.Flush(w.t.Context())
+	r, err := audit.NewReader(filepath.Join(auditDir(w.cfg), "journal"), 1)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	for {
+		l, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		if name, _ := l.Ad.EvaluateAttrString("Type"); name == "app."+event {
+			out = append(out, string(l.Raw))
+		}
+	}
+}
+
 // recorded checks that the trail has these events in this order, whatever is
 // between them.
 func (w *world) recorded(want ...string) {
@@ -108,10 +131,17 @@ func TestAuditLife(t *testing.T) {
 		w.end()
 		w.recorded("key.created", "config.changed config", "agent.started", "host.enrolled", "instructions.received g",
 			"release.accepted", "release.switched", "component.started vpn", "component.started ep", "release.proven",
-			"instructions.received g", "release.accepted", "release.switched", "component.stopped ep to be replaced",
-			"component.started ep", "release.proven", "owner.paused", "component.stopped ep paused by the owner",
+			"instructions.received g", "release.accepted", "release.switched", "component.draining ep to be replaced",
+			"component.stopped ep to be replaced",
+			"component.started ep", "release.proven", "owner.paused", "component.draining ep paused by the owner",
+			"component.stopped ep paused by the owner",
 			"component.stopped vpn paused by the owner", "agent.stopped agent it was asked to stop")
 		w.notRecorded("component.altered", "component.removed", "component.failed", "release.refused")
+		// The release gives an hour; a pause, a minute.
+		if drains := w.raw(auditComponentDraining); len(drains) != 2 || !strings.Contains(drains[0], "LimitSeconds = 3600]") ||
+			!strings.Contains(drains[1], "LimitSeconds = 60]") {
+			t.Errorf("not two drains, with the time each may take: %q", drains)
+		}
 		count := len(w.journal())
 		// What lasts is not recorded again.
 		w.start(0)
