@@ -89,15 +89,16 @@ func (l *Link) Serve(ctx context.Context, in io.Reader, interval time.Duration) 
 		cancel()
 		commands.Wait()
 	}()
+	l.sendState()
 	go func() {
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {
-			l.sendState()
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
+				l.sendState()
 			}
 		}
 	}()
