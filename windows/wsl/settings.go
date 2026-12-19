@@ -7,6 +7,7 @@ package wsl
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,8 @@ import (
 	"strings"
 
 	condorconfig "github.com/htcondor/golang-htcondor/config"
+
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // Prefix starts the names of htc-wsl's own settings.
@@ -318,4 +321,29 @@ func emptyZero(n int) string {
 		return ""
 	}
 	return strconv.Itoa(n)
+}
+
+// InstallConf is config.d\00-install.conf, from the installer's properties
+// FLEETD_URL and FLEET_RELEASE_KEYS. Either may be empty.
+func InstallConf(fleetd, keys string) (string, error) {
+	var b strings.Builder
+	b.WriteString("# Written by the installer from its properties; it writes this file again on each install.\n")
+	if fleetd != "" {
+		u, err := url.Parse(fleetd)
+		if err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(fleetd, " \t\r\n\\$") {
+			return "", fmt.Errorf("FLEETD_URL %q is not an https address", fleetd)
+		}
+		fmt.Fprintf(&b, "%s = %s\n", KnobURL, fleetd)
+	}
+	if keys != "" {
+		var list []string
+		for k := range strings.FieldsFuncSeq(keys, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+			if _, err := release.ParsePublicKey(k); err != nil {
+				return "", fmt.Errorf("FLEET_RELEASE_KEYS: %w", err)
+			}
+			list = append(list, k)
+		}
+		fmt.Fprintf(&b, "FLEET_RELEASE_KEYS = %s\n", strings.Join(list, ", "))
+	}
+	return b.String(), nil
 }

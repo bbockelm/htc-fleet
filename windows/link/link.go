@@ -53,6 +53,14 @@ var Commands = map[string][]string{
 // reloadZygote makes htc-zygote read its settings again.
 var reloadZygote = []string{"systemctl", "reload-or-restart", "htc-zygote.service"}
 
+// zygoteInstalled succeeds once htc-zygote is installed.
+var zygoteInstalled = []string{"systemctl", "cat", "htc-zygote.service"}
+
+// installZygote installs htc-zygote from the copy in the distribution, as
+// "htc-zygote install" does on Linux, with the settings from Windows. After
+// that it updates itself.
+var installZygote = []string{"/usr/lib/htc-wsl/htc-zygote", "install"}
+
 // MaxLog is the most the log from Windows may grow before it is started
 // again, the previous one kept as log.old.
 const MaxLog = 1 << 20
@@ -195,7 +203,18 @@ func (l *Link) files(ctx context.Context, r *wsl.Report) error {
 			changed = true
 		}
 	}
-	if changed {
+	installed := false
+	if code, err := l.Run(ctx, zygoteInstalled, func(string) {}); err == nil && code == 0 {
+		installed = true
+	}
+	switch {
+	case !installed:
+		var out []string
+		if code, err := l.Run(ctx, installZygote, func(s string) { out = append(out, s) }); err != nil || code != 0 {
+			return fmt.Errorf("installing htc-zygote: exit %d, %w: %s", code, err, strings.Join(out, "; "))
+		}
+		l.log("installed htc-zygote")
+	case changed:
 		if code, err := l.Run(ctx, reloadZygote, func(string) {}); err != nil || code != 0 {
 			return fmt.Errorf("htc-zygote did not read its new settings: exit %d, %w", code, err)
 		}
@@ -315,6 +334,12 @@ const path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // lookPath finds a program in path, whatever the link's own PATH is.
 func lookPath(name string) (string, error) {
+	if filepath.IsAbs(name) {
+		if info, err := os.Stat(name); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+			return name, nil
+		}
+		return "", fmt.Errorf("%s is not installed", name)
+	}
 	for _, dir := range filepath.SplitList(path) {
 		p := filepath.Join(dir, name)
 		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {

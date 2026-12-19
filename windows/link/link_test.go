@@ -179,14 +179,14 @@ func TestFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(w.l.P.ZygoteDir, "00-install.conf")); err != nil {
 		t.Error("another file went")
 	}
-	if len(w.ran) != 1 || w.ran[0][0] != "systemctl" {
+	if len(w.ran) != 2 || strings.Join(w.ran[1], " ") != "systemctl reload-or-restart htc-zygote.service" {
 		t.Errorf("%q", w.ran)
 	}
 	// The same files again change nothing, and wsl.conf is not current until
 	// the distribution starts with it.
 	w.ran = nil
 	w.serve(wsl.FilesReport(wsl.DistroConf(), files))
-	if len(w.ran) != 0 {
+	if len(w.ran) != 1 || strings.Join(w.ran[0], " ") != "systemctl cat htc-zygote.service" {
 		t.Errorf("%q", w.ran)
 	}
 	state := w.out.reports(t)
@@ -204,6 +204,34 @@ func TestFiles(t *testing.T) {
 	state = w.out.reports(t)
 	if v, _ := state[len(state)-1].Get("WslConfCurrent"); v != "true" {
 		t.Error(state[len(state)-1].Text())
+	}
+}
+
+// Without htc-zygote, the files from Windows install it.
+func TestInstallsZygote(t *testing.T) {
+	w := newWorld(t)
+	w.l.Run = func(_ context.Context, args []string, _ func(string)) (int, error) {
+		w.mu.Lock()
+		w.ran = append(w.ran, args)
+		w.mu.Unlock()
+		if strings.Join(args, " ") == "systemctl cat htc-zygote.service" {
+			return 1, nil
+		}
+		return 0, nil
+	}
+	files := [][2]string{{"20-windows-00-htc-fleet.conf", "FLEETD_URL = https://fleet.example.org\n"}}
+	w.serve(wsl.FilesReport(wsl.DistroConf(), files))
+	if len(w.ran) != 2 || strings.Join(w.ran[1], " ") != "/usr/lib/htc-wsl/htc-zygote install" {
+		t.Errorf("%q", w.ran)
+	}
+}
+
+func TestLookPath(t *testing.T) {
+	if p, err := lookPath("/bin/sh"); err != nil || p != "/bin/sh" {
+		t.Errorf("%q %v", p, err)
+	}
+	if _, err := lookPath("/nonexistent/htc-zygote"); err == nil {
+		t.Error("found a program that is not there")
 	}
 }
 

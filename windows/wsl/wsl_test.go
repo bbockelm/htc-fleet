@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 type confWorld struct {
@@ -305,5 +307,33 @@ func TestParseSMBIOS(t *testing.T) {
 	}
 	if _, _, _, err := ParseSMBIOS(raw[:12]); err == nil {
 		t.Error("parsed a cut table")
+	}
+}
+
+func TestInstallConf(t *testing.T) {
+	key, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := release.FormatPublicKey(key.PublicKey())
+	text, err := InstallConf("https://fleet.example.org", k+","+k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "\nFLEETD_URL = https://fleet.example.org\nFLEET_RELEASE_KEYS = "+k+", "+k+"\n") {
+		t.Error(text)
+	}
+	for _, bad := range [][2]string{{"http://fleet.example.org", ""}, {"https://x\nZYGOTE_WSL_MEMORY_MB = 1", ""},
+		{"https://$(HOME)", ""}, {"", "ml-dsa-87:nonsense"}, {"", k + "\nFLEETD_URL = https://evil"}} {
+		if _, err := InstallConf(bad[0], bad[1]); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	// What it writes loads.
+	w := newConfWorld(t)
+	w.write("00-install.conf", text)
+	s, err := Load(w.p)
+	if err != nil || s.URL != "https://fleet.example.org" {
+		t.Fatalf("%+v %v", s, err)
 	}
 }

@@ -19,7 +19,8 @@ const usage = `usage: htc-wsl COMMAND
 
   service           run as the Windows service
   session           run as a session's helper (the service starts it)
-  setup [URL]       make htc-fleet and htc-wsl's directories (the installer runs it)
+  setup [FLEETD_URL=URL] [FLEET_RELEASE_KEYS=KEYS]
+                    make htc-fleet and htc-wsl's directories (the installer runs it)
   remove            remove the distribution, htc-fleet and htc-wsl's data
   wsl-conf          print the wsl.conf that htc-wsl writes
 `

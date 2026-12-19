@@ -7,25 +7,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/windows/service"
 	"github.com/bbockelm/htc-fleet/windows/wsl"
 )
 
-// InstallConf is the file that the installer writes from its one property.
+// InstallConf is the file that the installer writes from its properties.
 const InstallConf = "00-install.conf"
 
 // Setup is the command "setup", which the installer runs as SYSTEM: it
 // makes htc-wsl's directories, htc-fleet and the reporting key, and writes
-// FLEETD_URL, when given, to config.d\00-install.conf. The service imports
-// the distribution when it starts.
-func Setup(fleetd string) error {
+// the installer's properties FLEETD_URL and FLEET_RELEASE_KEYS, when given,
+// to config.d\00-install.conf. The service imports the distribution when it
+// starts.
+func Setup(fleetd, keys string) error {
 	p, err := DefaultPaths()
 	if err != nil {
 		return err
@@ -37,8 +36,13 @@ func Setup(fleetd string) error {
 			return fmt.Errorf("%s: %w", d.path, err)
 		}
 	}
-	if fleetd != "" {
-		if err := writeInstallConf(p, fleetd); err != nil {
+	if fleetd != "" || keys != "" {
+		text, err := wsl.InstallConf(fleetd, keys)
+		if err != nil {
+			return err
+		}
+		//nolint:gosec // settings, not secret
+		if err := os.WriteFile(filepath.Join(p.ConfDir, InstallConf), []byte(text), 0o644); err != nil {
 			return err
 		}
 	}
@@ -58,17 +62,6 @@ func Setup(fleetd string) error {
 	return err
 }
 
-// writeInstallConf writes FLEETD_URL as the installer was given it.
-func writeInstallConf(p Paths, fleetd string) error {
-	u, err := url.Parse(fleetd)
-	if err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(fleetd, " \t\r\n\\$") {
-		return fmt.Errorf("FLEETD_URL %q is not an https address", fleetd)
-	}
-	text := "# Written by the installer from its FLEETD_URL property; it writes it again on each install.\n" +
-		wsl.KnobURL + " = " + fleetd + "\n"
-	return os.WriteFile(filepath.Join(p.ConfDir, InstallConf), []byte(text), 0o644) //nolint:gosec // settings, not secret
-}
-
 // Remove is the command "remove", which the installer runs as SYSTEM when
 // it uninstalls, after stopping the service: htc-zygote leaves the fleet,
 // and the distribution, htc-fleet and htc-wsl's data go.
@@ -82,7 +75,7 @@ func Remove(ctx context.Context, out io.Writer) error {
 		if registered, err := sess.Registered(ctx); err == nil && registered {
 			rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			if text, err := sess.WSL(rctx, "--distribution", wsl.Distribution, "--user", "root", "--exec",
-				"/usr/bin/htc-zygote", "remove"); err != nil {
+				"/usr/local/sbin/htc-zygote", "remove"); err != nil {
 				_, _ = fmt.Fprintf(out, "htc-zygote remove: %v\n", err)
 			} else if text != "" {
 				_, _ = fmt.Fprintln(out, text)
