@@ -3,12 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -434,9 +436,26 @@ func TestLaunchctlRun(t *testing.T) {
 		t.Errorf("%d, %d bytes, %v", code, len(out), err)
 	}
 	start := time.Now()
-	code, out, err = l.Run(t.Context(), "", []string{"sh", "-c", "sleep 60 & echo started"}, nil)
-	if code != 0 || out != "started\n" || time.Since(start) > 10*time.Second {
+	code, out, err = l.Run(t.Context(), "", []string{"sh", "-c", "sleep 60 & echo $!"}, nil)
+	if code != 0 || time.Since(start) > 10*time.Second {
 		t.Errorf("a child holding the output: %d, %q, %v after %v", code, out, err, time.Since(start))
+	}
+	// What it left running is gone.
+	child, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		t.Fatalf("%q: %v", out, err)
+	}
+	for end := time.Now().Add(5 * time.Second); syscall.Kill(child, 0) == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Errorf("process %d still runs", child)
+			break
+		}
+	}
+	// With CutOutput, output past the most that is kept ends the command.
+	start = time.Now()
+	_, out, err = l.Run(docker.CutOutput(t.Context()), "", []string{"sh", "-c", "trap '' PIPE; yes"}, nil)
+	if !errors.Is(err, docker.ErrLongOutput) || len(out) != docker.MaxExecOutput || time.Since(start) > 10*time.Second {
+		t.Errorf("endless output: %d bytes, %v after %v", len(out), err, time.Since(start))
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()

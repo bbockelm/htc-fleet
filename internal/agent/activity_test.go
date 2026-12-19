@@ -235,3 +235,25 @@ func TestEveryCategoryHasAState(t *testing.T) {
 		t.Errorf("%d states for %d categories", len(blockedBy), len(release.BlockedBy)+1)
 	}
 }
+
+// A report that hangs does not hold up stopping.
+func TestStopWhileAReportHangs(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		g := w.want(reporting())
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.activity(StateReady)
+		hang := make(chan struct{})
+		defer close(hang)
+		w.docker.mu.Lock()
+		w.docker.reportHangs = hang
+		w.docker.mu.Unlock()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		start := time.Now()
+		w.end()
+		if took := time.Since(start); took > 30*time.Second {
+			t.Errorf("stopping took %v", took)
+		}
+	})
+}

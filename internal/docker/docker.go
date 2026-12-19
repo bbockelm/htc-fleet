@@ -336,6 +336,19 @@ func (c *Client) Remove(ctx context.Context, id string) error {
 // MaxExecOutput is how much of a command's output Exec keeps.
 const MaxExecOutput = 4096
 
+// ErrLongOutput is for a command whose output went past MaxExecOutput, when
+// that ends it.
+var ErrLongOutput = fmt.Errorf("the command wrote more than %d bytes", MaxExecOutput)
+
+type cutKey struct{}
+
+// CutOutput makes Exec, given the context it returns, stop reading a
+// command's output past MaxExecOutput and fail.
+func CutOutput(ctx context.Context) context.Context { return context.WithValue(ctx, cutKey{}, true) }
+
+// CutsOutput reports whether ctx came from CutOutput.
+func CutsOutput(ctx context.Context) bool { return ctx.Value(cutKey{}) != nil }
+
 // Exec runs a command in a container and returns its exit status and the
 // beginning of its output: at most MaxExecOutput bytes.
 func (c *Client) Exec(ctx context.Context, id string, cmd []string) (int, string, error) {
@@ -351,13 +364,23 @@ func (c *Client) Exec(ctx context.Context, id string, cmd []string) (int, string
 		return 0, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	out := &Limited{Left: MaxExecOutput}
-	if err := Demultiplex(out, resp.Body); err != nil {
-		return 0, out.String(), err
-	}
+	out := &Limited{Left: MaxExecOutput, Cut: CutsOutput(ctx)}
 	var done struct {
 		Running  bool
 		ExitCode int
+	}
+	if err := Demultiplex(out, resp.Body); errors.Is(err, ErrLongOutput) {
+		// Docker cannot stop it; it ends once it fails to write, or with
+		// the container.
+		_ = resp.Body.Close()
+		for done.Running = true; done.Running && ctx.Err() == nil; time.Sleep(time.Second) {
+			if c.do(ctx, http.MethodGet, "/exec/"+created.ID+"/json", nil, nil, &done) != nil {
+				break
+			}
+		}
+		return 0, out.String(), err
+	} else if err != nil {
+		return 0, out.String(), err
 	}
 	if err := c.do(ctx, http.MethodGet, "/exec/"+created.ID+"/json", nil, nil, &done); err != nil {
 		return 0, out.String(), err
@@ -368,17 +391,22 @@ func (c *Client) Exec(ctx context.Context, id string, cmd []string) (int, string
 	return done.ExitCode, out.String(), nil
 }
 
-// Limited keeps the first Left bytes written to it and drops the rest. It
-// is no io.ReaderFrom, so that io.Copy goes through Write.
+// Limited keeps the first Left bytes written to it and drops the rest, or
+// with Cut fails with ErrLongOutput once there is more. It is no
+// io.ReaderFrom, so that io.Copy goes through Write.
 type Limited struct {
 	buf  bytes.Buffer
 	Left int
+	Cut  bool
 }
 
 func (l *Limited) Write(p []byte) (int, error) {
 	n := min(len(p), l.Left)
 	l.Left -= n
 	l.buf.Write(p[:n])
+	if l.Cut && n < len(p) {
+		return n, ErrLongOutput
+	}
 	return len(p), nil
 }
 

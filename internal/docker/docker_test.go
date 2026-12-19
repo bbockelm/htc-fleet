@@ -2,9 +2,17 @@ package docker
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -58,5 +66,47 @@ func TestLimited(t *testing.T) {
 	out := &Limited{Left: MaxExecOutput}
 	if err := Demultiplex(out, &stream); err != nil || len(out.String()) != MaxExecOutput {
 		t.Errorf("%d bytes, %v", len(out.String()), err)
+	}
+}
+
+// With CutOutput, Exec stops reading endless output, waits for the command to
+// end, and fails.
+func TestExecCutsOutput(t *testing.T) {
+	dir, err := os.MkdirTemp("", "dock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	socket := filepath.Join(dir, "s")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inspected atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /"+apiVersion+"/containers/c/exec", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"Id": "e"}`)
+	})
+	mux.HandleFunc("POST /"+apiVersion+"/exec/e/start", func(w http.ResponseWriter, r *http.Request) {
+		frame := append([]byte{1, 0, 0, 0, 0, 0, 4, 0}, bytes.Repeat([]byte("y\n"), 512)...)
+		for r.Context().Err() == nil {
+			if _, err := w.Write(frame); err != nil {
+				return
+			}
+		}
+	})
+	mux.HandleFunc("GET /"+apiVersion+"/exec/e/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"Running": %v, "ExitCode": 0}`, inspected.Add(1) < 2)
+	})
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, out, err := New(socket).Exec(CutOutput(ctx), "c", []string{"yes"})
+	if !errors.Is(err, ErrLongOutput) || len(out) != MaxExecOutput || inspected.Load() != 2 || ctx.Err() != nil {
+		t.Errorf("%d bytes, %v, inspected %d times", len(out), err, inspected.Load())
 	}
 }

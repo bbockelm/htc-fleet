@@ -316,7 +316,7 @@ func (e *engine) quiet(d *decision, v *view) bool {
 		return false
 	}
 	for about, w := range e.busy {
-		if about != "token" && w.what != "examine" {
+		if about != "token" && w.what != "examine" && w.what != "report" {
 			return false
 		}
 	}

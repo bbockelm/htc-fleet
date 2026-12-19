@@ -271,9 +271,11 @@ line, each with the hash of the one before. Older files are compressed.
   `selftest` and `vpn`, and `other` stands for any other; empty when jobs may
   start) and `JobsReason` (the same for people; control characters are removed
   and it is cut at 300 bytes). Other names are ignored. Standard output and
-  standard error are read together, and a report of 4096 bytes or more is
-  refused. A report that runs for over 20 seconds is shown as hanging, and the
-  next starts only once it ends. The state of the machine takes its reason from
+  standard error are read together; a report that writes 4096 bytes or more
+  fails, and htc-zygote stops reading it. A report that runs for over 20
+  seconds is shown as hanging, and the next starts only once it ends; a
+  process's report is killed then. A report that hangs holds back neither
+  updates of htc-zygote nor stopping. The state of the machine takes its reason from
   the report whose category decides it. `status` shows what the reports say.
   Hosts from before `report` refuse a release that has it.
 - For a release with [`isolation`](../release/isolation.go), htc-zygote loads

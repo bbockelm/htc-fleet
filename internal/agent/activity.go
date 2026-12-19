@@ -18,9 +18,9 @@ import (
 const (
 	// reportEvery is how often a component's report command runs.
 	reportEvery = 30 * time.Second
-	// A report that takes longer than reportLimit hangs. Docker cannot stop
-	// a command that it runs in a container, so no other report starts until
-	// it ends, or until reportHang.
+	// A report that takes longer than reportLimit hangs. A process's is
+	// killed then; Docker cannot stop a command that it runs in a container,
+	// so no other report starts until it ends, or until reportHang.
 	reportLimit = 20 * time.Second
 	reportHang  = 24 * time.Hour
 	// reportFresh is how old a report may be and still say what happens now.
@@ -109,8 +109,12 @@ func (e *engine) reports(ctx context.Context, v *view) {
 		}
 		rec.reportTried = time.Now()
 		v.again(min(reportEvery, reportLimit))
+		limit := reportHang
+		if k, ok := e.docker.(interface{ killsExecs() bool }); ok && k.killsExecs() {
+			limit = reportLimit
+		}
 		var got release.Report
-		e.start(ctx, about, "report", reportHang, func(ctx context.Context) (err error) {
+		e.start(ctx, about, "report", limit, func(ctx context.Context) (err error) {
 			got, err = e.report(ctx, b)
 			return err
 		}, func(err error) { e.reported(b, rec, got, err) })
@@ -121,11 +125,11 @@ func (e *engine) reports(ctx context.Context, v *view) {
 // unless it is no longer the component's.
 func (e *engine) saveReport(name string, rec *record) {
 	rec.unsaved = false
-	if rec.Leaving || e.files.record(name).Container != rec.Container {
+	if rec.Leaving {
 		return // the files of one that goes are deleted
 	}
 	rec.savedAt = time.Now()
-	if err := e.files.saveRecord(name, rec); err != nil {
+	if _, err := e.files.updateRecord(name, rec); err != nil {
 		e.log.Error("could not save a report", "component", name, "error", err)
 	}
 }
@@ -141,7 +145,7 @@ func (e *engine) saveReports() {
 
 // report runs a container's report command once.
 func (e *engine) report(ctx context.Context, b *box) (release.Report, error) {
-	code, out, err := e.docker.Exec(ctx, b.ID, b.meta.Report)
+	code, out, err := e.docker.Exec(docker.CutOutput(ctx), b.ID, b.meta.Report)
 	if err != nil {
 		return release.Report{}, err
 	}

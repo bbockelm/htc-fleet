@@ -436,6 +436,17 @@ func (e *engine) setGoal(g goal) {
 	e.goal = g
 }
 
+// working reports whether anything is busy apart from reports, which may hang
+// for as long as their container runs and change nothing.
+func (e *engine) working() bool {
+	for _, w := range e.busy {
+		if w.what != "report" {
+			return true
+		}
+	}
+	return false
+}
+
 // start runs f on the side. Until it is done and its outcome dealt with, about
 // counts as busy.
 func (e *engine) start(ctx context.Context, about, what string, limit time.Duration, f func(context.Context) error, done func(error)) {
@@ -519,7 +530,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 			r.status.ReleaseDigest = e.goal.plan.digest
 		}
 	}
-	r.empty = len(boxes) == 0 && len(look.orphans) == 0 && len(e.busy) == 0
+	r.empty = len(boxes) == 0 && len(look.orphans) == 0 && !e.working()
 	if r.empty {
 		if err := e.files.clear(); err != nil {
 			e.log.Error("could not delete the files of components", "error", err)
@@ -1467,7 +1478,7 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 		v.again(0)
 	}
 	e.applied(s)
-	if len(e.busy) == 0 && !e.goal.trial {
+	if !e.working() && !e.goal.trial {
 		e.prune(ctx, p, s)
 	}
 }
