@@ -3,6 +3,7 @@ package isolatechild
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"reflect"
@@ -96,5 +97,49 @@ func TestClipped(t *testing.T) {
 	}
 	if st := m.Status; len(st.Problem) != maxText || len(st.Ready) != maxKey || len(st.Report.BlockedNets) != maxReport {
 		t.Errorf("lengths %d %d %d", len(st.Problem), len(st.Ready), len(st.Report.BlockedNets))
+	}
+}
+
+// TestStatusCut: a Status cut to the limits always fits a line, and a report
+// that would be cut is withdrawn instead, with the rules not ready.
+func TestStatusCut(t *testing.T) {
+	var nets []string
+	for n := range 2000 {
+		nets = append(nets, fmt.Sprintf("10.%d.%d.0/24", n/256, n%256))
+	}
+	long := strings.Join(nets, ",")
+	st := &Status{Gen: 1, Passes: 1, Ready: "k", Report: &Report{BlockedNets: long, Gateways: "10.0.0.1"}}
+	st.Cut()
+	if st.Report != nil || !st.Withdrawn || st.Ready != "" || st.Problem != "there are too many networks to report: 2000 blocked, 1 gateways" {
+		t.Errorf("%+v", st)
+	}
+	// The longest there can be, with every byte of the problem escaped.
+	worst := strings.Repeat("\x01", 1<<20)
+	full := strings.Repeat("1", maxReport)
+	st = &Status{Ready: worst, Problem: worst, Report: &Report{BlockedNets: full, Gateways: full, BlockedNets6: full, Gateways6: full}}
+	st.Cut()
+	if st.Report == nil {
+		t.Fatal("a report at the limits was withdrawn")
+	}
+	if err := NewWriter(io.Discard, MaxMessage).Send(Message{Status: st}); err != nil {
+		t.Error(err)
+	}
+	// Small ones stay as they are.
+	st = &Status{Ready: "k", Problem: "p", Report: &Report{BlockedNets: "10.0.0.0/8"}}
+	st.Cut()
+	if st.Ready != "k" || st.Problem != "p" || st.Report == nil || st.Withdrawn {
+		t.Errorf("%+v", st)
+	}
+}
+
+// TestWantFits: a Want fits exactly when a Writer would send it.
+func TestWantFits(t *testing.T) {
+	for _, size := range []int{1000, MaxWant - 200, MaxWant - 59, MaxWant - 58, MaxWant} {
+		w := Want{Gen: 1, Isolated: &Isolated{Key: strings.Repeat("k", size), Releases: []Release{}}}
+		fits := WantFits(w) == nil
+		sent := NewWriter(io.Discard, MaxWant).Send(w) == nil
+		if fits != sent || size == 1000 && !fits || size == MaxWant && fits {
+			t.Errorf("%d: fits %v, sent %v", size, fits, sent)
+		}
 	}
 }

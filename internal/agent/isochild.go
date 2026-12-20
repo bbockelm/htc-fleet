@@ -123,6 +123,7 @@ func (i *isolator) tell(ctx context.Context, w *isolatechild.Writer, changed <-c
 			return nil
 		case <-changed:
 			m.Status = i.status()
+			m.Status.Cut()
 		case <-t.C:
 			m.Alive = i.status() != nil
 		}

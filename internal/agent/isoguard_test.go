@@ -2,6 +2,7 @@ package agent
 
 import (
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -234,6 +235,50 @@ func TestIsoGuardNewProcessKeepsTheFailure(t *testing.T) {
 		}
 		if !fileExists(g.report) {
 			t.Error("no report")
+		}
+	})
+}
+
+// TestIsoGuardWantTooLarge: what cannot be sent to the process is not, the
+// problem says why, and the process stays; once what is wanted fits, it is
+// sent, and the isolation is in effect at the next pass.
+func TestIsoGuardWantTooLarge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		files := &shared{run: dir, state: dir}
+		if err := os.MkdirAll(filepath.Join(dir, "host"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		g := newIsoGuard(files, slog.New(slog.DiscardHandler), func() {})
+		g.set(&isolated{key: "a"})
+		if _, ok := g.message(); !ok {
+			t.Fatal("nothing to send")
+		}
+		g.hello()
+		g.status(&isolatechild.Status{Gen: 1, Passes: 1, Ready: "a", Report: &isolatechild.Report{}})
+		big := &isolated{key: "a"}
+		for n := range 1 << 17 {
+			big.openNets = append(big.openNets, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(n >> 16), byte(n >> 8), byte(n)}), 32))
+		}
+		g.set(big)
+		if _, ok := g.message(); ok {
+			t.Fatal("sent")
+		}
+		if problem, _ := g.trouble(); !strings.Contains(problem, "what is to be isolated is too large") {
+			t.Errorf("problem %q", problem)
+		}
+		// The process is ready with what it had.
+		if ok, _ := g.inEffect("a"); ok {
+			t.Error("in effect")
+		}
+		g.set(&isolated{key: "a", openNets: big.openNets[:1]})
+		want, ok := g.message()
+		if !ok || want.Gen != 3 {
+			t.Fatalf("%+v, %v", want, ok)
+		}
+		g.status(&isolatechild.Status{Gen: 3, Passes: 2, Ready: "a", Report: &isolatechild.Report{}})
+		if ok, why := g.inEffect("a"); !ok {
+			t.Error(why)
 		}
 	})
 }

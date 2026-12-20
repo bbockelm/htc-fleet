@@ -125,13 +125,16 @@ func (w *watcher) state() ([]string, string) {
 // supervise runs a Supervisor of l's fakes that wants key isolated, until
 // the test's function returns.
 func supervise(t *testing.T, l *launcher, test func(w *watcher)) {
+	superviseWith(t, l.launch, Want{Gen: 1, Table: true, Isolated: &Isolated{Key: "k", Releases: []Release{}}}, test)
+}
+
+// superviseWith is supervise, with any launch and Want.
+func superviseWith(t *testing.T, launch Launch, want Want, test func(w *watcher)) {
 	synctest.Test(t, func(t *testing.T) {
 		w := &watcher{}
-		s := NewSupervisor(l.launch, slog.New(slog.NewTextHandler(t.Output(), nil)))
+		s := NewSupervisor(launch, slog.New(slog.NewTextHandler(t.Output(), nil)))
 		s.Program = "v1"
-		s.Want = func() (Want, bool) {
-			return Want{Gen: 1, Table: true, Isolated: &Isolated{Key: "k", Releases: []Release{}}}, true
-		}
+		s.Want = func() (Want, bool) { return want, true }
 		s.Hello = func() {
 			w.mu.Lock()
 			defer w.mu.Unlock()
@@ -326,4 +329,80 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.w.Write(p)
+}
+
+// TestSupervisorSurvivesPanics: a panic of the agent's own, as in what
+// gives the child's standard error, ends that child and no more: the next
+// is served.
+func TestSupervisorSurvivesPanics(t *testing.T) {
+	l := &launcher{scripts: []func(context.Context, *fake){func(_ context.Context, f *fake) {
+		f.send(Message{Hello: &Hello{Program: "v1"}})
+	}, healthy}}
+	launch := func(ctx context.Context) (*Child, error) {
+		c, err := l.launch(ctx)
+		if l.count() == 1 {
+			c.Stderr = func() string { panic("no standard error") }
+		}
+		return c, err
+	}
+	superviseWith(t, launch, Want{Gen: 1, Table: true, Isolated: &Isolated{Key: "k", Releases: []Release{}}}, func(w *watcher) {
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		downs, ready := w.state()
+		if len(downs) != 2 || !strings.Contains(downs[1], "no standard error") || ready != "k" || l.count() != 2 {
+			t.Errorf("downs %q, ready %q, started %d", downs, ready, l.count())
+		}
+	})
+}
+
+// TestSupervisorLeavesAKilledProcess: a process that has not ended a while
+// after it was killed is left, and a new one serves.
+func TestSupervisorLeavesAKilledProcess(t *testing.T) {
+	// Made in the bubble, in the first launch.
+	var mu sync.Mutex
+	var stuck, never chan struct{}
+	l := &launcher{scripts: []func(context.Context, *fake){func(_ context.Context, f *fake) {
+		f.send(Message{Hello: &Hello{Program: "v1"}})
+		mu.Lock()
+		wait := stuck
+		mu.Unlock()
+		<-wait // even once killed
+	}, healthy}}
+	launch := func(ctx context.Context) (*Child, error) {
+		mu.Lock()
+		first := stuck == nil
+		if first {
+			stuck, never = make(chan struct{}), make(chan struct{})
+		}
+		mu.Unlock()
+		c, err := l.launch(ctx)
+		if first {
+			c.Pid, c.Done, c.Kill = 1, never, func() {}
+		}
+		return c, err
+	}
+	superviseWith(t, launch, Want{Gen: 1, Table: true, Isolated: &Isolated{Key: "k", Releases: []Release{}}}, func(w *watcher) {
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		downs, ready := w.state()
+		if len(downs) != 1 || !strings.Contains(downs[0], "stopped answering") || ready != "k" || l.count() != 2 {
+			t.Errorf("downs %q, ready %q, started %d", downs, ready, l.count())
+		}
+		close(stuck)
+		close(never)
+	})
+}
+
+// TestSupervisorKeepsAChildItCannotTell: a Want too long to send is the
+// agent's, not the child's: the child is not ended for it.
+func TestSupervisorKeepsAChildItCannotTell(t *testing.T) {
+	l := &launcher{scripts: []func(context.Context, *fake){healthy}}
+	want := Want{Gen: 1, Isolated: &Isolated{Key: strings.Repeat("k", MaxWant), Releases: []Release{}}}
+	superviseWith(t, l.launch, want, func(w *watcher) {
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		if downs, _ := w.state(); len(downs) != 0 || l.count() != 1 {
+			t.Errorf("downs %q, started %d", downs, l.count())
+		}
+	})
 }

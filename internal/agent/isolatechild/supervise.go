@@ -25,6 +25,9 @@ const (
 	defaultMaxBackoff = time.Minute
 	// stopLimit is how long a process has to end, once asked or killed.
 	stopLimit = 5 * time.Second
+	// killedLimit is how long a killed process is waited for. One that has
+	// not ended by then runs none of its code again, and a new one starts.
+	killedLimit = time.Minute
 	// resend is how often the agent asks Want again without being told
 	// that it changed, as after it could not be sent.
 	resend = 5 * time.Second
@@ -104,7 +107,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 	wait := time.Duration(0)
 	for {
 		began := time.Now()
-		why := s.serve(ctx)
+		why := s.serveSafely(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -123,13 +126,36 @@ func (s *Supervisor) Run(ctx context.Context) {
 	}
 }
 
+// serveSafely is serve, which a panic does not get out of: the process is
+// then killed, if it was started, and has failed.
+func (s *Supervisor) serveSafely(ctx context.Context) (why string) {
+	var c *Child
+	err := s.catch("serving the isolation's process", func() error {
+		why = s.serve(ctx, &c)
+		return nil
+	})
+	if err == nil {
+		return why
+	}
+	if c != nil {
+		_ = s.catch("killing the isolation's process", func() error {
+			c.Kill()
+			return nil
+		})
+	}
+	why = "could not be served: " + err.Error()
+	s.down(why)
+	return why
+}
+
 // sent is a Want that the writer sent: whether something is isolated.
 type sent struct{ isolating bool }
 
 // serve starts a process and serves it until it fails or ctx ends. It says
 // why the process failed. The process has ended when it returns, also after a
 // panic, which is a failure of the process.
-func (s *Supervisor) serve(ctx context.Context) (why string) {
+// It puts the process in started once it has started it.
+func (s *Supervisor) serve(ctx context.Context, started **Child) (why string) {
 	var c *Child
 	if err := s.catch("starting the isolation's process", func() (err error) {
 		c, err = s.Launch(ctx)
@@ -139,6 +165,7 @@ func (s *Supervisor) serve(ctx context.Context) (why string) {
 		s.down(why)
 		return why
 	}
+	*started = c
 	// Once it has ended, since it may write until then.
 	defer func() {
 		if closer, ok := c.Out.(io.Closer); ok {
@@ -305,7 +332,14 @@ func (s *Supervisor) write(c *Child, quit <-chan struct{}, sends chan<- sent) er
 	first, gen := true, uint64(0)
 	for {
 		if want, ok := s.Want(); ok && (first || want.Gen != gen) {
-			if err := w.Send(want); err != nil {
+			err := w.Send(want)
+			if errors.Is(err, ErrTooLong) {
+				// The agent's own doing: the process keeps what it has.
+				s.Log.Error("what the isolation is to be is too long to send", "gen", want.Gen)
+				first, gen = false, want.Gen
+				continue
+			}
+			if err != nil {
 				return err
 			}
 			first, gen = false, want.Gen
@@ -353,7 +387,7 @@ func (s *Supervisor) end(c *Child, why string) string {
 
 // stop ends the process: at once if kill, otherwise by closing its input,
 // and killing it if it does not end within stopLimit. It waits until the
-// process has ended.
+// process has ended, or for a process that was killed, killedLimit at most.
 func (s *Supervisor) stop(c *Child, kill bool) {
 	if !kill {
 		_ = c.In.Close()
@@ -368,15 +402,25 @@ func (s *Supervisor) stop(c *Child, kill bool) {
 	}
 	c.Kill()
 	_ = c.In.Close()
-	t := time.NewTicker(time.Minute)
+	t := time.NewTimer(killedLimit)
 	defer t.Stop()
 	for {
 		select {
 		case <-c.Done:
 			return
 		case <-t.C:
-			s.Log.Error("the process that keeps the isolation has not ended since it was killed")
 		}
+		if c.Pid != 0 {
+			s.Log.Error("the process that keeps the isolation has not ended since it was killed; starting another", "pid", c.Pid)
+			go func() {
+				<-c.Done
+				s.Log.Info("the process that keeps the isolation has ended at last", "pid", c.Pid)
+			}()
+			return
+		}
+		// A goroutine goes on until it returns: there must not be two.
+		s.Log.Error("the isolation has not ended since it was killed")
+		t.Reset(killedLimit)
 	}
 }
 

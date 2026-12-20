@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -593,7 +594,7 @@ func TestStartingOnAMac(t *testing.T) {
 	inMacWorld(t, func(t *testing.T, m *macWorld) {
 		macRunning(m)
 		start := func() {
-			starting(m.cfg, newProcessHost(filepath.Join(m.cfg.stateDir, "launchd"), filepath.Join(m.cfg.runDir, "logs"), m.mac), m.bootID, slog.Warn)
+			starting(m.cfg, newProcessHost(filepath.Join(m.cfg.stateDir, "launchd"), filepath.Join(m.cfg.runDir, "logs"), m.mac), m.bootID, false, slog.Warn)
 		}
 		start() // beside an agent that runs
 		for n := range 2 {
@@ -647,5 +648,69 @@ func TestRefusedSettingsAreNoCrash(t *testing.T) {
 		}
 		w.start(0)
 		w.until("version 1", 2*time.Minute, func() bool { return w.runs("ep", "1") })
+	})
+}
+
+// stop-jobs that could note what it did only in the run directory has still
+// stopped what runs jobs: it does not fail.
+func TestStopJobsNotedInMemory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to any directory")
+	}
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.kill()
+		if err := os.Chmod(w.cfg.stateDir, 0o500); err != nil { //nolint:gosec // a directory: read and search only
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(w.cfg.stateDir, 0o700) }() //nolint:gosec // a directory, as it was
+		d := &session{fakeDocker: w.docker, dead: make(chan struct{})}
+		if stopped, err := stopJobsNow(t.Context(), w.cfg, d, "test", false, "", w.bootID, time.Now()); err != nil || !stopped {
+			t.Fatal(stopped, err)
+		}
+		if r, err := readRuns(w.cfg); r.Stopped == nil || r.Stopped.Why != "test" {
+			t.Errorf("%+v, %v", r, err)
+		}
+	})
+}
+
+func TestWithoutNotedInRun(t *testing.T) {
+	noted := &notedInRun{dir: "/run", err: errors.New("no space left on device")}
+	other := errors.New("other")
+	var warned []error
+	warn := func(err error) { warned = append(warned, err) }
+	if err := withoutNotedInRun(errors.Join(errors.Join(nil, noted), other), warn); err == nil || err.Error() != "other" || len(warned) != 1 {
+		t.Errorf("%v, %v", err, warned)
+	}
+	if err := withoutNotedInRun(noted, warn); err != nil || len(warned) != 2 {
+		t.Errorf("%v, %v", err, warned)
+	}
+	if err := withoutNotedInRun(fmt.Errorf("wrapped: %w", other), warn); !errors.Is(err, other) {
+		t.Error(err)
+	}
+	if err := withoutNotedInRun(fmt.Errorf("wrapped: %w", noted), warn); err != nil || len(warned) != 3 {
+		t.Errorf("%v, %v", err, warned)
+	}
+}
+
+// On a Mac, an update on trial that ends before New does not count: the
+// guard takes it back.
+func TestStartingOnTrialOnAMac(t *testing.T) {
+	inMacWorld(t, func(t *testing.T, m *macWorld) {
+		macRunning(m)
+		start := func(trial bool) {
+			starting(m.cfg, newProcessHost(filepath.Join(m.cfg.stateDir, "launchd"), filepath.Join(m.cfg.runDir, "logs"), m.mac), m.bootID, trial, slog.Warn)
+		}
+		m.kill()
+		start(true) // the end of the agent counts
+		start(true) // the update's does not
+		start(false)
+		if r, err := readRuns(m.cfg); err != nil || len(r.Unclean) != 1 || r.Running == nil || r.Running.Trial {
+			t.Errorf("%+v, %v", r, err)
+		}
+		start(false) // an end that is not on trial counts
+		if r, err := readRuns(m.cfg); err != nil || len(r.Unclean) != 2 {
+			t.Errorf("%+v, %v", r, err)
+		}
 	})
 }

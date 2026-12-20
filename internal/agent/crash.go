@@ -105,7 +105,37 @@ func writeRuns(cfg *Config, r *runs) error {
 	if copied := errors.Join(os.MkdirAll(cfg.runDir, 0o755), writeJSON(runsFile(cfg.runDir), r)); copied != nil { //nolint:gosec // as bootID makes it
 		return errors.Join(err, copied)
 	}
-	return fmt.Errorf("the runs are noted in %s: %w", cfg.runDir, err)
+	return &notedInRun{dir: cfg.runDir, err: err}
+}
+
+// notedInRun is writeRuns's error when only the run directory's file could be
+// written: the runs are noted, until the machine starts again.
+type notedInRun struct {
+	dir string
+	err error
+}
+
+func (n *notedInRun) Error() string { return fmt.Sprintf("the runs are noted in %s: %v", n.dir, n.err) }
+func (n *notedInRun) Unwrap() error { return n.err }
+
+// withoutNotedInRun is err without the notedInRun in it, which warn is given.
+func withoutNotedInRun(err error, warn func(error)) error {
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		var noted *notedInRun
+		if errors.As(err, &noted) {
+			warn(err)
+			return nil
+		}
+		return err
+	}
+	var kept []error
+	for _, e := range joined.Unwrap() {
+		if e = withoutNotedInRun(e, warn); e != nil {
+			kept = append(kept, e)
+		}
+	}
+	return errors.Join(kept...)
 }
 
 // beginRun notes that an agent starts, and whether the one before it ended
@@ -252,6 +282,12 @@ func StopJobs(ctx context.Context, cfg *Config, why string, crashed bool, invoca
 }
 
 func stopJobsNow(ctx context.Context, cfg *Config, d dockerAPI, why string, crashed bool, invocation string, boot func() string, now time.Time) (bool, error) {
+	stopped, err := stopJobsLocked(ctx, cfg, d, why, crashed, invocation, boot, now)
+	// What could be noted in memory only is not a failure of stop-jobs.
+	return stopped, withoutNotedInRun(err, func(err error) { slog.Warn("could not note what stop-jobs did on disk", "error", err) })
+}
+
+func stopJobsLocked(ctx context.Context, cfg *Config, d dockerAPI, why string, crashed bool, invocation string, boot func() string, now time.Time) (bool, error) {
 	unlock, err := lock(cfg.stateDir)
 	if errors.Is(err, ErrRunning) {
 		if crashed {
@@ -307,10 +343,13 @@ func WhyStopJobs(result, code, status string) (string, bool) {
 // components that run jobs stop here. New goes on with the same run. If an
 // agent runs already it does nothing.
 func Starting(cfg *Config) {
-	starting(cfg, NewRuntime(cfg), func() string { return bootID(cfg.runDir) }, slog.Warn)
+	self, err := os.Executable()
+	trial := err == nil && (&Program{Path: self}).onTrial()
+	starting(cfg, NewRuntime(cfg), func() string { return bootID(cfg.runDir) }, trial, slog.Warn)
 }
 
-func starting(cfg *Config, d dockerAPI, boot func() string, log func(msg string, args ...any)) {
+// starting is Starting; trial says that this program is an update on trial.
+func starting(cfg *Config, d dockerAPI, boot func() string, trial bool, log func(msg string, args ...any)) {
 	if err := makeDir(cfg.stateDir, 0o700); err != nil {
 		log("could not make the state directory", "error", err)
 	}
@@ -319,7 +358,7 @@ func starting(cfg *Config, d dockerAPI, boot func() string, log func(msg string,
 		return // New says why
 	}
 	defer unlock()
-	heldBack(cfg, d, runMark{Boot: boot(), Since: time.Now(), Early: true}, log)
+	heldBack(cfg, d, runMark{Boot: boot(), Since: time.Now(), Early: true, Trial: trial}, log)
 }
 
 // heldBack starts the agent's run as beginRun says. If the components that

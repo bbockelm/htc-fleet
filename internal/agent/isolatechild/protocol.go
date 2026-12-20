@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"strings"
 	"sync"
 
 	"github.com/bbockelm/htc-fleet/release"
@@ -25,8 +26,8 @@ const Version = 1
 
 // The longest line of each side, newline included.
 const (
-	MaxWant    = 1 << 20  // agent to process
-	MaxMessage = 64 << 10 // process to agent
+	MaxWant    = 1 << 20   // agent to process
+	MaxMessage = 128 << 10 // process to agent: room for a Status that Cut has cut
 )
 
 // Lengths beyond which the strings of a Status or Log are cut.
@@ -126,6 +127,41 @@ type Log struct {
 	Msg   string `json:"msg"`
 	// Attrs are keys and values, in turn.
 	Attrs []string `json:"attrs,omitempty"`
+}
+
+// Cut cuts the strings of a Status to what a Reader keeps. A report that a
+// Reader would cut is left out instead, and withdrawn, and the rules are not
+// ready: the problem says why.
+func (s *Status) Cut() {
+	s.Ready, s.Problem = clip(s.Ready, maxKey), clip(s.Problem, maxText)
+	r := s.Report
+	if r == nil || max(len(r.BlockedNets), len(r.Gateways), len(r.BlockedNets6), len(r.Gateways6)) <= maxReport {
+		return
+	}
+	s.Report, s.Withdrawn, s.Ready = nil, true, ""
+	s.Problem = fmt.Sprintf("there are too many networks to report: %d blocked, %d gateways",
+		items(r.BlockedNets)+items(r.BlockedNets6), items(r.Gateways)+items(r.Gateways6))
+}
+
+// items counts the items of a list with commas.
+func items(list string) int {
+	if list == "" {
+		return 0
+	}
+	return strings.Count(list, ",") + 1
+}
+
+// WantFits says why a Want cannot be sent, if it cannot.
+func WantFits(w Want) error {
+	w.V = Version
+	line, err := json.Marshal(w)
+	if err != nil {
+		return err
+	}
+	if n := len(line) + 1; n > MaxWant {
+		return fmt.Errorf("it would take %d bytes to send, and the most is %d", n, MaxWant)
+	}
+	return nil
 }
 
 // Writer sends one message to a line. It is safe for concurrent use; once a
