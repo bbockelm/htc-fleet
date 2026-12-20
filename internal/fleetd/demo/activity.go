@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"os"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/htcondor/golang-htcondor/audit"
 )
 
 // activityStep is how long a pretend machine stays in one state.
@@ -107,30 +110,33 @@ func minTime(a, b time.Time) time.Time {
 // pretendActive adds made-up activity to the active machines that are in
 // touch, from where each left off, or else from activityHistory ago for the
 // first fullHistory of them and recentHistory ago for the rest, until now.
-// With most, it stops after the first most machines.
-func pretendActive(ctx context.Context, db *store.Store, now time.Time, most int) error {
+// Those first ones get the records of their updates as well, kept in dir
+// while they are sent, and a few of them are favoured's. With most, it stops
+// after the first most machines.
+func pretendActive(ctx context.Context, db *store.Store, dir, favoured string, now time.Time, most int) error {
 	hosts, err := db.Hosts(ctx)
 	if err != nil {
 		return err
 	}
+	hosts = favour(hosts, func(h *store.Host) bool { return h.Owner == favoured && inTouch(h, now) }, favouredFirst)
 	last, err := db.ActivityNow(ctx, now.Add(-activityHistory))
 	if err != nil {
 		return err
 	}
 	lim := store.ActivityLimits{Keep: 90 * 24 * time.Hour, PerHost: 10 << 20}
-	inTouch := 0
+	touching := 0
 	for _, h := range hosts {
-		if h.State != store.StateActive || h.Status == nil || now.Sub(h.SeenAt) > 30*time.Minute {
+		if !inTouch(h, now) {
 			continue
 		}
-		if most > 0 && inTouch == most {
+		if most > 0 && touching == most {
 			break
 		}
-		history := recentHistory
-		if inTouch < fullHistory {
+		history, full := recentHistory, touching < fullHistory
+		if full {
 			history = activityHistory
 		}
-		inTouch++
+		touching++
 		from := maxTime(now.Add(-history), h.CreatedAt)
 		if iv, ok := last[h.ID]; ok {
 			from = iv.End
@@ -143,6 +149,84 @@ func pretendActive(ctx context.Context, db *store.Store, now time.Time, most int
 		if _, err := db.TakeActivity(ctx, h.ID, stream, 1, records, lim, func(s string, _ int) string { return s }); err != nil {
 			return fmt.Errorf("machine %s: %w", h.ID, err)
 		}
+		if full {
+			if err := pretendMarks(ctx, db, dir, h, from, now); err != nil {
+				return fmt.Errorf("machine %s: %w", h.ID, err)
+			}
+		}
 	}
 	return nil
+}
+
+// pretendMarks adds to a machine's trail its updates from from to to, those
+// that pretendActivity shows: the worker drained, then the release proven.
+// Now and then the agent was updated the hour after.
+func pretendMarks(ctx context.Context, db *store.Store, dir string, h *store.Host, from, to time.Time) error {
+	type mark struct {
+		at                    time.Time
+		event, target, reason string
+		details               map[string]any
+	}
+	var marks []mark
+	for at := from.Truncate(activityStep); at.Before(to); at = at.Add(activityStep) {
+		local := at.Local()
+		if local.Hour() != 3 || local.Minute() != 0 || roll(h.ID, at.Truncate(24*time.Hour), "update") >= 0.2 {
+			continue
+		}
+		if at.Before(from) || !at.Add(20*time.Minute).Before(to) {
+			continue
+		}
+		marks = append(marks,
+			mark{at, "zygote.component.draining", "ep", "release sample 1.1", map[string]any{"LimitSeconds": 600}},
+			mark{at.Add(20 * time.Minute), "zygote.release.proven", "sha256:demo", "", map[string]any{"Name": "sample", "Version": "1.1", "Epoch": 1}})
+		if roll(h.ID, at, "agent") < 0.3 {
+			marks = append(marks, mark{at.Add(time.Hour), "zygote.update.proven", "sha256:agent", "", map[string]any{"Version": "1.1.0"}})
+		}
+	}
+	if len(marks) == 0 {
+		return nil
+	}
+	sub, err := os.MkdirTemp(dir, "marks-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(sub) }()
+	t, err := testhost.OpenTrail(sub, h.Machine.Hostname)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = t.Close() }()
+	for _, m := range marks {
+		e := audit.NewAppEvent(m.event, "agent")
+		e.Time, e.Target, e.Outcome, e.Reason, e.Details = m.at, m.target, audit.OutcomeSuccess, m.reason, m.details
+		t.Note(e)
+	}
+	b, err := t.Batch(ctx, 1, len(marks)+10)
+	if err != nil {
+		return err
+	}
+	_, err = db.TakeTrail(ctx, h.ID, b.StreamID, b.First, b.Lines, store.TrailLimits{PerHost: 10 << 20, Total: 1 << 30}, func(s string, _ int) string { return s })
+	return err
+}
+
+// favouredFirst is how many of the machines with days of activity are the
+// favoured person's.
+const favouredFirst = 5
+
+// favour puts the first n hosts that ok takes first.
+func favour(hosts []*store.Host, ok func(*store.Host) bool, n int) []*store.Host {
+	var first, rest []*store.Host
+	for _, h := range hosts {
+		if len(first) < n && ok(h) {
+			first = append(first, h)
+		} else {
+			rest = append(rest, h)
+		}
+	}
+	return append(first, rest...)
+}
+
+// inTouch says whether a pretend machine is active and in touch.
+func inTouch(h *store.Host, now time.Time) bool {
+	return h.State == store.StateActive && h.Status != nil && now.Sub(h.SeenAt) <= 30*time.Minute
 }

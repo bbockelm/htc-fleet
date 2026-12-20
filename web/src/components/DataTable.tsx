@@ -11,6 +11,9 @@ interface Looks<T> {
   rowKey: (row: T) => string;
   // scroll keeps the rows within a fixed height, under their headings.
   scroll?: boolean;
+  // wide lets a table with many columns scroll sideways.
+  wide?: boolean;
+  rowClass?: (row: T) => string;
 }
 
 // DataTable shows rows that are all here, sorted and filtered as the view
@@ -21,8 +24,24 @@ export function DataTable<T>({
   noun,
   small = 1,
   placeholder,
+  extra,
+  actions,
+  empty,
   ...rest
-}: Rules<T> & Looks<T> & { rows: T[]; view: View; noun: string; small?: number; placeholder?: string }) {
+}: Rules<T> &
+  Looks<T> & {
+    rows: T[];
+    view: View;
+    noun: string;
+    small?: number;
+    placeholder?: string;
+    // extra are choices that come before the filters.
+    extra?: React.ReactNode;
+    // actions are what may be done with the rows that match, on all pages.
+    actions?: (matching: T[]) => React.ReactNode;
+    // empty says what having no rows means.
+    empty?: string;
+  }) {
   const { columns, filters = [], words, sort } = rest;
   const shown = choose(rows, { columns, filters, words, sort }, view, pageSize);
   const picks = filters.map((f) => ({ f, options: choices(rows, f, view.get(f.key)) })).filter(({ f, options }) => options.length > 1 || view.get(f.key));
@@ -30,9 +49,10 @@ export function DataTable<T>({
   const tools = rows.length > small || active.length > 0;
   return (
     <div className="space-y-3">
-      {tools && (
+      {(tools || extra) && (
         <Tools label={`Filter: ${rest.label}`}>
-          {words && <TextFilter id={`${noun}-find`} label="Find" placeholder={placeholder} value={view.get('q')} onChange={(q) => view.set({ q })} wide />}
+          {tools && words && <TextFilter id={`${noun}-find`} label="Find" placeholder={placeholder} value={view.get('q')} onChange={(q) => view.set({ q })} wide />}
+          {extra}
           {picks.map(({ f, options }) => (
             <Choice key={f.key} id={`${noun}-${f.key}`} label={f.head} value={view.get(f.key)} onChange={(v) => view.set({ [f.key]: v })}>
               {options.map((o) => (
@@ -45,9 +65,10 @@ export function DataTable<T>({
           <SortChoice id={`${noun}-sort`} columns={columns} view={view} fallback={sort} />
         </Tools>
       )}
+      {actions?.(shown.all)}
       {tools && <Found shown={shown.matching} all={rows.length} onClear={active.length > 0 ? () => view.set(cleared(active)) : undefined} />}
       {shown.matching === 0 ? (
-        <Nothing filtered={active.length > 0} />
+        <Nothing filtered={active.length > 0} empty={empty} />
       ) : (
         <Table {...rest} rows={shown.rows} view={view} fallback={sort} />
       )}
@@ -83,8 +104,8 @@ export function Found({ shown, all, most = Infinity, onClear }: { shown: number;
   );
 }
 
-export function Nothing({ filtered }: { filtered: boolean }) {
-  return <p className="rounded-lg border border-line bg-card p-4 text-sm">{filtered ? 'Nothing matches these filters.' : 'There is nothing here yet.'}</p>;
+export function Nothing({ filtered, empty = 'There is nothing here yet.' }: { filtered: boolean; empty?: string }) {
+  return <p className="rounded-lg border border-line bg-card p-4 text-sm">{filtered ? 'Nothing matches these filters.' : empty}</p>;
 }
 
 // useDraft is what a field holds while a person types. It is reported once
@@ -202,17 +223,20 @@ export function SortChoice<T>({ id, columns, view, fallback }: { id: string; col
 
 // Table is a table on a wide screen and a stack of cards on a phone. The
 // first column names the row.
-export function Table<T>({ columns, rows, view, fallback, label, rowKey, scroll }: Looks<T> & { columns: Column<T>[]; rows: T[]; view: View; fallback: string }) {
+export function Table<T>({ columns, rows, view, fallback, label, rowKey, scroll, wide, rowClass }: Looks<T> & { columns: Column<T>[]; rows: T[]; view: View; fallback: string }) {
   const by = order(view, fallback);
+  const pad = wide ? 'px-3' : 'px-4';
+  const cellPad = wide ? 'md:px-3 md:py-2.5 md:align-middle' : 'md:px-4 md:py-3 md:align-top';
+  const side = (c: Column<T>) => (c.figures ? 'text-right' : '');
   return (
-    <div className={`rounded-lg border border-line bg-card ${scroll ? 'max-h-[28rem] overflow-y-auto' : ''}`} tabIndex={scroll ? 0 : undefined}>
+    <div className={`rounded-lg border border-line bg-card ${scroll ? 'max-h-[28rem] overflow-y-auto' : ''} ${wide ? 'md:overflow-x-auto' : ''}`} tabIndex={scroll ? 0 : undefined}>
       <table aria-label={label} className="w-full text-sm">
         <thead className={`hidden border-b border-line text-left text-muted md:table-header-group ${scroll ? 'sticky top-0 z-[1] bg-card' : ''}`}>
           <tr>
             {columns.map((c) => {
               if (!c.sort) {
                 return (
-                  <th key={c.key} scope="col" className="px-4 py-2 font-medium whitespace-nowrap">
+                  <th key={c.key} scope="col" className={`${pad} py-2 font-medium whitespace-nowrap ${side(c)}`}>
                     {c.head}
                   </th>
                 );
@@ -220,7 +244,7 @@ export function Table<T>({ columns, rows, view, fallback, label, rowKey, scroll 
               const on = by.key === c.key;
               const down = on ? !by.down : !!c.down;
               return (
-                <th key={c.key} scope="col" aria-sort={on ? (by.down ? 'descending' : 'ascending') : 'none'} className="px-4 py-2 font-medium whitespace-nowrap">
+                <th key={c.key} scope="col" aria-sort={on ? (by.down ? 'descending' : 'ascending') : 'none'} className={`${pad} py-2 font-medium whitespace-nowrap ${side(c)}`}>
                   <button type="button" className="inline-flex min-h-8 items-center gap-1 hover:text-strong" onClick={() => view.set({ sort: (down ? '-' : '') + c.key })}>
                     {c.head}
                     <span aria-hidden="true" className={on ? 'text-strong' : 'opacity-40'}>
@@ -234,14 +258,14 @@ export function Table<T>({ columns, rows, view, fallback, label, rowKey, scroll 
         </thead>
         <tbody className="divide-y divide-line">
           {rows.map((r) => (
-            <tr key={rowKey(r)} className="block px-4 py-3 md:table-row md:p-0">
+            <tr key={rowKey(r)} className={`block px-4 py-3 md:table-row md:p-0 ${rowClass?.(r) ?? ''}`}>
               {columns.map((c, i) =>
                 i === 0 ? (
-                  <td key={c.key} className="block pb-1 md:table-cell md:px-4 md:py-3 md:align-top">
+                  <td key={c.key} className={`block pb-1 md:table-cell ${cellPad} ${c.figures ? 'tabular-nums md:text-right' : ''}`}>
                     {c.cell(r)}
                   </td>
                 ) : (
-                  <td key={c.key} className="flex gap-2 py-0.5 md:table-cell md:px-4 md:py-3 md:align-top">
+                  <td key={c.key} className={`flex gap-2 py-0.5 md:table-cell ${cellPad} ${c.figures ? 'tabular-nums md:text-right md:whitespace-nowrap' : ''}`}>
                     <span className="w-28 shrink-0 text-muted md:hidden">{c.head}</span>
                     <div className="min-w-0 wrap-anywhere">{c.cell(r)}</div>
                   </td>

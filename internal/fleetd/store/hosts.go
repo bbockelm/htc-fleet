@@ -377,15 +377,21 @@ func stateOf(ctx context.Context, t *sql.Tx, id string) (state string, seen int6
 
 func mustBeActive(ctx context.Context, t *sql.Tx, id string) error {
 	state, _, err := stateOf(ctx, t, id)
-	switch {
-	case err != nil:
+	if err != nil {
 		return err
-	case state == StateRevoked:
-		return ErrRevoked
-	case state != StateActive:
-		return ErrState
 	}
-	return nil
+	return activeState(state)
+}
+
+// activeState refuses a state other than active.
+func activeState(state string) error {
+	switch state {
+	case StateActive:
+		return nil
+	case StateRevoked:
+		return ErrRevoked
+	}
+	return ErrState
 }
 
 // seenEvery limits how often a host's last contact is written.

@@ -41,6 +41,8 @@ export interface Column<T> {
   down?: boolean;
   // ways names the two orders, for the list on a phone.
   ways?: [string, string];
+  // figures are set to the right, so that their digits line up.
+  figures?: boolean;
 }
 
 export interface Filter<T> {
@@ -70,6 +72,8 @@ const list = (v: string | string[]) => (Array.isArray(v) ? v : [v]);
 
 export interface Shown<T> {
   rows: T[];
+  // all are the matching rows of every page.
+  all: T[];
   matching: number;
   page: number;
   pages: number;
@@ -102,7 +106,7 @@ export function choose<T>(rows: T[], rules: Rules<T>, view: View, size: number):
   }
   const pages = Math.max(1, Math.ceil(found.length / size));
   const page = Math.min(pages, Math.max(1, Math.floor(Number(view.get('page'))) || 1));
-  return { rows: found.slice((page - 1) * size, page * size), matching: found.length, page, pages };
+  return { rows: found.slice((page - 1) * size, page * size), all: found, matching: found.length, page, pages };
 }
 
 // choices are what there is to choose from in a filter.

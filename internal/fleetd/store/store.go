@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,6 +42,12 @@ type Store struct {
 	Settings KeySettings
 
 	maxContacts int
+	intake      *intakeStatements
+
+	// The sums of all time, of the days that are over.
+	past   pastDays
+	owners ownerTotals
+	spans  spanTotals
 }
 
 // Times are milliseconds since the epoch; 0 is no time.
@@ -289,7 +296,8 @@ CREATE TABLE IF NOT EXISTS trail (
 CREATE INDEX IF NOT EXISTS trail_at ON trail(at, id);
 CREATE INDEX IF NOT EXISTS trail_host ON trail(host_id, at, id);
 CREATE INDEX IF NOT EXISTS trail_received ON trail(received_at);
-CREATE INDEX IF NOT EXISTS trail_event ON trail(event);
+CREATE INDEX IF NOT EXISTS trail_event_at ON trail(event, at);
+DROP INDEX IF EXISTS trail_event;
 CREATE INDEX IF NOT EXISTS trail_host_event ON trail(host_id, event);
 CREATE TRIGGER IF NOT EXISTS trail_no_update BEFORE UPDATE ON trail
 	BEGIN SELECT RAISE(ABORT, 'audit trails are append-only'); END;
@@ -383,6 +391,16 @@ CREATE TABLE IF NOT EXISTS activity_daily (
 );
 CREATE INDEX IF NOT EXISTS activity_daily_at ON activity_daily(day_ms);
 CREATE INDEX IF NOT EXISTS activity_daily_owner ON activity_daily(owner, day_ms);
+-- Holds all that the leaderboard sums.
+CREATE INDEX IF NOT EXISTS activity_daily_sums ON activity_daily(host_id, day_ms, working_ms, ready_ms, cpu_core_s, gpu_s);
+-- How people appear on the leaderboard of people. hidden is set by staff.
+CREATE TABLE IF NOT EXISTS leaderboard_names (
+	principal    TEXT PRIMARY KEY,
+	display_name TEXT NOT NULL,
+	shown        INTEGER NOT NULL DEFAULT 0,
+	hidden       INTEGER NOT NULL DEFAULT 0,
+	updated_at   INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS audit_host ON audit(host_id, id);
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at, id);
 CREATE INDEX IF NOT EXISTS audit_event ON audit(event, id);
@@ -531,7 +549,11 @@ func Open(path string, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
-	return &Store{db: db, read: read, now: now, audited: make(chan struct{}, 1), maxContacts: maxContacts}, nil
+	intake, err := prepareIntake(context.Background(), db)
+	if err != nil {
+		return nil, errors.Join(err, read.Close(), db.Close())
+	}
+	return &Store{db: db, read: read, now: now, audited: make(chan struct{}, 1), maxContacts: maxContacts, intake: intake}, nil
 }
 
 // connect opens path. txlock is how a transaction begins, if not the
@@ -622,7 +644,8 @@ const keepRequests = 24 * time.Hour
 // Prune deletes what has expired.
 func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 	now := s.now()
-	return s.tx(ctx, func(t *sql.Tx) error {
+	var forgotten []string
+	err := s.tx(ctx, func(t *sql.Tx) error {
 		if err := s.auditLapsed(ctx, t, now, keep); err != nil {
 			return err
 		}
@@ -664,16 +687,22 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			}
 		}
 		// After what is about them.
-		return forgetPeople(ctx, t, now.Add(-max(keep.People, keep.Session)))
+		var err error
+		forgotten, err = forgetPeople(ctx, t, now.Add(-max(keep.People, keep.Session)))
+		return err
 	})
+	if err == nil {
+		s.past.note(forgotten...)
+	}
+	return err
 }
 
 // forgetPeople deletes the people who have not signed in since before and
-// whom nothing needs, and empties the owner of their machines' days. The
-// audit log keeps the principal. A session's principal is encrypted, but
-// each sign-in sets last_at, so somebody with a session signed in within
-// Lifetimes.Session.
-func forgetPeople(ctx context.Context, t *sql.Tx, before time.Time) error {
+// whom nothing needs, their names on the leaderboard, and the owner of their
+// machines' days, and returns those machines. The audit log keeps the
+// principal. A session's principal is encrypted, but each sign-in sets
+// last_at, so somebody with a session signed in within Lifetimes.Session.
+func forgetPeople(ctx context.Context, t *sql.Tx, before time.Time) (hosts []string, err error) {
 	rows, err := t.QueryContext(ctx, `DELETE FROM people WHERE last_at < ? AND principal NOT IN (SELECT owner FROM hosts)
 		AND principal NOT IN (SELECT principal FROM enroll_grants)
 		AND principal NOT IN (SELECT by FROM enroll_grants)
@@ -681,25 +710,41 @@ func forgetPeople(ctx context.Context, t *sql.Tx, before time.Time) error {
 		AND principal NOT IN (SELECT principal FROM team_requests)
 		AND principal NOT IN (SELECT value FROM institution_admins WHERE kind = 'person') RETURNING principal`, millis(before))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var gone []string
 	for rows.Next() {
 		var p string
 		if err := rows.Scan(&p); err != nil {
-			return errors.Join(err, rows.Close())
+			return nil, errors.Join(err, rows.Close())
 		}
 		gone = append(gone, p)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
+		return nil, err
 	}
 	for _, p := range gone {
-		if _, err := t.ExecContext(ctx, `UPDATE activity_daily SET owner = '' WHERE owner = ?`, p); err != nil {
-			return err
+		days, err := t.QueryContext(ctx, `UPDATE activity_daily SET owner = '' WHERE owner = ? RETURNING host_id`, p)
+		if err != nil {
+			return nil, err
+		}
+		for days.Next() {
+			var h string
+			if err := days.Scan(&h); err != nil {
+				return nil, errors.Join(err, days.Close())
+			}
+			if !slices.Contains(hosts, h) {
+				hosts = append(hosts, h)
+			}
+		}
+		if err := errors.Join(days.Err(), days.Close()); err != nil {
+			return nil, err
+		}
+		if _, err := t.ExecContext(ctx, `DELETE FROM leaderboard_names WHERE principal = ?`, p); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return hosts, nil
 }
 
 // auditLapsed notes the requests and claims that Prune is about to delete.

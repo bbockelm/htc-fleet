@@ -610,26 +610,148 @@ export type BoardUnit = 'teams' | 'institutions';
 export type BoardPeriod = '7d' | 'all';
 export type BoardBy = 'gpu' | 'cpu';
 
-// BoardEntry is a team or an institution on the leaderboard. Without totals,
-// the hours and the rank are null.
-export interface BoardEntry {
+// Lent is which machines somebody has in the fleet now, with what kinds they
+// are, the most common first.
+interface Lent {
+  machines: number;
+  products: string[];
+  gpus: boolean;
+}
+
+// Contribution is what machines gave, in hours. Offered hours are those in
+// which they were ready for jobs, with or without one running.
+interface Contribution {
+  gpu_hours: number;
+  core_hours: number;
+  hours: number;
+  offered_hours: number;
+}
+
+// BoardEntry is a team or an institution on the leaderboard.
+export interface BoardEntry extends Lent, Contribution {
   id: string;
   title: string;
   institution?: Ref;
   teams?: number;
-  machines: number;
+  mine: boolean;
+  // A team that only staff see has no rank.
+  visible: boolean;
   rank: number | null;
-  gpu_hours: number | null;
-  core_hours: number | null;
-  hours: number | null;
 }
 
 export interface Board {
   unit: BoardUnit;
   period: BoardPeriod;
   by: BoardBy;
-  totals: 'ready' | 'pending';
   entries: BoardEntry[];
+}
+
+// Contributor is a person on the leaderboard. name is the one they chose to
+// show. Only staff are told who it is.
+export interface Contributor extends Lent, Contribution {
+  rank: number | null;
+  you: boolean;
+  name?: string;
+  person?: Person;
+  hidden?: boolean;
+}
+
+// BoardSelf is how the person who reads the leaderboard appears on it.
+export interface BoardSelf {
+  shown: boolean;
+  name: string;
+  hidden: boolean;
+  machines: number;
+}
+
+export interface PeopleBoard {
+  period: BoardPeriod;
+  by: BoardBy;
+  entries: Contributor[];
+  you: BoardSelf;
+}
+
+export type ActivityState = 'working' | 'ready' | 'owner' | 'paused' | 'updating' | 'problem' | 'off';
+export type ActivityPeriod = '24h' | '7d';
+
+// ActivityTotals add up what machines did. states are seconds. Bytes are left
+// out where the person may not read them; with bytes_to, they are those of
+// the days from bytes_from to it.
+export interface ActivityTotals {
+  states: Partial<Record<ActivityState, number>>;
+  cpu_core_s: number;
+  gpu_s: number;
+  jobs_done: number;
+  jobs_cut: number;
+  bytes_in?: number;
+  bytes_out?: number;
+  bytes_from?: string;
+  bytes_to?: string;
+}
+
+// ActivityBucket is an hour or a day.
+export interface ActivityBucket extends ActivityTotals {
+  start: string;
+}
+
+export interface ActivitySpan {
+  start: string;
+  end: string;
+  state: ActivityState;
+  why?: string;
+}
+
+export type MarkKind = 'update' | 'rollback' | 'agent' | 'agent_rollback' | 'drain' | 'pause' | 'resume';
+
+export interface ActivityMark {
+  at: string;
+  kind: MarkKind;
+  name?: string;
+  reason?: string;
+  // how many machines, for a mark of several
+  hosts?: number;
+}
+
+export interface ActivityNow {
+  state: ActivityState;
+  why?: string;
+  since?: string;
+}
+
+export interface MachineActivity {
+  from: string;
+  to: string;
+  gpus: boolean;
+  now: ActivityNow;
+  spans: ActivitySpan[];
+  hours: ActivityBucket[];
+  markers: ActivityMark[];
+  totals: ActivityTotals;
+  // change compares with the period before, as fractions of it.
+  change?: { working?: number; gpu?: number };
+}
+
+export interface ActivityMachine {
+  id: string;
+  label: string;
+  owner: string;
+  owner_person: Person;
+  product: string;
+  gpus: boolean;
+  now: ActivityNow;
+  totals: ActivityTotals;
+  days?: ActivityBucket[];
+}
+
+export interface MyActivity {
+  from: string;
+  to: string;
+  machines: ActivityMachine[];
+}
+
+export interface FleetActivity extends MyActivity {
+  buckets: ActivityBucket[];
+  markers: ActivityMark[];
 }
 
 export class ApiError extends Error {
@@ -667,6 +789,10 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown, sig
 }
 
 const id = encodeURIComponent;
+
+// clockOffset is how many minutes this clock is ahead of UTC. Days begin at
+// its midnight.
+const clockOffset = () => -new Date().getTimezoneOffset();
 
 // Either of a machine or, without one, of the fleet.
 const auditPath = (machine: string | undefined, rest: string, query: URLSearchParams) =>
@@ -746,5 +872,16 @@ export const api = {
   setInstitutionAdmins: (i: string, people: string[], groups: string[]) => call('POST', `/institutions/${id(i)}/admins`, { people, groups }),
   renameInstitution: (i: string, title: string) => call('POST', `/institutions/${id(i)}/rename`, { title }),
   deleteInstitution: (i: string) => call('POST', `/institutions/${id(i)}/delete`),
+  machineActivity: (m: string, period: ActivityPeriod) => call<MachineActivity>('GET', `/machines/${id(m)}/activity?period=${period}`),
+  myActivity: () => call<MyActivity>('GET', `/machines/activity?period=7d&offset=${clockOffset()}`),
+  // fleetActivity is that of all machines, with each one's totals.
+  fleetActivity: () => call<FleetActivity>('GET', '/fleet/activity?period=7d'),
+  // selectedActivity is that of some, only summed.
+  selectedActivity: (hosts: string[], signal?: AbortSignal) => call<FleetActivity>('POST', '/fleet/activity', { period: '7d', hosts, summed: true }, signal),
+  fleetDays: (hosts: string[]) =>
+    call<{ days: Record<string, ActivityBucket[]> }>('POST', '/fleet/activity/days', { hosts, offset: clockOffset() }).then((r) => r.days),
+  peopleBoard: (period: BoardPeriod, by: BoardBy) => call<PeopleBoard>('GET', `/leaderboard?period=${period}&by=${by}`),
+  setBoardName: (shown: boolean, name: string) => call('POST', '/me/leaderboard', { shown, name }),
+  hideOnBoard: (person: string, hidden: boolean) => call('POST', '/leaderboard/people', { person, hidden }),
   board: (unit: BoardUnit, period: BoardPeriod, by: BoardBy) => call<Board>('GET', `/leaderboard/teams?unit=${unit}&period=${period}&by=${by}`),
 };
