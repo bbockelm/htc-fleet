@@ -91,9 +91,28 @@ func Unregister(ctx context.Context, out io.Writer) error {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(&said, "the service did not remove the distribution: %v\n", err)
+		err = errors.Join(err, reportEvent(eventlog.Warning, "Before stopping the htc-wsl service, the uninstall asked it to remove the "+
+			"distribution, and it did not; the uninstall goes on, and removes it without the service. This is what came back:\n"+said.String()))
 	}
 	return errors.Join(err, os.WriteFile(filepath.Join(filepath.Dir(p.Log), unregisterLog),
 		[]byte(strings.ReplaceAll(said.String(), "\n", "\r\n")), 0o600))
+}
+
+// logsBefore is what Unregister and the service wrote, read before remove
+// deletes it.
+func logsBefore(p Paths) string {
+	var b strings.Builder
+	//nolint:gosec // htc-wsl's own log directory
+	if text, err := os.ReadFile(filepath.Join(filepath.Dir(p.Log), unregisterLog)); err == nil {
+		b.WriteString("\nWhat the service said when the uninstall asked it to remove the distribution:\n" +
+			strings.ReplaceAll(string(text), "\r\n", "\n"))
+	} else {
+		fmt.Fprintf(&b, "\nNothing came back from the service before it stopped: %v\n", err)
+	}
+	if lines, err := tail(p.Log, 60); err == nil {
+		b.WriteString("\nThe end of htc-wsl.log:\n" + strings.Join(lines, "\n") + "\n")
+	}
+	return b.String()
 }
 
 // removeWait is how long Remove tries again what Windows still has in use:
@@ -112,6 +131,7 @@ func Remove(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	before := logsBefore(p)
 	var said strings.Builder
 	out = io.MultiWriter(out, &said)
 	err = remove(ctx, p, out)
@@ -119,12 +139,10 @@ func Remove(ctx context.Context, out io.Writer) error {
 		return nil
 	}
 	_, _ = fmt.Fprintln(&said, err)
+	said.WriteString(before)
 	dir := filepath.Dir(p.Log)
-	//nolint:gosec // htc-wsl's own log directory
-	if before, rerr := os.ReadFile(filepath.Join(dir, unregisterLog)); rerr == nil {
-		said.WriteString("\nBefore the service stopped, it said:\n" + strings.ReplaceAll(string(before), "\r\n", "\n"))
-	}
-	err = errors.Join(err, reportLeft(filepath.Join(dir, "remove.log"), said.String()))
+	err = errors.Join(err, reportEvent(eventlog.Error, "Uninstalling HTC Fleet left some of it on this PC; "+
+		filepath.Join(dir, "remove.log")+" has this:\n"+said.String()))
 	for _, d := range []string{p.Data, dir} {
 		if merr := mkdirACL(d, sddlAdmins); merr != nil {
 			return errors.Join(err, merr)
@@ -137,19 +155,9 @@ func remove(ctx context.Context, p Paths, out io.Writer) error {
 	say := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format+"\n", args...) }
 	var errs []error
 	if sess, err := Logon(p); err == nil {
-		// wsl.exe may not work here, so the registration is read directly.
-		registered, rerr := sess.registeredInRegistry()
-		switch {
-		case rerr == nil && !registered:
-			say("the distribution is not registered")
-		default:
-			if rerr != nil {
-				say("whether the distribution is registered is not known: %v", rerr)
-			}
-			if err := sess.unregister(ctx, say); err != nil {
-				errs = append(errs, err)
-				say("%s", sess.where())
-			}
+		if err := sess.unregister(ctx, say); err != nil {
+			errs = append(errs, err)
+			say("%s", sess.where())
 		}
 		sess.Close()
 	} else {
@@ -165,10 +173,11 @@ func remove(ctx context.Context, p Paths, out io.Writer) error {
 // eventSource is the source of htc-wsl's events in the Application log.
 const eventSource = "htc-wsl"
 
-// reportLeft puts what remove said into the Application event log, where
-// whoever uninstalled will see it.
-func reportLeft(file, said string) error {
-	if err := eventlog.InstallAsEventCreate(eventSource, eventlog.Error); err != nil && !strings.HasSuffix(err.Error(), "already exists") {
+// reportEvent puts an event of the uninstall into the Application event log,
+// where whoever uninstalled will see it: eventlog.Error or eventlog.Warning.
+func reportEvent(kind uint32, text string) error {
+	if err := eventlog.InstallAsEventCreate(eventSource, eventlog.Error|eventlog.Warning); err != nil &&
+		!strings.HasSuffix(err.Error(), "already exists") {
 		return fmt.Errorf("the event source: %w", err)
 	}
 	l, err := eventlog.Open(eventSource)
@@ -176,14 +185,31 @@ func reportLeft(file, said string) error {
 		return err
 	}
 	defer func() { _ = l.Close() }()
-	return l.Error(1, "Uninstalling HTC Fleet left some of it on this PC; "+file+" has this:\r\n"+
-		strings.ReplaceAll(said, "\n", "\r\n"))
+	text = strings.ReplaceAll(text, "\n", "\r\n")
+	if kind == eventlog.Warning {
+		return l.Warning(2, text)
+	}
+	return l.Error(1, text)
+}
+
+// registered says whether htc-fleet has its distribution: from its registry,
+// or, if that cannot be read, from wsl.exe.
+func (s *Session) registered(ctx context.Context) (bool, error) {
+	registered, err := s.registeredInRegistry()
+	if err == nil {
+		return registered, nil
+	}
+	registered, werr := s.Registered(ctx)
+	if werr != nil {
+		return false, errors.Join(fmt.Errorf("htc-fleet's registry: %w", err), werr)
+	}
+	return registered, nil
 }
 
 // unregister has htc-zygote leave the fleet, and deletes the distribution and
 // its disk.
 func (s *Session) unregister(ctx context.Context, say func(string, ...any)) error {
-	registered, err := s.Registered(ctx)
+	registered, err := s.registered(ctx)
 	if err != nil {
 		say("whether the distribution is registered is not known: %v", err)
 	} else if !registered {
@@ -200,7 +226,7 @@ func (s *Session) unregister(ctx context.Context, say func(string, ...any)) erro
 	err = until(ctx, removeWait, func() error {
 		_, err := s.WSL(ctx, "--unregister", wsl.Distribution)
 		if err != nil {
-			if registered, rerr := s.Registered(ctx); rerr == nil && !registered {
+			if registered, rerr := s.registered(ctx); rerr == nil && !registered {
 				return nil
 			}
 		}

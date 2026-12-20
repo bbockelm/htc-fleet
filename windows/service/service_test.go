@@ -789,8 +789,8 @@ func TestServiceUninstall(t *testing.T) {
 	s, _ := start(t, f)
 	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
 	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
-	if _, code := admin.do(Uninstall); code != "2" {
-		t.Errorf("an administrator uninstalled: %s", code)
+	if lines, code := admin.do(Uninstall); code != "2" || len(lines) != 1 || !strings.Contains(lines[0], `PC\it`) {
+		t.Errorf("an administrator uninstalled: %s %q", code, lines)
 	}
 	installer := newClient(t, s, Client{User: `NT AUTHORITY\SYSTEM`, Admin: true, System: true})
 	if lines, code := installer.do(Uninstall); code != "0" || !slices.Contains(lines, "unregistered") {

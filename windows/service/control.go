@@ -110,6 +110,11 @@ func (s *Service) control(ctx context.Context, name string, c Client, line func(
 	settings := s.settings
 	s.mu.Unlock()
 	if !Allowed(name, c, settings) {
+		if name == Uninstall {
+			s.logf("%s asked to remove the distribution, and only LocalSystem may", who(c))
+			line(fmt.Sprintf("only LocalSystem may do that; this client is %s, in session %d", who(c), c.Session))
+			return 2
+		}
 		if name == "pause" || name == "resume" {
 			line("only administrators may " + name + " lending on this PC")
 		} else {
