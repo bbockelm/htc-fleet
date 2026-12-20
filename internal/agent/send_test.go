@@ -734,3 +734,27 @@ func TestDockerProblemReported(t *testing.T) {
 		w.until("no Docker problem", time.Minute, func() bool { return w.fleet.Status().DockerProblem == "" })
 	})
 }
+
+// A source that begins to wait while another keeps having more takes its
+// turn after it, and is not left waiting until the other has none.
+func TestSendsTakeTurns(t *testing.T) {
+	sp, err := openSpoolIn(t.TempDir(), 1<<20, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(name string) {
+		if err := sp.add(name, storedLine{Time: time.Now(), Text: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &sender{spool: sp}
+	add("agent")
+	if !s.someLogs() || !slices.Equal(s.sources, []string{"agent"}) {
+		t.Fatalf("%q", s.sources)
+	}
+	add("ep")
+	add("vpn")
+	if !s.someLogs() || !slices.Equal(s.sources, []string{"agent", "ep", "vpn"}) {
+		t.Errorf("%q", s.sources)
+	}
+}
