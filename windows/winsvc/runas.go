@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -159,4 +161,56 @@ func envBlock(env []string) ([]uint16, error) {
 		block = append(block, 0)
 	}
 	return append(block, 0), nil
+}
+
+// where says, for remove.log, in what this process runs and what runAs
+// gives a program of the session.
+func (s *Session) where() string {
+	var b strings.Builder
+	b.WriteString("This process:")
+	var session uint32
+	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session); err == nil {
+		fmt.Fprintf(&b, " session %d,", session)
+	}
+	runtime.LockOSThread()
+	station, _, _ := procGetProcessWindowStation.Call()
+	desktop, _, _ := procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
+	runtime.UnlockOSThread()
+	fmt.Fprintf(&b, " window station %q, desktop %q,", objectName(station), objectName(desktop))
+	var job int32
+	if r, _, err := procIsProcessInJob.Call(uintptr(windows.CurrentProcess()), 0, uintptr(unsafe.Pointer(&job))); r == 0 {
+		fmt.Fprintf(&b, " in a job: %v.", err)
+	} else {
+		fmt.Fprintf(&b, " in a job: %v.", job != 0)
+	}
+	b.WriteString(" htc-fleet's environment:")
+	env, err := s.Token.Environ(false)
+	if err != nil {
+		fmt.Fprintf(&b, " %v", err)
+	}
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(name) {
+		case "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "USERNAME", "SYSTEMROOT", "PATH":
+			fmt.Fprintf(&b, "\n  %s=%s", name, value)
+		default:
+			fmt.Fprintf(&b, "\n  %s", name)
+		}
+	}
+	return b.String()
+}
+
+// objectName is the name of a window station or desktop.
+func objectName(h uintptr) string {
+	if h == 0 {
+		return "(none)"
+	}
+	const uoiName = 2
+	buf := make([]uint16, 256)
+	var need uint32
+	r, _, err := procGetUserObjectInformationW.Call(h, uoiName, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*2), uintptr(unsafe.Pointer(&need)))
+	if r == 0 {
+		return "(" + err.Error() + ")"
+	}
+	return windows.UTF16ToString(buf)
 }

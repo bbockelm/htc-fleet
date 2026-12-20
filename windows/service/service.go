@@ -53,6 +53,9 @@ type Platform interface {
 	KeepAwake(on bool)
 	// Logs is the end of the service's log.
 	Logs() ([]string, error)
+	// Unregister has htc-zygote leave the fleet, and removes the
+	// distribution and stops WSL's virtual machine. The link does not run.
+	Unregister(ctx context.Context, line func(string)) error
 }
 
 // Timing of the service. Tests shorten it.
@@ -99,6 +102,15 @@ type Service struct {
 	distress  time.Time     // when fleetd may hear of the link again
 	sent      chan struct{} // closed when a round of reports has gone out
 	backlog   []string      // log lines from while the link was down
+
+	leave   chan leaveRequest // Uninstall, to Run
+	leaving *leaveRequest     // what ended the link; Run's alone
+}
+
+// leaveRequest is an Uninstall waiting for Run.
+type leaveRequest struct {
+	line func(string)
+	done chan error
 }
 
 // maxBacklog is how many log lines wait for the link.
@@ -133,7 +145,7 @@ func (c *linkConn) send(r *wsl.Report) error {
 // New makes the service.
 func New(p Platform, logger *log.Logger) *Service {
 	return &Service{P: p, Log: logger, Timing: DefaultTiming, poke: make(chan struct{}, 1),
-		waiters: map[string]*waiter{}, sent: make(chan struct{})}
+		waiters: map[string]*waiter{}, sent: make(chan struct{}), leave: make(chan leaveRequest)}
 }
 
 // Poke has the service send the owner's and the host's reports now, for
@@ -186,6 +198,9 @@ func (s *Service) WaitReported(ctx context.Context, d time.Duration) {
 // errRestarted ends a link whose distribution the service restarted.
 var errRestarted = errors.New("the distribution is restarting")
 
+// errLeaving ends the link for Uninstall.
+var errLeaving = errors.New("the distribution is being removed")
+
 // Run keeps the link running until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	wait := s.Timing.Backoff
@@ -193,6 +208,10 @@ func (s *Service) Run(ctx context.Context) {
 		started := time.Now()
 		err := s.runLink(ctx)
 		if ctx.Err() != nil {
+			return
+		}
+		if s.leaving != nil {
+			s.removed(ctx, *s.leaving)
 			return
 		}
 		s.mu.Lock()
@@ -222,9 +241,56 @@ func (s *Service) Run(ctx context.Context) {
 		case <-ctx.Done():
 			t.Stop()
 			return
+		case req := <-s.leave:
+			t.Stop()
+			s.removed(ctx, req)
+			return
 		case <-t.C:
 		}
 		wait = min(wait*2, s.Timing.MaxBackoff)
+	}
+}
+
+// removed removes the distribution, with the link stopped, and then answers
+// each Uninstall until ctx ends. The link does not start again.
+func (s *Service) removed(ctx context.Context, req leaveRequest) {
+	s.P.KeepAwake(false)
+	s.mu.Lock()
+	s.lastErr = "removed, for the uninstall"
+	s.mu.Unlock()
+	for {
+		err := s.P.Unregister(ctx, req.line)
+		if err != nil {
+			s.logf("removing the distribution: %v", err)
+		} else {
+			s.logf("the distribution is removed")
+		}
+		req.done <- err
+		select {
+		case <-ctx.Done():
+			return
+		case req = <-s.leave:
+		}
+	}
+}
+
+// uninstall has Run stop the link and remove the distribution, and waits.
+func (s *Service) uninstall(ctx context.Context, line func(string)) int {
+	req := leaveRequest{line: line, done: make(chan error, 1)}
+	select {
+	case s.leave <- req:
+	case <-ctx.Done():
+		return 1
+	}
+	select {
+	case err := <-req.done:
+		if err != nil {
+			line(err.Error())
+			return 1
+		}
+		return 0
+	case <-ctx.Done():
+		return 1
 	}
 }
 
@@ -368,6 +434,9 @@ func (s *Service) runLink(ctx context.Context) (err error) {
 		case err := <-readErr:
 			readErr <- err
 			return s.end(conn, cancel, readErr, nil)
+		case req := <-s.leave:
+			s.leaving = &req
+			return errors.Join(errLeaving, s.end(conn, cancel, readErr, nil))
 		case <-report.C:
 		case <-s.poke:
 		case st := <-states:

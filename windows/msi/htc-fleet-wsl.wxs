@@ -47,10 +47,13 @@
     <!-- htc-fleet, the directories, the reporting key and 00-install.conf, before the service starts. -->
     <CustomAction Id="Setup" FileRef="HtcWsl" Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="setup &quot;FLEETD_URL=[FLEETD_URL]&quot; &quot;FLEET_RELEASE_KEYS=[FLEET_RELEASE_KEYS]&quot;" />
-    <!-- On uninstall but not upgrade: the distribution, htc-fleet and C:\ProgramData\htc-fleet. -->
+    <!-- On uninstall but not upgrade: first the service removes the distribution, while it runs; -->
+    <!-- then htc-fleet and C:\ProgramData\htc-fleet go, and the distribution if it is still there. -->
+    <CustomAction Id="Unregister" FileRef="HtcWsl" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="unregister" />
     <CustomAction Id="Remove" FileRef="HtcWsl" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="remove" />
     <InstallExecuteSequence>
       <Custom Action="Setup" After="InstallFiles" Condition="NOT REMOVE" />
+      <Custom Action="Unregister" Before="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="Remove" After="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
   </Package>

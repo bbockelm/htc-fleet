@@ -26,7 +26,13 @@ type Client struct {
 	Session uint32
 	User    string
 	Admin   bool // a member of the administrators, elevated
+	System  bool // LocalSystem: the installer
 }
+
+// Uninstall is the installer's command, before it stops the service: the
+// link stops for good, and htc-zygote leaves the fleet, and the distribution
+// goes, from the service.
+const Uninstall = "uninstall"
 
 // Controls are the commands that people may give, and whether only
 // administrators may.
@@ -41,6 +47,8 @@ func Allowed(command string, c Client, s *wsl.Settings) bool {
 		return c.Admin || s != nil && s.UsersMayPause
 	case "enroll", "key", "logs":
 		return c.Admin
+	case Uninstall:
+		return c.System
 	}
 	return false
 }
@@ -110,6 +118,9 @@ func (s *Service) control(ctx context.Context, name string, c Client, line func(
 		return 2
 	}
 	switch name {
+	case Uninstall:
+		s.logf("%s asked to remove the distribution, to uninstall", who(c))
+		return s.uninstall(ctx, line)
 	case "logs":
 		lines, err := s.P.Logs()
 		for _, l := range lines {

@@ -45,6 +45,8 @@ type fake struct {
 	noZygote  bool          // htc-zygote is not installed, and cannot be
 	block     chan struct{} // commands wait on it, or on the link ending
 	cancelled []string      // the commands that stopped before block let them go
+	removed   []int         // for each Unregister, how many links had started by then
+	linkUp    bool          // a link runs
 }
 
 type fakeConn struct {
@@ -150,13 +152,16 @@ func (f *fake) Link(ctx context.Context) (Conn, error) {
 		err := l.Serve(ctx, inR, 10*time.Millisecond)
 		_ = outW.Close()
 		_ = inR.Close()
+		f.mu.Lock()
+		f.linkUp = false
+		f.mu.Unlock()
 		c.done <- err
 	}()
 	go func() {
 		<-ctx.Done()
 		_ = inW.Close()
 	}()
-	f.current = c
+	f.current, f.linkUp = c, true
 	return c, nil
 }
 
@@ -200,6 +205,17 @@ func (f *fake) KeepAwake(on bool) {
 }
 
 func (f *fake) Logs() ([]string, error) { return []string{"a log line"}, nil }
+
+func (f *fake) Unregister(_ context.Context, line func(string)) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.linkUp {
+		return errors.New("the link runs")
+	}
+	f.removed = append(f.removed, f.links)
+	line("unregistered")
+	return nil
+}
 
 func (f *fake) get(fn func()) {
 	f.mu.Lock()
@@ -499,6 +515,8 @@ func TestAllowed(t *testing.T) {
 		{"logs", user, may, false},
 		{"enroll", admin, nil, true},
 		{"shell", admin, may, false},
+		{Uninstall, admin, may, false},
+		{Uninstall, Client{System: true}, nil, true},
 	} {
 		if got := Allowed(c.cmd, c.c, c.s); got != c.want {
 			t.Errorf("Allowed(%s, admin=%v) = %v", c.cmd, c.c.Admin, got)
@@ -761,5 +779,44 @@ func TestOnlyFleetd(t *testing.T) {
 	}
 	if got := OnlyFleetd("https://fleet.example.org/x", ""); got != "(an address not under FLEETD_URL)" {
 		t.Errorf("with no FLEETD_URL: %q", got)
+	}
+}
+
+// Uninstall stops the link for good and removes the distribution, for the
+// installer alone.
+func TestServiceUninstall(t *testing.T) {
+	f := newFake(t, baseConf)
+	s, _ := start(t, f)
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	if _, code := admin.do(Uninstall); code != "2" {
+		t.Errorf("an administrator uninstalled: %s", code)
+	}
+	installer := newClient(t, s, Client{User: `NT AUTHORITY\SYSTEM`, Admin: true, System: true})
+	if lines, code := installer.do(Uninstall); code != "0" || !slices.Contains(lines, "unregistered") {
+		t.Fatalf("uninstall: %s %q", code, lines)
+	}
+	// Again: it answers, and no link started in between.
+	if _, code := installer.do(Uninstall); code != "0" {
+		t.Errorf("uninstall again: %s", code)
+	}
+	var removed []int
+	f.get(func() { removed = slices.Clone(f.removed) })
+	if len(removed) != 2 || removed[0] != removed[1] {
+		t.Errorf("links when removed: %v", removed)
+	}
+	if lines, _ := admin.do("status"); !slices.Contains(lines, "Problem: removed, for the uninstall") {
+		t.Errorf("status: %q", lines)
+	}
+}
+
+// Uninstall while the link does not start.
+func TestServiceUninstallWhenDown(t *testing.T) {
+	f := newFake(t, baseConf)
+	f.linkErr = errors.New("wsl.exe: no")
+	s, _ := start(t, f)
+	installer := newClient(t, s, Client{System: true})
+	if lines, code := installer.do(Uninstall); code != "0" || !slices.Contains(lines, "unregistered") {
+		t.Fatalf("uninstall: %s %q", code, lines)
 	}
 }

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/sys/windows/registry"
+
 	"github.com/bbockelm/htc-fleet/windows/wsl"
 )
 
@@ -104,4 +106,40 @@ func (s *Session) WriteWSLConfig(text string) (bool, error) {
 		return false, err
 	}
 	return true, os.WriteFile(path, []byte(text), 0o644) //nolint:gosec // WSL reads it as htc-fleet
+}
+
+// lxssKey is where WSL keeps a user's distributions, in the user's registry.
+const lxssKey = `Software\Microsoft\Windows\CurrentVersion\Lxss`
+
+// registeredInRegistry says whether htc-fleet has its distribution, from its
+// registry, which Logon loaded, and without wsl.exe.
+func (s *Session) registeredInRegistry() (bool, error) {
+	u, err := s.Token.GetTokenUser()
+	if err != nil {
+		return false, err
+	}
+	k, err := registry.OpenKey(registry.USERS, u.User.Sid.String()+`\`+lxssKey, registry.ENUMERATE_SUB_KEYS)
+	if errors.Is(err, registry.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = k.Close() }()
+	names, err := k.ReadSubKeyNames(-1)
+	if err != nil {
+		return false, err
+	}
+	for _, name := range names {
+		d, err := registry.OpenKey(k, name, registry.QUERY_VALUE)
+		if err != nil {
+			return false, err
+		}
+		v, _, err := d.GetStringValue("DistributionName")
+		_ = d.Close()
+		if err == nil && strings.EqualFold(v, wsl.Distribution) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

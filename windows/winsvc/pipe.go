@@ -160,6 +160,7 @@ func identify(h windows.Handle) (service.Client, error) {
 	c := service.Client{Session: session, Admin: admin}
 	if u, err := primary.GetTokenUser(); err == nil {
 		c.User = account(u.User.Sid)
+		c.System = u.User.Sid.IsWellKnown(windows.WinLocalSystemSid)
 	}
 	return c, nil
 }

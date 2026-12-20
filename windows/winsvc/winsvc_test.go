@@ -286,6 +286,11 @@ func TestRunAs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = token.Close() }()
+	if w := (&Session{Token: token}).where(); !strings.Contains(w, "window station") {
+		t.Errorf("where: %s", w)
+	} else {
+		t.Log(w)
+	}
 	cmd := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
 	dir := t.TempDir()
 	env := append(os.Environ(), "HTC_RUNAS=here")

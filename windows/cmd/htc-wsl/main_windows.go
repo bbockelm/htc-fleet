@@ -25,6 +25,8 @@ func run(command string, args []string) int {
 		if props, err = properties(args); err == nil {
 			err = winsvc.Setup(props["FLEETD_URL"], props["FLEET_RELEASE_KEYS"])
 		}
+	case command == "unregister" && len(args) == 0:
+		err = winsvc.Unregister(context.Background(), os.Stdout)
 	case command == "remove" && len(args) == 0:
 		err = winsvc.Remove(context.Background(), os.Stdout)
 	case command == "wsl-flags":

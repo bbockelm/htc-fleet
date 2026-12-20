@@ -168,6 +168,25 @@ func (w *Platform) Link(ctx context.Context) (service.Conn, error) {
 	return &conn{Reader: out, WriteCloser: in, cmd: cmd}, nil
 }
 
+// Unregister has htc-zygote leave the fleet, and removes the distribution
+// and stops WSL's virtual machine, as htc-fleet.
+func (w *Platform) Unregister(ctx context.Context, line func(string)) error {
+	sess, err := w.logon()
+	if err != nil {
+		return err
+	}
+	say := func(format string, args ...any) {
+		l := fmt.Sprintf(format, args...)
+		w.Log.Print(l)
+		line(l)
+	}
+	err = sess.unregister(ctx, say)
+	if err != nil {
+		say("%s", sess.where())
+	}
+	return err
+}
+
 // Restart stops the distribution. For the virtual machine, it then waits for
 // WSL to stop the machine once idle, which only stops htc-fleet's; with
 // ZYGOTE_WSL_VM_IDLE_TIMEOUT at -1 it runs wsl --shutdown as htc-fleet.

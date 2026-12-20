@@ -65,14 +65,45 @@ func Setup(fleetd, keys string) error {
 	return err
 }
 
+// unregisterWait is how long the installer waits for the service to remove
+// the distribution.
+const unregisterWait = 5 * time.Minute
+
+// unregisterLog is what the service said to Unregister, in htc-wsl's log
+// directory, for remove.log.
+const unregisterLog = "unregister.log"
+
+// Unregister is the command "unregister", which the installer runs as
+// SYSTEM when it uninstalls, before it stops the service: the service stops
+// the link for good, and as htc-fleet has htc-zygote leave the fleet, removes
+// the distribution and stops WSL. What it said is kept for Remove.
+func Unregister(ctx context.Context, out io.Writer) error {
+	p, err := DefaultPaths()
+	if err != nil {
+		return err
+	}
+	var said strings.Builder
+	ctx, cancel := context.WithTimeout(ctx, unregisterWait)
+	defer cancel()
+	code, err := ControlContext(ctx, service.Uninstall, io.MultiWriter(out, &said))
+	if err == nil && code != 0 {
+		err = fmt.Errorf("the service ended with %d", code)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(&said, "the service did not remove the distribution: %v\n", err)
+	}
+	return errors.Join(err, os.WriteFile(filepath.Join(filepath.Dir(p.Log), unregisterLog),
+		[]byte(strings.ReplaceAll(said.String(), "\n", "\r\n")), 0o600))
+}
+
 // removeWait is how long Remove tries again what Windows still has in use:
 // the distribution's disk and htc-fleet's profile stay open for a while after
 // WSL stops.
 const removeWait = time.Minute
 
 // Remove is the command "remove", which the installer runs as SYSTEM when
-// it uninstalls, after stopping the service: htc-zygote leaves the fleet,
-// and the distribution, htc-fleet and htc-wsl's data go. If something stays,
+// it uninstalls, after stopping the service: htc-fleet and htc-wsl's data
+// go, and the distribution, if Unregister did not remove it. If something stays,
 // remove.log in htc-wsl's log directory says what and why, and so does an
 // error in the Application event log, from the source htc-wsl. The uninstall
 // goes on either way.
@@ -89,6 +120,10 @@ func Remove(ctx context.Context, out io.Writer) error {
 	}
 	_, _ = fmt.Fprintln(&said, err)
 	dir := filepath.Dir(p.Log)
+	//nolint:gosec // htc-wsl's own log directory
+	if before, rerr := os.ReadFile(filepath.Join(dir, unregisterLog)); rerr == nil {
+		said.WriteString("\nBefore the service stopped, it said:\n" + strings.ReplaceAll(string(before), "\r\n", "\n"))
+	}
 	err = errors.Join(err, reportLeft(filepath.Join(dir, "remove.log"), said.String()))
 	for _, d := range []string{p.Data, dir} {
 		if merr := mkdirACL(d, sddlAdmins); merr != nil {
@@ -102,7 +137,20 @@ func remove(ctx context.Context, p Paths, out io.Writer) error {
 	say := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format+"\n", args...) }
 	var errs []error
 	if sess, err := Logon(p); err == nil {
-		errs = append(errs, sess.unregister(ctx, say))
+		// wsl.exe may not work here, so the registration is read directly.
+		registered, rerr := sess.registeredInRegistry()
+		switch {
+		case rerr == nil && !registered:
+			say("the distribution is not registered")
+		default:
+			if rerr != nil {
+				say("whether the distribution is registered is not known: %v", rerr)
+			}
+			if err := sess.unregister(ctx, say); err != nil {
+				errs = append(errs, err)
+				say("%s", sess.where())
+			}
+		}
 		sess.Close()
 	} else {
 		say("htc-fleet could not log on, so its distribution is not unregistered: %v", err)
@@ -188,11 +236,19 @@ func until(ctx context.Context, d time.Duration, f func() error) error {
 // Control is htc-wsl's commands that go to the service: it prints what
 // comes back and returns the exit code.
 func Control(command string, out io.Writer) (int, error) {
+	return ControlContext(context.Background(), command, out)
+}
+
+// ControlContext is Control, which hangs up when ctx ends; the command then
+// stops in the service.
+func ControlContext(ctx context.Context, command string, out io.Writer) (int, error) {
 	f, err := DialPipe()
 	if err != nil {
 		return 1, err
 	}
 	defer func() { _ = f.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = f.Close() })
+	defer stop()
 	if err := wsl.NewReport(service.KindControl).Set("Command", command).Encode(f); err != nil {
 		return 1, err
 	}

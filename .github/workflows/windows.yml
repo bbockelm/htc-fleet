@@ -204,7 +204,10 @@ jobs:
             foreach ($dir in $data, $userDir, "$env:ProgramFiles\htc-fleet") {
               if (Test-Path $dir) { "== $dir"; Get-ChildItem $dir -Recurse -Force -ErrorAction Continue | Select-Object -First 200 -ExpandProperty FullName }
             }
-            if (Test-Path "$data\log\remove.log") { "== remove.log"; Get-Content "$data\log\remove.log" }
+            foreach ($f in 'remove.log', 'unregister.log') {
+              if (Test-Path "$data\log\$f") { "== $f"; Get-Content "$data\log\$f" }
+            }
+            if (Test-Path "$data\log\htc-wsl.log") { '== the end of htc-wsl.log'; Get-Content "$data\log\htc-wsl.log" | Select-Object -Last 60 }
             '== the event log'
             Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'htc-wsl' } -MaxEvents 3 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
             '== processes'
