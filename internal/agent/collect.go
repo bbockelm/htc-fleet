@@ -267,8 +267,9 @@ func (c *collector) store(source string, l storedLine) {
 
 // tally counts lost lines until they are recorded.
 type tally struct {
-	mu   sync.Mutex
-	list map[string]*loss
+	mu    sync.Mutex
+	list  map[string]*loss
+	order []*loss // as they first came
 	// event is recorded, with their number as unit: auditLogsLost and Lines if
 	// empty.
 	event, unit string
@@ -281,16 +282,17 @@ func (t *tally) add(source, why string, lines int64) {
 	if l == nil {
 		l = &loss{source: source, why: why}
 		t.list[source+why] = l
+		t.order = append(t.order, l)
 	}
 	l.lines += lines
 }
 
-// tell records the losses in the audit trail: each kind at once, and then no
-// more than once an hour, unless this is the end.
+// tell records the losses in the audit trail, in the order they first came:
+// each kind at once, and then no more than once an hour, unless this is the end.
 func (t *tally) tell(trail *trail, end bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for _, l := range t.list {
+	for _, l := range t.order {
 		if l.lines == 0 || !end && !l.told.IsZero() && time.Since(l.told) < lossPause {
 			continue
 		}
