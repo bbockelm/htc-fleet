@@ -9,12 +9,13 @@ import { DataTable } from '@/components/DataTable';
 import { HostProblems } from '@/components/HostProblems';
 import { HostSettings } from '@/components/HostSettings';
 import { LogViewer } from '@/components/LogViewer';
+import { MachineActivity, useMachineActivity } from '@/components/MachineActivity';
 import { MachineFactsList } from '@/components/MachineFactsList';
 import { MachineTeamChoice } from '@/components/MachineTeam';
 import { PersonName } from '@/components/Person';
 import { ProfileForm } from '@/components/ProfileForm';
 import { SettingsForm, type Changes as NewValues } from '@/components/SettingsForm';
-import { AgentVersion, Ago, Badge, ErrorText, Facts, Loaded, Notice, Page, Section, SignedElsewhere, StaffOnly, StateBadge } from '@/components/ui';
+import { AgentVersion, Ago, Badge, ErrorText, Facts, Loaded, Notice, Page, NowBadge, Section, SignedElsewhere, StaffOnly } from '@/components/ui';
 import { api, type Machine } from '@/lib/api';
 import { count, dateTime, memory, shortImage, shortKey } from '@/lib/format';
 import { useChange } from '@/lib/hooks';
@@ -25,12 +26,19 @@ import { useView } from '@/lib/useView';
 export function MachinePage() {
   const { id } = useResolvedParams<{ id: string }>('/machines/[id]');
   const machine = useQuery({ queryKey: ['machine', id], queryFn: () => api.machine(id), enabled: id !== '' && id !== '_', refetchInterval: 5_000 });
+  const activity = useMachineActivity(id, machine.data !== undefined && sends(machine.data));
   return (
-    <Page title={machine.data?.label ?? 'Machine'} actions={machine.data && <StateBadge state={machine.data.state} />}>
+    <Page
+      title={machine.data?.label ?? 'Machine'}
+      actions={machine.data && <NowBadge now={activity.data?.now} state={machine.data.state} own={!machine.data.staff} />}
+    >
       <Loaded query={machine}>{(m) => <Details machine={m} />}</Loaded>
     </Page>
   );
 }
+
+// sends says whether a machine may have sent what it does.
+const sends = (m: Machine) => m.state.key !== 'awaiting';
 
 function Details({ machine: m }: { machine: Machine }) {
   const revoked = m.state.key === 'revoked';
@@ -41,8 +49,15 @@ function Details({ machine: m }: { machine: Machine }) {
   const asked = (prefix: string) => [...params.keys()].some((k) => k.startsWith(prefix + '-'));
   const editable = m.settings.filter((s) => s.editable).length;
   const own = m.settings.filter((s) => s.own !== null).length;
+  const kind = [m.machine.product, m.machine.cpus > 0 && count(m.machine.cpus, 'core'), m.machine.gpu || 'no GPU'].filter(Boolean).join(' · ');
   return (
     <>
+      <Facts
+        rows={[
+          ['Owner', m.staff ? <PersonName key="owner" person={m.owner_person} fallback={m.owner} /> : ''],
+          ['Kind', kind],
+        ]}
+      />
       <Notice tone={m.state.tone}>
         <p className="break-words">{m.state.text}</p>
         {m.suspended && m.state.key !== 'suspended' && <p>Suspended by staff.</p>}
@@ -51,7 +66,9 @@ function Details({ machine: m }: { machine: Machine }) {
       </Notice>
       {!revoked && <HostProblems machine={m} />}
 
-      <Section title="Status">
+      {sends(m) && <MachineActivity machine={m} />}
+
+      <Section title="Release and components" hint={m.running || undefined}>
         <Facts
           rows={[
             ['Release', m.release || 'none'],

@@ -2,6 +2,8 @@ package demo
 
 import (
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,7 +38,7 @@ func TestPretendActivity(t *testing.T) {
 		if err := db.Seen(t.Context(), h, "192.0.2.1"); err != nil {
 			t.Fatal(err)
 		}
-		if err := pretendActive(t.Context(), db, now, 0); err != nil {
+		if err := pretendActive(t.Context(), db, t.TempDir(), "", now, 0); err != nil {
 			t.Fatal(err)
 		}
 		now = now.Add(25 * time.Minute)
@@ -100,13 +102,13 @@ func TestPretendActivityFirst(t *testing.T) {
 		}
 		return out
 	}
-	if err := pretendActive(t.Context(), db, now, fullHistory); err != nil {
+	if err := pretendActive(t.Context(), db, t.TempDir(), "", now, fullHistory); err != nil {
 		t.Fatal(err)
 	}
 	if got := firsts(); len(got) != fullHistory {
 		t.Errorf("%d machines made up at the start", len(got))
 	}
-	if err := pretendActive(t.Context(), db, now, 0); err != nil {
+	if err := pretendActive(t.Context(), db, t.TempDir(), "", now, 0); err != nil {
 		t.Fatal(err)
 	}
 	got := firsts()
@@ -118,5 +120,63 @@ func TestPretendActivityFirst(t *testing.T) {
 	}
 	if len(got) != fullHistory+1 || recent != 1 {
 		t.Errorf("%d machines, %d of the last hours", len(got), recent)
+	}
+}
+
+// A pretend machine's updates are in its trail, each a drain and then the
+// release proven, at the times its activity shows them.
+func TestPretendMarks(t *testing.T) {
+	now := time.Date(2030, 1, 1, 12, 34, 0, 0, time.UTC)
+	db, err := store.Open(filepath.Join(t.TempDir(), "x.db"), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	key, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := db.Register(t.Context(), store.Actor{Principal: "olive"}, key.PublicKey(), "one", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := now
+	now = now.Add(90 * 24 * time.Hour)
+	if err := pretendMarks(t.Context(), db, t.TempDir(), h, from, now); err != nil {
+		t.Fatal(err)
+	}
+	marks, err := db.Markers(t.Context(), h.ID, from, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drains int
+	for i, m := range marks {
+		if m.Event != "zygote.component.draining" {
+			continue
+		}
+		drains++
+		if i+1 == len(marks) || marks[i+1].Event != "zygote.release.proven" || !marks[i+1].At.Equal(m.At.Add(20*time.Minute)) {
+			t.Fatalf("a drain at %s without its release", m.At)
+		}
+		if ivs := pretendActivity(h, m.At, m.At.Add(time.Minute), "x"); ivs[0].Interval.State != api.ActivityUpdating {
+			t.Errorf("at %s the machine is %s", m.At, ivs[0].Interval.State)
+		}
+	}
+	if drains == 0 {
+		t.Error("no updates in 90 days")
+	}
+}
+
+func TestFavour(t *testing.T) {
+	var hosts []*store.Host
+	for i, o := range []string{"a", "b", "a", "b", "b", "b"} {
+		hosts = append(hosts, &store.Host{ID: o + strconv.Itoa(i), Owner: o})
+	}
+	var got []string
+	for _, h := range favour(hosts, func(h *store.Host) bool { return h.Owner == "b" }, 2) {
+		got = append(got, h.ID)
+	}
+	if want := "b1 b3 a0 a2 b4 b5"; strings.Join(got, " ") != want {
+		t.Errorf("%v, want %s", got, want)
 	}
 }

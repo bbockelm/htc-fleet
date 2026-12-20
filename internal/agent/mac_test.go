@@ -355,7 +355,7 @@ func TestMacTokenOfAnAccount(t *testing.T) {
 
 // fakeOwners lets the test give files to other users, which it cannot: lchown
 // keeps the owner of the file by its inode and gives it only the group, and
-// ownerOf reports the owner kept. It returns the owner of a path as ownerOf
+// ownerOf reports the owner kept, by inode. It returns the owner of a path as ownerOf
 // sees it.
 func fakeOwners(t *testing.T) func(path string) uint32 {
 	t.Helper()
@@ -370,6 +370,12 @@ func fakeOwners(t *testing.T) func(path string) uint32 {
 			return err
 		}
 		if uid >= 0 {
+			// Held open, the file keeps its inode, which no other file then gets.
+			fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+			if err != nil {
+				return err
+			}
+			t.Cleanup(func() { _ = syscall.Close(fd) })
 			mu.Lock()
 			owners[key(info.Sys().(*syscall.Stat_t))] = uint32(uid) //nolint:forcetypeassert,gosec // on Unix; not negative
 			mu.Unlock()

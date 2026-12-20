@@ -1,10 +1,13 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
@@ -18,10 +21,12 @@ type machineActivity struct {
 	Days    []webBucket `json:"days"`
 	Markers []webMarker `json:"markers"`
 	Totals  webTotals   `json:"totals"`
+	Change  *webChange  `json:"change"`
 }
 
 type activityList struct {
 	Buckets  []webBucket          `json:"buckets"`
+	Markers  []webMarker          `json:"markers"`
 	Machines []webActivityMachine `json:"machines"`
 }
 
@@ -232,4 +237,130 @@ func testActivityCharged(t *testing.T) {
 		wantCode(t, err, 400, errInvalidRequest)
 	}
 	t.Error("never slowed")
+}
+
+// The machine's page compares a period with the one before, and the lists of
+// machines have their days where the page is.
+func TestActivityDays(t *testing.T) { synctest.Test(t, testActivityDays) }
+
+func testActivityDays(t *testing.T) {
+	f := newFleet(t)
+	h := f.joined(f.owner(), "one")
+	id := h.Token.HostID
+	path := "/machines/" + id + "/activity?period=24h"
+	joined := time.Now().Truncate(time.Hour)
+	time.Sleep(51 * time.Hour)
+	if err := h.Login(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now().Truncate(time.Hour)
+	olive, stan := f.owner(), f.staff()
+	var m machineActivity
+	olive.expect(http.StatusOK, "GET", path, nil, &m)
+	if m.Change != nil {
+		t.Errorf("nothing reported: %+v", m.Change)
+	}
+	m = machineActivity{}
+	olive.expect(http.StatusOK, "GET", "/machines/"+id+"/activity?period=7d", nil, &m)
+	if m.Change != nil {
+		t.Errorf("a machine that is new: %+v", m.Change)
+	}
+	worked := func(from time.Time, hours int) api.ActivityRecord {
+		return api.ActivityRecord{Interval: &api.ActivityInterval{Start: from, End: from.Add(time.Duration(hours) * time.Hour), State: api.ActivityWorking}}
+	}
+	if _, err := h.SendActivity(t.Context(), api.ActivityBatch{StreamID: "s", First: 1, Records: []api.ActivityRecord{
+		worked(end.Add(-40*time.Hour), 2), worked(end.Add(-20*time.Hour), 3)}}); err != nil {
+		t.Fatal(err)
+	}
+	m = machineActivity{}
+	olive.expect(http.StatusOK, "GET", path, nil, &m)
+	if m.Change == nil || m.Change.Working == nil || *m.Change.Working != 0.5 || m.Change.GPU != nil {
+		t.Errorf("change %+v", m.Change)
+	}
+
+	var list activityList
+	olive.expect(http.StatusOK, "GET", "/machines/activity?offset=-360", nil, &list)
+	var asked struct{ Days map[string][]webBucket }
+	stan.expect(http.StatusOK, "POST", "/fleet/activity/days", map[string]any{"hosts": []string{id}, "offset": -360}, &asked)
+	for who, days := range map[string][]webBucket{"owner": list.Machines[0].Days, "staff": asked.Days[id]} {
+		if len(days) != 8 {
+			t.Fatalf("%s: %d days", who, len(days))
+		}
+		var working, off int64
+		for i, d := range days {
+			if d.Start.UTC().Hour() != 6 || i > 0 && d.Start.Sub(days[i-1].Start) != 24*time.Hour || d.BytesIn != nil {
+				t.Errorf("%s: %+v", who, d)
+			}
+			working += d.States[api.ActivityWorking]
+			off += d.States[stateOff]
+		}
+		// Off from when it joined, not before.
+		if whole := int64(time.Since(joined) / time.Second); working != 5*3600 || off+working > whole || off+working < whole-3600 {
+			t.Errorf("%s: working %d, off %d, of %d", who, working, off, whole)
+		}
+	}
+	olive.expect(http.StatusBadRequest, "GET", "/machines/activity?offset=x", nil, nil)
+	olive.expect(http.StatusForbidden, "POST", "/fleet/activity/days", map[string]any{"hosts": []string{id}}, nil)
+	for _, bad := range []map[string]any{{}, {"hosts": make([]string, maxDayHosts+1)}, {"hosts": []string{id}, "offset": 5000}} {
+		stan.expect(http.StatusBadRequest, "POST", "/fleet/activity/days", bad, nil)
+	}
+}
+
+func TestActivityMarkers(t *testing.T) { synctest.Test(t, testActivityMarkers) }
+
+func testActivityMarkers(t *testing.T) {
+	f := newFleet(t)
+	one, two := f.joined(f.owner(), "one"), f.joined(f.owner(), "two")
+	time.Sleep(20 * time.Minute)
+	for _, h := range []*testhost.Host{one, two} {
+		tr, err := testhost.OpenTrail(t.TempDir(), "h")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			event, target, reason string
+			details               map[string]any
+		}{
+			{"zygote.component.draining", "ep", "release chtc-spark 1.4; a job may finish", map[string]any{"Image": "x:1", "LimitSeconds": 60}},
+			{"zygote.component.draining", "vpn", "the same", nil},
+			{"zygote.release.proven", "sha256:1", "", map[string]any{"Name": "chtc-spark", "Version": "1.4", "Epoch": 3}},
+			{"zygote.update.proven", "sha256:2", "", map[string]any{"Version": "0.9.4"}},
+			{"zygote.owner.paused", "host", "", nil},
+		} {
+			e := audit.NewAppEvent(c.event, "agent")
+			e.Time, e.Target, e.Outcome, e.Reason, e.Details = time.Now(), c.target, audit.OutcomeSuccess, c.reason, c.details
+			tr.Note(e)
+			time.Sleep(time.Second)
+		}
+		if err := errors.Join(h.Login(t.Context()), tr.Push(t.Context(), h), tr.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var m machineActivity
+	f.owner().expect(http.StatusOK, "GET", "/machines/"+one.Token.HostID+"/activity?period=24h", nil, &m)
+	want := []webMarker{{Kind: "drain", Name: "ep", Reason: "release chtc-spark 1.4; a job may finish"}, {Kind: "drain", Name: "vpn", Reason: "the same"},
+		{Kind: "update", Name: "chtc-spark 1.4"}, {Kind: "agent", Name: "0.9.4"}, {Kind: "pause"}}
+	if len(m.Markers) != len(want) {
+		t.Fatalf("%+v", m.Markers)
+	}
+	for i, got := range m.Markers {
+		if got.At.IsZero() {
+			t.Errorf("no time: %+v", got)
+		}
+		got.At = time.Time{}
+		if got != want[i] {
+			t.Errorf("got %+v, want %+v", got, want[i])
+		}
+	}
+	for _, c := range []struct {
+		ask  map[string]any
+		n, m int
+	}{{map[string]any{}, 2, 2}, {map[string]any{"hosts": []string{one.Token.HostID}, "summed": true}, 1, 0}} {
+		var list activityList
+		f.staff().expect(http.StatusOK, "POST", "/fleet/activity", c.ask, &list)
+		if len(list.Markers) != 2 || list.Markers[0].Kind != "drain" || list.Markers[0].Hosts != c.n || list.Markers[0].Name != "" ||
+			list.Markers[1].Name != "chtc-spark 1.4" || list.Markers[1].Hosts != c.n || len(list.Machines) != c.m {
+			t.Errorf("%v: %+v, %d machines", c.ask, list.Markers, len(list.Machines))
+		}
+	}
 }

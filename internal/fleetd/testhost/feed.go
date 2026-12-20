@@ -66,8 +66,11 @@ func OpenTrail(dir, host string) (*Trail, error) {
 func (t *Trail) Record(event, actor, target, outcome string, details map[string]any) {
 	e := audit.NewAppEvent(event, actor)
 	e.Time, e.Target, e.Outcome, e.Details = time.Now(), target, outcome, details
-	t.journal.RecordApp(context.Background(), e)
+	t.Note(e)
 }
+
+// Note adds a record as it is.
+func (t *Trail) Note(e audit.AppEvent) { t.journal.RecordApp(context.Background(), e) }
 
 // Batch returns records from a number on.
 func (t *Trail) Batch(ctx context.Context, first int64, limit int) (*api.AuditBatch, error) {
