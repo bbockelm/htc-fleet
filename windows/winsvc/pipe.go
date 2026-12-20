@@ -35,9 +35,9 @@ const (
 	PipeValue = "Pipe"
 )
 
-// pipeKeySDDL is the security of PipeKey: the system owns it, the system and
-// the administrators may change it, and the users read it.
-const pipeKeySDDL = "O:SYD:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)"
+// pipeKeySDDL is the security of PipeKey: the administrators own it, the
+// system and the administrators may change it, and the users read it.
+const pipeKeySDDL = "O:BAD:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)"
 
 // pipeSDDL makes the system the pipe's owner, which clients check, and lets
 // the system and the administrators do anything, and signed-in users read

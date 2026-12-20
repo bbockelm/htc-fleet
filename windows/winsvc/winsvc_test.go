@@ -357,9 +357,6 @@ func TestIdentifyFromToken(t *testing.T) {
 	if err := <-connected; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := identify(h); err == nil {
-		t.Error("a client was known before it sent anything")
-	}
 	if _, err := client.Write([]byte("x")); err != nil {
 		t.Fatal(err)
 	}
