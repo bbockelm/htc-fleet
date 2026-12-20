@@ -49,9 +49,11 @@ type isoGuard struct {
 	decided bool      // the engine has said what it wants
 	alive   bool      // a process has begun, and not failed since
 	// down is why the last process failed, until one makes a pass.
-	down    string
-	markErr string // why the marker could not be written
-	passes  uint64 // of the process, as it last said
+	down string
+	// unsent is why what is wanted is not sent: the marker could not be
+	// written, or it is too long.
+	unsent string
+	passes uint64 // of the process, as it last said
 	// As the process last said.
 	ready      string
 	problem    string
@@ -102,7 +104,9 @@ func (g *isoGuard) set(want *isolated) {
 func (g *isoGuard) inEffect(key string) (bool, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.down == "" && g.ready == key {
+	// A process that was not told what is wanted may be ready with what it
+	// was told before.
+	if g.down == "" && g.unsent == "" && g.ready == key {
 		return true, ""
 	}
 	if problem, _ := g.current(); problem != "" {
@@ -133,8 +137,8 @@ func (g *isoGuard) current() (string, bool) {
 	switch {
 	case g.down != "" && (g.want != nil || g.marked()):
 		return "the process that keeps the isolation " + g.down, false
-	case g.markErr != "" && g.want != nil:
-		return g.markErr, false
+	case g.unsent != "" && g.want != nil:
+		return g.unsent, false
 	}
 	return g.problem, g.impossible
 }
@@ -167,22 +171,31 @@ func (g *isoGuard) message() (isolatechild.Want, bool) {
 	if !g.decided {
 		return isolatechild.Want{}, false
 	}
-	table := g.marked()
-	if g.want != nil && !table {
-		if err := writeFile(g.stateDir, g.marker, []byte("inet "+isolation.Table+"\n"), 0o600); err != nil {
-			problem := "could not note that the table is loaded: " + err.Error()
-			if problem != g.markErr {
-				g.log.Error("the isolation of the release's networks is not in place", "error", problem)
-			}
-			g.markErr = problem
-			g.settle()
-			return isolatechild.Want{}, false
-		}
-		table = true
+	want := isolatechild.Want{Gen: g.gen, Isolated: wireOf(g.want), Table: true}
+	if err := isolatechild.WantFits(want); err != nil {
+		return g.refuse("what is to be isolated is too large: " + err.Error())
 	}
-	g.markErr = ""
+	want.Table = g.marked()
+	if g.want != nil && !want.Table {
+		if err := writeFile(g.stateDir, g.marker, []byte("inet "+isolation.Table+"\n"), 0o600); err != nil {
+			return g.refuse("could not note that the table is loaded: " + err.Error())
+		}
+		want.Table = true
+	}
+	g.unsent = ""
 	g.settle()
-	return isolatechild.Want{Gen: g.gen, Isolated: wireOf(g.want), Table: table}, true
+	return want, true
+}
+
+// refuse notes why what is wanted is not sent; the process keeps what it
+// has. g.mu is held.
+func (g *isoGuard) refuse(problem string) (isolatechild.Want, bool) {
+	if problem != g.unsent {
+		g.log.Error("the isolation of the release's networks is not in place", "error", problem)
+	}
+	g.unsent = problem
+	g.settle()
+	return isolatechild.Want{}, false
 }
 
 // hello is the Supervisor's: a process has begun.

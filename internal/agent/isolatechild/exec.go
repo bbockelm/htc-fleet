@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -15,6 +16,7 @@ const stderrTail = 8 << 10
 // Command launches a program: path, with args, the first of which is its
 // name. It runs in /, with the environment of this process less what tells a
 // service manager's child that it is the service, and with GOMAXPROCS of 2.
+// On Linux it is killed if this process ends.
 func Command(path string, args ...string) Launch {
 	return func(context.Context) (*Child, error) {
 		inR, inW, err := os.Pipe()
@@ -26,21 +28,32 @@ func Command(path string, args ...string) Launch {
 			return nil, errors.Join(err, inR.Close(), inW.Close())
 		}
 		// Not CommandContext: the Supervisor ends it, after asking.
-		cmd := &exec.Cmd{Path: path, Args: args, Dir: "/", Env: childEnv(os.Environ()), Stdin: inR, Stdout: outW}
+		cmd := &exec.Cmd{Path: path, Args: args, Dir: "/", Env: childEnv(os.Environ()), Stdin: inR, Stdout: outW,
+			SysProcAttr: sysProcAttr()}
 		tail := &tailBuffer{}
 		cmd.Stderr = tail
-		err = cmd.Start()
+		started := make(chan error)
+		done := make(chan struct{})
+		var waited error
+		go func() {
+			// The kernel kills the process when the thread that started it
+			// ends, not the process: that thread is kept until it has.
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			err := cmd.Start()
+			started <- err
+			if cmd.Process == nil {
+				return
+			}
+			waited = cmd.Wait()
+			close(done)
+		}()
+		err = <-started
 		// The process has its own copies.
 		err = errors.Join(err, inR.Close(), outW.Close())
 		if cmd.Process == nil {
 			return nil, errors.Join(err, inW.Close(), outR.Close())
 		}
-		done := make(chan struct{})
-		var waited error
-		go func() {
-			waited = cmd.Wait()
-			close(done)
-		}()
 		return &Child{
 			In: inW, Out: outR, Done: done, Stderr: tail.String, Pid: cmd.Process.Pid,
 			Kill: func() { _ = cmd.Process.Kill() },
