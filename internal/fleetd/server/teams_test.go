@@ -1,13 +1,16 @@
 package server
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
 )
 
 // teamPage is what GET /teams/{team} answers. Members and Requests are nil
@@ -342,101 +345,130 @@ func TestInstitutionRules(t *testing.T) {
 	}
 }
 
-// fakeSums gives a span the totals of its machine and institution, as
-// "host/institution".
-type fakeSums map[string]Sum
+func TestTeamBoard(t *testing.T) { synctest.Test(t, testTeamBoard) }
 
-func (f fakeSums) SumSpans(_ context.Context, spans []store.CountingSpan) ([]Sum, error) {
-	out := make([]Sum, len(spans))
-	for i, s := range spans {
-		out[i] = f[s.HostID+"/"+s.InstitutionID]
-	}
-	return out, nil
-}
-
-func TestTeamBoard(t *testing.T) {
-	sums := fakeSums{}
-	f := newFleet(t, func(f *fleet) { f.opts.sums = sums })
+func testTeamBoard(t *testing.T) {
+	f := newFleet(t)
 	mei, olive, stan := f.signIn("mei"), f.owner(), f.staff()
 	chen, souza, hidden := mei.createTeam("Chen Lab"), olive.createTeam("Souza group"), olive.createTeam("Hidden")
 	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": true})
 	stan.post("/teams/"+souza+"/visible", map[string]any{"visible": true})
 	join(olive, mei, chen)
-	a, b, c := mustHost(f, f.joined(olive, "a")).ID, mustHost(f, f.joined(olive, "b")).ID, mustHost(f, f.joined(olive, "c")).ID
-	sums[a+"/"], sums[b+"/"], sums[c+"/"] = Sum{GPUSeconds: 3600, CoreSeconds: 7200}, Sum{GPUSeconds: 3 * 3600}, Sum{GPUSeconds: 36000}
-	olive.post("/machines/"+a+"/team", map[string]any{"team": chen})
-	olive.post("/machines/"+b+"/team", map[string]any{"team": souza})
-	olive.post("/machines/"+c+"/team", map[string]any{"team": hidden})
-
+	a, b, c := f.joined(olive, "a"), f.joined(olive, "b"), f.joined(olive, "c")
+	for h, team := range map[*testhost.Host]string{a: chen, b: souza, c: hidden} {
+		olive.post("/machines/"+h.Token.HostID+"/team", map[string]any{"team": team})
+	}
 	var made struct{ Institution webRef }
 	stan.expect(200, "POST", "/institutions", map[string]any{"title": "UW"}, &made)
+	// works has a host run jobs for the last hour, on gpu GPUs and cores
+	// cores.
+	sent := map[*testhost.Host]int64{}
+	works := func(h *testhost.Host, gpu, cores int64) {
+		t.Helper()
+		end := time.Now()
+		records := []api.ActivityRecord{
+			{Interval: &api.ActivityInterval{Start: end.Add(-30 * time.Minute), End: end, State: api.ActivityWorking}},
+			{Interval: &api.ActivityInterval{Start: end.Add(-time.Hour), End: end.Add(-30 * time.Minute), State: api.ActivityReady}},
+			{Hour: &api.ActivityHour{Start: end.Add(-time.Hour).Truncate(time.Hour), Source: "a", GPUSeconds: gpu * 3600, CPUCoreSeconds: cores * 3600}},
+		}
+		slices.Reverse(records[:2])
+		if err := h.Login(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.SendActivity(t.Context(), api.ActivityBatch{StreamID: "s", First: sent[h] + 1, Records: records}); err != nil {
+			t.Fatal(err)
+		}
+		sent[h] += int64(len(records))
+	}
+	time.Sleep(time.Hour)
+	works(a, 1, 2)
+	works(b, 1, 0)
+	works(c, 1, 9)
+	// What machine a does from now on, it does while Chen Lab is in UW.
 	mei.post("/teams/"+chen+"/institution", map[string]any{"institution": made.Institution.ID})
 	stan.post("/institutions/"+made.Institution.ID+"/decide", map[string]any{"team": chen, "accept": true})
-	// What machine a did while Chen Lab was in UW.
-	sums[a+"/"+made.Institution.ID] = Sum{GPUSeconds: 3600}
+	time.Sleep(time.Hour)
+	works(a, 0, 3)
+	works(b, 1, 0)
 
-	type board struct {
-		Totals  string
-		Entries []webBoardEntry
-	}
-	get := func(q string) board {
+	get := func(p *browser, q string) []webBoardEntry {
 		t.Helper()
-		var out board
-		olive.get("/leaderboard/teams?"+q, &out)
-		return out
+		var out struct{ Entries []webBoardEntry }
+		p.get("/leaderboard/teams?"+q, &out)
+		return out.Entries
 	}
-	got := get("unit=teams")
-	if got.Totals != "ready" || len(got.Entries) != 2 || got.Entries[0].ID != souza || *got.Entries[0].Rank != 1 ||
-		*got.Entries[1].GPUHours != 2 || got.Entries[1].Institution == nil {
-		raw, _ := json.Marshal(got)
-		t.Errorf("by GPU: %s", raw)
+	show := func(entries []webBoardEntry) string {
+		var out []string
+		for _, e := range entries {
+			rank := 0
+			if e.Rank != nil {
+				rank = *e.Rank
+			}
+			out = append(out, fmt.Sprintf("%d %s: %g GPU %g core %g of %g h, %d machines, mine %v", rank, e.Title, e.GPUHours, e.CoreHours, e.Hours,
+				e.OfferedHours, e.Machines, e.Mine))
+		}
+		return strings.Join(out, "; ")
 	}
-	got = get("unit=teams&by=cpu&period=all")
-	if got.Entries[0].ID != chen || *got.Entries[0].CoreHours != 2 || *got.Entries[0].Rank != 1 {
-		raw, _ := json.Marshal(got)
-		t.Errorf("by CPU: %s", raw)
+	want := func(name string, p *browser, q, want string) []webBoardEntry {
+		t.Helper()
+		got := get(p, q)
+		if s := show(got); s != want {
+			t.Errorf("%s:\n got %s\nwant %s", name, s, want)
+		}
+		return got
 	}
-	// An institution adds up the spans of its visible teams while they were
-	// in it; a hidden team in it counts for nothing.
+	got := want("by GPU", olive, "unit=teams",
+		"1 Souza group: 2 GPU 0 core 1 of 2 h, 1 machines, mine true; 2 Chen Lab: 1 GPU 5 core 1 of 2 h, 1 machines, mine true")
+	if got[1].Institution == nil || !got[1].GPUs || !slices.Equal(got[1].Products, []string{"Test Machine"}) {
+		t.Errorf("%+v", got[1])
+	}
+	want("by CPU", mei, "unit=teams&by=cpu&period=all",
+		"1 Chen Lab: 1 GPU 5 core 1 of 2 h, 1 machines, mine true; 2 Souza group: 2 GPU 0 core 1 of 2 h, 1 machines, mine false")
+	want("staff", stan, "unit=teams&by=cpu", "1 Chen Lab: 1 GPU 5 core 1 of 2 h, 1 machines, mine false; "+
+		"2 Souza group: 2 GPU 0 core 1 of 2 h, 1 machines, mine false; 0 Hidden: 1 GPU 9 core 0.5 of 1 h, 1 machines, mine false")
+	// An institution adds up what its visible teams did while they were in
+	// it; a hidden team in it counts for nothing.
 	olive.post("/teams/"+hidden+"/institution", map[string]any{"institution": made.Institution.ID})
 	stan.post("/institutions/"+made.Institution.ID+"/decide", map[string]any{"team": hidden, "accept": true})
-	sums[c+"/"+made.Institution.ID] = Sum{GPUSeconds: 36000}
-	got = get("unit=institutions")
-	if len(got.Entries) != 1 || *got.Entries[0].GPUHours != 1 || got.Entries[0].Teams != 1 || got.Entries[0].Machines != 1 {
-		raw, _ := json.Marshal(got)
-		t.Errorf("institutions: %s", raw)
+	time.Sleep(time.Hour)
+	works(c, 1, 1)
+	for _, p := range []*browser{olive, stan} {
+		got = want("institutions", p, "unit=institutions", fmt.Sprintf("1 UW: 0 GPU 3 core 0.5 of 1 h, 1 machines, mine %v", p == olive))
+		if got[0].Teams != 1 {
+			t.Errorf("%d teams", got[0].Teams)
+		}
 	}
 	// A team that staff hide takes what it did off the board.
 	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": false})
-	got = get("unit=institutions")
-	if len(got.Entries) != 1 || *got.Entries[0].GPUHours != 0 || got.Entries[0].Teams != 0 || got.Entries[0].Machines != 0 {
-		raw, _ := json.Marshal(got)
-		t.Errorf("institutions, once hidden: %s", raw)
-	}
-	if got = get("unit=teams"); len(got.Entries) != 1 || got.Entries[0].ID != souza {
-		raw, _ := json.Marshal(got)
-		t.Errorf("teams, once hidden: %s", raw)
-	}
+	want("institutions, once hidden", olive, "unit=institutions", "1 UW: 0 GPU 0 core 0 of 0 h, 0 machines, mine false")
+	want("teams, once hidden", olive, "unit=teams", "1 Souza group: 2 GPU 0 core 1 of 2 h, 1 machines, mine true")
 	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": true})
 	for _, bad := range []string{"", "unit=people", "unit=teams&by=x", "unit=teams&period=1d"} {
 		olive.expect(400, "GET", "/leaderboard/teams?"+bad, nil, nil)
 	}
 }
 
-// Without the machines' activity, the totals are pending.
-func TestTeamBoardPending(t *testing.T) {
-	f := newFleet(t)
-	mei, stan := f.signIn("mei"), f.staff()
-	chen := mei.createTeam("Chen Lab")
-	mei.createTeam("Hidden")
-	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": true})
-	var out struct {
-		Totals  string
-		Entries []map[string]any
+func TestRankBoard(t *testing.T) {
+	type entry struct {
+		name      string
+		gpu, core float64
+		out       bool
+		rank      *int
 	}
-	mei.get("/leaderboard/teams?unit=teams", &out)
-	if out.Totals != "pending" || len(out.Entries) != 1 || out.Entries[0]["rank"] != nil || out.Entries[0]["gpu_hours"] != nil {
-		t.Errorf("%+v", out)
+	entries := []entry{{name: "c", gpu: 1, core: 5}, {name: "out", gpu: 9, out: true}, {name: "b", gpu: 2}, {name: "a", gpu: 2}, {name: "d"}}
+	rankBoard(entries, "gpu", func(e *entry) ranked {
+		return ranked{webContribution{GPUHours: e.gpu, CoreHours: e.core}, e.name, e.out, &e.rank}
+	})
+	var got []string
+	for _, e := range entries {
+		rank := "-"
+		if e.rank != nil {
+			rank = fmt.Sprint(*e.rank)
+		}
+		got = append(got, rank+e.name)
+	}
+	if s := strings.Join(got, " "); s != "1a 1b 3c 4d -out" {
+		t.Error(s)
 	}
 }
 

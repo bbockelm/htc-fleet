@@ -118,6 +118,10 @@ var (
 	InstitutionWithdrawn = Event{"fleet.institution.withdrawn", "withdrew a team's request to join an institution", false, Success}
 	InstitutionRenamed   = Event{"fleet.institution.renamed", "renamed an institution", false, Success}
 	InstitutionDeleted   = Event{"fleet.institution.deleted", "deleted an institution", false, Success}
+
+	BoardNamed  = Event{"fleet.leaderboard.named", "changed how they appear on the leaderboard", false, Success}
+	BoardHidden = Event{"fleet.leaderboard.hidden", "took a person off the leaderboard", false, Success}
+	BoardShown  = Event{"fleet.leaderboard.shown", "put a person back on the leaderboard", false, Success}
 )
 
 // Events are all of them, in the order in which people see them.
@@ -132,6 +136,7 @@ var Events = []Event{
 	MachineTeamChanged,
 	InstitutionCreated, InstitutionAdmins, InstitutionAsked, InstitutionJoined, InstitutionDeclined, InstitutionLeft, InstitutionWithdrawn,
 	InstitutionRenamed, InstitutionDeleted,
+	BoardNamed, BoardHidden, BoardShown,
 }
 
 // Fields are an entry's details, for programs.

@@ -66,7 +66,7 @@ func TestActivityIntervals(t *testing.T) {
 	}
 	x.take(id, "s", 5, api.ActivityRecord{Hour: &api.ActivityHour{Start: t0.Add(time.Hour), Source: "a", CPUCoreSeconds: 7200, JobsDone: 3, BytesIn: 10}},
 		api.ActivityRecord{Hour: &api.ActivityHour{Start: t0.Add(time.Hour), Source: "b", CPUCoreSeconds: 100, BytesOut: 5}})
-	hours, err := x.ActivitySums(t.Context(), nil, t0, x.at, false, false)
+	hours, err := x.ActivitySums(t.Context(), nil, t0, x.at, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,11 +75,11 @@ func TestActivityIntervals(t *testing.T) {
 		hours[2].States["owner"] != 20*time.Minute {
 		t.Errorf("hours %+v", hours)
 	}
-	days, err := x.ActivitySums(t.Context(), []string{id}, t0, x.at, true, false)
+	days, err := x.ActivitySums(t.Context(), []string{id}, t0, x.at, true)
 	if err != nil || len(days) != 1 || days[0].States["working"] != time.Hour || days[0].CPUCoreSeconds != 7300 {
 		t.Errorf("days %+v %v", days, err)
 	}
-	if other, err := x.ActivitySums(t.Context(), []string{"nobody"}, t0, x.at, false, false); err != nil || len(other) != 0 {
+	if other, err := x.ActivitySums(t.Context(), []string{"nobody"}, t0, x.at, false); err != nil || len(other) != 0 {
 		t.Errorf("another host's: %+v %v", other, err)
 	}
 	last, err := x.ActivityNow(t.Context(), t0)
@@ -113,7 +113,7 @@ func TestActivityRefused(t *testing.T) {
 	if next := x.take(id, "s", 1, span(t0, 10, "ready", ""), api.ActivityRecord{Hour: &api.ActivityHour{Start: t0, Source: "a", JobsDone: 1}}); next != 3 {
 		t.Errorf("next %d", next)
 	}
-	if hours, err := x.ActivitySums(t.Context(), nil, t0, x.at, true, false); err != nil || len(hours) != 0 {
+	if hours, err := x.ActivitySums(t.Context(), nil, t0, x.at, true); err != nil || len(hours) != 0 {
 		t.Errorf("kept %+v %v", hours, err)
 	}
 	if err := x.Revoke(t.Context(), Actor{Principal: "stan"}, id); err != nil {
@@ -142,7 +142,7 @@ func TestActivityKept(t *testing.T) {
 		t.Errorf("%d kept: %s", n, got)
 	}
 	// The hours keep what the intervals no longer show.
-	hours, err := x.ActivitySums(t.Context(), nil, t0, x.at, false, false)
+	hours, err := x.ActivitySums(t.Context(), nil, t0, x.at, false)
 	if err != nil || len(hours) != 1 || hours[0].States["ready"] != 15*time.Minute {
 		t.Errorf("hours %+v %v", hours, err)
 	}
@@ -155,8 +155,8 @@ func TestActivityKept(t *testing.T) {
 	if got := x.show(id, t0, x.at); got != "" {
 		t.Errorf("left %s", got)
 	}
-	hours, err = x.ActivitySums(t.Context(), nil, t0, x.at, false, false)
-	days, derr := x.ActivitySums(t.Context(), nil, t0, x.at, true, false)
+	hours, err = x.ActivitySums(t.Context(), nil, t0, x.at, false)
+	days, derr := x.ActivitySums(t.Context(), nil, t0, x.at, true)
 	if err != nil || derr != nil || len(hours) != 0 || len(days) != 1 || days[0].States["owner"] != 15*time.Minute {
 		t.Errorf("hours %+v days %+v %v %v", hours, days, err, derr)
 	}
@@ -212,7 +212,7 @@ func hourRec(at time.Time, source string, c counts) api.ActivityRecord {
 // sumsOf returns the one row of what hosts did from from to to.
 func (x *timed) sumsOf(hosts []string, from, to time.Time, days bool) ActivityTotals {
 	x.t.Helper()
-	got, err := x.ActivitySums(x.t.Context(), hosts, from, to, days, false)
+	got, err := x.ActivitySums(x.t.Context(), hosts, from, to, days)
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -279,10 +279,11 @@ func TestActivityOverflow(t *testing.T) {
 	if hour := x.sumsOf(nil, t0, x.at, false); hour.BytesOut != math.MaxInt64 || hour.States["working"] <= 0 {
 		t.Errorf("hours %+v", hour)
 	}
-	for _, by := range []bool{false, true} {
-		if _, err := x.ActivitySums(t.Context(), []string{id, four}, t0, x.at, true, by); err != nil {
-			t.Errorf("by host %v: %v", by, err)
-		}
+	if _, err := x.ActivitySums(t.Context(), []string{id, four}, t0, x.at, true); err != nil {
+		t.Error(err)
+	}
+	if got, err := x.HostSums(t.Context(), []string{id, four}, t0, x.at); err != nil || got[id].BytesIn != math.MaxInt64 {
+		t.Errorf("by host %+v, %v", got[id], err)
 	}
 }
 
@@ -378,12 +379,12 @@ func TestActivitySumsHosts(t *testing.T) {
 			t.Errorf("%v: %d, want %d", c.hosts, got.CPUCoreSeconds, c.want)
 		}
 	}
-	byHost, err := x.ActivitySums(t.Context(), ids[1:], t0, x.at, false, true)
-	if err != nil || len(byHost) != 2 || byHost[0].CPUCoreSeconds+byHost[1].CPUCoreSeconds != 55 || byHost[0].Host == "" {
+	byHost, err := x.HostSums(t.Context(), ids[1:], t0, x.at)
+	if err != nil || len(byHost) != 2 || byHost[ids[1]].CPUCoreSeconds != 22 || byHost[ids[2]].CPUCoreSeconds != 33 {
 		t.Errorf("by host %+v %v", byHost, err)
 	}
-	byHour, err := x.ActivitySums(t.Context(), ids[1:], t0, x.at, false, false)
-	if err != nil || len(byHour) != 2 || byHour[0].CPUCoreSeconds != 5 || byHour[1].CPUCoreSeconds != 50 || byHour[0].Host != "" {
+	byHour, err := x.ActivitySums(t.Context(), ids[1:], t0, x.at, false)
+	if err != nil || len(byHour) != 2 || byHour[0].CPUCoreSeconds != 5 || byHour[1].CPUCoreSeconds != 50 {
 		t.Errorf("by hour %+v %v", byHour, err)
 	}
 }
