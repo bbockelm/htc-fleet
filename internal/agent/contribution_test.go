@@ -86,7 +86,7 @@ func (k *keeper) sums() fleetstore.ActivityTotals {
 
 func (k *keeper) hours() []fleetstore.ActivityHour {
 	k.t.Helper()
-	hours, err := k.ActivitySums(k.t.Context(), []string{k.id}, k.joined.Truncate(time.Hour), time.Now().Add(48*time.Hour), false, false)
+	hours, err := k.ActivitySums(k.t.Context(), []string{k.id}, k.joined.Truncate(time.Hour), time.Now().Add(48*time.Hour), false)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestSampleHours(t *testing.T) {
 				t.Errorf("hour %v: %d core seconds, %d of GPUs; want %d", h.Start, h.CPUCoreSeconds, h.GPUSeconds, want)
 			}
 		}
-		days, err := r.ActivitySums(t.Context(), []string{r.id}, until.Truncate(24*time.Hour), time.Now(), true, false)
+		days, err := r.ActivitySums(t.Context(), []string{r.id}, until.Truncate(24*time.Hour), time.Now(), true)
 		if err != nil || len(days) != 2 || days[0].CPUCoreSeconds != 4*6000 || days[0].States[StateWorking] != 100*time.Minute ||
 			days[0].States[StateReady] != 16*time.Hour+30*time.Minute || days[1].States[StateReady] != 30*time.Minute {
 			t.Errorf("days %+v, %v", days, err)
