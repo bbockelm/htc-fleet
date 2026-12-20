@@ -261,11 +261,22 @@ func TestHost(t *testing.T) {
 		app.Update = s.update(t, version, epoch, build)
 		s.Want(app)
 	}
+	// The unit is from another version, which the update rewrites once it
+	// works.
+	const unit = "/etc/systemd/system/htc-zygote.service"
+	m.sh("printf '# from another version\\n' >> " + unit + " && systemctl daemon-reload")
 	offer("v2", 2, v2)
 	eventually(t, "update to v2", reports("v2"))
 	undisturbed("update")
 	if onDisk() != sum(v2) || status().UpdateError != "" {
 		t.Errorf("status %+v", status())
+	}
+	eventually(t, "the unit rewritten", func() bool {
+		_, err := m.try("! grep -q 'another version' " + unit)
+		return err == nil && status().InstallProblem == ""
+	})
+	if out, err := m.try("systemctl show -p NeedDaemonReload --value htc-zygote"); err != nil || strings.TrimSpace(out) != "no" {
+		t.Errorf("systemd has not read the unit again: %v %s", err, out)
 	}
 
 	// The service sends updates that are refused, or do not work.

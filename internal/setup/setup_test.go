@@ -196,3 +196,65 @@ func TestUnitStopsJobsAfterACrash(t *testing.T) {
 		}
 	}
 }
+
+// An installation by the installer gets the files of the version that runs.
+func TestRefresh(t *testing.T) {
+	f := newHost(t, localBinary)
+	f.installedLocally(t)
+	unit := filepath.Join(localUnits, serviceUnit)
+	if why := f.stale(); why != "" {
+		t.Fatalf("stale after installing: %s", why)
+	}
+	f.put(unit, "an older unit")
+	f.put(localGuard, "an older guard")
+	if why := f.stale(); !strings.Contains(why, "run the installer again") {
+		t.Fatalf("stale = %q", why)
+	}
+	f.calls = nil
+	if err := f.refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if why := f.stale(); why != "" {
+		t.Errorf("stale after refreshing: %s", why)
+	}
+	if !slices.EqualFunc(f.calls, [][]string{{"daemon-reload"}}, slices.Equal) {
+		t.Errorf("systemctl %v", f.calls)
+	}
+	if data, err := os.ReadFile(f.path(localBinary)); err != nil || string(data) != "local program" {
+		t.Errorf("the program: %q %v", data, err)
+	}
+}
+
+// What a package or no installer put in place is left alone.
+func TestRefreshRefuses(t *testing.T) {
+	for name, c := range map[string]struct {
+		host   func(t *testing.T) *fakeHost
+		reason string
+	}{
+		"no installer": {func(t *testing.T) *fakeHost { return newHost(t, localBinary) }, "not put in place by the installer"},
+		"package": {func(t *testing.T) *fakeHost {
+			f := newHost(t, PackagedBinary, PackagedBinary, packagedUnit)
+			f.put(localReceipt, "v1")
+			return f
+		}, "a package looks after"},
+		"mac": {func(t *testing.T) *fakeHost {
+			f := newHost(t, localBinary)
+			f.installedLocally(t)
+			f.mac = true
+			return f
+		}, "on a Mac"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := c.host(t)
+			before := f.calls
+			unit := filepath.Join(localUnits, serviceUnit)
+			old, _ := os.ReadFile(f.path(unit))
+			if err := f.refresh(t.Context()); err == nil || !strings.Contains(err.Error(), c.reason) {
+				t.Errorf("err = %v", err)
+			}
+			if now, _ := os.ReadFile(f.path(unit)); string(now) != string(old) || len(f.calls) != len(before) {
+				t.Errorf("changed the unit or called systemctl: %v", f.calls)
+			}
+		})
+	}
+}

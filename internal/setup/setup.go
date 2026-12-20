@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/agent"
@@ -130,16 +131,59 @@ func SelfUpdate(ctx context.Context, cfg *agent.Config) string {
 
 // Stale says what to do if an update of the program needs files around it that
 // it did not bring along. It is empty if nothing needs to be done.
-func Stale() string {
-	if !exists(localReceipt) {
+func Stale() string { return machine.stale() }
+
+func (h *host) stale() string {
+	if !h.exists(localReceipt) {
 		return ""
 	}
-	for path, text := range localFiles(onMac) {
-		if data, err := os.ReadFile(path); err != nil || string(data) != text { //nolint:gosec // fixed paths
+	for path, text := range localFiles(h.mac) {
+		if data, err := os.ReadFile(h.path(path)); err != nil || string(data) != text {
 			return fmt.Sprintf("version %s is in use, but %s is from another version; run the installer again", version.Version, path)
 		}
 	}
 	return ""
+}
+
+// Refresh rewrites the unit, slice and guard of an installation by the
+// installer as this version has them, and has systemd read them again. The
+// program stays as it is. A package's files are left to the package manager.
+func Refresh(ctx context.Context) error { return machine.refresh(ctx) }
+
+func (h *host) refresh(ctx context.Context) error {
+	switch {
+	case h.mac:
+		return errors.New("on a Mac the package puts the files in place")
+	case !h.exists(localReceipt):
+		return errors.New("htc-zygote was not put in place by the installer")
+	case h.packaged(ctx):
+		return errors.New("a package looks after this installation")
+	}
+	for path, text := range localFiles(false) {
+		if err := replace(h.path(path), []byte(text), 0o644); err != nil {
+			return err
+		}
+	}
+	return h.systemctl(ctx, "daemon-reload")
+}
+
+// RefreshLimit is how long RefreshOutside waits.
+const RefreshLimit = 2 * time.Minute
+
+// RefreshOutside has systemd run Refresh, from localBinary, outside the
+// agent's service, which may not write the units. The start of a oneshot
+// service ends with it, so this waits for it. With --wait or --pipe,
+// systemd-run would talk to systemd through D-Bus, which a machine may not
+// have; as root without them, it uses systemd's own socket.
+func RefreshOutside(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, RefreshLimit)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "systemd-run", "--quiet", "--collect", //nolint:gosec // fixed arguments
+		"--service-type=oneshot", "--description=Rewrites the units of htc-zygote", localBinary, "refresh-install").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // units returns the content of the unit files. With the guard, an update may

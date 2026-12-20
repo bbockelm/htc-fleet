@@ -347,6 +347,10 @@ func (e *engine) quiet(d *decision, v *view) bool {
 // OnTrial reports whether this program is an update that has yet to prove itself.
 func (a *Agent) OnTrial() bool { return a.engine.program.trial != nil }
 
+// SetNotice replaces what is wrong with the installation. It is called before
+// Run.
+func (a *Agent) SetNotice(notice string) { a.engine.program.Notice = notice }
+
 // Replaced reports whether Run returned because a new version is in place. The
 // components go on, for the new version to adopt.
 func (a *Agent) Replaced() bool { return a.engine.replaced }
