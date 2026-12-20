@@ -119,23 +119,25 @@ func (n *notedInRun) Error() string { return fmt.Sprintf("the runs are noted in 
 func (n *notedInRun) Unwrap() error { return n.err }
 
 // withoutNotedInRun is err without the notedInRun in it, which warn is given.
+// A notedInRun that is wrapped together with other errors is kept, with them.
 func withoutNotedInRun(err error, warn func(error)) error {
-	joined, ok := err.(interface{ Unwrap() []error })
-	if !ok {
-		var noted *notedInRun
-		if errors.As(err, &noted) {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var kept []error
+		for _, e := range joined.Unwrap() {
+			if e = withoutNotedInRun(e, warn); e != nil {
+				kept = append(kept, e)
+			}
+		}
+		return errors.Join(kept...)
+	}
+	// errors.Unwrap stops at errors wrapped together.
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if _, ok := e.(*notedInRun); ok { //nolint:errorlint // one link of the chain at a time
 			warn(err)
 			return nil
 		}
-		return err
 	}
-	var kept []error
-	for _, e := range joined.Unwrap() {
-		if e = withoutNotedInRun(e, warn); e != nil {
-			kept = append(kept, e)
-		}
-	}
-	return errors.Join(kept...)
+	return err
 }
 
 // beginRun notes that an agent starts, and whether the one before it ended

@@ -691,6 +691,9 @@ func TestWithoutNotedInRun(t *testing.T) {
 	if err := withoutNotedInRun(fmt.Errorf("wrapped: %w", noted), warn); err != nil || len(warned) != 3 {
 		t.Errorf("%v, %v", err, warned)
 	}
+	if err := withoutNotedInRun(fmt.Errorf("wrapped: %w", errors.Join(noted, other)), warn); !errors.Is(err, other) || len(warned) != 3 {
+		t.Errorf("%v, %v", err, warned)
+	}
 }
 
 // On a Mac, an update on trial that ends before New does not count: the
