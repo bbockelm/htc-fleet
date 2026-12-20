@@ -24,6 +24,7 @@ var (
 	wslapi   = windows.NewLazySystemDLL("wslapi.dll")
 
 	procLogonUserW                  = advapi32.NewProc("LogonUserW")
+	procImpersonateNamedPipeClient  = advapi32.NewProc("ImpersonateNamedPipeClient")
 	procLsaOpenPolicy               = advapi32.NewProc("LsaOpenPolicy")
 	procLsaAddAccountRights         = advapi32.NewProc("LsaAddAccountRights")
 	procLsaRemoveAccountRights      = advapi32.NewProc("LsaRemoveAccountRights")
@@ -36,7 +37,6 @@ var (
 	procPowerSetRequest             = kernel32.NewProc("PowerSetRequest")
 	procPowerClearRequest           = kernel32.NewProc("PowerClearRequest")
 	procGetTickCount64              = kernel32.NewProc("GetTickCount64")
-	procGetNamedPipeClientSessionID = kernel32.NewProc("GetNamedPipeClientSessionId")
 	procGetSystemFirmwareTable      = kernel32.NewProc("GetSystemFirmwareTable")
 	procNetUserAdd                  = netapi32.NewProc("NetUserAdd")
 	procNetUserSetInfo              = netapi32.NewProc("NetUserSetInfo")
@@ -194,14 +194,11 @@ func lastInput() (uint32, error) {
 	return li.Time, nil
 }
 
-// pipeClientSession is the session of a named pipe's client.
-func pipeClientSession(h windows.Handle) (uint32, error) {
-	var id uint32
-	r1, _, e := procGetNamedPipeClientSessionID.Call(uintptr(h), uintptr(unsafe.Pointer(&id)))
-	if err := callErr(r1, e); err != nil {
-		return 0, err
-	}
-	return id, nil
+// impersonateNamedPipeClient has this thread take on the identity of the
+// pipe's client.
+func impersonateNamedPipeClient(h windows.Handle) error {
+	r1, _, e := procImpersonateNamedPipeClient.Call(uintptr(h))
+	return callErr(r1, e)
 }
 
 // firmwareTable reads the SMBIOS table.

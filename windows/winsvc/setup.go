@@ -158,7 +158,7 @@ func remove(ctx context.Context, p Paths, out io.Writer) error {
 	if err := RemoveAccount(ctx, p); err != nil {
 		errs = append(errs, fmt.Errorf("removing htc-fleet: %w", err))
 	}
-	errs = append(errs, until(ctx, removeWait, func() error { return os.RemoveAll(p.Data) }))
+	errs = append(errs, until(ctx, removeWait, func() error { return os.RemoveAll(p.Data) }), RemovePipeKey())
 	return errors.Join(errs...)
 }
 

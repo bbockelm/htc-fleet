@@ -4,16 +4,22 @@ package winsvc
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 
+	"github.com/bbockelm/htc-fleet/windows/service"
 	"github.com/bbockelm/htc-fleet/windows/wsl"
 )
 
@@ -318,5 +324,188 @@ func TestRunAs(t *testing.T) {
 		}
 	case <-time.After(time.Minute):
 		t.Fatal("a cancelled program went on")
+	}
+}
+
+// testPipeName is a pipe of this test process.
+func testPipeName(t *testing.T) string {
+	t.Helper()
+	name, err := newPipeName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+// The service knows a client by the token that the client gave the pipe.
+func TestIdentifyFromToken(t *testing.T) {
+	name := testPipeName(t)
+	h, err := makePipe(name, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := os.NewFile(uintptr(h), name)
+	defer func() { _ = server.Close() }()
+	connected := make(chan error, 1)
+	go func() { connected <- connect(h) }()
+	c, err := dialPipe(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := os.NewFile(uintptr(c), name)
+	defer func() { _ = client.Close() }()
+	if err := <-connected; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identify(h); err == nil {
+		t.Error("a client was known before it sent anything")
+	}
+	if _, err := client.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := identify(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var primary windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE, &primary); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = primary.Close() }()
+	var own windows.Token
+	if err := windows.DuplicateTokenEx(primary, windows.TOKEN_QUERY, nil, windows.SecurityIdentification, windows.TokenImpersonation, &own); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = own.Close() }()
+	want, err := clientOf(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session uint32
+	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session); err != nil {
+		t.Fatal(err)
+	}
+	if got != want || got.Session != session || got.System || got.User == "" {
+		t.Errorf("client = %+v, want %+v in session %d", got, want, session)
+	}
+	t.Logf("client = %+v", got)
+}
+
+// A name that another process took is skipped.
+func TestPipeNameTaken(t *testing.T) {
+	taken, free := testPipeName(t), testPipeName(t)
+	h, err := makePipe(taken, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	names := []string{taken, free}
+	next := func() (string, error) {
+		n := names[0]
+		names = names[1:]
+		return n, nil
+	}
+	h2, name, err := firstPipe(next, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = windows.CloseHandle(h2)
+	if name != free {
+		t.Errorf("name = %s, want %s", name, free)
+	}
+	always := func() (string, error) { return taken, nil }
+	if _, _, err := firstPipe(always, nil); err == nil || !errors.Is(err, errPipeTaken) {
+		t.Errorf("firstPipe with every name taken = %v", err)
+	}
+}
+
+func TestValidPipeName(t *testing.T) {
+	name := testPipeName(t)
+	if !validPipeName(name) {
+		t.Errorf("%s", name)
+	}
+	for _, bad := range []string{`\\.\pipe\htc-wsl`, `\\.\pipe\htc-wsl-xyz`, `\\.\pipe\fleet-` + strings.Repeat("a", 32),
+		strings.ToUpper(name), name + "0", `\\server\pipe\htc-wsl-` + strings.Repeat("a", 32)} {
+		if validPipeName(bad) {
+			t.Errorf("%s is valid", bad)
+		}
+	}
+}
+
+// The service names its pipe in the registry while it serves it, and a
+// client finds it there; a squatter on the old name changes nothing.
+func TestServePipeNamesItself(t *testing.T) {
+	old, err := windows.UTF16PtrFromString(`\\.\pipe\htc-wsl`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := windows.CreateNamedPipe(old, windows.PIPE_ACCESS_DUPLEX, windows.PIPE_TYPE_BYTE, 1, 512, 512, 0, nil); err == nil {
+		defer func() { _ = windows.CloseHandle(h) }()
+	}
+	key := fmt.Sprintf(`SOFTWARE\HTC Fleet test %d\Service`, os.Getpid())
+	t.Cleanup(func() {
+		_ = registry.DeleteKey(registry.LOCAL_MACHINE, key)
+		_ = registry.DeleteKey(registry.LOCAL_MACHINE, filepath.Dir(key))
+	})
+	s := service.New(nil, log.New(io.Discard, "", 0))
+	ctx, cancel := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() { served <- servePipe(ctx, s, t.Logf, pipePlaces{key: key, newName: newPipeName}) }()
+	var name string
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		name, err = servicePipe(key)
+		if err == nil {
+			break
+		}
+		select {
+		case err := <-served:
+			if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+				t.Skipf("HKEY_LOCAL_MACHINE is not this test's to change: %v", err)
+			}
+			t.Fatalf("servePipe: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the pipe was not named: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	h, err := dialPipe(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := os.NewFile(uintptr(h), name)
+	if err := wsl.NewReport(service.KindControl).Set("Command", "status").Encode(f); err != nil {
+		t.Fatal(err)
+	}
+	dec := wsl.NewDecoder(f)
+	var lines []string
+	for {
+		r, err := dec.Decode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l, ok := r.Get("Line"); ok {
+			lines = append(lines, l)
+		}
+		if _, ok := r.Get("Exit"); ok {
+			break
+		}
+	}
+	_ = f.Close()
+	if !slices.Contains(lines, "Distribution: not running") {
+		t.Errorf("status: %q", lines)
+	}
+	cancel()
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := servicePipe(key); !errors.Is(err, errNotRunning) {
+		t.Errorf("after the service: %v", err)
 	}
 }

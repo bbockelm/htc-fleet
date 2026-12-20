@@ -116,7 +116,7 @@ The lines without a setting are fixed. Once no job runs, a changed `wsl.conf` re
 
 "Owner" is whoever uses the PC, at its screen or over Remote Desktop.
 
-`htc-wsl session` runs in every connected session with a user, started by the service on the session's desktop with the user's token, and again if it ends. Every second it reads `GetLastInputInfo` and tells the service over the named pipe `\\.\pipe\htc-wsl`; the service files each report under the session of the process that sent it. A helper ends a minute after the service is gone.
+`htc-wsl session` runs in every connected session with a user, started by the service on the session's desktop with the user's token, and again if it ends. Every second it reads `GetLastInputInfo` and tells the service over the service's named pipe; the service files each report under the session of the token that sent it. A helper ends a minute after the service is gone.
 
 The service follows sessions through `SERVICE_CONTROL_SESSIONCHANGE` and lists them with `WTSEnumerateSessions` every 5 seconds:
 
@@ -240,7 +240,7 @@ Uninstalling, but not upgrading, runs `htc-wsl unregister` before the service st
 
 Administrators may run all of them; other signed-in users `status`, and `pause` and `resume` while `ZYGOTE_WSL_USERS_MAY_PAUSE` is `True`. There is no tray icon. One command runs at a time; a second gets "one command at a time". A command that is stopped, or whose console closes, stops in the distribution too. Owners' documentation: [Windows PCs](../../docs/windows.md).
 
-The service makes `\\.\pipe\htc-wsl` as its first instance, owned by SYSTEM, and stops if another process has made it. The commands and the session helpers send nothing until they have checked the pipe's owner is SYSTEM and, where Windows lets them look at the server's process, that it runs as SYSTEM from the service's `htc-wsl.exe`. Only SYSTEM, or a process with the privilege to restore files, can give an object to another account ([privilege constants](https://learn.microsoft.com/en-us/windows/win32/secauthz/privilege-constants)).
+Each time it starts, the service makes its pipe under a new random name, `\\.\pipe\htc-wsl-` and 32 hexadecimal digits, as the first instance, owned by SYSTEM; if another process has made that name, it takes another. It writes the name to the value `Pipe` of `HKEY_LOCAL_MACHINE\SOFTWARE\HTC Fleet\Service`, a key that SYSTEM owns and only SYSTEM and Administrators may change, removes the value when it stops, and the uninstall removes the key. Clients read the name there. Clients connect for identification only (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`); the service knows each client by the token of the connection, which it reads after the client's first message, on a thread that takes on the client's identity only for that and gives it up at once: the session, the account, whether it is LocalSystem, and whether Administrators is among its enabled groups. The commands and the session helpers send nothing until they have checked the pipe's owner is SYSTEM and, where Windows lets them look at the server's process, that it runs as SYSTEM from the service's `htc-wsl.exe`. Only SYSTEM, or a process with the privilege to restore files, can give an object to another account ([privilege constants](https://learn.microsoft.com/en-us/windows/win32/secauthz/privilege-constants)).
 
 ## Logs
 
