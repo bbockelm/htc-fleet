@@ -310,9 +310,10 @@ func TestRunAs(t *testing.T) {
 	if out, err := runAs(t.Context(), token, dir, env, []string{cmd, "/c", "echo ok"}); err != nil || strings.TrimSpace(string(out)) != "ok" {
 		t.Errorf("out = %q, err = %v", out, err)
 	}
-	// A program left behind keeps the output open for a minute.
+	// A program left behind keeps the output open for a minute. It runs
+	// elsewhere, so that the directory can be removed.
 	began := time.Now()
-	if out, err := runAs(t.Context(), token, dir, env, []string{cmd, "/c", "start /b ping -n 60 127.0.0.1 & echo left"}); err != nil || !strings.Contains(string(out), "left") {
+	if out, err := runAs(t.Context(), token, dir, env, []string{cmd, "/c", "start /b /d %SystemRoot% ping -n 60 127.0.0.1 & echo left"}); err != nil || !strings.Contains(string(out), "left") {
 		t.Errorf("out = %q, err = %v", out, err)
 	}
 	if took := time.Since(began); took > 30*time.Second {
