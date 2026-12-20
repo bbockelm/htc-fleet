@@ -829,7 +829,7 @@ Settings for the whole fleet:
 | `FLEET_UPDATE_OFFER` | `true` | Offer machines newer builds of `htc-zygote` |
 | `FLEET_UPDATE_PROFILES` | every profile | Offer them only to machines with these profiles. An empty value is refused |
 | `FLEET_UPDATE_SPREAD` | `24h` | Offer an update to machines in turn over this time, between `1h` and `720h` |
-| `FLEET_UPDATE_STOP_AFTER` | `3` | After this many machines could not install an update, offer it to nobody until staff resume it on the Configuration page |
+| `FLEET_UPDATE_STOP_AFTER` | `3` | After this many machines could not install an update, offer it to nobody until staff resume it on the Configuration page. A machine that runs the update and reports a problem with its installation does not count |
 
 `FLEET_UPDATE_SPREAD` is a duration such as `90m` or `24h`, with the units `h`,
 `m`, `s`, `ms`, `us` and `ns`.

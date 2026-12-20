@@ -108,13 +108,19 @@ func TestUpdate(t *testing.T) {
 		if w.program.Sum != sum(goodProgram+"v2") {
 			t.Fatal("the new version is not in place")
 		}
+		// What is wrong with the installation is not about the update.
+		const stale = "a unit file is from another version"
+		w.program.Notice = stale
 		w.prove = true
 		w.start(0)
 		w.prove = false
 		if w.agent.OnTrial() {
 			t.Fatal("still on trial")
 		}
-		w.until("a report", time.Minute, func() bool { st := w.fleet.Status(); return st.SelfUpdate == api.SelfUpdateOn && st.UpdateError == "" })
+		w.until("a report", time.Minute, func() bool {
+			st := w.fleet.Status()
+			return st.SelfUpdate == api.SelfUpdateOn && st.UpdateError == "" && st.InstallProblem == stale
+		})
 		time.Sleep(time.Hour)
 		w.docker.mu.Lock()
 		if len(w.docker.log) != before || w.docker.jobs() != 1 {

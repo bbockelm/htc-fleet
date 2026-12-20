@@ -312,6 +312,57 @@ func testUpdateStopsAfterFailures(t *testing.T) {
 	}
 }
 
+func TestUpdateInstalledWithAProblem(t *testing.T) { synctest.Test(t, testUpdateInstalledWithAProblem) }
+
+// A host that runs the update and says what is wrong with its installation
+// has not failed to install it.
+func testUpdateInstalledWithAProblem(t *testing.T) {
+	f := newFleet(t, withUpdate)
+	g := f.group(6)
+	g.pass(13 * time.Hour)
+	offered := g.offered()
+	if len(offered) != 4 {
+		t.Fatalf("offered %d", len(offered))
+	}
+	const stale = "version v2 is in use, but /etc/systemd/system/htc-zygote.service is from another version; run the installer again"
+	// Hosts from before InstallProblem say it as an UpdateError, as many as
+	// would stop the update.
+	for _, h := range []*testhost.Host{offered[0], offered[2], offered[3]} {
+		f.report(h, api.SelfUpdateOn, "v2", stale)
+	}
+	// A newer one says it as InstallProblem.
+	offered[1].Machine.Zygote = "v2"
+	s, err := offered[1].StatusFor(f.desired(offered[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.InstallProblem = stale
+	if err := offered[1].Report(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(g.offered()); n == 0 {
+		t.Fatal("the update stopped")
+	}
+	if u := f.updates(); u.StoppedAt != nil || len(u.Failing) != 0 {
+		t.Errorf("updates = %+v", u)
+	}
+	stan := f.staff()
+	for _, h := range offered {
+		m := stan.machine(h.Token.HostID)
+		if m.InstallProblem != stale || m.Agent.Error != "" {
+			t.Errorf("%s: install problem %q, agent %+v", h.Token.HostID, m.InstallProblem, m.Agent)
+		}
+	}
+	// The same words from a host that does not run the update are a failure.
+	f.report(offered[0], api.SelfUpdateOn, "v1", stale)
+	if u := f.updates(); len(u.Failing) != 1 {
+		t.Errorf("failing = %+v", u.Failing)
+	}
+	if m := stan.machine(offered[0].Token.HostID); m.InstallProblem != "" || m.Agent.Error != stale {
+		t.Errorf("install problem %q, agent %+v", m.InstallProblem, m.Agent)
+	}
+}
+
 func TestUpdateRules(t *testing.T) { synctest.Test(t, testUpdateRules) }
 
 func testUpdateRules(t *testing.T) {
