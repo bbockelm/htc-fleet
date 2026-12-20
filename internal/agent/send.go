@@ -410,8 +410,12 @@ func (s *sender) someLogs() bool {
 	}
 	names, _ := s.spool.waiting()
 	s.sources = slices.DeleteFunc(s.sources, func(name string) bool { return !slices.Contains(names, name) })
-	if len(s.sources) == 0 {
-		s.sources = names
+	// A source that has begun to wait takes its turn after those that wait
+	// already.
+	for _, name := range names {
+		if !slices.Contains(s.sources, name) {
+			s.sources = append(s.sources, name)
+		}
 	}
 	return len(names) > 0
 }
