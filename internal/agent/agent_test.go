@@ -773,6 +773,22 @@ func TestRevokedWhileStarting(t *testing.T) {
 	})
 }
 
+// A pause while ep's container is being made removes its network only once
+// the container is gone.
+func TestPausedWhileStarting(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.docker.createTime = 10 * time.Second
+		w.want(sample("1"))
+		w.start(0)
+		w.until("a network", time.Minute, func() bool { return len(w.docker.networks) == 1 })
+		time.Sleep(5 * time.Second) // the container of ep is being made
+		if err := w.agent.setPaused(true, "uid:1000"); err != nil {
+			t.Fatal(err)
+		}
+		w.until("a stop", time.Minute, func() bool { return len(w.docker.containers) == 0 && len(w.docker.networks) == 0 })
+	})
+}
+
 func grep(t *testing.T, dir, text string) (found string) {
 	t.Helper()
 	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
