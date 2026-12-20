@@ -361,6 +361,9 @@ func events(old, now *api.Status) (out []hostEvent) {
 	if now.UpdateError != old.UpdateError && now.UpdateError != "" {
 		add(true, "Could not update htc-zygote: "+now.UpdateError)
 	}
+	if now.InstallProblem != old.InstallProblem && now.InstallProblem != "" {
+		add(true, "Installation of htc-zygote: "+now.InstallProblem)
+	}
 	before := map[string]string{}
 	for _, c := range old.Components {
 		before[c.Name] = c.State

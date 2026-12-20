@@ -95,7 +95,7 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 	digest := st.update.Digest
 	var failing []string
 	for _, h := range hosts {
-		if updateFailed(h, digest) {
+		if updateFailed(h, st.update) {
 			failing = append(failing, h.Label)
 		}
 	}
@@ -130,9 +130,30 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 
 // updateFailed reports whether a host could not install the update that it
 // was offered. A report from before the offer is about an earlier try.
-func updateFailed(h *store.Host, digest string) bool {
-	return h.State == store.StateActive && h.Offered == digest && h.Status != nil && h.Status.SelfUpdate == api.SelfUpdateOn &&
-		h.Status.UpdateError != "" && h.Status.UpdateDigest == digest && h.StatusAt.After(h.OfferedAt)
+func updateFailed(h *store.Host, u *builds.Update) bool {
+	return h.State == store.StateActive && h.Offered == u.Digest && h.Status != nil && h.Status.SelfUpdate == api.SelfUpdateOn &&
+		h.Status.UpdateError != "" && h.Status.UpdateDigest == u.Digest && h.StatusAt.After(h.OfferedAt) && !runsUpdate(h, u)
+}
+
+// runsUpdate reports whether a host runs the update. What a host from before
+// api.Status.InstallProblem then says about it is about its installation.
+func runsUpdate(h *store.Host, u *builds.Update) bool {
+	return h.Status != nil && h.Machine.Zygote == u.Version && h.Status.UpdateDigest == u.Digest
+}
+
+// installProblem is what a host says is wrong with how htc-zygote is
+// installed.
+func (s *Server) installProblem(h *store.Host) string {
+	if h.Status == nil {
+		return ""
+	}
+	if h.Status.InstallProblem != "" {
+		return h.Status.InstallProblem
+	}
+	if st := s.update.Load(); st != nil && st.update != nil && runsUpdate(h, st.update) {
+		return h.Status.UpdateError
+	}
+	return ""
 }
 
 // updateQueue sorts the hosts that have yet to be offered an update into
@@ -213,8 +234,8 @@ func (s *Server) agent(h *store.Host) webAgent {
 		return out
 	}
 	out.Updates, out.Error = h.Status.SelfUpdate, h.Status.UpdateError
-	if d := h.Status.UpdateDigest; d != "" && st != nil && st.update != nil && d != st.update.Digest {
-		out.Error = "" // it is about an update that is no longer offered
+	if d := h.Status.UpdateDigest; d != "" && st != nil && st.update != nil && (d != st.update.Digest || runsUpdate(h, st.update)) {
+		out.Error = "" // it is about an update that is no longer offered, or about the installation
 	}
 	switch out.Updates {
 	case api.SelfUpdatePackage:

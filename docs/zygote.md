@@ -401,7 +401,8 @@ up to two minutes to reach Docker and the service; otherwise the shell script
 previous version back.
 
 An update replaces the program only. If it expects another unit, slice or guard,
-it goes on with the old ones and reports that the installer must be run again.
+it goes on with the old ones and reports, as a problem with its installation,
+that the installer must be run again. The update counts as installed.
 
 An agent from a package is left to the package manager, which upgrades it
 from the service's repository.

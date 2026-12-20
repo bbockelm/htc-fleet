@@ -228,8 +228,11 @@ type Status struct {
 	// IsolationProblem is why the isolation of the release's networks is not
 	// in place.
 	IsolationProblem string `json:"isolation_problem,omitempty"`
-	AuditWaiting     int64  `json:"audit_waiting,omitempty"` // records of the audit trail that the service lacks
-	LogsWaiting      int64  `json:"logs_waiting,omitempty"`  // lines of logs that wait to be sent
+	// InstallProblem is what is wrong with how htc-zygote is installed. A
+	// host from before it sends it as UpdateError, while it runs the update.
+	InstallProblem string `json:"install_problem,omitempty"`
+	AuditWaiting   int64  `json:"audit_waiting,omitempty"` // records of the audit trail that the service lacks
+	LogsWaiting    int64  `json:"logs_waiting,omitempty"`  // lines of logs that wait to be sent
 
 	// Settings are the host's own. An older host sends none.
 	Settings *Settings `json:"settings,omitempty"`

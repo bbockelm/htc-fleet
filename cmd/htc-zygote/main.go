@@ -458,6 +458,28 @@ func status(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
 	return nil
 }
 
+// problems tells the owner what keeps the machine from running as it should.
+func problems(say func(format string, args ...any), o *agent.Overview) {
+	if o.DockerProblem != "" {
+		say("%s cannot be used: %s", runner, o.DockerProblem)
+	}
+	if o.Status.RolledBack {
+		say("A newer release did not work here, so the previous one runs. To try it again: sudo htc-zygote resume")
+	}
+	if o.Status.Refused != "" {
+		say("Not applied: %s", o.Status.Refused)
+	}
+	if o.AllowLacks != "" {
+		say("%s", o.AllowLacks)
+	}
+	if o.Status.UpdateError != "" {
+		say("Update of htc-zygote: %s", o.Status.UpdateError)
+	}
+	if o.Status.InstallProblem != "" {
+		say("Installation: %s", o.Status.InstallProblem)
+	}
+}
+
 // describe tells the owner what the agent knows, most important first.
 func describe(w io.Writer, o *agent.Overview) {
 	say := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format+"\n", args...) }
@@ -480,21 +502,7 @@ func describe(w io.Writer, o *agent.Overview) {
 	if now := now(o); now != "" {
 		say("%s", now)
 	}
-	if o.DockerProblem != "" {
-		say("%s cannot be used: %s", runner, o.DockerProblem)
-	}
-	if o.Status.RolledBack {
-		say("A newer release did not work here, so the previous one runs. To try it again: sudo htc-zygote resume")
-	}
-	if o.Status.Refused != "" {
-		say("Not applied: %s", o.Status.Refused)
-	}
-	if o.AllowLacks != "" {
-		say("%s", o.AllowLacks)
-	}
-	if o.Status.UpdateError != "" {
-		say("Update of htc-zygote: %s", o.Status.UpdateError)
-	}
+	problems(say, o)
 	if o.ServiceProblem != "" && (o.Enrolled || o.Awaiting != nil && o.Awaiting.Ended == "") {
 		say("Service: %s", o.ServiceProblem)
 		if o.OfflineLimitHours > 0 && o.OfflineHours > 0.05 {

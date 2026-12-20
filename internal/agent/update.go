@@ -48,7 +48,7 @@ type Program struct {
 	// Mode says whether it may be replaced now: api.SelfUpdateOn, -Package or
 	// -Off. It is asked again before every replacement.
 	Mode func(context.Context) string
-	// Notice is something to tell the service about the installation.
+	// Notice is what is wrong with the installation, for the service.
 	Notice string
 
 	mode     string
@@ -273,7 +273,7 @@ func (e *engine) keepCurrent(ctx context.Context, d *decision, s *State, v *view
 		if u.Epoch > s.UpdateEpoch {
 			e.save(func(s *State) { s.UpdateEpoch = max(s.UpdateEpoch, u.Epoch) })
 		}
-		return p.Notice
+		return ""
 	case u.Epoch < s.UpdateEpoch:
 		return refuse(fmt.Sprintf("update %s was withdrawn: its epoch is %d, and this machine has had epoch %d", u.Version, u.Epoch, s.UpdateEpoch))
 	case s.BadUpdate != nil && s.BadUpdate.Key == sum:
