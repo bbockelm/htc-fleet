@@ -361,7 +361,7 @@ func testTeamBoard(t *testing.T) {
 	var made struct{ Institution webRef }
 	stan.expect(200, "POST", "/institutions", map[string]any{"title": "UW"}, &made)
 	// works has a host run jobs for the last hour, on gpu GPUs and cores
-	// cores.
+	// cores; as many jobs end as there are cores.
 	sent := map[*testhost.Host]int64{}
 	works := func(h *testhost.Host, gpu, cores int64) {
 		t.Helper()
@@ -369,7 +369,7 @@ func testTeamBoard(t *testing.T) {
 		records := []api.ActivityRecord{
 			{Interval: &api.ActivityInterval{Start: end.Add(-30 * time.Minute), End: end, State: api.ActivityWorking}},
 			{Interval: &api.ActivityInterval{Start: end.Add(-time.Hour), End: end.Add(-30 * time.Minute), State: api.ActivityReady}},
-			{Hour: &api.ActivityHour{Start: end.Add(-time.Hour).Truncate(time.Hour), Source: "a", GPUSeconds: gpu * 3600, CPUCoreSeconds: cores * 3600}},
+			{Hour: &api.ActivityHour{Start: end.Add(-time.Hour).Truncate(time.Hour), Source: "a", GPUSeconds: gpu * 3600, CPUCoreSeconds: cores * 3600, JobsDone: cores}},
 		}
 		slices.Reverse(records[:2])
 		if err := h.Login(t.Context()); err != nil {
@@ -404,8 +404,8 @@ func testTeamBoard(t *testing.T) {
 			if e.Rank != nil {
 				rank = *e.Rank
 			}
-			out = append(out, fmt.Sprintf("%d %s: %g GPU %g core %g of %g h, %d machines, mine %v", rank, e.Title, e.GPUHours, e.CoreHours, e.Hours,
-				e.OfferedHours, e.Machines, e.Mine))
+			out = append(out, fmt.Sprintf("%d %s: %g GPU %g core %g of %g h, %d jobs, %d machines, mine %v", rank, e.Title, e.GPUHours, e.CoreHours, e.Hours,
+				e.OfferedHours, e.Jobs, e.Machines, e.Mine))
 		}
 		return strings.Join(out, "; ")
 	}
@@ -418,14 +418,14 @@ func testTeamBoard(t *testing.T) {
 		return got
 	}
 	got := want("by GPU", olive, "unit=teams",
-		"1 Souza group: 2 GPU 0 core 1 of 2 h, 1 machines, mine true; 2 Chen Lab: 1 GPU 5 core 1 of 2 h, 1 machines, mine true")
+		"1 Souza group: 2 GPU 0 core 1 of 2 h, 0 jobs, 1 machines, mine true; 2 Chen Lab: 1 GPU 5 core 1 of 2 h, 5 jobs, 1 machines, mine true")
 	if got[1].Institution == nil || !got[1].GPUs || !slices.Equal(got[1].Products, []string{"Test Machine"}) {
 		t.Errorf("%+v", got[1])
 	}
 	want("by CPU", mei, "unit=teams&by=cpu&period=all",
-		"1 Chen Lab: 1 GPU 5 core 1 of 2 h, 1 machines, mine true; 2 Souza group: 2 GPU 0 core 1 of 2 h, 1 machines, mine false")
-	want("staff", stan, "unit=teams&by=cpu", "1 Chen Lab: 1 GPU 5 core 1 of 2 h, 1 machines, mine false; "+
-		"2 Souza group: 2 GPU 0 core 1 of 2 h, 1 machines, mine false; 0 Hidden: 1 GPU 9 core 0.5 of 1 h, 1 machines, mine false")
+		"1 Chen Lab: 1 GPU 5 core 1 of 2 h, 5 jobs, 1 machines, mine true; 2 Souza group: 2 GPU 0 core 1 of 2 h, 0 jobs, 1 machines, mine false")
+	want("staff", stan, "unit=teams&by=cpu", "1 Chen Lab: 1 GPU 5 core 1 of 2 h, 5 jobs, 1 machines, mine false; "+
+		"2 Souza group: 2 GPU 0 core 1 of 2 h, 0 jobs, 1 machines, mine false; 0 Hidden: 1 GPU 9 core 0.5 of 1 h, 9 jobs, 1 machines, mine false")
 	// An institution adds up what its visible teams did while they were in
 	// it; a hidden team in it counts for nothing.
 	olive.post("/teams/"+hidden+"/institution", map[string]any{"institution": made.Institution.ID})
@@ -433,15 +433,15 @@ func testTeamBoard(t *testing.T) {
 	time.Sleep(time.Hour)
 	works(c, 1, 1)
 	for _, p := range []*browser{olive, stan} {
-		got = want("institutions", p, "unit=institutions", fmt.Sprintf("1 UW: 0 GPU 3 core 0.5 of 1 h, 1 machines, mine %v", p == olive))
+		got = want("institutions", p, "unit=institutions", fmt.Sprintf("1 UW: 0 GPU 3 core 0.5 of 1 h, 3 jobs, 1 machines, mine %v", p == olive))
 		if got[0].Teams != 1 {
 			t.Errorf("%d teams", got[0].Teams)
 		}
 	}
 	// A team that staff hide takes what it did off the board.
 	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": false})
-	want("institutions, once hidden", olive, "unit=institutions", "1 UW: 0 GPU 0 core 0 of 0 h, 0 machines, mine false")
-	want("teams, once hidden", olive, "unit=teams", "1 Souza group: 2 GPU 0 core 1 of 2 h, 1 machines, mine true")
+	want("institutions, once hidden", olive, "unit=institutions", "1 UW: 0 GPU 0 core 0 of 0 h, 0 jobs, 0 machines, mine false")
+	want("teams, once hidden", olive, "unit=teams", "1 Souza group: 2 GPU 0 core 1 of 2 h, 0 jobs, 1 machines, mine true")
 	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": true})
 	for _, bad := range []string{"", "unit=people", "unit=teams&by=x", "unit=teams&period=1d"} {
 		olive.expect(400, "GET", "/leaderboard/teams?"+bad, nil, nil)

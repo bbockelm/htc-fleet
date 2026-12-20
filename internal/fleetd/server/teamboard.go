@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"time"
@@ -35,18 +36,20 @@ func readBoard(w http.ResponseWriter, r *http.Request) (by, period string, ok bo
 	return by, period, true
 }
 
-// webContribution is what the machines of an entry gave, in hours. Offered
-// are those in which they were ready for jobs, with or without one.
+// webContribution is what the machines of an entry gave, in hours, and the
+// jobs that ended of themselves on them. Offered are the hours in which they
+// were ready for jobs, with or without one.
 type webContribution struct {
 	GPUHours     float64 `json:"gpu_hours"`
 	CoreHours    float64 `json:"core_hours"`
 	Hours        float64 `json:"hours"`
 	OfferedHours float64 `json:"offered_hours"`
+	Jobs         int64   `json:"jobs"`
 }
 
 func contribution(c store.Contribution) webContribution {
 	return webContribution{GPUHours: c.GPUSeconds / 3600, CoreHours: c.CPUCoreSeconds / 3600, Hours: c.WorkingSeconds / 3600,
-		OfferedHours: (c.WorkingSeconds + c.ReadySeconds) / 3600}
+		OfferedHours: (c.WorkingSeconds + c.ReadySeconds) / 3600, Jobs: int64(math.Round(c.JobsDone))}
 }
 
 // lent is which machines an entry has in the fleet now.

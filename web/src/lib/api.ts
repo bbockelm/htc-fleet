@@ -635,13 +635,15 @@ interface Lent {
   gpus: boolean;
 }
 
-// Contribution is what machines gave, in hours. Offered hours are those in
-// which they were ready for jobs, with or without one running.
+// Contribution is what machines gave, in hours, and the jobs that finished on
+// them. Offered hours are those in which they were ready for jobs, with or
+// without one running.
 interface Contribution {
   gpu_hours: number;
   core_hours: number;
   hours: number;
   offered_hours: number;
+  jobs: number;
 }
 
 // BoardEntry is a team or an institution on the leaderboard.

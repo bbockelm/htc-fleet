@@ -646,8 +646,9 @@ Staff read the hours of any set of machines, summed.
 The leaderboard ranks people, teams and institutions by the GPU-hours or the
 processor core-hours that jobs used on their machines, over the last 7 days or
 all time. The other of the two breaks ties; equal totals share a rank. Offered
-hours, in which a machine was ready for jobs with or without one running, are
-shown and not ranked. Jobs that a machine's owner sends to it count. Hours
+hours, in which a machine was ready for jobs with or without one running, and
+the jobs that finished, not counting those that were stopped, are shown and
+not ranked. Jobs that a machine's owner sends to it count. Hours
 stay with the owner, the team and the institution of their time. The hour in
 which a machine changed teams is divided between them by time.
 

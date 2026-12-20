@@ -13,10 +13,12 @@ import (
 )
 
 // Contribution is what machines gave: the seconds in which jobs ran and in
-// which they were ready for jobs, and what the jobs used.
+// which they were ready for jobs, what the jobs used, and how many of them
+// ended of themselves. Of an hour that counts in part, so do its jobs.
 type Contribution struct {
 	WorkingSeconds, ReadySeconds float64
 	CPUCoreSeconds, GPUSeconds   float64
+	JobsDone                     float64
 }
 
 // Add adds b to a.
@@ -25,6 +27,7 @@ func (a *Contribution) Add(b Contribution) {
 	a.ReadySeconds += b.ReadySeconds
 	a.CPUCoreSeconds += b.CPUCoreSeconds
 	a.GPUSeconds += b.GPUSeconds
+	a.JobsDone += b.JobsDone
 }
 
 // Any reports whether there is anything.
@@ -34,7 +37,7 @@ func (a Contribution) Any() bool { return a != Contribution{} }
 // weight.
 func contributed(weight string) string {
 	var out []string
-	for _, c := range []string{"working_ms", "ready_ms", "cpu_core_s", "gpu_s"} {
+	for _, c := range []string{"working_ms", "ready_ms", "cpu_core_s", "gpu_s", "jobs_done"} {
 		out = append(out, "TOTAL(MAX(CAST("+c+" AS REAL), 0)"+weight+")")
 	}
 	return strings.Join(out, ", ")
@@ -42,7 +45,7 @@ func contributed(weight string) string {
 
 // scan reads what contributed selects after key.
 func (a *Contribution) scan(rows *sql.Rows, key ...any) error {
-	if err := rows.Scan(append(key, &a.WorkingSeconds, &a.ReadySeconds, &a.CPUCoreSeconds, &a.GPUSeconds)...); err != nil {
+	if err := rows.Scan(append(key, &a.WorkingSeconds, &a.ReadySeconds, &a.CPUCoreSeconds, &a.GPUSeconds, &a.JobsDone)...); err != nil {
 		return err
 	}
 	a.WorkingSeconds /= 1000

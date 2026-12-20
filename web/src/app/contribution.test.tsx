@@ -47,7 +47,7 @@ describe('My machines', () => {
   it('shows what the machines did, with no GPU for one without', async () => {
     vi.spyOn(api, 'myMachines').mockResolvedValue([summary('h-1', 'Lab Spark'), summary('h-2', 'Desk box')]);
     vi.spyOn(api, 'myActivity').mockResolvedValue({ from: at(0), to: at(168), machines: [machine('h-1', 'Lab Spark'), machine('h-2', 'Desk box', { gpus: false, product: 'Workstation' })] });
-    vi.spyOn(api, 'peopleBoard').mockResolvedValue({ period: '7d', by: 'gpu', entries: [{ rank: 3, you: true, machines: 2, products: [], gpus: 1, gpu_hours: 40, core_hours: 160, hours: 40, offered_hours: 240 }] } as never);
+    vi.spyOn(api, 'peopleBoard').mockResolvedValue({ period: '7d', by: 'gpu', entries: [{ rank: 3, you: true, machines: 2, products: [], gpus: 1, gpu_hours: 40, core_hours: 160, hours: 40, offered_hours: 240, jobs: 7 }] } as never);
     show(<MyMachines />);
     const table = await screen.findByRole('table', { name: 'Machines' });
     const row = within(table).getByText('Desk box').closest('tr')!;
