@@ -10,10 +10,16 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+// outputGrace is how long runAs reads the output after the program ends: a
+// program that it started may keep the output open.
+const outputGrace = 5 * time.Second
 
 // exitStatus is how a program that runAs started ended.
 type exitStatus uint32
@@ -67,11 +73,11 @@ func runAs(ctx context.Context, token windows.Token, dir string, env, argv []str
 		return nil, err
 	}
 	out := os.NewFile(uintptr(r), "output")
-	defer func() { _ = out.Close() }()
 	nul, err := windows.CreateFile(windows.StringToUTF16Ptr("NUL"), windows.GENERIC_READ,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, inherit, windows.OPEN_EXISTING, 0, 0)
 	if err != nil {
 		_ = windows.CloseHandle(w)
+		_ = out.Close()
 		return nil, fmt.Errorf("NUL: %w", err)
 	}
 
@@ -80,15 +86,17 @@ func runAs(ctx context.Context, token windows.Token, dir string, env, argv []str
 	_ = windows.CloseHandle(nul)
 	_ = windows.CloseHandle(w)
 	if err != nil {
+		_ = out.Close()
 		return nil, err
 	}
 	defer func() { _ = windows.CloseHandle(pi.Process) }()
 
-	var said bytes.Buffer
+	said := &output{}
 	copied := make(chan struct{})
 	go func() {
 		defer close(copied)
-		_, _ = io.Copy(&said, out)
+		defer func() { _ = out.Close() }()
+		_, _ = io.Copy(said, out)
 	}()
 	exited := make(chan struct{})
 	go func() {
@@ -100,7 +108,11 @@ func runAs(ctx context.Context, token windows.Token, dir string, env, argv []str
 	}()
 	_, werr := windows.WaitForSingleObject(pi.Process, windows.INFINITE)
 	close(exited)
-	<-copied
+	// The output is read on, and closed, once the last program lets go.
+	select {
+	case <-copied:
+	case <-time.After(outputGrace):
+	}
 	if werr != nil {
 		return said.Bytes(), werr
 	}
@@ -115,6 +127,25 @@ func runAs(ctx context.Context, token windows.Token, dir string, env, argv []str
 		return said.Bytes(), exitStatus(code)
 	}
 	return said.Bytes(), nil
+}
+
+// output is what a program writes, which may be read while it is written.
+type output struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.Write(p)
+}
+
+// Bytes is a copy of what has been written so far.
+func (o *output) Bytes() []byte {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return bytes.Clone(o.buf.Bytes())
 }
 
 // startAs starts the program with the two handles, and only those, inherited

@@ -285,7 +285,7 @@ func TestProgramOf(t *testing.T) {
 }
 
 // runAs with this process's own token: output, exit status, environment, a
-// cancelled context.
+// program left behind, a cancelled context.
 func TestRunAs(t *testing.T) {
 	var token windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ALL_ACCESS, &token); err != nil {
@@ -309,6 +309,15 @@ func TestRunAs(t *testing.T) {
 	}
 	if out, err := runAs(t.Context(), token, dir, env, []string{cmd, "/c", "echo ok"}); err != nil || strings.TrimSpace(string(out)) != "ok" {
 		t.Errorf("out = %q, err = %v", out, err)
+	}
+	// A program left behind keeps the output open for a minute. It runs
+	// elsewhere, so that the directory can be removed.
+	began := time.Now()
+	if out, err := runAs(t.Context(), token, dir, env, []string{cmd, "/c", "start /b /d %SystemRoot% ping -n 60 127.0.0.1 & echo left"}); err != nil || !strings.Contains(string(out), "left") {
+		t.Errorf("out = %q, err = %v", out, err)
+	}
+	if took := time.Since(began); took > 30*time.Second {
+		t.Errorf("runAs waited %v for the program left behind", took)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
