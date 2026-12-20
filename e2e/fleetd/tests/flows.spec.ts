@@ -269,9 +269,10 @@ test('settings take durations, sizes and networks, and staff test the central ma
 
 test('staff find machines in the fleet', async ({ page, demo }) => {
   await signIn(page, demo, 'stan', '/fleet');
-  await expect(page.getByRole('status')).toHaveText('2 total');
+  const status = page.getByRole('region', { name: 'Machines', exact: true }).getByRole('status');
+  await expect(status).toHaveText('2 total');
   await page.getByLabel('Find').fill('otto');
-  await expect(page.getByRole('status')).toHaveText('1 of 2');
+  await expect(status).toHaveText('1 of 2');
   await expect(page.getByRole('row', { name: /garage/ })).toBeVisible();
 });
 

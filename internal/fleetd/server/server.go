@@ -56,9 +56,6 @@ type Options struct {
 	tools              *repoTools
 	releasePackageKeys []keys.PackageKey
 	repoKeyBits        int
-	// sums adds up machines' activity for the leaderboard of teams and
-	// institutions, in tests until the activity is kept.
-	sums contributionSums
 	// mac and windows replace the Mac package and the MSI that the program
 	// was built with, in tests.
 	mac     *builds.MacPackage
@@ -115,8 +112,7 @@ type Server struct {
 	https      bool
 	poll       time.Duration // between checks of the repository
 	enroll     enrollmentLimits
-	sendAds    sendAds          // if not nil, replaces the advertiser's sending
-	sums       contributionSums // nil while teams' totals are pending
+	sendAds    sendAds // if not nil, replaces the advertiser's sending
 
 	pkgRepo            atomic.Pointer[repository] // nil if there is none
 	repoWaiting        *repoBuilder               // if another process holds the repository
@@ -206,7 +202,6 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		poll:    cmp.Or(opts.PollInterval, repoPollInterval),
 		enroll:  enroll,
 		sendAds: opts.advertise,
-		sums:    opts.sums,
 
 		tools: opts.tools, releasePackageKeys: opts.releasePackageKeys, repoKeyBits: opts.repoKeyBits,
 		prompt:   make(chan struct{}, 1),

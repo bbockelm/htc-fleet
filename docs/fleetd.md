@@ -634,10 +634,31 @@ of a machine past `FLEETD_ACTIVITY_MACHINE_MB` are removed oldest first; its
 hours stay. Records from before `FLEETD_ACTIVITY_KEEP` are dropped.
 
 A machine's owner and staff read its activity for the last 24 hours or 7 days,
-with the updates, rollbacks, drains and pauses from its audit trail. Owners
-see the data that jobs moved only by whole days (UTC) that are over: the
-totals say which days they count. Staff see it by the hour, today's too.
+with the updates, rollbacks, drains and pauses from its audit trail, and
+compared with the 24 hours or 7 days before when the machine reported in
+the first day of those. Owners see the data that jobs
+moved only by whole days (UTC) that are over: the totals say which days they
+count. Staff see it by the hour, today's too.
 Staff read the hours of any set of machines, summed.
+
+## Leaderboard
+
+The leaderboard ranks people, teams and institutions by the GPU-hours or the
+processor core-hours that jobs used on their machines, over the last 7 days or
+all time. The other of the two breaks ties; equal totals share a rank. Offered
+hours, in which a machine was ready for jobs with or without one running, are
+shown and not ranked. Jobs that a machine's owner sends to it count. Hours
+stay with the owner, the team and the institution of their time. The hour in
+which a machine changed teams is divided between them by time.
+
+Anybody signed in reads it. A person is "A contributor" to others until they
+choose a name to show, of at most 40 characters, on the Leaderboard page.
+Others see how many machines a person has and their products, and neither the
+machines' names nor the person's identifier. Staff see who each person is. They can take a
+person off the board: others then do not see the entry, and it has no rank.
+
+The audit log records `fleet.leaderboard.named`, `fleet.leaderboard.hidden`
+and `fleet.leaderboard.shown`.
 
 ## Reading from the command line
 

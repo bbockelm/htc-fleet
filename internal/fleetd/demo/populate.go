@@ -94,7 +94,7 @@ func (f *fleet) populate(ctx context.Context, dbPath, repo string, n int) error 
 	}
 	clock = start
 	// The rest are filled in when the demo is running.
-	if err := pretendActive(ctx, db, start, fullHistory); err != nil {
+	if err := pretendActive(ctx, db, f.dir, f.actors[0].Principal, start, fullHistory); err != nil {
 		return err
 	}
 	if listed == 0 {
@@ -270,7 +270,7 @@ func (f *fleet) keepInTouch(ctx context.Context) error {
 			}
 		}
 	}
-	return pretendActive(ctx, f.db, now, 0)
+	return pretendActive(ctx, f.db, f.dir, f.actors[0].Principal, now, 0)
 }
 
 // run plays the machines until ctx ends.

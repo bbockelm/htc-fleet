@@ -3,7 +3,8 @@
 import { createContext, useContext, useId, useState } from 'react';
 import { useNow } from '@/lib/hooks';
 import { ago, dateTime } from '@/lib/format';
-import type { Agent, State } from '@/lib/api';
+import { nowState } from '@/lib/activity';
+import type { ActivityNow, Agent, State } from '@/lib/api';
 
 export function Page({ title, children, actions }: { title: string; children: React.ReactNode; actions?: React.ReactNode }) {
   return (
@@ -106,6 +107,12 @@ export function Badge({ tone, children }: { tone: State['tone']; children: React
 
 export function StateBadge({ state }: { state: State }) {
   return <Badge tone={state.tone}>{stateName(state.key)}</Badge>;
+}
+
+// NowBadge is what a machine does now, if it says, and otherwise its state.
+export function NowBadge({ now, state, own }: { now?: ActivityNow; state: State; own: boolean }) {
+  const n = nowState(now, state, own);
+  return n ? <Badge tone={n.tone}>{n.name}</Badge> : <StateBadge state={state} />;
 }
 
 // AgentVersion is a machine's htc-zygote and whether it is the current one.
