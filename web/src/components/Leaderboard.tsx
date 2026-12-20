@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { hours, nth } from '@/lib/activity';
 import { api, type BoardBy, type BoardEntry, type BoardPeriod, type BoardSelf, type BoardUnit, type Contributor } from '@/lib/api';
-import { personText } from '@/lib/format';
+import { number, personText } from '@/lib/format';
 import { useChange, useSession } from '@/lib/hooks';
 import type { Column, Filter } from '@/lib/table';
 import { useView } from '@/lib/useView';
@@ -47,6 +47,7 @@ interface Row {
   core_hours: number;
   hours: number;
   offered_hours: number;
+  jobs: number;
 }
 
 const h = (n: number) => hours(n * 3600);
@@ -69,6 +70,7 @@ function figures<T extends Row>(): Column<T>[] {
     { key: 'gpu', head: 'GPU-hours', kind: 'number', figures: true, down: true, sort: (r) => r.gpu_hours, cell: gpuCell },
     { key: 'cpu', head: 'CPU core-hours', kind: 'number', figures: true, down: true, sort: (r) => r.core_hours, cell: (r) => h(r.core_hours) },
     { key: 'hours', head: 'Hours running jobs', kind: 'number', figures: true, down: true, sort: (r) => r.hours, cell: (r) => h(r.hours) },
+    { key: 'jobs', head: 'Jobs finished', kind: 'number', figures: true, down: true, sort: (r) => r.jobs, cell: (r) => number(r.jobs) },
     {
       key: 'offered',
       head: 'Offered hours',

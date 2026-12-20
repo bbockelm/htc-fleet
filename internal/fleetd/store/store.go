@@ -392,7 +392,8 @@ CREATE TABLE IF NOT EXISTS activity_daily (
 CREATE INDEX IF NOT EXISTS activity_daily_at ON activity_daily(day_ms);
 CREATE INDEX IF NOT EXISTS activity_daily_owner ON activity_daily(owner, day_ms);
 -- Holds all that the leaderboard sums.
-CREATE INDEX IF NOT EXISTS activity_daily_sums ON activity_daily(host_id, day_ms, working_ms, ready_ms, cpu_core_s, gpu_s);
+DROP INDEX IF EXISTS activity_daily_sums;
+CREATE INDEX IF NOT EXISTS activity_daily_board ON activity_daily(host_id, day_ms, working_ms, ready_ms, cpu_core_s, gpu_s, jobs_done);
 -- How people appear on the leaderboard of people. hidden is set by staff.
 CREATE TABLE IF NOT EXISTS leaderboard_names (
 	principal    TEXT PRIMARY KEY,

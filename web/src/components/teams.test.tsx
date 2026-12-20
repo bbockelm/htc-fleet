@@ -109,7 +109,7 @@ describe('MachineTeamChoice', () => {
 });
 
 describe('Leaderboard', () => {
-  const lent = { machines: 2, products: ['DGX Spark'], gpus: true, offered_hours: 70 };
+  const lent = { machines: 2, products: ['DGX Spark'], gpus: true, offered_hours: 70, jobs: 0 };
   const teamBoard: Board = {
     unit: 'teams',
     period: '7d',
@@ -125,7 +125,7 @@ describe('Leaderboard', () => {
     by: 'gpu',
     you: { shown: false, name: 'Olive Ortiz', hidden: false, machines: 1 },
     entries: [
-      { rank: 1, you: false, name: 'Chen Lab GPU crew', gpu_hours: 40, core_hours: 400, hours: 90, ...lent },
+      { rank: 1, you: false, name: 'Chen Lab GPU crew', gpu_hours: 40, core_hours: 400, hours: 90, ...lent, jobs: 12345 },
       { rank: 2, you: true, gpu_hours: 0, core_hours: 300, hours: 80, ...lent, gpus: false, products: ['Workstation'] },
       { rank: 3, you: false, gpu_hours: 2, core_hours: 30, hours: 10, ...lent },
     ],
@@ -140,6 +140,8 @@ describe('Leaderboard', () => {
     expect(rows().map((r) => within(r).getAllByRole('cell')[1].textContent?.replace(/^Contributor/, ''))).toEqual(['Chen Lab GPU crew', 'You(shown to others as “A contributor”)', 'A contributor']);
     // A person whose machines have no GPU has no GPU-hours, not 0 of them.
     expect(within(rows()[1]).getByText('no GPU')).toBeInTheDocument();
+    expect(within(rows()[0]).getByText((12345).toLocaleString())).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /Jobs finished/ })).toBeInTheDocument();
     expect(rows()[1]).toHaveClass('bg-busy-bg');
     expect(screen.queryByRole('button', { name: /^Hide/ })).toBeNull();
   });

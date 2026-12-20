@@ -105,6 +105,11 @@ func TestSpanSums(t *testing.T) {
 			if h := got[i].WorkingSeconds / 3600; math.Abs(h-c.want) > 0.001 {
 				t.Errorf("%s: hours %v to %v: %v, want %v", name, c.from, c.to, h, c.want)
 			}
+			// A job ends in each of the 100 whole hours, and of an hour in
+			// part, its part counts.
+			if j, want := got[i].JobsDone, max(0, min(c.to, 100)-max(c.from, 0)); math.Abs(j-want) > 0.001 {
+				t.Errorf("%s: jobs %v to %v: %v, want %v", name, c.from, c.to, j, want)
+			}
 		}
 		if got[len(cases)].Any() {
 			t.Errorf("%s: a machine without activity has %+v", name, got[len(cases)])
@@ -130,7 +135,8 @@ func TestOwnerSums(t *testing.T) {
 	x.busy(two, t0, 2)
 	x.busy(three, t0, 5)
 	got, err := x.OwnerSums(t.Context())
-	if err != nil || len(got) != 2 || got["olive"].WorkingSeconds != 32*3600 || got["olive"].GPUSeconds != 32*360 || got["pat"].CPUCoreSeconds != 5*3600 {
+	if err != nil || len(got) != 2 || got["olive"].WorkingSeconds != 32*3600 || got["olive"].GPUSeconds != 32*360 || got["pat"].CPUCoreSeconds != 5*3600 ||
+		got["olive"].JobsDone != 32 || got["pat"].JobsDone != 5 {
 		t.Errorf("%+v, %v", got, err)
 	}
 	if err := x.Revoke(t.Context(), olive, two); err != nil {

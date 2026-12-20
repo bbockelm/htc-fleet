@@ -54,7 +54,7 @@ func testBoard(t *testing.T) {
 	if got := olive.board(""); len(got.Entries) != 0 || got.You.Machines != 2 || got.You.Shown || got.You.Name == "" {
 		t.Errorf("before any activity: %+v", got)
 	}
-	works := func(h *testhost.Host, first, gpu, cores int64) {
+	works := func(h *testhost.Host, first, gpu, cores, jobs int64) {
 		t.Helper()
 		if err := h.Login(t.Context()); err != nil {
 			t.Fatal(err)
@@ -62,15 +62,15 @@ func testBoard(t *testing.T) {
 		end := time.Now()
 		if _, err := h.SendActivity(t.Context(), api.ActivityBatch{StreamID: "s", First: first, Records: []api.ActivityRecord{
 			{Interval: &api.ActivityInterval{Start: end.Add(-time.Hour), End: end, State: api.ActivityWorking}},
-			{Hour: &api.ActivityHour{Start: end.Add(-time.Hour).Truncate(time.Hour), Source: "a", GPUSeconds: gpu * 3600, CPUCoreSeconds: cores * 3600}},
+			{Hour: &api.ActivityHour{Start: end.Add(-time.Hour).Truncate(time.Hour), Source: "a", GPUSeconds: gpu * 3600, CPUCoreSeconds: cores * 3600, JobsDone: jobs}},
 		}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	time.Sleep(time.Hour)
-	works(a, 1, 1, 2)
-	works(b, 1, 0, 2)
-	works(c, 1, 1, 9)
+	works(a, 1, 1, 2, 3)
+	works(b, 1, 0, 2, 4)
+	works(c, 1, 1, 9, 0)
 	want := func(name string, p *browser, q, want string) {
 		t.Helper()
 		if got := p.board(q).String(); got != want {
@@ -94,8 +94,11 @@ func testBoard(t *testing.T) {
 		}
 	}
 	mine := olive.board("").Entries[1]
-	if mine.Person != nil || mine.Machines != 2 || mine.Hours != 2 || mine.OfferedHours != 2 || !mine.GPUs || len(mine.Products) != 1 {
+	if mine.Person != nil || mine.Machines != 2 || mine.Hours != 2 || mine.OfferedHours != 2 || mine.Jobs != 7 || !mine.GPUs || len(mine.Products) != 1 {
 		t.Errorf("%+v", mine)
+	}
+	if all := olive.board("period=all").Entries; all[1].Jobs != 7 || all[0].Jobs != 0 {
+		t.Errorf("all time: %+v", all)
 	}
 
 	boardNames(t, want, olive, pat)

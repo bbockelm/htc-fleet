@@ -30,7 +30,8 @@ func TestAllTime(t *testing.T) {
 	}
 	near := func(a, b Contribution) bool {
 		return math.Abs(a.WorkingSeconds-b.WorkingSeconds) < 0.01 && math.Abs(a.ReadySeconds-b.ReadySeconds) < 0.01 &&
-			math.Abs(a.CPUCoreSeconds-b.CPUCoreSeconds) < 0.01 && math.Abs(a.GPUSeconds-b.GPUSeconds) < 0.01
+			math.Abs(a.CPUCoreSeconds-b.CPUCoreSeconds) < 0.01 && math.Abs(a.GPUSeconds-b.GPUSeconds) < 0.01 &&
+			math.Abs(a.JobsDone-b.JobsDone) < 0.01
 	}
 	owners := func() map[string]Contribution {
 		//nolint:gosec // columns of this package

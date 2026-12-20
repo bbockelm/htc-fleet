@@ -114,7 +114,7 @@ func (s *Server) ownerSums(ctx context.Context, period string) (map[string]store
 		}
 		sum := out[h.Owner]
 		sum.Add(store.Contribution{WorkingSeconds: t.States[api.ActivityWorking].Seconds(), ReadySeconds: t.States[api.ActivityReady].Seconds(),
-			CPUCoreSeconds: float64(t.CPUCoreSeconds), GPUSeconds: float64(t.GPUSeconds)})
+			CPUCoreSeconds: float64(t.CPUCoreSeconds), GPUSeconds: float64(t.GPUSeconds), JobsDone: float64(t.JobsDone)})
 		out[h.Owner] = sum
 	}
 	return out, nil
