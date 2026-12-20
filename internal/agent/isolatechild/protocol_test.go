@@ -113,16 +113,26 @@ func TestStatusCut(t *testing.T) {
 	if st.Report != nil || !st.Withdrawn || st.Ready != "" || st.Problem != "there are too many networks to report: 2000 blocked, 1 gateways" {
 		t.Errorf("%+v", st)
 	}
-	// The longest there can be, with every byte of the problem escaped.
+	// At the limits, and with every byte escaped: it fits, without the report
+	// if need be.
 	worst := strings.Repeat("\x01", 1<<20)
 	full := strings.Repeat("1", maxReport)
-	st = &Status{Ready: worst, Problem: worst, Report: &Report{BlockedNets: full, Gateways: full, BlockedNets6: full, Gateways6: full}}
-	st.Cut()
-	if st.Report == nil {
-		t.Fatal("a report at the limits was withdrawn")
-	}
-	if err := NewWriter(io.Discard, MaxMessage).Send(Message{Status: st}); err != nil {
-		t.Error(err)
+	escaped := strings.Repeat("<", maxReport)
+	for _, c := range []struct {
+		report *Report
+		kept   bool
+	}{
+		{&Report{BlockedNets: full, Gateways: full, BlockedNets6: full, Gateways6: full}, true},
+		{&Report{BlockedNets: escaped, Gateways: escaped, BlockedNets6: escaped, Gateways6: escaped}, false},
+	} {
+		st = &Status{Ready: worst, Problem: worst, Report: c.report}
+		st.Cut()
+		if (st.Report != nil) != c.kept || st.Withdrawn == c.kept {
+			t.Errorf("report kept %v, withdrawn %v", st.Report != nil, st.Withdrawn)
+		}
+		if err := NewWriter(io.Discard, MaxMessage).Send(Message{Status: st}); err != nil {
+			t.Error(err)
+		}
 	}
 	// Small ones stay as they are.
 	st = &Status{Ready: "k", Problem: "p", Report: &Report{BlockedNets: "10.0.0.0/8"}}

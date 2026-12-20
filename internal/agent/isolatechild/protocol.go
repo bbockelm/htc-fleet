@@ -130,17 +130,23 @@ type Log struct {
 }
 
 // Cut cuts the strings of a Status to what a Reader keeps. A report that a
-// Reader would cut is left out instead, and withdrawn, and the rules are not
-// ready: the problem says why.
+// Reader would cut, or that would not fit a line, is left out instead, and
+// withdrawn, and the rules are not ready: the problem says why.
 func (s *Status) Cut() {
 	s.Ready, s.Problem = clip(s.Ready, maxKey), clip(s.Problem, maxText)
 	r := s.Report
-	if r == nil || max(len(r.BlockedNets), len(r.Gateways), len(r.BlockedNets6), len(r.Gateways6)) <= maxReport {
+	if r == nil || max(len(r.BlockedNets), len(r.Gateways), len(r.BlockedNets6), len(r.Gateways6)) <= maxReport && fits(s) {
 		return
 	}
 	s.Report, s.Withdrawn, s.Ready = nil, true, ""
 	s.Problem = fmt.Sprintf("there are too many networks to report: %d blocked, %d gateways",
 		items(r.BlockedNets)+items(r.BlockedNets6), items(r.Gateways)+items(r.Gateways6))
+}
+
+// fits says whether a Status fits a line, as JSON escapes its strings.
+func fits(s *Status) bool {
+	line, err := json.Marshal(Message{V: Version, Status: s})
+	return err == nil && len(line)+1 <= MaxMessage
 }
 
 // items counts the items of a list with commas.

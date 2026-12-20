@@ -127,7 +127,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 }
 
 // serveSafely is serve, which a panic does not get out of: the process is
-// then killed, if it was started, and has failed.
+// then killed and waited for, as stop does, if it was started, and has failed.
 func (s *Supervisor) serveSafely(ctx context.Context) (why string) {
 	var c *Child
 	err := s.catch("serving the isolation's process", func() error {
@@ -138,8 +138,9 @@ func (s *Supervisor) serveSafely(ctx context.Context) (why string) {
 		return why
 	}
 	if c != nil {
+		// Ended before another starts, as after any failure.
 		_ = s.catch("killing the isolation's process", func() error {
-			c.Kill()
+			s.stop(c, true)
 			return nil
 		})
 	}
@@ -411,7 +412,7 @@ func (s *Supervisor) stop(c *Child, kill bool) {
 		case <-t.C:
 		}
 		if c.Pid != 0 {
-			s.Log.Error("the process that keeps the isolation has not ended since it was killed; starting another", "pid", c.Pid)
+			s.Log.Error("the process that keeps the isolation has not ended since it was killed; it is left", "pid", c.Pid)
 			go func() {
 				<-c.Done
 				s.Log.Info("the process that keeps the isolation has ended at last", "pid", c.Pid)
