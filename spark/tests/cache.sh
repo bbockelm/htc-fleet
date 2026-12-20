@@ -56,7 +56,7 @@ cache() { # size and reserved disk, in MB
     printf 'SIZE=%s\nRESERVED_DISK=%s\n' "$1" "$2" > "$work/conf/cache"
     docker run -d --name $name-cache --network $name --cap-drop ALL --security-opt no-new-privileges --pids-limit 1024 --stop-timeout 15 \
         -e HTC_EP_FEDERATION=fed.test:8444 -e PELICAN_TLSSKIPVERIFY=true \
-        -v $name-data:/var/lib/htc-ep-pelican -v $name-run:/run/htc-ep:ro -v $name-sockets:/run/htc-ep/cache \
+        -v $name-data:/var/lib/htc-ep-pelican -v $name-run:/run/htc-ep/firewall:ro -v $name-sockets:/run/htc-ep/cache \
         -v "$work/conf:/etc/htc-ep:ro" "$image" /usr/local/lib/htc-ep/cache >/dev/null
 }
 
