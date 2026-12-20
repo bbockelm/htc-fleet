@@ -171,11 +171,14 @@ func (h *host) refresh(ctx context.Context) error {
 const RefreshLimit = 2 * time.Minute
 
 // RefreshOutside has systemd run Refresh, from localBinary, outside the
-// agent's service, which may not write the units. It waits for it to end.
+// agent's service, which may not write the units. The start of a oneshot
+// service ends with it, so this waits for it. With --wait or --pipe,
+// systemd-run would talk to systemd through D-Bus, which a machine may not
+// have; as root without them, it uses systemd's own socket.
 func RefreshOutside(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, RefreshLimit)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "systemd-run", "--quiet", "--wait", "--pipe", "--collect", //nolint:gosec // fixed arguments
+	out, err := exec.CommandContext(ctx, "systemd-run", "--quiet", "--collect", //nolint:gosec // fixed arguments
 		"--service-type=oneshot", "--description=Rewrites the units of htc-zygote", localBinary, "refresh-install").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(string(out)))
