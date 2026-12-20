@@ -125,6 +125,10 @@ def create_command(args, setting):
         # The NVIDIA runtime takes orders from these.
         if "=" in variable and not variable.upper().startswith("NVIDIA_"):
             out.append("--env=" + variable)
+    folder = os.path.dirname(cs.CACHE_SOCKET)
+    if network != "none" and os.path.exists(cs.CACHE_SOCKET):
+        # For a client that takes the value as PELICAN_CLIENT_PREFERREDCACHES
+        out += [f"--mount=type=bind,source={folder},target={folder},readonly", f"--env=HTC_EP_PELICAN_CACHE=unix://{cs.CACHE_SOCKET},+"]
     if "--entrypoint" in options:
         out.append("--entrypoint=" + one(options, "--entrypoint", r"(?s).+"))
     return out + [local(image, setting), *command]

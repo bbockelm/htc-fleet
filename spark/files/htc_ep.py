@@ -13,6 +13,9 @@ SHARED = "/run/htc-ep"        # written by guard and watch, read-only here
 LOCAL = "/run/htc-ep-local"   # written when this container starts
 EXECUTE = "/var/lib/htc-ep/execute"
 LOGS = "/var/log/condor"
+GUARD_REPORT = SHARED + "/guard"
+CACHE_SOCKET = SHARED + "/cache/pelican.sock"   # where clients reach the Pelican cache, if there is one
+FEDERATION = os.environ.get("HTC_EP_FEDERATION", "osg-htc.org")   # whose objects it keeps
 
 # The Docker network for each setting of HTC_EP_JOB_NETWORK: its name, its driver and its bridge
 NETWORKS = {
@@ -132,11 +135,34 @@ def blocked_networks():
 
     The guard checks its rules every 5 seconds, and at once when they or the routes change.
     """
-    report = read(os.path.join(SHARED, "guard"))
+    report = read(GUARD_REPORT)
     if not fresh(report, 15):
         return None
     found = re.search(r'^BlockedNets = "([0-9./,]+)"$', report, re.M)
     return nets(found.group(1)) if found else None
+
+
+def cache_room(size, reserved, free, used):
+    """The MB that the Pelican cache may use: its size, or half of what is free above what
+    is reserved if that is less. What it has already counts as free, and it may keep it."""
+    return max(0, min(size, max(used, (free + used - reserved) // 2)))
+
+
+def cache_unfilled():
+    """The MB that the Pelican cache may still take from the disk where jobs' sandboxes are:
+    what the startd keeps for it, as well as RESERVED_DISK. As the cache fills, free space
+    falls by as much as this does, so what the startd offers stays the same. Nothing while
+    the cache is not running, and nothing if it keeps its objects on another file system."""
+    status = read(os.path.dirname(CACHE_SOCKET) + "/status")
+    if not fresh(status):
+        return 0
+    found = dict(re.findall(r"^(SizeMb|UsedMb|Device) = (\d+)$", status, re.M))
+    try:
+        if int(found["Device"]) != os.stat(EXECUTE).st_dev:
+            return 0
+        return max(0, int(found["SizeMb"]) - int(found["UsedMb"]))
+    except (KeyError, ValueError, OSError):
+        return 0
 
 
 def vpn_waiting():

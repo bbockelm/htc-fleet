@@ -6,4 +6,6 @@ COPY nvidia-smi /usr/bin/nvidia-smi
 COPY htc-ccb htc-ccb-vpn /usr/local/bin/
 COPY 99-test.conf /etc/condor/config.d/99-test.conf
 COPY registries.conf /etc/containers/registries.conf
+# The federation that e2e.sh starts, whose certificate nobody knows
+ENV HTC_EP_FEDERATION=25.1.2.3:8444 PELICAN_TLSSKIPVERIFY=true
 RUN : > /usr/local/lib/htc-ep/gpu-args

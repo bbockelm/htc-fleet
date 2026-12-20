@@ -1,0 +1,15 @@
+#!/bin/sh
+# Make the objects and serve them, at the name or address in $1.
+set -e
+useradd -r xrootd
+mkdir -p /data/public/model /data/protected /data/monitoring
+echo unused > /data/oidc
+echo hello > /data/public/hello
+echo protected > /data/protected/hello
+head -c 30000000 /dev/urandom > /data/public/big
+head -c 900000000 /dev/zero > /data/public/huge
+echo weights > /data/public/model/weights
+echo config > /data/public/model/config
+chown -R xrootd: /data/public /data/protected
+sed "s/fed\.test/${1:-fed.test}/g" /federation/federation.yaml > /data/federation.yaml
+exec pelican-server serve --module director --module registry --module origin --config /data/federation.yaml

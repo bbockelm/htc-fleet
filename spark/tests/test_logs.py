@@ -115,6 +115,11 @@ class Decide(unittest.TestCase):
             self.assertEqual(what, [False, True, False], change)
             self.assertIn(why, text)
 
+    def test_what_the_cache_may_still_take_is_not_the_owners(self):
+        limits = dict(LIMITS, OWNER_DISK_MB="3000", CACHE_DISK_MB="2000")
+        self.assertTrue(self.decide(disk=1001, limits=limits)[0])
+        self.assertTrue(self.decide(disk=1000, limits=limits)[1])
+
     def test_categories(self):
         def blocked(disk=5000, fault=None, draining=False, limits=None, connected=True, **seen):
             return probe.blocked_by(*probe.reasons({**AWAY, **seen}, disk, fault, draining, LIMITS if limits is None else limits, connected))

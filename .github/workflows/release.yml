@@ -120,8 +120,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Read which golang-ccb release goes in
-        run: grep -E '^CCB_[A-Z0-9_]+=[A-Za-z0-9.]+$' spark/ccb.env >> "$GITHUB_ENV"
+      - name: Read which golang-ccb and Pelican releases go in
+        run: |
+          grep -E '^CCB_[A-Z0-9_]+=[A-Za-z0-9.]+$' spark/ccb.env >> "$GITHUB_ENV"
+          grep -E '^PELICAN_[A-Z0-9_]+=[A-Za-z0-9.-]+$' spark/pelican.env >> "$GITHUB_ENV"
       # The releases name the image by digest, so this push gives nothing to
       # hosts before the signing.
       - id: image
@@ -136,6 +138,9 @@ jobs:
             CCB_VERSION=${{ env.CCB_VERSION }}
             CCB_SHA256_AMD64=${{ env.CCB_SHA256_AMD64 }}
             CCB_SHA256_ARM64=${{ env.CCB_SHA256_ARM64 }}
+            PELICAN_VERSION=${{ env.PELICAN_VERSION }}
+            PELICAN_SHA256_AMD64=${{ env.PELICAN_SHA256_AMD64 }}
+            PELICAN_SHA256_ARM64=${{ env.PELICAN_SHA256_ARM64 }}
       - name: Write the releases
         env:
           IMAGE: ${{ env.EP_IMAGE }}@${{ steps.image.outputs.digest }}

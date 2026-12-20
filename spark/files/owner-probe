@@ -57,6 +57,8 @@ def reasons(seen, disk, fault, draining, limits, connected=True):
         limit = {name: int(limits[name]) for name in LIMITS}
     except (KeyError, ValueError):
         return [("fault", "this machine is not configured")], []
+    # The startd reserves what the Pelican cache may still take, which jobs need not leave for.
+    unfilled = int(limits.get("CACHE_DISK_MB") or 0)
     leave, wait = [], []
 
     if seen["OwnerPaused"] is None or idle is None or gpu is None:
@@ -73,7 +75,7 @@ def reasons(seen, disk, fault, draining, limits, connected=True):
         leave.append(("owner", f"the owner has {gpu} processes on the GPU"))
     if fault:
         leave.append(("fault", fault))
-    if disk <= limit["OWNER_DISK_MB"]:
+    if disk <= limit["OWNER_DISK_MB"] - unfilled:
         leave.append(("disk", f"only {disk} MB of disk are free"))
 
     if memory is None:

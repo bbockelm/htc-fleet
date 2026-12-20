@@ -1,0 +1,124 @@
+#!/usr/bin/python3 -I
+"""HTCondor's plugin for osdf:// and pelican:// URLs, with this machine's cache in front
+of the federation's. The starter runs this under the name of the plugin that it stands
+for, as the job's user.
+
+If the cache does not have an object and cannot get it, the plugin goes on to the
+federation's caches. What fails all the same is downloaded again without the cache.
+"""
+
+import ctypes
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
+
+PLUGIN = "/usr/libexec/condor/pelican_plugin"
+# The cache is told an object's path, but not its federation.
+CACHED = re.compile(rf"(?i:(osdf|stash):///?|pelican://{re.escape(cs.FEDERATION)}(:443)?/)[^\s\"\\]+")
+# A job that sets one of these has a choice of its own.
+CHOICES = ("PELICAN_CLIENT_PREFERREDCACHES", "PELICAN_NEAREST_CACHE", "PELICAN_FEDERATION_", "PELICAN_DIRECTOR", "PELICAN_CONFIG")
+URL = re.compile(r'(?i)(?<![A-Za-z0-9_])Url\s*=\s*"((?:[^"\\]|\\.)*)"')
+DONE = re.compile(r'(?i)(?<![A-Za-z0-9_])TransferUrl\s*=\s*"((?:[^"\\]|\\.)*)"')
+FAILED = re.compile(r"(?i)(?<![A-Za-z0-9_])TransferSuccess\s*=\s*false")
+
+
+def option(args, name):
+    """The value after an option, if it is there once."""
+    if args.count(name) != 1 or args.index(name) + 1 >= len(args):
+        return None
+    return args[args.index(name) + 1]
+
+
+def ads(text):
+    """The ClassAds in a text, which follow each other with or without space between."""
+    found, depth, begin = [], 0, 0
+    for part in re.finditer(r'"(?:[^"\\]|\\.)*"|[\[\]]', text, re.S):
+        if part.group() == "[":
+            if not depth:
+                begin = part.start()
+            depth += 1
+        elif part.group() == "]":
+            depth -= 1
+            if not depth:
+                found.append(text[begin:part.end()])
+            elif depth < 0:
+                return []
+    return found
+
+
+def only(pattern, ad):
+    """What the pattern finds in an ad, if it is there once."""
+    found = pattern.findall(ad)
+    return found[0] if len(found) == 1 else None
+
+
+def answers():
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(1)
+            s.connect(cs.CACHE_SOCKET)
+        return True
+    except OSError:
+        return False
+
+
+def wanted(args, environ):
+    """Whether these downloads may come from the cache."""
+    if "-upload" in args or not option(args, "-infile") or not option(args, "-outfile"):
+        return False
+    if any(name.upper().startswith(CHOICES) for name in environ):
+        return False
+    found = [only(URL, ad) for ad in ads(cs.read(option(args, "-infile")) or "")]
+    return bool(found) and all(url and CACHED.fullmatch(url) for url in found) and answers()
+
+
+def run(args, environ):
+    def with_parent():
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL)   # the starter kills only this program
+    return subprocess.run([PLUGIN, *args], env=environ, check=False,
+                          preexec_fn=with_parent).returncode  # pylint: disable=subprocess-popen-preexec-fn
+
+
+def again(args, environ):
+    """Download once more what failed, without the cache, and put the results together."""
+    asked, results = option(args, "-infile"), option(args, "-outfile")
+    files = {only(URL, ad): ad for ad in ads(cs.read(asked) or "")}
+    ended = {only(DONE, ad): ad for ad in ads(cs.read(results) or "")}
+    done = {url: ad for url, ad in ended.items() if not FAILED.search(ad)}
+    rest = [ad for url, ad in files.items() if url not in done]
+    if not rest or set(ended) != set(files) or len(files) != len(ads(cs.read(asked) or "")):
+        return run(args, environ)   # not understood, so all of it
+    second = {asked: asked + ".again", results: results + ".again"}
+    try:
+        with open(second[asked], "w", encoding="utf-8") as f:
+            f.write("".join(rest))
+        code = run([second.get(a, a) for a in args], environ)
+        found = cs.read(second[results]) or ""
+        if found.strip():
+            with open(results, "w", encoding="utf-8") as f:
+                f.write("".join(ad + "\n" for ad in done.values()) + found)
+        return code
+    finally:
+        for path in second.values():
+            if os.path.exists(path):
+                os.unlink(path)
+
+
+def main(args):
+    environ = dict(os.environ)
+    if not wanted(args, environ):
+        os.execve(PLUGIN, [PLUGIN, *args], environ)
+    code = run(args, dict(environ, PELICAN_CLIENT_PREFERREDCACHES=f"unix://{cs.CACHE_SOCKET},+"))
+    if code:
+        code = again(args, environ)
+    sys.exit(code if code >= 0 else 128 - code)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

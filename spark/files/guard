@@ -57,12 +57,18 @@ def say(text):
     print(f"guard: {text}", flush=True)
 
 
+def reports():
+    """Where the report goes: for ep, and in a directory of its own for the cache."""
+    return [REPORT, os.path.join(os.path.dirname(REPORT), "firewall", "guard")]
+
+
 def withdraw():
     """Remove the report: no job may run."""
-    try:
-        os.unlink(REPORT)
-    except OSError:
-        pass
+    for path in reports():
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def subscribe(protocol, groups):
@@ -226,9 +232,11 @@ class Guard:
     def report(self, state):
         uptime = (cs.read("/proc/uptime") or "0").split()[0]
         gateways = ",".join(str(g) for g in state.gateways)
-        with open(REPORT + ".new", "w", encoding="utf-8") as f:
-            f.write(f'Time = {uptime}\nBlockedNets = "{state.blocked()}"\nGateways = "{gateways}"\n')
-        os.replace(REPORT + ".new", REPORT)
+        for path in reversed(reports()):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".new", "w", encoding="utf-8") as f:
+                f.write(f'Time = {uptime}\nBlockedNets = "{state.blocked()}"\nGateways = "{gateways}"\n')
+            os.replace(path + ".new", path)
 
     def run(self):
         signal.signal(signal.SIGHUP, self.hangup)

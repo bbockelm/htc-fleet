@@ -13,6 +13,7 @@ import sys
 from urllib.parse import urlparse
 
 TEST_IMAGE = "/usr/libexec/condor/exit_37.sif"
+CACHE = "/run/htc-ep/cache"   # has the Pelican cache's socket, if this machine has the cache
 
 
 def job_ad(path):
@@ -32,6 +33,8 @@ def apptainer(scratch, target="", quiet=True):
     command = ["apptainer", *(["-s"] if quiet else []), "exec", "--contain", "--ipc", "-W", scratch]
     if os.path.exists("/dev/nvidiactl"):
         command.append("--nv")
+    if os.environ.get("HTC_EP_PELICAN_CACHE") and os.path.isdir(CACHE):   # the docker wrapper's
+        command += ["-B", CACHE]
     if target:
         return command + ["-B", f"{scratch}:{target}", "--pwd", target, "-H", f"{scratch}:{target}"]
     return command + ["-B", scratch, "--pwd", scratch, "-H", scratch]
