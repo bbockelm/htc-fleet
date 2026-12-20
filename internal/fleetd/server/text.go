@@ -9,6 +9,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/policy"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // What a host says is shown to people, so it is cut to size and stripped of
@@ -87,6 +88,7 @@ func cleanStatus(s *api.Status) {
 	}
 	s.Settings = cleanSettings(s.Settings)
 	s.ReleaseFormats = cleanFormats(s.ReleaseFormats)
+	s.ReleaseFeatures = cleanFeatures(s.ReleaseFeatures)
 }
 
 // Bounds of the release formats a host reads.
@@ -107,6 +109,17 @@ func cleanFormats(in []int) []int {
 	var out []int
 	for f := 1; f <= maxFormat && len(out) < maxFormats; f++ {
 		if seen[f] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// cleanFeatures are the features that this service knows, each once. No other
+// is ever asked for.
+func cleanFeatures(in []string) (out []string) {
+	for _, f := range release.Features {
+		if slices.Contains(in, f) {
 			out = append(out, f)
 		}
 	}

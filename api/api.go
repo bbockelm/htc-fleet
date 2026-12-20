@@ -223,6 +223,10 @@ type Status struct {
 	// ReleaseFormats are the release formats that the host reads. An older
 	// host sends none, and reads release.Format alone.
 	ReleaseFormats []int `json:"release_formats,omitempty"`
+	// ReleaseFeatures are those of release.Features that the host knows. A
+	// host from before them sends none. Some of those run a release with
+	// report and some refuse it; the service sends one to neither.
+	ReleaseFeatures []string `json:"release_features,omitempty"`
 }
 
 // Settings are where a host's settings come from, and what it allows. None of

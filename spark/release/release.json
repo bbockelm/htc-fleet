@@ -213,6 +213,10 @@
         "/usr/local/lib/htc-ep/ep",
         "idle"
       ],
+      "report": [
+        "/usr/local/lib/htc-ep/ep",
+        "report"
+      ],
       "drain_limit_seconds": 14400,
       "stop_timeout_seconds": 90,
       "job_label": "edu.wisc.chtc.htc-ep.job=true"

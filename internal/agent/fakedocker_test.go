@@ -48,8 +48,12 @@ type fakeDocker struct {
 	reports   int
 	// reportHangs, if set, holds each report until it is closed.
 	reportHangs chan struct{}
-	log         []string // every change, in order
-	problems    []string
+	// netRemoveHangs, if set, holds each removal of a network, before it is
+	// done, until it is closed; netRemoving counts the removals held so.
+	netRemoveHangs chan struct{}
+	netRemoving    int
+	log            []string // every change, in order
+	problems       []string
 	// panics counts the calls, by name, that are to panic.
 	panics map[string]int
 }
@@ -520,9 +524,24 @@ func (s *session) CreateNetwork(_ context.Context, cfg *docker.NetworkConfig) er
 }
 
 func (s *session) RemoveNetwork(_ context.Context, id string) error {
+	s.mu.Lock()
+	hang := s.netRemoveHangs
+	if hang != nil {
+		s.netRemoving++
+	}
+	s.mu.Unlock()
+	if hang != nil {
+		<-hang
+	}
 	return s.change(func() error {
 		name := strings.TrimPrefix(id, "id-")
 		n := s.networks[name]
+		for _, c := range s.containers {
+			var m meta
+			if err := jsonUnmarshal(c.Labels[labelMeta], &m); err == nil && slices.Contains(m.Networks, name) {
+				s.bad("removed network %s, which %s is made with", name, c.Labels[labelComponent])
+			}
+		}
 		if n.ID != "" && n.Labels[labelNetwork] == "" {
 			s.bad("removed network %s, which is not ours", name)
 		}

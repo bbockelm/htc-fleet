@@ -34,6 +34,21 @@ const (
 // Formats are the release formats that this package reads.
 var Formats = []int{Format, FormatConf}
 
+// FeatureReport is the report command of a component.
+const FeatureReport = "report"
+
+// Features are what a release of these formats may use that hosts from before
+// it refuse. Those hosts do not report it.
+var Features = []string{FeatureReport}
+
+// Needs returns which of Features the release uses.
+func (r *Release) Needs() []string {
+	if slices.ContainsFunc(r.Components, func(c Component) bool { return len(c.Report) > 0 }) {
+		return []string{FeatureReport}
+	}
+	return nil
+}
+
 // Release is everything a host needs to run, except its own values.
 type Release struct {
 	Format  int    `json:"format"`

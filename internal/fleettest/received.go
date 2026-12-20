@@ -1,13 +1,17 @@
 package fleettest
 
 import (
+	"cmp"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"time"
 	"unicode/utf8"
 
 	"github.com/htcondor/golang-htcondor/audit"
@@ -26,12 +30,17 @@ type Received struct {
 	Streams map[string]int
 	Batches int
 	Largest int // bytes in one batch
+	// Activity has the records of what hosts did, as they came, and
+	// ActivityBatches counts the requests with them, which Batches does not.
+	Activity        []api.ActivityRecord
+	ActivityBatches int
 }
 
 // Trouble is an answer that makes a host's life hard. A status of zero means
 // none.
 type Trouble struct {
 	Status     int
+	Code       string // of the error; "trouble" if empty
 	RetryAfter string
 	Keep       bool // take the batch all the same, as if the answer were lost
 }
@@ -71,6 +80,7 @@ func (s *Server) Received() Received {
 	defer s.mu.Unlock()
 	out := s.got
 	out.Audit = append([]string(nil), s.got.Audit...)
+	out.Activity = append([]api.ActivityRecord(nil), s.got.Activity...)
 	out.Logs = map[string][]api.LogLine{}
 	for name, lines := range s.got.Logs {
 		out.Logs[name] = append([]api.LogLine(nil), lines...)
@@ -79,7 +89,11 @@ func (s *Server) Received() Received {
 }
 
 func (s *Server) received(w http.ResponseWriter, r *http.Request) {
-	s.got.Batches++
+	if r.URL.Path == api.ActivityPath {
+		s.got.ActivityBatches++
+	} else {
+		s.got.Batches++
+	}
 	var trouble Trouble
 	if s.trouble != nil {
 		trouble = s.trouble(r.URL.Path)
@@ -88,7 +102,7 @@ func (s *Server) received(w http.ResponseWriter, r *http.Request) {
 		if trouble.RetryAfter != "" {
 			w.Header().Set("Retry-After", trouble.RetryAfter)
 		}
-		fail(w, trouble.Status, "trouble")
+		fail(w, trouble.Status, cmp.Or(trouble.Code, "trouble"))
 	}
 	if trouble.Status != 0 && !trouble.Keep {
 		refuse()
@@ -109,12 +123,18 @@ func (s *Server) received(w http.ResponseWriter, r *http.Request) {
 	}
 	s.got.Largest = max(s.got.Largest, len(data))
 	var next int64
-	if r.URL.Path == api.AuditPath {
+	switch r.URL.Path {
+	case api.AuditPath:
 		var b api.AuditBatch
 		if err = json.Unmarshal(data, &b); err == nil {
 			next, err = s.takeAudit(&b)
 		}
-	} else {
+	case api.ActivityPath:
+		var b api.ActivityBatch
+		if err = json.Unmarshal(data, &b); err == nil {
+			next, err = s.takeActivity(&b)
+		}
+	default:
 		var b api.LogBatch
 		if err = json.Unmarshal(data, &b); err == nil {
 			next, err = s.takeLogs(&b)
@@ -220,4 +240,51 @@ func (s *Server) takeLogs(b *api.LogBatch) (int64, error) {
 		j.next = max(j.next, n+1)
 	}
 	return j.next, nil
+}
+
+func (s *Server) takeActivity(b *api.ActivityBatch) (int64, error) {
+	if b.StreamID == "" || b.First < 1 || len(b.Records) == 0 || len(b.Records) > api.MaxActivityRecords {
+		return 0, fmt.Errorf("bad activity batch: %.200v", b)
+	}
+	j, _ := s.journal("activity " + b.StreamID)
+	for i, r := range b.Records {
+		n := b.First + int64(i)
+		text, err := json.Marshal(r)
+		if err == nil {
+			err = checkActivity(&r)
+		}
+		if err != nil {
+			return 0, fmt.Errorf("activity record %d: %w", n, err)
+		}
+		if old, ok := j.have[n]; ok {
+			if old != string(text) {
+				return 0, fmt.Errorf("activity record %d came again and was another", n)
+			}
+			continue
+		}
+		j.have[n] = string(text)
+		s.got.Activity = append(s.got.Activity, r)
+		j.next = max(j.next, n+1)
+	}
+	return max(j.next, b.First+int64(len(b.Records))), nil
+}
+
+func checkActivity(r *api.ActivityRecord) error {
+	late := time.Now().Add(5 * time.Minute)
+	switch {
+	case (r.Interval == nil) == (r.Hour == nil):
+		return errors.New("neither an interval nor an hour, or both")
+	case r.Interval != nil:
+		iv := r.Interval
+		if !slices.Contains(api.ActivityStates, iv.State) || !iv.Start.Before(iv.End) || iv.End.After(late) || iv.End.Sub(iv.Start) > api.MaxActivityInterval {
+			return fmt.Errorf("the interval %+v", *iv)
+		}
+	default:
+		h := *r.Hour
+		if !h.Start.Equal(h.Start.Truncate(time.Hour)) || h.Start.After(late) || h.Source == "" || len(h.Source) > 64 ||
+			min(h.CPUCoreSeconds, h.GPUSeconds, h.JobsDone, h.JobsCut, h.BytesIn, h.BytesOut) < 0 {
+			return fmt.Errorf("the hour %+v", h)
+		}
+	}
+	return nil
 }
