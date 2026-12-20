@@ -102,6 +102,12 @@ func run(args []string) error {
 			return errors.New("want a directory")
 		}
 		return setup.PackageFiles(fs.Arg(0))
+	case "refresh-install":
+		// Not listed: the agent has systemd run it after an update.
+		if os.Geteuid() != 0 {
+			return errors.New("run this as root")
+		}
+		return setup.Refresh(ctx)
 	case "stop-jobs":
 		// Without the settings, or anything else that may be what failed.
 		if os.Geteuid() != 0 {
@@ -249,6 +255,9 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 			return fmt.Errorf("this version does not work here: %w", err)
 		}
 	}
+	if notice := setup.Stale(); notice != "" && setup.SelfUpdate(ctx, cfg) == api.SelfUpdateOn {
+		a.SetNotice(refresh(ctx, a.Log(), notice, setup.RefreshOutside, setup.Stale))
+	}
 	listener, err := agent.ListenControl(cfg)
 	if err != nil {
 		return err
@@ -283,6 +292,23 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	default:
 		return nil
 	}
+}
+
+// refresh rewrites the files of an installation by the installer that are
+// from another version, once this version works. It returns what is still
+// wrong.
+func refresh(ctx context.Context, log *slog.Logger, notice string, outside func(context.Context) error, stale func() string) string {
+	log.Info("rewriting the files of the installation", "why", notice)
+	if err := outside(ctx); err != nil {
+		log.Warn("could not rewrite the files of the installation", "error", err)
+		return notice + " (could not rewrite them: " + err.Error() + ")"
+	}
+	if notice = stale(); notice != "" {
+		log.Warn("the files of the installation are still from another version", "why", notice)
+		return notice
+	}
+	log.Info("rewrote the files of the installation")
+	return ""
 }
 
 // stopJobs is what systemd runs after the agent stops. If it did not exit

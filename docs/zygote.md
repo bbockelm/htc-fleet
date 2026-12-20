@@ -400,9 +400,10 @@ up to two minutes to reach Docker and the service; otherwise the shell script
 `/usr/local/lib/htc-zygote/guard`, which systemd runs before each start, puts the
 previous version back.
 
-An update replaces the program only. If it expects another unit, slice or guard,
-it goes on with the old ones and reports, as a problem with its installation,
-that the installer must be run again. The update counts as installed.
+An update replaces the program only. Once it works, it has `systemd-run`
+rewrite a unit, slice or guard of another version. If that fails, it goes on
+with the old ones and reports, as a problem with its installation, that the
+installer must be run again. The update counts as installed either way.
 
 An agent from a package is left to the package manager, which upgrades it
 from the service's repository.
