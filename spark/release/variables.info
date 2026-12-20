@@ -42,6 +42,12 @@ type=int
 range=1024,
 description=Free disk space, in MB, below which no job runs
 
+[HTC_EP_PELICAN_CACHE_SIZE]
+default=0
+type=int
+range=0,
+description=Disk space, in MB, for a cache of the public OSDF objects that jobs download. 0: no cache. It gets half of the disk space that is free above RESERVED_DISK if that is less.
+
 [StartFreeMemory]
 reload=true
 default=32768

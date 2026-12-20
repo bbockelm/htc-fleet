@@ -1,7 +1,9 @@
 """What the hook and the docker wrapper make of a job. Run: python3 -m unittest discover tests"""
 import contextlib
 import io
+import os
 import re
+import tempfile
 import unittest
 from unittest import mock
 
@@ -125,6 +127,29 @@ class Wrapper(unittest.TestCase):
         self.assertIn("--env=A=--privileged", options)
         self.assertFalse([o for o in options if "NVIDIA" in o or "seccomp" in o])
         self.assertTrue(all(o.startswith("-") for o in options[2:] if o != "no-new-privileges"))
+
+    def test_the_cache_if_there_is_one(self):
+        self.assertFalse([o for o in self.create(STARTER + ["alpine"]) if "cache" in o.lower()])
+        alone = [o.replace("--network=chtc-jobs", "--network=none") for o in STARTER] + ["alpine"]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cs, "CACHE_SOCKET", d + "/pelican.sock"):
+            with open(d + "/pelican.sock", "w", encoding="utf-8"):
+                pass
+            options = self.create(STARTER + ["-e", "HTC_EP_PELICAN_CACHE=x", "alpine"])
+            with mock.patch.object(cs, "read", return_value="htc-jobs.slice\n"):
+                without = docker.create_command(alone, dict(SETTINGS, JOB_NETWORK="none"))
+        self.assertIn(f"--mount=type=bind,source={d},target={d},readonly", options)
+        self.assertEqual([o for o in options if "PELICAN" in o][-1], f"--env=HTC_EP_PELICAN_CACHE=unix://{d}/pelican.sock,+")
+        self.assertIn("--network=none", without)
+        self.assertFalse([o for o in without if "cache" in o.lower() or "PELICAN" in o], "a job with no network")
+
+    def test_a_sif_job_gets_the_cache_only_where_the_wrapper_gave_it(self):
+        run_sif = load("run-sif")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(run_sif, "CACHE", d):
+            for value, want in (("", False), ("unix://x,+", True)):
+                with mock.patch.dict(os.environ, HTC_EP_PELICAN_CACHE=value):
+                    command = run_sif.apptainer("/s")
+                pairs = list(zip(command, command[1:]))
+                self.assertEqual(("-B", d) in pairs, want, value)
 
     def test_only_apptainer_gets_the_looser_profiles(self):
         files = {cs.LOCAL + "/cgroup-parent": "x", "/proc/self/attr/apparmor/current": "htc-ep (enforce)\n"}

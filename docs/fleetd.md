@@ -738,7 +738,7 @@ that gives the fleet the same or less. Staff may choose any value.
 | Knob | An owner may choose |
 |---|---|
 | `StartIdleTime`, `RESERVED_MEMORY`, `RESERVED_DISK`, `StartFreeMemory`, `EvictFreeMemory`, `HurryFreeMemory`, `KillFreeMemory` | the limit or higher |
-| `DrainRetirement` | the limit or lower |
+| `DrainRetirement`, `HTC_EP_PELICAN_CACHE_SIZE` | the limit or lower |
 | `HTC_EP_JOB_NETWORK` | the limit or before it in `none`, `vpn`, `nat` |
 | `HTC_EP_ALLOWED_NETWORKS` | networks within the limit's |
 | `HTC_EP_BLOCKED_NETWORKS` | the limit's networks, and any others |
@@ -758,8 +758,8 @@ A machine's page shows each variable under Settings, with its value and where
 it comes from. In a release of format 2 some knobs have fields of their own:
 `StartIdleTime` and `DrainRetirement` take durations such as `90s`, `15m` or
 `2h30m` and are stored as seconds; `RESERVED_MEMORY`, `RESERVED_DISK`,
-`StartFreeMemory`, `EvictFreeMemory`, `HurryFreeMemory` and `KillFreeMemory`
-take MB or GB, where 1 GB is 1024 MB; `HTC_EP_ALLOWED_NETWORKS` and
+`StartFreeMemory`, `EvictFreeMemory`, `HurryFreeMemory`, `KillFreeMemory` and
+`HTC_EP_PELICAN_CACHE_SIZE` take MB or GB, where 1 GB is 1024 MB; `HTC_EP_ALLOWED_NETWORKS` and
 `HTC_EP_BLOCKED_NETWORKS` take one network at a time.
 
 `CONDOR_HOST` and `CCB_OUTBOUND_NEXT_HOP` have a Test button for whoever may

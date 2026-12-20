@@ -171,6 +171,68 @@ There are two releases because a component cannot depend on a variable: an idle
 `vpn` component would still hold the host's network and `NET_ADMIN`, and Docker
 cannot create a network whose driver is missing.
 
+## The Pelican cache
+
+`cache` keeps what jobs download from the OSDF on the machine. It is off until
+`HTC_EP_PELICAN_CACHE_SIZE` gives it a size. It runs
+`pelican-server serve --module localcache`, which is Pelican's own cache without
+XRootD: it needs no root, no capability and no registration, and the federation
+does not learn of it. `pelican.env` names the Pelican release.
+
+```
+ HTCondor's plugin (ep) ─┐   /run/htc-ep/cache/pelican.sock      cache (network htc-ep)
+ a job's own client ─────┴──▶ door ──▶ pelican-server ──▶ OSDF director, caches, origins
+                                         │
+                                         └─ volume htc-ep-pelican
+```
+
+**Clients reach it at a Unix socket**, not at an address. Docker keeps traffic
+between its bridges apart, whatever the guard's rules allow, and with `vpn`
+every packet of a job goes to the broker. The socket works for every
+`HTC_EP_JOB_NETWORK` and needs no exception in the rules. A job's container gets
+its directory read-only, if the cache is on.
+
+**The door** is in front of Pelican. It passes on `GET`, `HEAD` and `PROPFIND` of
+one object, without the query and with only the headers it knows. It refuses a
+request with a token, so only public namespaces are served, and Pelican's calls
+to fetch ahead and to evict. It refuses an object that is not cached and is
+larger than a quarter of the cache, and a partial read of one that is not
+cached. Nothing a job sends is stored: what is cached comes from the federation.
+
+**Downloads go out through `htc-ep`**, in both releases, like those of HTCondor
+itself. The guard's rules hold for every connection, also for one to an address
+that a director or a redirect names: private and local ones are refused.
+
+**HTCondor's downloads** go through `pelican_plugin`, which runs HTCondor's plugin
+of that name with `PELICAN_CLIENT_PREFERREDCACHES` set to the socket and `+`. The
+`+` adds the director's caches after it, which Pelican's client tries when the
+cache refuses or does not answer. What still fails is downloaded again without
+the cache. Only `osdf://` and `pelican://osg-htc.org/` URLs use it: a client gives
+a preferred cache the path of an object but not its federation. For the same
+reason a job's own client does not use it unasked. The job finds the value in
+`HTC_EP_PELICAN_CACHE`.
+
+**When it fails**, jobs download without it. `ep` does not wait for it. The program
+in `cache` starts Pelican again when it ends, as it does when the federation
+cannot be reached at the start, and does not itself end.
+
+**Disk.** The cache gets its size, or half of what is free above `RESERVED_DISK` if
+that is less. The startd measures free space once, when it starts, and keeps
+back what the cache may still take then, as `cache-reserve` reports it each
+time HTCondor's configuration is read. As the cache fills, free space falls by
+as much as that does, so the startd offers the same. It keeps back nothing when
+the cache is not running, or keeps its objects on another file system than the
+sandboxes. `ep` waits up to a minute for the cache before it starts the startd.
+Pelican evicts the least recently used objects at 89% of the size. The size is
+not a hard limit for Pelican, so the program also looks: when the cache is over
+it, or the free space comes within 2 GB of `RESERVED_DISK`, it deletes
+everything and starts again. Turning the cache off deletes everything too, and
+uninstalling removes the volume.
+
+`/run/htc-ep/cache/status` has its size and use. A list of the cached objects in
+the machine's ad would come from there, and protected namespaces would need the
+door to pass tokens and the owner not to be able to read the volume.
+
 ## Logs
 
 Each component writes to its standard output what one needs to find a fault from

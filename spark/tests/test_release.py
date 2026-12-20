@@ -80,6 +80,27 @@ class Release(unittest.TestCase):
                 self.assertLessEqual(set(f.read().splitlines()), set(lines), "the VPN's has what the other has")
             self.assertEqual("BROKER={{CCB_OUTBOUND_NEXT_HOP}}" in lines, bool(flags))
 
+    def test_the_cache(self):
+        for flags in ([], ["--vpn"]):
+            out, release = self.write("k" + "".join(flags), *flags)
+            parts = {c["name"]: c for c in release["components"]}
+            cache = parts["cache"]
+            self.assertEqual((cache["network"], cache["after"]), ("htc-ep", ["guard"]))
+            self.assertEqual(set(cache) & {"cap_add", "devices", "host_pid", "gpus", "docker_socket", "token_file"}, set())
+            self.assertEqual([m["source"] for m in cache["mounts"] if m["type"] == "bind" and not m.get("read_only")], ["/run/htc-ep/cache"])
+            self.assertEqual([m["source"] for m in cache["mounts"] if m.get("read_only")], ["/run/htc-ep/firewall"], "only the guard's report")
+            for part in parts.values():
+                targets = [m["target"] for m in part.get("mounts", [])]
+                for m in part.get("mounts", []):
+                    inside = [t for t in targets if m.get("read_only") and t.startswith(m["target"] + "/")]
+                    self.assertEqual(inside, [], f"{part['name']}: Docker cannot make these in {m['target']}, which is read-only")
+            self.assertFalse([n for n, c in parts.items() if "cache" in c.get("after", [])], "nothing waits for it")
+            self.assertEqual([n for n, c in parts.items() if any(m["type"] == "volume" for m in c.get("mounts", []))], ["cache"])
+            size = release["variables"]["HTC_EP_PELICAN_CACHE_SIZE"]
+            self.assertEqual((size["type"], size["default"], size["min"]), ("int", "0", 0))
+            with open(out + "/cache.conf", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "SIZE={{HTC_EP_PELICAN_CACHE_SIZE}}\nRESERVED_DISK={{RESERVED_DISK}}\n")
+
     def test_htcondors_connections_use_the_tunnel_only_when_told(self):
         self.assertNotIn("USE_OUTBOUND_CCB", self.write("o")[1]["variables"])
         out, release = self.write("ov", "--vpn")
@@ -124,10 +145,10 @@ class Release(unittest.TestCase):
             self.assertEqual(sorted(n for n, v in variables.items() if v.get("reload")),
                              ["DrainRetirement", "EvictFreeMemory", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS", "HurryFreeMemory",
                               "KillFreeMemory", "START", "StartFreeMemory", "StartIdleTime"])
-            # Only the guard's file, which is not HTCondor's, has values filled in.
+            # Only the guard's and the cache's files, which are not HTCondor's, have values filled in.
             for name in os.listdir(out):
                 with open(os.path.join(out, name), encoding="utf-8") as f:
-                    if name not in ("guard.network", "guard.vpn.network"):
+                    if name not in ("guard.network", "guard.vpn.network", "cache.conf"):
                         self.assertNotIn("{{", f.read(), name)
 
     def test_int_settings(self):
