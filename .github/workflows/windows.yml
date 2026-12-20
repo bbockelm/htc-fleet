@@ -121,6 +121,7 @@ jobs:
           Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', 'bin/windows' -WindowStyle Hidden
           Start-Sleep -Seconds 3
       - name: irm .../install.ps1 | iex
+        timeout-minutes: 15
         shell: powershell
         run: |
           irm http://127.0.0.1:8765/install.ps1 | iex
@@ -223,6 +224,12 @@ jobs:
         shell: pwsh
         run: |
           Get-Content "$env:RUNNER_TEMP\htc-wsl.log" -ErrorAction SilentlyContinue | Select-Object -Last 200
+          if (Test-Path "$env:ProgramData\htc-fleet\log\htc-wsl.log") {
+            "== htc-wsl.log as it is now"
+            Get-Content "$env:ProgramData\htc-fleet\log\htc-wsl.log" | Select-Object -Last 100
+          }
+          Get-Service htc-wsl -ErrorAction SilentlyContinue | Format-List Name, Status, StartType
+          Get-Process -IncludeUserName | Where-Object { $_.UserName -match 'htc-fleet' -or $_.Name -match 'wsl|vmmem|vmwp|msiexec|htc-wsl' } | Format-Table Id, Name, UserName, StartTime
           foreach ($log in "$([IO.Path]::GetTempPath())htc-fleet-install.log", "$env:RUNNER_TEMP\uninstall.log") {
             if (-not (Test-Path $log)) { "no $log"; continue }
             "== $log"
