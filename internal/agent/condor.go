@@ -302,6 +302,11 @@ func location(o condorconfig.Origin) string {
 	return o.Name
 }
 
+// windowsPrefix starts the settings of htc-wsl, the Windows service beside a
+// WSL distribution. It copies its configuration files into the distribution,
+// and htc-zygote leaves these settings to it.
+const windowsPrefix = "ZYGOTE_WSL_"
+
 // unknownKnobs are names that look like settings of htc-zygote but are not.
 func unknownKnobs(cc *condorconfig.Config) []string {
 	var out []string
@@ -309,6 +314,9 @@ func unknownKnobs(cc *condorconfig.Config) []string {
 		upper := strings.ToUpper(name)
 		if _, rest, ok := strings.Cut(upper, "."); ok {
 			upper = rest
+		}
+		if strings.HasPrefix(upper, windowsPrefix) {
+			continue
 		}
 		if (strings.HasPrefix(upper, "ZYGOTE_") || strings.HasPrefix(upper, "FLEET_") || strings.HasPrefix(upper, "FLEETD_")) &&
 			!slices.Contains(Knobs, upper) {

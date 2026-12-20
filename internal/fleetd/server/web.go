@@ -115,12 +115,25 @@ type webSessionInfo struct {
 	Repository map[string]string `json:"repository,omitempty"`
 	// Mac is the package for Macs. Only staff are told of one that is not
 	// signed.
-	Mac      *webMacPackage `json:"mac,omitempty"`
-	Awaiting int            `json:"awaiting,omitempty"` // for staff
+	Mac *webMacPackage `json:"mac,omitempty"`
+	// Windows is the installation of Windows PCs. Only staff are told of one
+	// whose MSI is not signed.
+	Windows  *webWindows `json:"windows,omitempty"`
+	Awaiting int         `json:"awaiting,omitempty"` // for staff
 }
 
 // webMacPackage is htc-zygote, htc-mac and HTCondor in one package for Macs.
 type webMacPackage struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
+	URL     string `json:"url"`
+	Signed  bool   `json:"signed"`
+}
+
+// webWindows is htc-fleet for Windows, and the command that installs it.
+type webWindows struct {
+	Install string `json:"install"`
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	SHA256  string `json:"sha256"`
@@ -171,6 +184,12 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 	if m := s.mac; m != nil && (m.Signed || q.staff) {
 		out.Mac = &webMacPackage{Name: m.Name, Version: version.Version, SHA256: m.SHA256, URL: m.URL, Signed: m.Signed}
 	}
+	if m := s.windows; m != nil && (m.Signed || q.staff) {
+		if _, why := s.windowsScript(); why == "" {
+			out.Windows = &webWindows{Install: "irm " + s.cfg.PublicURL + "/install.ps1 | iex", Name: m.Name, Version: version.Version,
+				SHA256: m.SHA256, URL: m.URL, Signed: m.Signed}
+		}
+	}
 	if q.staff {
 		waiting, err := s.store.HostsAwaiting(r.Context(), s.cfg.Enrollment.ApprovalLifetime.D())
 		if err != nil {
@@ -213,6 +232,8 @@ func (s *Server) describe(h *store.Host, a *assignment) webState {
 		return webState{"revoked", "idle", "Revoked. It cannot rejoin with the same key."}
 	case h.State == store.StateAwaiting:
 		return webState{"awaiting", "busy", "Waiting for staff approval."}
+	case distressed(h) != nil:
+		return webState{"distress", "bad", "Windows reported a problem: " + distressed(h).Problem}
 	case a == nil:
 		return webState{"unknown", "busy", "There is no valid configuration yet. The machine keeps running its current software."}
 	case !a.fits():
@@ -276,7 +297,7 @@ func display(name, principal string) string {
 
 func (s *Server) assignment(h *store.Host) *assignment {
 	if snap := s.snapshot(); snap != nil {
-		return assign(snap, h.Profile, h.Values, h.Status)
+		return assign(snap, h.Profile, h.Values, h)
 	}
 	return nil
 }
@@ -525,7 +546,7 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 		label = "unnamed machine"
 	}
 	h, err := s.answer(r.Context(), q.actor(), info.Code, e, func(ctx context.Context) (*store.Host, error) {
-		return s.store.Claim(ctx, q.actor(), e, label, s.defaultProfile(s.snapshot()), basis)
+		return s.store.Claim(ctx, q.actor(), e, label, s.profileOfNew(s.snapshot(), &e.Machine), basis)
 	})
 	switch {
 	case notOpen(err):
@@ -673,6 +694,8 @@ type webProfile struct {
 	OwnerMaySet []string          `json:"owner_may_set"`
 	Machines    int               `json:"machines"`
 	Default     bool              `json:"default"`
+	DefaultWSL  bool              `json:"default_wsl"` // of new Windows PCs
+	Host        string            `json:"host"`        // release.HostWSL if its release is for Windows PCs
 	File        string            `json:"file"`
 }
 
@@ -702,7 +725,8 @@ func webSnapshot(snap *fleetrepo.Snapshot, hosts []*store.Host, defaultProfile s
 	}
 	for _, n := range snap.ProfileNames() {
 		p := snap.Profiles[n]
-		profiles = append(profiles, webProfile{n, p.Description, p.Release, p.Values, p.OwnerMaySet, perProfile[n], n == defaultProfile, p.File})
+		profiles = append(profiles, webProfile{n, p.Description, p.Release, p.Values, p.OwnerMaySet, perProfile[n], n == defaultProfile,
+			n == snap.Fleet.DefaultProfileWSL, snap.Releases[p.Release].Host, p.File})
 	}
 	return releases, profiles
 }
@@ -730,7 +754,7 @@ func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *req
 			if h.State != store.StateActive {
 				continue
 			}
-			if a := assign(snap, h.Profile, h.Values, h.Status); !a.ok() {
+			if a := assign(snap, h.Profile, h.Values, h); !a.ok() {
 				held = append(held, webImpact{ID: h.ID, Label: h.Label, Problem: a.why()})
 			}
 		}

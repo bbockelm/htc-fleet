@@ -273,6 +273,13 @@ func TestConfUnknownKnob(t *testing.T) {
 			t.Errorf("%s: %v", line, err)
 		}
 	}
+	// htc-wsl's settings come along in the files it copies from Windows.
+	w.site("ZYGOTE_WSL_MEMORY_MB = 4096\nzygote_wsl_anything = 1\n")
+	if c, err := w.load(); err != nil {
+		t.Errorf("ZYGOTE_WSL_: %v", err)
+	} else if len(c.Warnings()) != 0 {
+		t.Errorf("ZYGOTE_WSL_: %q", c.Warnings())
+	}
 }
 
 // An administrator's JSON file is read in the bridge, and its allow

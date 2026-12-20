@@ -3,9 +3,11 @@
 
     tools/release --image ghcr.io/owner/htc-ep@sha256:... --version 1.2 --epoch 3 OUTDIR
 
-Two releases come from the one source. chtc-spark offers the job networks nat and none.
+Four releases come from the one source. chtc-spark offers the job networks nat and none.
 With --vpn it is chtc-spark-vpn, which offers vpn and none, and adds the vpn component,
-the network it drives and a broker in the execution point.
+the network it drives and a broker in the execution point. With --wsl it is chtc-wsl, or
+chtc-wsl-vpn, for the htc-fleet distribution on Windows: the owner and Windows' networks
+come from htc-wsl, through /run/htc-wsl, and there are no GPUs.
 
 The release's settings are declared in release/variables.info, in the format of HTCondor's
 param_info.in.
@@ -106,10 +108,55 @@ def add_vpn(release):
     ep["after"].append("vpn")
     ep["mounts"] += [sockets, dict(plugins, read_only=True)]
     files = ep["files"]
-    files.insert(next(i for i, f in enumerate(files) if "layer" in f), {"path": "condor.d/15-vpn.conf", "template": "@ep.vpn.conf"})
+    files.insert(layer_at(files), {"path": "condor.d/15-vpn.conf", "template": "@ep.vpn.conf"})
     # After the last layer, whose USE_OUTBOUND_CCB it reads
-    files.insert(max(i for i, f in enumerate(files) if "layer" in f) + 1,
-                 {"path": "condor.d/85-outbound.conf", "template": "@ep.outbound.conf"})
+    add_after_layers(files, {"path": "condor.d/85-outbound.conf", "template": "@ep.outbound.conf"})
+
+
+# The defaults of chtc-wsl, where they are not chtc-spark's, and the most that each memory
+# setting comes to, which ep.wsl.conf computes.
+WSL_DEFAULTS = {
+    "RESERVED_MEMORY": ("4096", "an eighth of the virtual machine's memory, or 1536 if that is more"),
+    "RESERVED_DISK": ("8192", None),
+    "StartFreeMemory": ("8192", "a quarter of the virtual machine's memory"),
+    "EvictFreeMemory": ("1024", "a 16th of the virtual machine's memory"),
+    "HurryFreeMemory": ("768", "a 24th of the virtual machine's memory"),
+    "KillFreeMemory": ("512", "a 32nd of the virtual machine's memory"),
+}
+
+
+def layer_at(files, last=False):
+    """Where in the execution point's files the layers of settings start, or end."""
+    layers = [i for i, f in enumerate(files) if "layer" in f]
+    return layers[-1] + 1 if last else layers[0]
+
+
+def add_after_layers(files, file):
+    """Put a file after the layers of settings, among those there in the order HTCondor reads them."""
+    at = layer_at(files, last=True)
+    while at < len(files) and files[at]["path"] < file["path"]:
+        at += 1
+    files.insert(at, file)
+
+
+def add_wsl(release):
+    """Turn chtc-spark into chtc-wsl. /run/htc-wsl is not created: without htc-wsl-link,
+    guard and watch do not start, and no job does."""
+    release["name"] = "chtc-wsl"
+    release["host"] = "wsl"
+    for name, (default, most) in WSL_DEFAULTS.items():
+        variable = release["variables"][name]
+        variable["default"] = default
+        if most:
+            variable["description"] += f". At most {most}."
+    files = next(c for c in release["components"] if c["name"] == "ep")["files"]
+    add_after_layers(files, {"path": "condor.d/80-wsl.conf", "template": "@ep.wsl.conf"})
+    windows = {"type": "bind", "source": "/run/htc-wsl", "target": "/run/htc-wsl", "read_only": True}
+    parts = {c["name"]: c for c in release["components"]}
+    for name in ("guard", "watch"):
+        parts[name]["mounts"].append(dict(windows))
+    for part in parts.values():
+        part.pop("gpus", None)
 
 
 def main():
@@ -118,6 +165,7 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--epoch", required=True, type=int)
     parser.add_argument("--vpn", action="store_true")
+    parser.add_argument("--wsl", action="store_true")
     parser.add_argument("outdir", help="a directory that does not exist yet")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}", args.image):
@@ -133,6 +181,8 @@ def main():
     with open(os.path.join(SOURCE, "variables.info"), encoding="utf-8") as f:
         release["variables"] = variables(fill(f.read()))
     release["epoch"] = args.epoch
+    if args.wsl:
+        add_wsl(release)
     if args.vpn:
         add_vpn(release)
     os.makedirs(args.outdir)

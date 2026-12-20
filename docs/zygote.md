@@ -11,7 +11,7 @@ curl -fsSL https://fleet.example.org/install.sh | sh
 ```
 
 This needs Linux with systemd and Docker 25 or later; for a Mac, see
-[macOS](#macos). It shows an address and a
+[macOS](#macos), and for Windows, [Windows PCs](windows.md). It shows an address and a
 code: open the address on any device, sign in, and check that the code and the
 machine are yours. If staff have to approve machines that you add, it says so
 and waits for them; it starts by itself once they do, also if you close it.
@@ -82,7 +82,8 @@ an empty list allows nothing. `include`, a
 functions are refused. The agent refuses to run, and stops all components, if
 any file it reads, or any directory above one, is not root's, can be changed by
 anybody but root, or is a symbolic link, or if a file is not a regular file, or if a name that starts with
-`ZYGOTE_` is not a setting. One that starts with `FLEET_` or `FLEETD_` and is
+`ZYGOTE_` is not a setting. Names that start with `ZYGOTE_WSL_` are left to
+`htc-wsl` on Windows ([windows/docs/DESIGN.md](../windows/docs/DESIGN.md)). One that starts with `FLEET_` or `FLEETD_` and is
 not a setting is named in a warning.
 `sudo htc-zygote status` lists the file and line of each setting in effect.
 

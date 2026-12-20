@@ -23,6 +23,9 @@ export interface Session {
   // mac is the package for Macs. Only staff are told of one that is not
   // signed.
   mac?: MacPackage;
+  // windows is the installation of Windows PCs. Only staff are told of one
+  // that is not signed.
+  windows?: WindowsPackage;
   awaiting?: number;
 }
 
@@ -33,6 +36,11 @@ export interface MacPackage {
   sha256: string;
   url: string;
   signed: boolean;
+}
+
+// WindowsPackage is htc-fleet for Windows, which the command install installs.
+export interface WindowsPackage extends MacPackage {
+  install: string;
 }
 
 // ZygotePackage is htc-zygote as a package that machines may install.
@@ -146,6 +154,9 @@ export interface MachineFacts {
   memory_mb: number;
   gpu?: string;
   zygote_version: string;
+  // host is "wsl" for a Windows PC, whose os is the system inside WSL.
+  host?: string;
+  windows_build?: string;
 }
 
 export interface Setting {
@@ -289,6 +300,9 @@ export interface Machine extends MachineSummary {
   isolation: Isolation | null;
   pool_tokens: { id: string; subject: string; issued_at: string; expires: string }[];
   events: { at: string; text: string }[];
+  // distress are the last reports that Windows sent when the machine itself
+  // did not run.
+  distress: { at: string; made_at: string; problem: string; log: string[] }[];
   sends_logs: boolean | null;
   logs: { name: string; bytes: number; last: string | null }[];
   trail_at: string | null;
@@ -470,6 +484,8 @@ export interface Profile {
   owner_may_set: string[] | null;
   machines: number;
   default: boolean;
+  default_wsl: boolean; // of new Windows PCs
+  host: string; // "wsl" if its release is for Windows PCs
   file: string;
 }
 

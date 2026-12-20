@@ -157,6 +157,7 @@ func loadConfig(p places) (*Config, error) {
 		}
 		return nil, err
 	}
+	c.wslDir = findWSL()
 	return c, nil
 }
 

@@ -161,5 +161,38 @@ class Report(unittest.TestCase):
         self.assertEqual(watch.mem_available_mb("MemTotal: 9 kB\nMemAvailable:   20480 kB\n"), 20)
 
 
+
+class WindowsOwner(unittest.TestCase):
+    """In WSL, the owner is the one Windows reports."""
+
+    def owner(self, text, now=100.0, wsl=True):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "htc-wsl", "owner")
+            if wsl:
+                os.mkdir(os.path.dirname(path))
+                if text is not None:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(text)
+            with mock.patch.object(watch, "WINDOWS", path):
+                return watch.windows_owner(now)
+
+    def test_not_wsl(self):
+        self.assertIsNone(self.owner(None, wsl=False))
+
+    def test_a_fresh_report(self):
+        text = "OwnerIdleSeconds = 600\nOwnerLoad = 0.25\nOwnerOnBattery = False\nSessions = 1\nTime = 95.5\n"
+        self.assertEqual(self.owner(text), {"OwnerIdleSeconds": 600, "OwnerLoad": 0.25, "OwnerOnBattery": False})
+
+    def test_undefined_values(self):
+        text = "OwnerIdleSeconds = 0\nOwnerLoad = undefined\nOwnerOnBattery = True\nTime = 99\n"
+        self.assertEqual(self.owner(text), {"OwnerIdleSeconds": 0, "OwnerLoad": None, "OwnerOnBattery": True})
+
+    def test_missing_old_or_from_the_future_is_unknown(self):
+        unknown = {"OwnerIdleSeconds": None, "OwnerLoad": None, "OwnerOnBattery": None}
+        for text in (None, "OwnerIdleSeconds = 600\nTime = 80\n", "OwnerIdleSeconds = 600\nTime = 101\n",
+                     "OwnerIdleSeconds = 600\n", "OwnerIdleSeconds = 600\nTime = soon\n"):
+            self.assertEqual(self.owner(text), unknown, text)
+
+
 if __name__ == "__main__":
     unittest.main()

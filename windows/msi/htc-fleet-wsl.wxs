@@ -1,0 +1,60 @@
+<!--
+  htc-fleet for Windows: htc-wsl.exe, its service, and the distribution's
+  root file system. build.ps1 builds it with WiX 5:
+
+    msiexec /i htc-fleet-wsl-v1.2.3-x64.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...
+
+  The two properties go to C:\ProgramData\htc-fleet\config.d\00-install.conf
+  through "htc-wsl setup"; every other setting is in that directory.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="HTC Fleet" Manufacturer="htc-fleet" Version="$(Version)"
+           UpgradeCode="{45C5878D-A820-4446-8DF1-B51C3FC06B74}" Scope="perMachine" InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of HTC Fleet is installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="FLEETD_URL" Secure="yes" />
+    <Property Id="FLEET_RELEASE_KEYS" Secure="yes" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/bbockelm/htc-fleet" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="htc-fleet">
+        <Component Id="Program" Bitness="always64">
+          <File Id="HtcWsl" Source="$(BinDir)\htc-wsl.exe" KeyPath="yes" />
+          <ServiceInstall Id="Service" Name="htc-wsl" DisplayName="HTC Fleet"
+                          Description="Lends this PC to an HTC fleet through WSL while nobody uses it."
+                          Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Arguments="service">
+            <ServiceConfig DelayedAutoStart="no" OnInstall="yes" OnReinstall="yes" />
+          </ServiceInstall>
+          <ServiceControl Id="ServiceStart" Name="htc-wsl" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+          <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" />
+        </Component>
+        <Component Id="RootFS" Bitness="always64">
+          <File Id="RootFS" Source="$(BinDir)\htc-fleet-wsl.tar.gz" KeyPath="yes" />
+        </Component>
+        <Component Id="License" Bitness="always64">
+          <File Id="License" Source="$(BinDir)\LICENSE.txt" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentRef Id="Program" />
+      <ComponentRef Id="RootFS" />
+      <ComponentRef Id="License" />
+    </Feature>
+
+    <!-- htc-fleet, the directories, the reporting key and 00-install.conf, before the service starts. -->
+    <CustomAction Id="Setup" FileRef="HtcWsl" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="setup &quot;FLEETD_URL=[FLEETD_URL]&quot; &quot;FLEET_RELEASE_KEYS=[FLEET_RELEASE_KEYS]&quot;" />
+    <!-- On uninstall but not upgrade: first the service removes the distribution, while it runs; -->
+    <!-- then htc-fleet and C:\ProgramData\htc-fleet go, and the distribution if it is still there. -->
+    <CustomAction Id="Unregister" FileRef="HtcWsl" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="unregister" />
+    <CustomAction Id="Remove" FileRef="HtcWsl" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="remove" />
+    <InstallExecuteSequence>
+      <Custom Action="Setup" After="InstallFiles" Condition="NOT REMOVE" />
+      <Custom Action="Unregister" Before="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="Remove" After="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

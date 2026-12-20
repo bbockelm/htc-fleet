@@ -47,6 +47,9 @@ type assignment struct {
 	// reported that it reads; Formats are those it reported.
 	Unreadable bool
 	Formats    []int
+	// OtherKind says why the release is not for this kind of machine, or is
+	// empty.
+	OtherKind string
 	// Lacks are the features of the release that the host did not report that
 	// it knows.
 	Lacks []string
@@ -57,7 +60,7 @@ func (a *assignment) fits() bool { return !a.ProfileGone && len(a.Problems) == 0
 
 // ok reports whether the assignment can be sent to the host.
 func (a *assignment) ok() bool {
-	return a.fits() && !a.Unreadable && len(a.Lacks) == 0 && len(a.Refusals) == 0
+	return a.fits() && a.OtherKind == "" && !a.Unreadable && len(a.Lacks) == 0 && len(a.Refusals) == 0
 }
 
 // why says what is wrong, in one sentence.
@@ -75,9 +78,13 @@ func (a *assignment) why() string {
 	return strings.Join(parts, "; ")
 }
 
-// refusal says why the host refuses the release, called what: it cannot read
-// it, is too old for it, or its settings do not allow it.
+// refusal says why the host refuses the release, called what: it is for
+// another kind of machine, the host cannot read it, is too old for it, or its
+// settings do not allow it.
 func (a *assignment) refusal(what string) string {
+	if a.OtherKind != "" {
+		return what + " " + a.OtherKind
+	}
 	if a.Unreadable {
 		formats := make([]string, len(a.Formats))
 		for i, f := range a.Formats {
@@ -95,6 +102,26 @@ func (a *assignment) refusal(what string) string {
 	return truncate(a.RefusedBy+" refuse "+what+": "+strings.Join(a.Refusals, "; "), maxMessage)
 }
 
+// otherKind says why a release is not for a machine, or returns "" if it is,
+// or if the machine has yet to say what it is.
+func otherKind(r *release.Release, m *api.Machine) string {
+	switch {
+	case *m == api.Machine{} || r.Host == m.Host:
+		return ""
+	case r.Host == release.HostWSL:
+		return "is for Windows PCs, and this machine is none"
+	}
+	return "is not for Windows PCs, and this machine is one"
+}
+
+// profilesFor are the names of the profiles whose release is for a kind of
+// machine, and the one that the machine has.
+func profilesFor(snap *fleetrepo.Snapshot, h *store.Host) []string {
+	return slices.DeleteFunc(snap.ProfileNames(), func(name string) bool {
+		return name != h.Profile && otherKind(snap.Releases[snap.Profiles[name].Release].Release, &h.Machine) != ""
+	})
+}
+
 // formats are the release formats that a host reported that it reads.
 func formats(st *api.Status) []int {
 	if st == nil || len(st.ReleaseFormats) == 0 {
@@ -109,9 +136,10 @@ func lacks(r *release.Release, st *api.Status) []string {
 }
 
 // assign applies a profile to a host's values, and checks the release against
-// what the host last reported, if it did: the release formats it reads, the
-// features it knows, and its settings.
-func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value, st *api.Status) *assignment {
+// what the host last reported, if it did: its kind, the release formats it
+// reads, the features it knows, and its settings.
+func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value, h *store.Host) *assignment {
+	st := h.Status
 	a := &assignment{Values: map[string]string{}}
 	if profile == "" {
 		return a
@@ -122,6 +150,7 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 		return a
 	}
 	a.Release = snap.Releases[a.Profile.Release]
+	a.OtherKind = otherKind(a.Release.Release, &h.Machine)
 	maps.Copy(a.Values, a.Profile.Values)
 	for _, name := range slices.Sorted(maps.Keys(own)) {
 		v := own[name]
@@ -264,7 +293,7 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 	if snap == nil {
 		return nil, "", errUnavailable
 	}
-	if a := assign(snap, h.Profile, h.Values, h.Status); a.ok() {
+	if a := assign(snap, h.Profile, h.Values, h); a.ok() {
 		return a.desired(h.Suspended, s.offer(h)), snap.Commit, nil
 	}
 	last, err := s.store.LastDesired(ctx, h.ID)
@@ -306,13 +335,13 @@ func impacts(old, next *fleetrepo.Snapshot, hosts []*store.Host) (out []impact) 
 		var before string
 		var was *assignment
 		if old != nil {
-			was = assign(old, h.Profile, h.Values, h.Status)
+			was = assign(old, h.Profile, h.Values, h)
 			i.From = was.releaseName()
 			if was.ok() {
 				before = was.desired(false, nil).Generation
 			}
 		}
-		a := assign(next, h.Profile, h.Values, h.Status)
+		a := assign(next, h.Profile, h.Values, h)
 		i.To = a.releaseName()
 		i.Limited = newlyLimited(was, a)
 		if a.ok() {

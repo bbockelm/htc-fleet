@@ -17,7 +17,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
 
-FROM_WATCH = ("OwnerPaused", "OwnerIdleSeconds", "OwnerGpuProcs", "OwnerLoad", "HostMemAvailableMb")
+FROM_WATCH = ("OwnerPaused", "OwnerIdleSeconds", "OwnerGpuProcs", "OwnerLoad", "HostMemAvailableMb",
+              "OwnerOnBattery")
 # From STARTD_CRON_OWNER_ENV
 LIMITS = ("IDLE_SECONDS", "OWNER_DISK_MB", "START_FREE_MB", "EVICT_FREE_MB", "HURRY_FREE_MB")
 BUSY = 2.0  # OwnerLoad above which no job starts
@@ -64,6 +65,8 @@ def reasons(seen, disk, fault, draining, limits, connected=True):
         leave.append(("unseen", "the owner's activity cannot be seen"))
     if seen["OwnerPaused"]:
         leave.append(("owner", "jobs are paused"))
+    if seen.get("OwnerOnBattery"):
+        leave.append(("owner", "the PC runs on its battery"))
     if idle is not None and idle < 60:
         leave.append(("owner", f"the owner was active {idle} s ago"))
     elif idle is not None and idle <= limit["IDLE_SECONDS"]:

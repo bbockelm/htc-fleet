@@ -89,14 +89,14 @@ func hash(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// makePlan verifies a desired state for a machine of the platform, and works
+// makePlan verifies a desired state for a machine of the platform and kind, and works
 // out what it means.
-func makePlan(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform string) (*plan, error) {
+func makePlan(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform, kind string) (*plan, error) {
 	signed, err := release.Open(d.Release, keys)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPlatform(signed, platform); err != nil {
+	if err := checkPlatform(signed, platform, kind); err != nil {
 		return nil, err
 	}
 	if signed.Epoch < maxEpoch {

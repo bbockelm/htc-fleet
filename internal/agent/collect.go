@@ -60,6 +60,7 @@ type collector struct {
 	gates     map[string]*gate     // by source
 	present   map[string]bool      // components that have a container
 	trouble   string
+	windows   bool // the log of the Windows service comes here too
 }
 
 type ownLine struct {
@@ -119,16 +120,25 @@ func newCollector(cfg *Config, d dockerAPI, hidden *secrets, t *trail, log *slog
 	c := &collector{
 		docker: d, secrets: hidden, trail: t, log: log, wake: wake, own: make(chan ownLine, 1000),
 		followers: map[string]*follower{}, gates: map[string]*gate{}, losses: tally{list: map[string]*loss{}},
+		windows: cfg.wslDir != "",
 	}
 	var err error
 	c.spool, err = openSpool(cfg, func(source string, lines int64) { c.losses.add(source, "no room was left to keep them", lines) })
 	c.ctx, c.cancel = context.WithCancel(context.Background())
+	c.start("keeping the agent's log", c.keepOwn)
+	if c.windows && err == nil {
+		c.start("reading the Windows log", func() { c.readWindows(cfg.wslDir, cfg.runDir) })
+	}
+	return c, err
+}
+
+// start runs work until it returns. If it panics it starts again: the lines
+// that it reads wait meanwhile, or are counted as lost.
+func (c *collector) start(what string, work func()) {
 	c.wg.Go(func() {
-		// One that panics starts again: the agent's own lines wait meanwhile,
-		// or are counted as lost.
 		for c.ctx.Err() == nil {
-			err := panics.Catch("keeping the agent's log", func() error {
-				c.keepOwn()
+			err := panics.Catch(what, func() error {
+				work()
 				return nil
 			})
 			if err == nil {
@@ -138,7 +148,6 @@ func newCollector(cfg *Config, d dockerAPI, hidden *secrets, t *trail, log *slog
 			sleep(c.ctx, quietAfter)
 		}
 	})
-	return c, err
 }
 
 // close stops reading. What was read is on disk.
@@ -210,7 +219,9 @@ func (c *collector) tidy() {
 			c.admit(source)
 		}
 	}
-	keep := func(name string) bool { return name == agentSource || c.present[name] }
+	keep := func(name string) bool {
+		return name == agentSource || name == windowsSource && c.windows || c.present[name]
+	}
 	if err := c.spool.forget(keep); err != nil {
 		c.log.Error("could not delete old logs", "error", err)
 	}

@@ -8,7 +8,8 @@ export function MachineFactsList({ machine: m, more = [] }: { machine: MachineFa
       rows={[
         ['Host name', m.hostname],
         ['Model', m.product],
-        ['System', m.os],
+        ['Windows', m.host === 'wsl' && `build ${m.windows_build || 'unknown'}, with ${m.os || 'Linux'} in WSL`],
+        ['System', m.host !== 'wsl' && m.os],
         ['Processor', [m.cpus > 0 && `${m.cpus} CPUs`, m.arch].filter(Boolean).join(', ')],
         ['Memory', m.memory_mb > 0 && memory(m.memory_mb)],
         ['GPU', m.gpu],

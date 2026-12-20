@@ -15,6 +15,7 @@ import { MachineTeamChoice } from '@/components/MachineTeam';
 import { PersonName } from '@/components/Person';
 import { ProfileForm } from '@/components/ProfileForm';
 import { SettingsForm, type Changes as NewValues } from '@/components/SettingsForm';
+import { WindowsReports } from '@/components/WindowsReports';
 import { AgentVersion, Ago, Badge, ErrorText, Facts, Loaded, Notice, Page, NowBadge, Section, SignedElsewhere, StaffOnly } from '@/components/ui';
 import { api, type Machine } from '@/lib/api';
 import { count, dateTime, memory, shortImage, shortKey } from '@/lib/format';
@@ -65,6 +66,12 @@ function Details({ machine: m }: { machine: Machine }) {
         {m.clock_off !== 0 && <p>Its clock is off by about {Math.round(Math.abs(m.clock_off) / 60)} minutes. It cannot get pool tokens until the clock is fixed.</p>}
       </Notice>
       {!revoked && <HostProblems machine={m} />}
+      {m.distress.length > 0 && (
+        <Section title="Reports from Windows" open={m.state.key === 'distress' || asked('windows')} hint={count(m.distress.length, 'report')}>
+          <p className="mb-3 text-sm text-muted">Windows sends these when the part of the machine that runs jobs does not start.</p>
+          <WindowsReports reports={m.distress} />
+        </Section>
+      )}
 
       {sends(m) && <MachineActivity machine={m} />}
 

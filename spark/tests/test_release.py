@@ -41,7 +41,7 @@ class Release(unittest.TestCase):
             return out, json.load(f)
 
     def test_nothing_is_left_to_fill_in(self):
-        for flags in ([], ["--vpn"]):
+        for flags in ([], ["--vpn"], ["--wsl"], ["--wsl", "--vpn"]):
             out, release = self.write("r" + "".join(flags), *flags)
             self.assertEqual((release["version"], release["epoch"]), ("1.2", 3))
             self.assertEqual({c["image"] for c in release["components"]}, {IMAGES[0]})
@@ -79,6 +79,51 @@ class Release(unittest.TestCase):
             with open(os.path.join(TOP, "release", "guard.network"), encoding="utf-8") as f:
                 self.assertLessEqual(set(f.read().splitlines()), set(lines), "the VPN's has what the other has")
             self.assertEqual("BROKER={{CCB_OUTBOUND_NEXT_HOP}}" in lines, bool(flags))
+
+    def test_the_wsl_releases(self):
+        for flags, name in ((["--wsl"], "chtc-wsl"), (["--wsl", "--vpn"], "chtc-wsl-vpn")):
+            _, release = self.write("w" + "".join(flags), *flags)
+            self.assertEqual(release["name"], name)
+            parts = {c["name"]: c for c in release["components"]}
+            self.assertEqual([n for n, c in parts.items() if c.get("gpus")], [])
+            for part in ("guard", "watch"):
+                windows = [m for m in parts[part]["mounts"] if m["source"] == "/run/htc-wsl"]
+                self.assertEqual(windows, [{"type": "bind", "source": "/run/htc-wsl", "target": "/run/htc-wsl",
+                                            "read_only": True}], part)
+            network = next(f for f in parts["guard"]["files"] if f["path"] == "network")["template"]
+            self.assertEqual(network, "@guard.vpn.network" if "--vpn" in flags else "@guard.network")
+            self.assertEqual(release["host"], "wsl")
+            paths = [f["path"] for f in parts["ep"]["files"]]
+            last = ["condor.d/80-wsl.conf"] + (["condor.d/85-outbound.conf"] if "--vpn" in flags else []) + ["condor.d/90-release.conf"]
+            self.assertEqual(paths[-len(last) - 1:], ["condor.d/51-machine.conf"] + last)
+        self.assertNotIn("host", self.write("s")[1])
+
+    def test_the_wsl_releases_memory(self):
+        """The settings as HTCondor works them out, in machines of several sizes."""
+        out, release = self.write("m", "--wsl")
+        _, spark = self.write("n")
+        names = ["RESERVED_MEMORY", "StartFreeMemory", "EvictFreeMemory", "HurryFreeMemory", "KillFreeMemory"]
+        for name in names + ["RESERVED_DISK"]:
+            ours, theirs = release["variables"][name], spark["variables"][name]
+            self.assertLess(int(ours["default"]), int(theirs["default"]), name)
+            self.assertGreaterEqual(int(ours["default"]), ours["min"], name)
+        with open(os.path.join(out, "ep.wsl.conf"), encoding="utf-8") as f:
+            lines = dict(line.rstrip("\n").split(" = ", 1) for line in f if line[0] != "#")
+        self.assertEqual(sorted(lines), sorted(names))
+        for memory, values, want in ((4096, {}, [1536, 1024, 256, 170, 128]), (8192, {}, [1536, 2048, 512, 341, 256]),
+                                     (16384, {}, [2048, 4096, 1024, 682, 512]), (65536, {}, [4096, 8192, 1024, 768, 512]),
+                                     (65536, {n: 10**6 for n in names}, [8192, 16384, 4096, 2730, 2048]),
+                                     (8192, {"RESERVED_MEMORY": 1024, "EvictFreeMemory": 512}, [1024, 2048, 512, 341, 256])):
+            got = []
+            for name in names:
+                value = values.get(name, release["variables"][name]["default"])
+                text = lines[name].replace(f"$({name})", str(value)).replace("$(DETECTED_MEMORY)", str(memory))
+                self.assertRegex(text, r"^[0-9a-z(){}, /]+$")
+                text = text.replace("{", "[").replace("}", "]").replace("/", "//")
+                got.append(eval(text, {"__builtins__": {}}, {"min": min, "max": max}))  # pylint: disable=eval-used
+            self.assertEqual(got, want, memory)
+            self.assertEqual(got[2:], sorted(got[2:], reverse=True))
+            self.assertLess(got[2], got[0])
 
     def test_the_cache(self):
         for flags in ([], ["--vpn"]):

@@ -56,8 +56,10 @@ type Options struct {
 	tools              *repoTools
 	releasePackageKeys []keys.PackageKey
 	repoKeyBits        int
-	// mac replaces the Mac package that the program was built with, in tests.
-	mac *builds.MacPackage
+	// mac and windows replace the Mac package and the MSI that the program
+	// was built with, in tests.
+	mac     *builds.MacPackage
+	windows *builds.WindowsPackage
 }
 
 // These are fixed.
@@ -102,7 +104,8 @@ type Server struct {
 	oidc       *oidcProvider
 	hub        *hub
 	builds     *builds.Set
-	mac        *builds.MacPackage // nil if the release has none
+	mac        *builds.MacPackage     // nil if the release has none
+	windows    *builds.WindowsPackage // nil if the release has none
 	installer  func(InstallerParams) ([]byte, error)
 	pages      http.Handler
 	handler    http.Handler
@@ -145,6 +148,7 @@ type Server struct {
 	// knownLimit instead.
 	enrollLimit, registerLimit, networkLimit, failLimit *limiter
 	webhookLimit, loginLimit, codeLimit, downloadLimit  *limiter
+	distressLimit                                       *limiter
 	knownLimit                                          *limiter // by host and network
 	testLimit                                           *limiter // by person
 	probe                                               *prober
@@ -188,7 +192,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		return nil, err
 	}
 	s := &Server{
-		cfg: cfg, log: opts.Logger, installer: opts.Installer, mac: cmp.Or(opts.mac, builds.Mac()),
+		cfg: cfg, log: opts.Logger, installer: opts.Installer, mac: cmp.Or(opts.mac, builds.Mac()), windows: cmp.Or(opts.windows, builds.Windows()),
 		repo: &fleetrepo.Repo{Config: cfg.Git, TempDir: filepath.Join(cfg.DataDir, "tmp"),
 			TokenSetting: cfg.Setting("git.token_file")},
 		oidc: &oidcProvider{cfg: cfg.OIDC, secretSetting: cfg.Setting("oidc.client_secret_file"),
@@ -222,6 +226,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		eventLogLimit: newLimiter(6, 20),
 		poolLimit:     newLimiter(1, 10),
 		downloadLimit: newLimiter(300, 300),
+		distressLimit: newLimiter(30, 30),
 		testLimit:     newLimiter(testsPerMinute, testsBurst),
 		probe:         newProber(),
 
@@ -260,6 +265,13 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	}
 	if s.mac != nil {
 		s.log.Info("Macs are offered a package", "url", s.mac.URL, "signed", s.mac.Signed)
+	}
+	if s.windows != nil {
+		if _, why := s.windowsScript(); why != "" {
+			s.log.Info("Windows PCs are not offered an installation", "reason", why)
+		} else {
+			s.log.Info("Windows PCs are offered an installation", "url", s.windows.URL, "signed", s.windows.Signed)
+		}
 	}
 	files, err := webui.Export()
 	if err == nil {

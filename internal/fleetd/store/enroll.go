@@ -22,12 +22,14 @@ import (
 type Enrollment struct {
 	Signature string // of the device code
 	ClientID  string
-	Machine   api.Machine
+	Machine   api.Machine // without ReportingKey
 	SourceIP  string
 	Status    oauth2.DeviceAuthorizeStatus // a person's answer
 	Closed    bool                         // redeemed, or replaced by a later request
 	CreatedAt time.Time
 	ExpiresAt time.Time
+
+	reportingKey string // that the machine gave, for Claim
 }
 
 // Open reports whether the request can still be answered.
@@ -131,6 +133,11 @@ func (s *Store) Ask(ctx context.Context, clientID string, m api.Machine, src Sou
 		if err := s.recordContact(ctx, t, clientID, m, src); err != nil {
 			return err
 		}
+		if h != nil {
+			if err := s.bindKey(ctx, t, h.ID, m.ReportingKey, true); err != nil {
+				return err
+			}
+		}
 		if h == nil {
 			if h, err = s.admitListed(ctx, t, clientID, m, src.Address); err != nil {
 				return err
@@ -224,7 +231,9 @@ func (s *Store) EnrollmentByUserCode(ctx context.Context, signature string) (*En
 		return nil, err
 	}
 	e.CreatedAt, e.ExpiresAt = fromMillis(created), fromMillis(expires)
-	return &e, json.Unmarshal([]byte(machine), &e.Machine)
+	err = json.Unmarshal([]byte(machine), &e.Machine)
+	e.Machine, e.reportingKey = apart(e.Machine)
+	return &e, err
 }
 
 // maxAwaitingPerOwner bounds the claims one person may leave for staff.
@@ -248,7 +257,9 @@ func (s *Store) Claim(ctx context.Context, a Actor, e *Enrollment, label, profil
 				return ErrTooMany
 			}
 		}
-		id, err := s.addHost(ctx, t, a, e.ClientID, label, profile, state, e.Machine, e.SourceIP)
+		m := e.Machine
+		m.ReportingKey = e.reportingKey
+		id, err := s.addHost(ctx, t, a, e.ClientID, label, profile, state, m, e.SourceIP)
 		if err != nil {
 			return err
 		}
@@ -278,11 +289,15 @@ func (s *Store) addHost(ctx context.Context, t *sql.Tx, a Actor, clientID, label
 	if _, err := hostBy(ctx, t, `client_id = ?`, clientID); !errors.Is(err, ErrNotFound) {
 		return "", errors.Join(err, ErrTaken)
 	}
+	m, key := apart(m)
 	for range 5 {
 		id := secret.HostID()
 		_, err := t.ExecContext(ctx, `INSERT INTO hosts (id, label, client_id, state, owner, owner_name, profile,
 			machine, source_ip, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`, id, label, clientID, state,
 			a.Principal, a.Name, profile, toJSON(m), ip, millis(s.now()))
+		if err == nil {
+			return id, s.bindKey(ctx, t, id, key, true)
+		}
 		if !isUnique(err) {
 			return id, err
 		}

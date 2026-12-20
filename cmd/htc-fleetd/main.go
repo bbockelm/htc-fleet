@@ -305,6 +305,9 @@ func checkRepo(ctx context.Context, cfg *config.Config) error {
 	default:
 		fmt.Println("  new machines get no profile until staff choose one")
 	}
+	if p := snap.Fleet.DefaultProfileWSL; p != "" {
+		fmt.Printf("  new Windows PCs get the profile %s\n", p)
+	}
 	return nil
 }
 

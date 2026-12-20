@@ -1,0 +1,238 @@
+name: Windows
+
+# The Windows side: htc-wsl's tests on Windows, and the real install on a
+# GitHub-hosted Windows Server 2025 runner, which has WSL 2 installed. What
+# this cannot cover is in windows/docs/DESIGN.md, under Tests.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint for Windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+          cache-dependency-path: "**/go.sum"
+      - name: Build golangci-lint (pinned in .github/tools)
+        run: |
+          (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/golangci/golangci-lint/v2/cmd/golangci-lint)
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: golangci-lint run ./windows/... ./installer/...
+        env:
+          GOOS: windows
+
+  test:
+    name: Test on Windows
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+      - run: go test -count=1 -v ./windows/... ./installer/...
+
+  build:
+    name: Build htc-wsl and the distribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: .github/scripts/anonymous-docker-hub.sh
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+      - run: make windows VERSION=0.0.1-ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: |
+            bin/windows/htc-wsl.exe
+            bin/windows/htc-fleet-wsl.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  install:
+    name: Install with the one-line installer
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: bin/windows
+      - name: What the runner has
+        shell: pwsh
+        run: |
+          [Environment]::OSVersion.VersionString
+          $env:WSL_UTF8 = '1'
+          wsl.exe --version
+          wsl.exe --status
+          foreach ($name in 'VirtualMachinePlatform', 'Microsoft-Windows-Subsystem-Linux') {
+            $f = Get-WindowsOptionalFeature -Online -FeatureName $name
+            "$($f.FeatureName): $($f.State)"
+          }
+          # wsl --status fails when there is no distribution.
+          exit 0
+      - name: Build the MSI
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
+          windows/msi/build.ps1 -Version 0.0.1
+      - name: Serve the MSI and install.ps1 from this machine
+        shell: pwsh
+        run: |
+          $msi = 'bin/windows/htc-fleet-wsl-0.0.1-x64-unsigned.msi'
+          $sum = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
+          Get-Content keys/ci.pub, keys/offline.pub | Set-Content -Encoding ascii bin/windows/release-keys
+          go run ./windows/tools/render-installer -service https://fleet.invalid -keys bin/windows/release-keys `
+            -msi http://127.0.0.1:8765/htc-fleet-wsl-0.0.1-x64-unsigned.msi -sha256 $sum -loopback-msi |
+            Set-Content -Encoding utf8 bin/windows/install.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path bin/windows/install.ps1), [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors; exit 1 }
+          Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', 'bin/windows' -WindowStyle Hidden
+          Start-Sleep -Seconds 3
+      - name: irm .../install.ps1 | iex
+        timeout-minutes: 15
+        shell: powershell
+        run: |
+          irm http://127.0.0.1:8765/install.ps1 | iex
+          # It throws when it fails; what htc-wsl last returned is not its result.
+          exit 0
+      - name: Check what was installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $htcWsl = "$env:ProgramFiles\htc-fleet\htc-wsl.exe"
+          (Get-Service htc-wsl).Status
+          net user htc-fleet
+          if ($LASTEXITCODE -ne 0) { throw 'there is no htc-fleet' }
+          # The virtual machine starts again for its settings, and htc-zygote is
+          # installed once Docker runs.
+          .github/scripts/wait-htc-wsl.ps1
+          $status = & $htcWsl status
+          if (($status -join "`n") -notmatch 'Owner: ') { throw 'no owner report' }
+          Get-Content "$env:ProgramData\htc-fleet\config.d\00-install.conf"
+          $log = Get-Content "$env:ProgramData\htc-fleet\log\htc-wsl.log" -Raw
+          if ($log -notmatch 'the owner is') { throw 'the owner was never decided' }
+          exit 0
+      - name: htc-zygote asks the service that the installer named
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          # There is no such service, so enroll tries again until whoever runs it gives up.
+          # Giving up stops it in the distribution too, so the second try is not refused.
+          foreach ($try in 1, 2) {
+            $out = "$env:RUNNER_TEMP\enroll-$try.txt"
+            $p = Start-Process "$env:ProgramFiles\htc-fleet\htc-wsl.exe" -ArgumentList enroll -NoNewWindow -PassThru `
+              -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+            $deadline = (Get-Date).AddMinutes(3)
+            do {
+              Start-Sleep 2
+              $text = (Get-Content $out, "$out.err" -Raw -ErrorAction SilentlyContinue) -join "`n"
+            } until ($text -match 'Trying again' -or $p.HasExited -or (Get-Date) -gt $deadline)
+            $text
+            if ($p.HasExited) { throw "htc-wsl enroll ended by itself: $($p.ExitCode)" }
+            Stop-Process -Id $p.Id
+            if ($text -notmatch 'Trying again') { throw 'it did not try again' }
+            if ($text -notmatch 'fleet\.invalid') { throw 'it did not ask https://fleet.invalid' }
+          }
+          .github/scripts/wait-htc-wsl.ps1
+          exit 0
+      - name: Restart the service; the distribution carries on
+        shell: pwsh
+        run: |
+          Restart-Service htc-wsl
+          .github/scripts/wait-htc-wsl.ps1
+          exit 0
+      - name: Keep the log
+        if: always()
+        shell: pwsh
+        run: Copy-Item "$env:ProgramData\htc-fleet\log\htc-wsl.log" "$env:RUNNER_TEMP\htc-wsl.log" -ErrorAction SilentlyContinue
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path 'bin\windows\htc-fleet-wsl-0.0.1-x64-unsigned.msi').Path
+          $data = "$env:ProgramData\htc-fleet"
+          $sid = (Get-LocalUser htc-fleet).SID.Value
+          $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
+          $userDir = (Get-ItemProperty $profileKey).ProfileImagePath
+          "htc-fleet is $sid, with the profile $userDir"
+          # The distribution is registered in htc-fleet's part of the registry.
+          $lxss = "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Lxss"
+          Get-ChildItem $lxss -ErrorAction SilentlyContinue | Get-ItemProperty | Select-Object DistributionName, BasePath | Format-List
+          $disks = @(Get-ChildItem "$data\wsl" -Recurse -Force -Filter *.vhdx)
+          $disks | Select-Object FullName, Length | Format-List
+          if (-not $disks) { throw 'the distribution has no disk, so its removal cannot be checked' }
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', "`"$msi`"", '/qn', '/l*v', "`"$env:RUNNER_TEMP\uninstall.log`""
+          if ($p.ExitCode -ne 0) { throw "msiexec /x: $($p.ExitCode)" }
+          $left = @()
+          if (Get-Service htc-wsl -ErrorAction SilentlyContinue) { $left += 'the service' }
+          if (Get-LocalUser htc-fleet -ErrorAction SilentlyContinue) { $left += 'the account htc-fleet' }
+          if (Test-Path "Registry::HKEY_USERS\$sid") { $left += "the registry of htc-fleet, with the distribution's registration" }
+          if ((Test-Path $profileKey) -or (Test-Path $userDir)) { $left += "the profile $userDir" }
+          if (Test-Path "$env:ProgramFiles\htc-fleet") { $left += "$env:ProgramFiles\htc-fleet" }
+          if (Test-Path $data) { $left += $data }
+          if ($left) {
+            foreach ($dir in $data, $userDir, "$env:ProgramFiles\htc-fleet") {
+              if (Test-Path $dir) { "== $dir"; Get-ChildItem $dir -Recurse -Force -ErrorAction Continue | Select-Object -First 200 -ExpandProperty FullName }
+            }
+            foreach ($f in 'remove.log', 'unregister.log') {
+              if (Test-Path "$data\log\$f") { "== $f"; Get-Content "$data\log\$f" }
+            }
+            if (Test-Path "$data\log\htc-wsl.log") { '== the end of htc-wsl.log'; Get-Content "$data\log\htc-wsl.log" | Select-Object -Last 60 }
+            '== the event log'
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'htc-wsl' } -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
+            '== the uninstall''s log, around htc-wsl''s actions'
+            Select-String -Path "$env:RUNNER_TEMP\uninstall.log" -Pattern 'Action start .*(Unregister|Remove|StopServices)|Doing action: (Unregister|Remove|StopServices)|CustomAction (Unregister|Remove)|Executing op: (CustomActionSchedule|ServiceControl)' -Context 2, 12 |
+              Select-Object -First 20 | ForEach-Object { $_.Context.PreContext; $_.Line; $_.Context.PostContext; '--' }
+            '== processes'
+            Get-Process -IncludeUserName | Where-Object { $_.UserName -match 'htc-fleet' -or $_.Name -match 'wsl|vmmem|vmwp' } | Format-Table Id, Name, UserName
+            throw "still there: $($left -join ', ')"
+          }
+          exit 0
+      - name: Logs
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Content "$env:RUNNER_TEMP\htc-wsl.log" -ErrorAction SilentlyContinue | Select-Object -Last 200
+          if (Test-Path "$env:ProgramData\htc-fleet\log\htc-wsl.log") {
+            "== htc-wsl.log as it is now"
+            Get-Content "$env:ProgramData\htc-fleet\log\htc-wsl.log" | Select-Object -Last 100
+          }
+          Get-Service htc-wsl -ErrorAction SilentlyContinue | Format-List Name, Status, StartType
+          Get-Process -IncludeUserName | Where-Object { $_.UserName -match 'htc-fleet' -or $_.Name -match 'wsl|vmmem|vmwp|msiexec|htc-wsl' } | Format-Table Id, Name, UserName, StartTime
+          foreach ($log in "$([IO.Path]::GetTempPath())htc-fleet-install.log", "$env:RUNNER_TEMP\uninstall.log") {
+            if (-not (Test-Path $log)) { "no $log"; continue }
+            "== $log"
+            Get-Content $log | Select-String -Context 10, 2 -Pattern 'return value 3' | Select-Object -First 5
+            Get-Content $log | Select-String -Pattern 'error|failed' | Select-Object -Last 50
+          }

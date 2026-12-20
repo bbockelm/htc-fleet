@@ -83,7 +83,7 @@ type Options struct {
 	// invocation replaces systemd's ID of this run of the unit, for tests.
 	invocation func() string
 	// makePlan replaces makePlan, for tests.
-	makePlan func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform string) (*plan, error)
+	makePlan func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform, kind string) (*plan, error)
 }
 
 // ErrRunning means that another agent has the state directory.
@@ -669,7 +669,7 @@ func (a *Agent) reportLoop(ctx context.Context) {
 	for {
 		wait := 5 * time.Minute
 		if s := a.store.get(); s.HostID != "" && !s.Revoked {
-			st := a.status(machine)
+			st := a.status(a.cfg.describeWindows(machine))
 			if err := a.fleet.report(ctx, &st); err != nil {
 				a.refusedBy(err)
 				wait = b.next()

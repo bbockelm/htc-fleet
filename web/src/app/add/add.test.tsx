@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { api, type MacPackage, type Session, type ZygotePackage } from '@/lib/api';
+import { api, type MacPackage, type Session, type WindowsPackage, type ZygotePackage } from '@/lib/api';
 import { macSteps, packageSteps, quote, repositorySteps } from '@/lib/install';
 import AddMachine from './page';
 
@@ -159,6 +159,28 @@ describe('the Add a machine page', () => {
     await show({ ...base, release_keys: [], install: script, mac: signedMac });
     expect(await screen.findByText(script)).toBeInTheDocument();
     expect(screen.queryByRole('radio', { name: /macOS/ })).not.toBeInTheDocument();
+  });
+
+  const windows = (signed: boolean): WindowsPackage => {
+    const name = `htc-fleet-wsl-v1.2.3-x64${signed ? '' : '-unsigned'}.msi`;
+    return { install: `irm ${service}/install.ps1 | iex`, name, version: 'v1.2.3', sha256: sum('f'), url: `${releases}/${name}`, signed };
+  };
+
+  it('offers Windows PCs one command', async () => {
+    await show({ ...base, install: script, arches: ['amd64'], windows: windows(true) });
+    fireEvent.click(await screen.findByRole('radio', { name: 'Windows 11' }));
+    expect(screen.getByText(`irm ${service}/install.ps1 | iex`)).toBeInTheDocument();
+    expect(screen.getByText(/Requires Windows 11, version 22H2 or later/)).toBeInTheDocument();
+    expect(screen.queryByText(script)).not.toBeInTheDocument();
+    expect(screen.queryByText(/unsigned/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Staff only')).not.toBeInTheDocument();
+  });
+
+  it('marks an unsigned Windows installation as one for testing', async () => {
+    await show({ ...base, staff: true, install: script, arches: ['amd64'], windows: windows(false) });
+    fireEvent.click(await screen.findByRole('radio', { name: 'Windows 11 (unsigned)' }));
+    expect(screen.getByText('Unsigned, for testing')).toBeInTheDocument();
+    expect(screen.getByText('Staff only')).toBeInTheDocument();
   });
 
   it('says what to do without an installer or packages', async () => {

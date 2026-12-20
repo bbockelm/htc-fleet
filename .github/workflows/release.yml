@@ -150,6 +150,8 @@ jobs:
           mkdir releases
           spark/tools/release --image "$IMAGE" --version "$VERSION" --epoch "$EPOCH" releases/chtc-spark
           spark/tools/release --image "$IMAGE" --version "$VERSION" --epoch "$EPOCH" --vpn releases/chtc-spark-vpn
+          spark/tools/release --image "$IMAGE" --version "$VERSION" --epoch "$EPOCH" --wsl releases/chtc-wsl
+          spark/tools/release --image "$IMAGE" --version "$VERSION" --epoch "$EPOCH" --wsl --vpn releases/chtc-wsl-vpn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-releases
@@ -250,7 +252,7 @@ jobs:
         run: |
           set -euo pipefail
           install -m 755 in/htc-release/htc-release htc-release
-          for name in chtc-spark chtc-spark-vpn; do
+          for name in chtc-spark chtc-spark-vpn chtc-wsl chtc-wsl-vpn; do
             printf '%s\n' "$KEY" | ./htc-release sign -key - "in/unsigned-releases/$name" > "signed/$name.json"
           done
           printf '%s\n' "$KEY" | ./htc-release sign-update -key - -version "$VERSION" -epoch "$EPOCH" \
@@ -300,7 +302,7 @@ jobs:
           install -m 755 in/htc-release/htc-release htc-release
           ./htc-release keygen key
           cp key.pub signed/rehearsal.pub
-          for name in chtc-spark chtc-spark-vpn; do
+          for name in chtc-spark chtc-spark-vpn chtc-wsl chtc-wsl-vpn; do
             ./htc-release sign -key key "in/unsigned-releases/$name" > "signed/$name.json"
           done
           ./htc-release sign-update -key key -version "$VERSION" -epoch "$EPOCH" -packages signed/packages in/zygote > signed/update.json
@@ -416,6 +418,87 @@ jobs:
             echo
             echo "HTCondor is $HTCONDOR_VERSION, commit \`$HTCONDOR_COMMIT\`."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  windows-stage:
+    name: Build htc-wsl and the WSL distribution
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/anonymous-docker-hub.sh
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+          cache: false
+      - run: make windows VERSION="$VERSION"
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-stage
+          path: |
+            bin/windows/htc-wsl.exe
+            bin/windows/htc-fleet-wsl.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  # The MSI is not signed yet. Signing goes in the step that says so, with the
+  # certificate in an environment that a person approves, as for the Mac.
+  windows-msi:
+    name: Build the Windows MSI
+    needs: [build, windows-stage]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      name: ${{ steps.digest.outputs.name }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-stage
+          path: bin/windows
+      - name: Build
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
+          windows/msi/build.ps1 -Version $env:VERSION -Out windows-msi
+      - name: Sign (not yet)
+        shell: pwsh
+        run: Write-Host "The MSI is not signed."
+      - id: digest
+        name: Digest
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem windows-msi -Filter *.msi)
+          if ($msi.Count -ne 1) { throw "$($msi.Count) MSIs" }
+          $sum = (Get-FileHash -Algorithm SHA256 $msi[0].FullName).Hash.ToLowerInvariant()
+          "$sum  $($msi[0].Name)`n" | Set-Content -NoNewline -Encoding ascii ($msi[0].FullName + '.sha256')
+          "name=$($msi[0].Name)", "sha256=$sum" | Add-Content -Encoding utf8 $env:GITHUB_OUTPUT
+          $files = foreach ($f in 'htc-wsl.exe', 'htc-fleet-wsl.tar.gz') {
+            "$((Get-FileHash -Algorithm SHA256 "bin/windows/$f").Hash.ToLowerInvariant())  $f"
+          }
+          @(
+            '## The Windows MSI', '',
+            "It is not signed. The release gets ``$($msi[0].Name)``, SHA-256 ``$sum``. It holds:", '',
+            '```', $files, '```'
+          ) | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-msi
+          path: windows-msi
+          if-no-files-found: error
+          retention-days: 30
 
   # It runs make-pkg and the package's scripts from the release's commit, and
   # takes only the two programs from mac-stage and HTCondor from mac-htcondor,
@@ -550,7 +633,7 @@ jobs:
   # the one that it names.
   package:
     name: Build and package
-    needs: [build, web, sign, rehearse-sign, mac-stage, mac-sign]
+    needs: [build, web, sign, rehearse-sign, mac-stage, mac-sign, windows-msi]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.web.result == 'success' && (needs.sign.result == 'success' || needs.rehearse-sign.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -558,6 +641,7 @@ jobs:
       VERSION: ${{ needs.build.outputs.version }}
     outputs:
       mac-artifact: ${{ steps.mac.outputs.artifact }}
+      windows-artifact: ${{ steps.windows.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -591,7 +675,7 @@ jobs:
             cp signed/rehearsal-packages.asc keys/htc-fleet-packages.asc
           fi
           bin/tools/htc-release verify-update -pub "$pub" signed/update.json > "$RUNNER_TEMP/update.json"
-          for name in chtc-spark chtc-spark-vpn; do
+          for name in chtc-spark chtc-spark-vpn chtc-wsl chtc-wsl-vpn; do
             bin/tools/htc-release verify -pub "$pub" "signed/$name.json" > /dev/null
           done
           # The update lists the packages as they are, signed.
@@ -641,6 +725,27 @@ jobs:
             echo "MAC_PACKAGE_SIGNED=$signed"
           } >> "$GITHUB_ENV"
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+      - id: windows
+        name: Choose the Windows MSI
+        if: github.event_name == 'release'
+        env:
+          RESULT: ${{ needs.windows-msi.result }}
+          NAME: ${{ needs.windows-msi.outputs.name }}
+          SHA256: ${{ needs.windows-msi.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          if [ "$RESULT" != success ]; then
+            echo "No Windows MSI: building it ended in $RESULT"
+            exit 0
+          fi
+          [ "$NAME" = "htc-fleet-wsl-$VERSION-x64-unsigned.msi" ]
+          [[ $SHA256 =~ ^[0-9a-f]{64}$ ]]
+          {
+            echo "WINDOWS_PACKAGE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$VERSION/$NAME"
+            echo "WINDOWS_PACKAGE_SHA256=$SHA256"
+            echo "WINDOWS_PACKAGE_SIGNED=false"
+          } >> "$GITHUB_ENV"
+          echo "artifact=windows-msi" >> "$GITHUB_OUTPUT"
       - name: Build
         run: |
           make fleetd GOOS=linux GOARCH=amd64
@@ -735,10 +840,11 @@ jobs:
 
   publish:
     name: Attach to the GitHub Release
-    needs: [package, container, mac-htcondor, mac-stage, mac-sign]
-    # The Mac package is attached when it was made; without it the rest is
-    # attached, and the job then fails to say so. Until MACOS_SIGNING is true,
-    # mac-sign is skipped and the unsigned package is attached.
+    needs: [package, container, mac-htcondor, mac-stage, mac-sign, windows-msi]
+    # The Mac package and the Windows MSI are attached when they were made;
+    # without them the rest is attached, and the job then fails to say so. Until
+    # MACOS_SIGNING is true, mac-sign is skipped and the unsigned package is
+    # attached.
     if: >-
       ${{ !cancelled() && github.event_name == 'release' && needs.package.result == 'success' && needs.container.result == 'success' }}
     runs-on: ubuntu-latest
@@ -757,6 +863,11 @@ jobs:
         with:
           name: ${{ needs.package.outputs.mac-artifact }}
           path: mac
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.package.outputs.windows-artifact != ''
+        with:
+          name: ${{ needs.package.outputs.windows-artifact }}
+          path: windows
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
@@ -785,6 +896,10 @@ jobs:
               files+=(mac/*)
             fi
           fi
+          if [ -d windows ]; then
+            (cd windows && sha256sum -c ./*.sha256)
+            files+=(windows/*)
+          fi
           gh release upload "$TAG" --clobber -R "$GITHUB_REPOSITORY" "${files[@]}"
           if [ -n "$refused" ]; then
             echo "::error::the release has a signed Mac package; the unsigned one is not attached"
@@ -798,4 +913,11 @@ jobs:
           SIGN: ${{ needs.mac-sign.result }}
         run: |
           echo "::error::the Mac package is not attached: building HTCondor ended in $HTCONDOR, building the package's programs in $STAGE, signing it in $SIGN"
+          exit 1
+      - name: Report a missing Windows MSI
+        if: ${{ !cancelled() && needs.package.outputs.windows-artifact == '' }}
+        env:
+          RESULT: ${{ needs.windows-msi.result }}
+        run: |
+          echo "::error::the Windows MSI is not attached: building it ended in $RESULT"
           exit 1

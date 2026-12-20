@@ -455,6 +455,9 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, teamSchema); err != nil {
 		return err
 	}
+	if _, err := db.ExecContext(ctx, distressSchema); err != nil {
+		return err
+	}
 	if err := addPersonClient(ctx, db); err != nil {
 		return err
 	}

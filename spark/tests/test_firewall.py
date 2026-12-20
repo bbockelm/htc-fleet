@@ -2,8 +2,10 @@
 
 tests/firewall.sh runs both on a real kernel."""
 import ipaddress
+import os
 import socket
 import struct
+import tempfile
 import unittest
 from unittest import mock
 
@@ -353,6 +355,70 @@ class Rules(unittest.TestCase):
         self.assertEqual(self.rules()[0], self.rules()[0])
         self.assertNotEqual(self.rules()[0], self.rules(BLOCK_NETS="26.0.0.0/8")[0])
 
+
+class Windows(unittest.TestCase):
+    """In WSL, Windows' report adds its networks to those refused, and decides whether its
+    default route may be used."""
+
+    def host(self, text, now=100.0, wsl=True):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "htc-wsl")
+            if wsl:
+                os.mkdir(path)
+                if text is not None:
+                    with open(os.path.join(path, "host"), "w", encoding="utf-8") as f:
+                        f.write(text)
+            with mock.patch.object(firewall, "WINDOWS", path):
+                return firewall.windows_host(now)
+
+    REPORT = ("HostAddresses = 128.104.10.5, 172.28.0.1\nHostNets = 10.1.0.0/16, 128.104.10.0/24, 172.28.0.0/20\n"
+              "DefaultRouteOK = True\nNetworkingMode = nat\nTime = 95\n")
+
+    def test_not_wsl(self):
+        self.assertIsNone(self.host(None, wsl=False))
+
+    def test_a_fresh_report(self):
+        nets, usable = self.host(self.REPORT)
+        self.assertTrue(usable)
+        self.assertEqual([str(n) for n in nets], ["10.1.0.0/16", "128.104.10.0/24", "172.28.0.0/20",
+                                                  "128.104.10.5/32", "172.28.0.1/32"])
+
+    def test_what_leaves_no_way_out(self):
+        for text in (None, self.REPORT.replace("Time = 95", "Time = 80"), self.REPORT.replace("Time = 95", "Time = 101"),
+                     self.REPORT.replace("DefaultRouteOK = True", "DefaultRouteOK = False"),
+                     self.REPORT.replace("NetworkingMode = nat", "NetworkingMode = mirrored"),
+                     self.REPORT.replace("Time = 95\n", "")):
+            self.assertFalse(self.host(text)[1], text)
+
+    def test_a_bad_network_stops_the_rules(self):
+        with self.assertRaises(ValueError):
+            self.host(self.REPORT.replace("10.1.0.0/16", "ten"))
+
+    def rules(self, windows, **settings):
+        conf = {"ALLOW_NETS": "", "BLOCK_NETS": "", **settings}
+        found = [route(gateway="172.28.0.1"), route("172.28.0.0", 20, scope=253)]
+        with mock.patch.object(firewall, "setting", side_effect=lambda n: conf.get(n, "").replace(",", " ").split()), \
+                mock.patch.object(firewall, "resolvers", return_value=[]):
+            state = firewall.State(["203.0.113.50"], [firewall.route(r) for r in found], INTERFACES,
+                                   (443, ["198.51.100.9", "128.104.10.7"], ""), (), windows)
+        return state, firewall.rules(state)
+
+    def test_windows_networks_are_refused(self):
+        state, text = self.rules(self.host(self.REPORT))
+        self.assertIn('elements = { "lan0" . 172.28.0.1 }', text)
+        self.assertIn("128.104.10.0/24", state.blocked().split(","))
+        self.assertIn("128.104.10.0/24", text)
+        # The broker is not reached on Windows' networks.
+        self.assertIn("ip daddr { 198.51.100.9 } tcp dport 443 accept", text)
+
+    def test_without_a_usable_default_route_there_is_no_gateway(self):
+        state, text = self.rules(self.host(None))
+        self.assertEqual(state.nexthops, [])
+        self.assertNotIn('"lan0" . 172.28.0.1', text)
+        self.assertIn("tcp dport 9618 accept", text)
+
+    def test_a_report_of_no_networks_changes_nothing(self):
+        self.assertEqual(self.rules(None)[0], self.rules(([], True))[0])
 
 if __name__ == "__main__":
     unittest.main()

@@ -49,6 +49,7 @@ func network(address string) string {
 
 // recordContact notes a request that a key signed.
 func (s *Store) recordContact(ctx context.Context, t *sql.Tx, clientID string, m api.Machine, src Source) error {
+	m, _ = apart(m)
 	now, from := millis(s.now()), network(src.Address)
 	var said, nets string
 	err := t.QueryRowContext(ctx, `SELECT machine, networks FROM contacts WHERE client_id = ?`, clientID).Scan(&said, &nets)

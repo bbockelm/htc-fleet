@@ -7,15 +7,20 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 MODULE  := $(shell $(GO) list -m)
 LDFLAGS := -s -w -X $(MODULE)/version.Version=$(VERSION) -X $(MODULE)/version.Commit=$(COMMIT)
 GOBUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)"
-# The release's Mac package, which htc-fleetd's install page offers: its
-# address, its SHA-256, and true if it is signed. The release workflow sets
-# them.
+# The release's Mac package and its MSI for Windows, which htc-fleetd's install
+# page offers: their addresses, their SHA-256, and true if they are signed. The
+# release workflow sets them.
 MAC_PACKAGE_URL    ?=
 MAC_PACKAGE_SHA256 ?=
 MAC_PACKAGE_SIGNED ?=
 MAC_LDFLAGS := $(if $(MAC_PACKAGE_URL),-X $(MODULE)/internal/fleetd/builds.MacURL=$(MAC_PACKAGE_URL) \
 	-X $(MODULE)/internal/fleetd/builds.MacSHA256=$(MAC_PACKAGE_SHA256) -X $(MODULE)/internal/fleetd/builds.MacSigned=$(MAC_PACKAGE_SIGNED))
-FLEETD_BUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS) $(MAC_LDFLAGS)"
+WINDOWS_PACKAGE_URL    ?=
+WINDOWS_PACKAGE_SHA256 ?=
+WINDOWS_PACKAGE_SIGNED ?=
+WINDOWS_LDFLAGS := $(if $(WINDOWS_PACKAGE_URL),-X $(MODULE)/internal/fleetd/builds.WindowsURL=$(WINDOWS_PACKAGE_URL) \
+	-X $(MODULE)/internal/fleetd/builds.WindowsSHA256=$(WINDOWS_PACKAGE_SHA256) -X $(MODULE)/internal/fleetd/builds.WindowsSigned=$(WINDOWS_PACKAGE_SIGNED))
+FLEETD_BUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS) $(MAC_LDFLAGS) $(WINDOWS_LDFLAGS)"
 # For programs that run during the build, whatever GOOS and GOARCH say.
 HOSTGO  := env -u GOOS -u GOARCH
 
@@ -34,7 +39,7 @@ WEB_DIST := internal/fleetd/webui/dist
 BUILDS   := internal/fleetd/builds/staged
 
 .PHONY: all build tools zygote dev-update web stage-web stage-zygote fleetd fleetd-files \
-	test race e2e rpm deb zygote-packages stage-packages mac-pkg clean
+	test race e2e rpm deb zygote-packages stage-packages mac-pkg windows clean
 
 all: build
 
@@ -157,6 +162,21 @@ mac-pkg:
 	@test -n "$(HTCONDOR)" || { echo "set HTCONDOR to an HTCondor release directory for arm64 macOS"; exit 1; }
 	@mkdir -p $(dir $(MAC_PKG))
 	$(HOSTGO) COMMIT=$(COMMIT) macmini/package/build "$(HTCONDOR)" "$(VERSION)" $(MAC_PKG)
+
+# The Windows side: htc-wsl.exe and the htc-fleet WSL distribution's root file
+# system. windows/msi/build.ps1, on Windows, makes the MSI from them.
+WINDOWS_DIR := bin/windows
+
+windows:
+	@mkdir -p $(WINDOWS_DIR)/distro
+	GOOS=windows GOARCH=amd64 $(GOBUILD) -o $(WINDOWS_DIR)/htc-wsl.exe ./windows/cmd/htc-wsl
+	GOOS=linux GOARCH=amd64 $(GOBUILD) -o $(WINDOWS_DIR)/distro/htc-zygote ./cmd/htc-zygote
+	GOOS=linux GOARCH=amd64 $(GOBUILD) -o $(WINDOWS_DIR)/distro/htc-wsl-link ./windows/cmd/htc-wsl-link
+	$(HOSTGO) $(GO) run ./windows/cmd/htc-wsl wsl-conf > $(WINDOWS_DIR)/distro/wsl.conf
+	cp windows/distro/10-wsl.conf windows/distro/20auto-upgrades windows/distro/htc-zygote.conf LICENSE $(WINDOWS_DIR)/distro/
+	docker build --platform linux/amd64 -f windows/distro/Dockerfile \
+		--output type=tar,dest=$(WINDOWS_DIR)/htc-fleet-wsl.tar $(WINDOWS_DIR)/distro
+	gzip -9nf $(WINDOWS_DIR)/htc-fleet-wsl.tar
 
 clean:
 	rm -rf bin dist $(PKG_STAGE) $(WEB_DIST)

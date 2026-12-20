@@ -25,8 +25,10 @@
 | `htc-fleetd` RPM and deb | The same, with `htc-zygote` for hosts in `/usr/share/htc-fleet/zygote` |
 | `htc-zygote` RPM and deb | For hosts that a package manager looks after; the RPMs are signed |
 | `chtc-spark-VERSION.json`, `chtc-spark-vpn-VERSION.json` | Signed releases for a fleet's configuration repository |
+| `chtc-wsl-VERSION.json`, `chtc-wsl-vpn-VERSION.json` | The same for Windows PCs |
 | `htc-mac-VERSION.pkg` | For arm64 Macs: `htc-zygote`, `htc-mac` and HTCondor, signed and notarized; with its checksum |
 | `htc-mac-VERSION-arm64-unsigned.pkg` | The same, not signed, in place of it until signing is set up |
+| `htc-fleet-wsl-VERSION-x64-unsigned.msi` | For Windows PCs: `htc-wsl` and its WSL distribution, not signed; with its checksum |
 | `SHA256SUMS` | Checksums |
 | `ghcr.io/bbockelm/htc-fleetd` | The web service as a container, with `htc-zygote` and its RPM and deb packages for hosts in `/usr/share/htc-fleet/zygote` |
 | `ghcr.io/bbockelm/htc-ep` | The execution point that the Spark releases run |
@@ -86,6 +88,17 @@ publishing job fails. The secrets:
 | `NOTARY_KEY` | An App Store Connect API key for notarytool, the content of its .p8 file |
 | `NOTARY_KEY_ID` | Its key ID |
 | `NOTARY_ISSUER` | Its issuer ID |
+
+### The Windows MSI
+
+`windows-stage` builds `htc-wsl.exe` and the distribution with `make windows`.
+`windows-msi` builds the MSI from them on Windows with WiX 5, as
+`htc-fleet-wsl-VERSION-x64-unsigned.msi`; its summary shows the SHA-256 of the
+MSI and of the two files. It is not signed. `htc-fleetd` is built with its
+address and SHA-256 (`WINDOWS_PACKAGE_URL`, `WINDOWS_PACKAGE_SHA256` and
+`WINDOWS_PACKAGE_SIGNED` of the Makefile), and the install page shows it to
+staff alone. If the MSI fails, `htc-fleetd` is built without it, the rest is
+attached to the release, and the publishing job fails.
 
 ## HTCondor for the Mac package
 

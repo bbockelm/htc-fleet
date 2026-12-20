@@ -68,6 +68,10 @@ type Release struct {
 	// "darwin/arm64". Empty means Linux on any architecture; see RunsOn.
 	Platform string `json:"platform,omitempty"`
 
+	// Host is the one kind of host that the release is for: HostWSL, or empty
+	// for every other. Hosts from before it refuse a release that has it.
+	Host string `json:"host,omitempty"`
+
 	Variables  map[string]Variable `json:"variables,omitempty"`
 	Networks   []Network           `json:"networks,omitempty"`
 	Components []Component         `json:"components"`
@@ -75,6 +79,10 @@ type Release struct {
 	// Isolation is optional. Hosts from before it refuse a release that has it.
 	Isolation *Isolation `json:"isolation,omitempty"`
 }
+
+// HostWSL is the kind of a host that is a Windows PC's WSL distribution, under
+// the htc-wsl service.
+const HostWSL = "wsl"
 
 // Variable declares a per-host value. Values travel as strings.
 type Variable struct {

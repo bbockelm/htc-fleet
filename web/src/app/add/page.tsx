@@ -4,13 +4,13 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { CopyLine } from '@/components/CopyLine';
 import { Card, Notice, Page, SignedElsewhere, StaffOnly } from '@/components/ui';
-import type { MacPackage, Session, ZygotePackage } from '@/lib/api';
+import type { MacPackage, Session, WindowsPackage, ZygotePackage } from '@/lib/api';
 import { useSession } from '@/lib/hooks';
 import { archNames, macSteps, packageSteps, quote, repositorySteps, type Step } from '@/lib/install';
 
 const arches: Record<string, string> = { amd64: 'Intel or AMD', arm64: 'ARM' };
 
-type Method = 'script' | 'deb' | 'rpm' | 'mac';
+type Method = 'script' | 'deb' | 'rpm' | 'mac' | 'windows';
 
 const methods: { id: Method; label: string; about: string; fromRepository?: string }[] = [
   { id: 'script', label: 'One-line installer', about: 'Installs htc-zygote in one step. It updates itself when this service has a newer version.' },
@@ -27,6 +27,7 @@ const methods: { id: Method; label: string; about: string; fromRepository?: stri
     fromRepository: "For machines that you look after with dnf. Upgrades come with the system's own updates.",
   },
   { id: 'mac', label: 'macOS (.pkg)', about: 'For Macs with Apple silicon. To upgrade, install a newer package from this page.' },
+  { id: 'windows', label: 'Windows 11', about: 'For Windows PCs, which run jobs while nobody uses them. To upgrade, run the same command again.' },
 ];
 
 const unavailable = <p>Install the htc-zygote package on the machine and start it with this service&rsquo;s address.</p>;
@@ -128,6 +129,26 @@ function Mac({ service, mac }: { service: string; mac: MacPackage }) {
   );
 }
 
+function Windows({ windows }: { windows: WindowsPackage }) {
+  return (
+    <div className="space-y-3">
+      {!windows.signed && (
+        <Notice tone="busy" title="Unsigned, for testing">
+          <p className="mt-1 flex flex-wrap items-center gap-2">
+            Install it only on PCs that you test with. <StaffOnly />
+          </p>
+        </Notice>
+      )}
+      <p>Run this on the PC, in PowerShell opened with Run as administrator:</p>
+      <CopyLine text={windows.install} />
+      <p className="text-sm text-muted">
+        htc-fleet {windows.version}. Requires Windows 11, version 22H2 or later, on a 64-bit Intel or AMD processor. It installs Windows Subsystem for Linux
+        if the PC lacks it, and then Windows may have to restart.
+      </p>
+    </div>
+  );
+}
+
 function Steps({ steps }: { steps: Step[] }) {
   return (
     <ol className="list-decimal space-y-3 pl-5">
@@ -146,12 +167,20 @@ function Install({ session }: { session: Session }) {
   const keys = session.release_keys ?? [];
   const connects = !!session.service && keys.length > 0;
   const offered = methods
-    .filter((m) => (m.id === 'script' ? !!session.install : m.id === 'mac' ? connects && !!session.mac : connects && packages(m.id).length > 0))
-    .map((m) => (m.id === 'mac' && !session.mac?.signed ? { ...m, label: 'macOS (.pkg, unsigned)' } : m));
+    .filter((m) => {
+      if (m.id === 'script') return !!session.install;
+      if (m.id === 'windows') return !!session.windows;
+      return connects && (m.id === 'mac' ? !!session.mac : packages(m.id).length > 0);
+    })
+    .map((m) => {
+      if (m.id === 'mac' && !session.mac?.signed) return { ...m, label: 'macOS (.pkg, unsigned)' };
+      if (m.id === 'windows' && !session.windows?.signed) return { ...m, label: 'Windows 11 (unsigned)' };
+      return m;
+    });
   const [picked, setPicked] = useState<Method>('script');
   const method = offered.find((m) => m.id === picked) ?? offered[0];
   if (!method) return unavailable;
-  const repoFile = method.id === 'script' || method.id === 'mac' ? undefined : session.repository?.[method.id];
+  const repoFile = method.id === 'deb' || method.id === 'rpm' ? session.repository?.[method.id] : undefined;
   return (
     <div className="space-y-4">
       {offered.length > 1 && <Choice legend="How to install it" name="method" options={offered} value={method.id} onChange={setPicked} />}
@@ -160,6 +189,8 @@ function Install({ session }: { session: Session }) {
         <Script session={session} />
       ) : method.id === 'mac' && session.mac ? (
         <Mac service={session.service ?? ''} mac={session.mac} />
+      ) : method.id === 'windows' && session.windows ? (
+        <Windows windows={session.windows} />
       ) : (
         <Package key={method.id} service={session.service ?? ''} packages={packages(method.id)} repoFile={repoFile} />
       )}

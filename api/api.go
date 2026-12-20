@@ -77,6 +77,11 @@ const (
 	LogPath       = "/api/v1/host/logs"
 	ActivityPath  = "/api/v1/host/activity"
 
+	// DistressPath takes the reports of package distress, from the Windows
+	// side of a host in WSL whose own side cannot report: POST -> 204. The
+	// signature is all the authentication there is.
+	DistressPath = "/api/v1/distress"
+
 	// DownloadPath is followed by a build's name: "htc-zygote-linux-arm64".
 	DownloadPath = "/download/"
 )
@@ -140,7 +145,7 @@ func KeyThumbprint(pub *mldsa.PublicKey) string {
 }
 
 // Machine is a host's description of itself. The service shows it to people as
-// that. Platform chooses what the host is offered, and Serial can keep a host
+// that. Platform and Host choose what the host is offered, and Serial can keep a host
 // out but never let one in; nothing else depends on it.
 type Machine struct {
 	Hostname string `json:"hostname"`
@@ -154,6 +159,15 @@ type Machine struct {
 	GPU      string `json:"gpu,omitempty"`
 	GPUs     int    `json:"gpus,omitempty"` // how many; an older host sends none
 	Zygote   string `json:"zygote_version"`
+
+	// Host is release.HostWSL in the distribution that htc-wsl has on a
+	// Windows PC, whose maker, serial number and name the machine then reports
+	// as its own, and empty elsewhere.
+	Host         string `json:"host,omitempty"`
+	WindowsBuild string `json:"windows_build,omitempty"` // such as "26100.2033"
+	// ReportingKey signs what the Windows side sends to DistressPath, as
+	// release.FormatPublicKey writes it.
+	ReportingKey string `json:"reporting_key,omitempty"`
 }
 
 // TokenResponse is a short-lived access token.

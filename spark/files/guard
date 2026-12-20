@@ -12,8 +12,8 @@ machine joins is out of reach before this hears of it. What this follows:
 - nftables' own notifications, so that rules that something else removes or changes
   are loaded again at once. This guard's own loads are told apart by the comment on
   the table, which is new each time.
-- every few seconds, the pool's and the broker's addresses and the name servers,
-  which can change without a notification.
+- every few seconds, the pool's and the broker's addresses, the name servers and, in
+  WSL, Windows' report of its networks, which can change without a notification.
 
 Each time, it compares the table as the kernel lists it with what it loaded, and loads
 the rules again if they differ; the report is written only when they match. One guard
@@ -198,7 +198,8 @@ class Guard:
         try:
             with self.lock:
                 pool, broker = list(self.pool), self.broker
-            state = firewall.State(pool, firewall.routes(), firewall.links(), broker, firewall.peers())
+            state = firewall.State(pool, firewall.routes(), firewall.links(), broker, firewall.peers(),
+                                   firewall.windows_host())
             if state != self.state or firewall.listed() != self.listing:
                 nonce = os.urandom(8).hex()
                 self.transactions.ours.append(f"{firewall.COMMENT} {nonce}")

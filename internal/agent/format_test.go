@@ -52,7 +52,7 @@ func TestPlanLayers(t *testing.T) {
 	machine := map[string]string{"StartIdleTime": "300"}
 	d := &api.Desired{Release: e, Values: map[string]string{"START": profile["START"], "StartIdleTime": "300"},
 		ProfileValues: profile, MachineValues: machine}
-	p, err := makePlan(d, keys, allow, 0, "linux/amd64")
+	p, err := makePlan(d, keys, allow, 0, "linux/amd64", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestPlanLayers(t *testing.T) {
 	} {
 		bad := *d
 		change(&bad)
-		if _, err := makePlan(&bad, keys, allow, 0, "linux/amd64"); err == nil || !strings.Contains(err.Error(), "cannot be filled in") {
+		if _, err := makePlan(&bad, keys, allow, 0, "linux/amd64", ""); err == nil || !strings.Contains(err.Error(), "cannot be filled in") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -94,11 +94,11 @@ func TestPlanLayers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := makePlan(&api.Desired{Release: e, Values: map[string]string{"cores": "2"}}, keys, allow, 0, "linux/amd64"); err != nil {
+	if _, err := makePlan(&api.Desired{Release: e, Values: map[string]string{"cores": "2"}}, keys, allow, 0, "linux/amd64", ""); err != nil {
 		t.Errorf("format 1: %v", err)
 	}
 	old := &api.Desired{Release: e, Values: map[string]string{"cores": "2"}, MachineValues: map[string]string{"cores": "2"}}
-	if _, err := makePlan(old, keys, allow, 0, "linux/amd64"); err == nil {
+	if _, err := makePlan(old, keys, allow, 0, "linux/amd64", ""); err == nil {
 		t.Error("format 1 took a machine layer")
 	}
 }

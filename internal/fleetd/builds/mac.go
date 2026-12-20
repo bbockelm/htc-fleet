@@ -42,14 +42,24 @@ func Mac() *MacPackage {
 // if they do not describe one. A package named as unsigned is never taken to
 // be signed.
 func ParseMac(address, sum string, signed bool) *MacPackage {
-	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || !sha256Hex.MatchString(sum) {
-		return nil
-	}
-	name := u.Path[strings.LastIndex(u.Path, "/")+1:]
-	if !macName.MatchString(name) {
+	name := fileAt(address, sum, macName)
+	if name == "" {
 		return nil
 	}
 	unsigned := strings.HasSuffix(name, UnsignedSuffix)
 	return &MacPackage{Name: name, URL: address, SHA256: sum, Signed: signed && !unsigned}
+}
+
+// fileAt returns the name of the file at address, or "" if that or its digest
+// is not as it should be.
+func fileAt(address, sum string, names *regexp.Regexp) string {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || !sha256Hex.MatchString(sum) {
+		return ""
+	}
+	name := u.Path[strings.LastIndex(u.Path, "/")+1:]
+	if !names.MatchString(name) {
+		return ""
+	}
+	return name
 }

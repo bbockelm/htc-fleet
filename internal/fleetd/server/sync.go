@@ -7,8 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // syncState is what the configuration page shows about the last check.
@@ -46,6 +48,19 @@ func (s *Server) defaultProfile(snap *fleetrepo.Snapshot) string {
 		return s.cfg.DefaultProfile
 	}
 	return ""
+}
+
+// profileOfNew is the profile of a new machine: defaultProfile, or that for
+// Windows PCs, and none if its release is for another kind of machine.
+func (s *Server) profileOfNew(snap *fleetrepo.Snapshot, m *api.Machine) string {
+	name := s.defaultProfile(snap)
+	if snap != nil && m.Host == release.HostWSL && snap.Fleet.DefaultProfileWSL != "" {
+		name = snap.Fleet.DefaultProfileWSL
+	}
+	if name == "" || otherKind(snap.Releases[snap.Profiles[name].Release].Release, m) != "" {
+		return ""
+	}
+	return name
 }
 
 // warnDefaultProfile says so if snap leaves the default profile to the

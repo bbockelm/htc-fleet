@@ -168,7 +168,7 @@ type engine struct {
 	holdWhy string
 	began   time.Time
 	// makePlan is makePlan, or what tests have in its place.
-	makePlan func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform string) (*plan, error)
+	makePlan func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform, kind string) (*plan, error)
 
 	wakeup  chan struct{}
 	results chan func()
@@ -361,7 +361,7 @@ func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
 	var p *plan
 	// A release that this program cannot read is refused, even if it panics.
 	err := panics.Catch("reading a release", func() (err error) {
-		p, err = e.makePlan(d, e.cfg.keys, e.cfg.Allow, s.MaxEpoch, e.cfg.hostPlatform())
+		p, err = e.makePlan(d, e.cfg.keys, e.cfg.Allow, s.MaxEpoch, e.cfg.hostPlatform(), e.cfg.hostKind())
 		return err
 	})
 	e.panics.Log(e.log, err)

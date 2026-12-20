@@ -358,7 +358,7 @@ func (s *Server) webTest(w http.ResponseWriter, r *http.Request, q *request) {
 		s.webFail(w, r, store.ErrState)
 		return
 	}
-	a := assign(snap, h.Profile, h.Values, h.Status)
+	a := assign(snap, h.Profile, h.Values, h)
 	if a.Profile == nil || a.Release == nil {
 		webError(w, http.StatusConflict, "no_profile", "The machine needs a profile first.")
 		return

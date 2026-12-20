@@ -43,8 +43,11 @@ type Profile struct {
 type Fleet struct {
 	// DefaultProfile is the profile of a new host. It must be a profile of
 	// the same commit.
-	DefaultProfile string  `json:"default_profile,omitempty"`
-	Updates        Updates `json:"updates"`
+	DefaultProfile string `json:"default_profile,omitempty"`
+	// DefaultProfileWSL is that of a new Windows PC, with a release for
+	// release.HostWSL. Only fleet.conf has it.
+	DefaultProfileWSL string  `json:"-"`
+	Updates           Updates `json:"updates"`
 	// File is fleet.conf or fleet.json, or "" if there is neither.
 	File string `json:"-"`
 	conf bool   // read from fleet.conf
@@ -87,11 +90,19 @@ func (u *Updates) For(profile string) bool {
 	return u.Offer && (len(u.OnlyProfiles) == 0 || slices.Contains(u.OnlyProfiles, profile))
 }
 
-func (f *Fleet) check(profiles map[string]*Profile) error {
+func (f *Fleet) check(s *Snapshot) error {
 	var errs []error
+	profiles := s.Profiles
 	n := fleetNames[f.conf]
 	if f.DefaultProfile != "" && profiles[f.DefaultProfile] == nil {
 		errs = append(errs, fmt.Errorf("%s names %q, which is not a good profile of this commit", n["default"], f.DefaultProfile))
+	}
+	if name := f.DefaultProfileWSL; name != "" {
+		if p := profiles[name]; p == nil {
+			errs = append(errs, fmt.Errorf("%s names %q, which is not a good profile of this commit", knobDefaultProfileWSL.Name(), name))
+		} else if s.Releases[p.Release].Host != release.HostWSL {
+			errs = append(errs, fmt.Errorf("%s names %q, whose release %s is not for Windows PCs", knobDefaultProfileWSL.Name(), name, p.Release))
+		}
 	}
 	u := f.Updates
 	if u.OnlyProfiles != nil && len(u.OnlyProfiles) == 0 {
@@ -216,7 +227,7 @@ func Parse(commit string, files map[string][]byte, trusted []*mldsa.PublicKey) (
 	case hasConf:
 		f, err := parseConfFleet(files[fleetConf])
 		if err == nil {
-			err = f.check(s.Profiles)
+			err = f.check(s)
 		}
 		if err != nil {
 			bad(fleetConf, err)
@@ -226,7 +237,7 @@ func Parse(commit string, files map[string][]byte, trusted []*mldsa.PublicKey) (
 	case hasJSON:
 		err := strict(files[fleetFile], &s.Fleet)
 		if err == nil {
-			err = s.Fleet.check(s.Profiles)
+			err = s.Fleet.check(s)
 		}
 		if err != nil {
 			bad(fleetFile, err)
