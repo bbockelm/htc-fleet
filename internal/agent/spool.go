@@ -24,6 +24,8 @@ import (
 //	STATE/logs/SOURCE/position   the stream's name, and what the service has
 //	STATE/logs/SOURCE/N          lines from number N on, one in each line
 //
+// Another, in STATE/activity, keeps the records of what the machine did.
+//
 // When there is no room left, the oldest lines go first. The last file of a
 // source always stays, because it also says up to where its container's log has
 // been read.
@@ -77,7 +79,11 @@ type storedLine struct {
 func logsDir(cfg *Config) string { return filepath.Join(cfg.stateDir, "logs") }
 
 func openSpool(cfg *Config, dropped func(string, int64)) (*spool, error) {
-	s := &spool{dir: logsDir(cfg), limit: int64(cfg.LogBufferMB) << 20, dropped: dropped, sources: map[string]*source{}}
+	return openSpoolIn(logsDir(cfg), int64(cfg.LogBufferMB)<<20, dropped)
+}
+
+func openSpoolIn(dir string, limit int64, dropped func(string, int64)) (*spool, error) {
+	s := &spool{dir: dir, limit: limit, dropped: dropped, sources: map[string]*source{}}
 	s.segment = min(1<<20, s.limit/32)
 	if err := makeDir(s.dir, 0o700); err != nil {
 		return nil, err
@@ -331,11 +337,8 @@ func (s *spool) batch(name string, limit int, hidden *secrets) (b *api.LogBatch,
 	if i < 0 {
 		return nil, false, nil
 	}
-	if src.dirty {
-		if err := syncFile(src.file); err != nil {
-			return nil, false, err
-		}
-		src.dirty = false
+	if err := src.flush(); err != nil {
+		return nil, false, err
 	}
 	seg := src.segments[i]
 	data, err := os.ReadFile(seg.path)
@@ -413,6 +416,27 @@ func (s *spool) forget(keep func(string) bool) error {
 		delete(s.sources, name)
 	}
 	return errors.Join(errs...)
+}
+
+// flush puts the lines of a source on disk for sure.
+func (s *spool) flush(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if src := s.sources[name]; src != nil {
+		return src.flush()
+	}
+	return nil
+}
+
+func (src *source) flush() error {
+	if !src.dirty {
+		return nil
+	}
+	if err := syncFile(src.file); err != nil {
+		return err
+	}
+	src.dirty = false
+	return nil
 }
 
 func (src *source) close() error {
