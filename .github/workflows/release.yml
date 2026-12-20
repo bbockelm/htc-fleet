@@ -123,7 +123,7 @@ jobs:
       - name: Read which golang-ccb and Pelican releases go in
         run: |
           grep -E '^CCB_[A-Z0-9_]+=[A-Za-z0-9.]+$' spark/ccb.env >> "$GITHUB_ENV"
-          grep -E '^PELICAN_[A-Z0-9_]+=[A-Za-z0-9.]+$' spark/pelican.env >> "$GITHUB_ENV"
+          grep -E '^PELICAN_[A-Z0-9_]+=[A-Za-z0-9.-]+$' spark/pelican.env >> "$GITHUB_ENV"
       # The releases name the image by digest, so this push gives nothing to
       # hosts before the signing.
       - id: image

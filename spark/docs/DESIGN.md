@@ -177,7 +177,7 @@ cannot create a network whose driver is missing.
 `HTC_EP_PELICAN_CACHE_SIZE` gives it a size. It runs
 `pelican-server serve --module localcache`, which is Pelican's own cache without
 XRootD: it needs no root, no capability and no registration, and the federation
-does not learn of it. The versions read were Pelican 26.0.3 and HTCondor 26.1.
+does not learn of it. `pelican.env` names the Pelican release.
 
 ```
  HTCondor's plugin (ep) ─┐   /run/htc-ep/cache/pelican.sock      cache (network htc-ep)
