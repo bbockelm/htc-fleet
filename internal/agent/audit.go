@@ -64,6 +64,7 @@ const (
 	auditReachable         = "zygote.service.reachable"
 	auditAuditLost         = "zygote.audit.lost"
 	auditLogsLost          = "zygote.logs.lost"
+	auditActivityLost      = "zygote.activity.lost"
 )
 
 const (

@@ -183,7 +183,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.statuses = append(s.statuses, st)
 		w.WriteHeader(http.StatusNoContent)
-	case "POST " + api.AuditPath, "POST " + api.LogPath:
+	case "POST " + api.AuditPath, "POST " + api.LogPath, "POST " + api.ActivityPath:
 		s.received(w, r)
 	case "POST " + api.PoolTokenPath:
 		if s.pool == nil {

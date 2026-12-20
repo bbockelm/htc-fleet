@@ -3,6 +3,7 @@ package release
 import (
 	"crypto/mldsa"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -168,7 +169,13 @@ func TestOtherParameterSetsAreRefused(t *testing.T) {
 
 func TestReportOfAContainer(t *testing.T) {
 	r := sample()
+	if n := r.Needs(); len(n) != 0 {
+		t.Errorf("without a report, it needs %q", n)
+	}
 	r.Components[0].Report = []string{"report", "now"}
+	if n := r.Needs(); !slices.Equal(n, []string{FeatureReport}) || !slices.Contains(Features, n[0]) {
+		t.Errorf("with a report, it needs %q", n)
+	}
 	if err := r.Validate(); err != nil {
 		t.Errorf("report: %v", err)
 	}

@@ -33,14 +33,19 @@ const (
 	maxRetryAfter = time.Hour
 )
 
-// sender sends the audit trail, and after it the logs, to the service. It has
-// a goroutine of its own, so nothing else waits for the service.
+// sender sends the audit trail, after it the logs, and then what the machine
+// did, to the service. It has a goroutine of its own, so nothing else waits for
+// the service.
 type sender struct {
-	fleet   *fleet
-	trail   *trail
-	spool   *spool // nil if the owner keeps the logs here
-	secrets *secrets
-	log     *slog.Logger
+	fleet *fleet
+	trail *trail
+	spool *spool // nil if the owner keeps the logs here
+	// activity has the records of what the machine did; nil if there can be
+	// none. activityLost counts records that the service will never have.
+	activity     *spool
+	activityLost func(why string, n int64)
+	secrets      *secrets
+	log          *slog.Logger
 	// admitted reports whether the service knows this machine. Until then
 	// nothing is sent, and everything kept.
 	admitted func() bool
@@ -57,7 +62,11 @@ type sender struct {
 	plain   bool     // the service does not take compressed data
 	audit   lane
 	logs    lane
+	acts    lane     // of activity
 	sources []string // whose turn it is
+	most    int      // records in a batch of activity; zero for as many as fit
+	// actsProblem is why activity did not go out.
+	actsProblem string
 
 	mu      sync.Mutex
 	problem string // for the owner
@@ -77,7 +86,7 @@ func newSender(cfg *Config, f *fleet, t *trail, hidden *secrets, log *slog.Logge
 	s := &sender{
 		fleet: f, trail: t, secrets: hidden, log: log, path: filepath.Join(auditDir(cfg), "position"),
 		awake: make(chan struct{}, 1), ending: make(chan struct{}),
-		audit: lane{limit: maxBatch}, logs: lane{limit: maxBatch},
+		audit: lane{limit: maxBatch}, logs: lane{limit: maxBatch}, acts: lane{limit: maxBatch},
 	}
 	return s, readJSON(s.path, &s.mark)
 }
@@ -131,6 +140,13 @@ func (s *sender) run(ctx context.Context) {
 // audit trail always goes first.
 func (s *sender) round(ctx context.Context, ending bool) time.Duration {
 	next := time.Hour
+	report := func(l *lane, err error) {
+		if l == &s.acts {
+			s.activityFailed(err)
+		} else {
+			s.report(err)
+		}
+	}
 	for _, l := range []struct {
 		*lane
 		gather time.Duration
@@ -139,6 +155,7 @@ func (s *sender) round(ctx context.Context, ending bool) time.Duration {
 	}{
 		{&s.audit, gatherAudit, s.someAudit, s.sendAudit},
 		{&s.logs, gatherLogs, s.someLogs, s.sendLogs},
+		{&s.acts, gatherActivity, s.someActivity, s.sendActivity},
 	} {
 		if !l.some() {
 			l.busy = false
@@ -168,13 +185,13 @@ func (s *sender) round(ctx context.Context, ending bool) time.Duration {
 		if err == nil {
 			l.busy = more
 			l.tries, l.limit = backoff{}, maxBatch
-			s.report(nil)
+			report(l.lane, nil)
 			return 0
 		}
 		if !s.failed(l.lane, err) {
 			return 0
 		}
-		s.report(err)
+		report(l.lane, err)
 		next = min(next, max(time.Until(l.hold), time.Millisecond))
 	}
 	return next
@@ -209,6 +226,10 @@ func (s *sender) failed(l *lane, err error) bool {
 		}
 	}
 	switch {
+	case errors.Is(err, errAgain):
+		return false
+	case errors.Is(err, errAhead):
+		return true
 	case isRevoked(err):
 		s.refused(err)
 		return true
@@ -223,7 +244,11 @@ func (s *sender) failed(l *lane, err error) bool {
 		l.hold = time.Now().Add(time.Hour)
 	case e == nil && !errors.Is(err, errStuck) && !errors.Is(err, errLocal), errorCode(err) == errUnauthorized, status >= 500, status == http.StatusTooManyRequests, status == http.StatusUnauthorized:
 		l.tries.max = 0
-		hold(&s.audit, &s.logs)
+		if l == &s.acts {
+			hold(l) // the others find out for themselves
+		} else {
+			hold(&s.audit, &s.logs, &s.acts)
+		}
 	default:
 		l.tries.max = time.Hour
 		hold(l)

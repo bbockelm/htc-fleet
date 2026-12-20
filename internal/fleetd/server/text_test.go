@@ -60,3 +60,12 @@ func TestCleanFormats(t *testing.T) {
 		t.Errorf("%v", s.ReleaseFormats)
 	}
 }
+
+// Of the features a host reports, those that the service knows are kept.
+func TestCleanFeatures(t *testing.T) {
+	s := &api.Status{ReleaseFeatures: []string{"other", "report", strings.Repeat("x", 10000), "report"}}
+	cleanStatus(s)
+	if !slices.Equal(s.ReleaseFeatures, []string{"report"}) {
+		t.Errorf("%q", s.ReleaseFeatures)
+	}
+}

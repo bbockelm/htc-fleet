@@ -223,7 +223,15 @@ Always: this cannot be turned off. The events are:
 | `jobs.held`, `jobs.resumed` | After repeated crashes, the components that run jobs stay stopped, and later start again |
 | `token.obtained` | The pool token's ID |
 | `service.unreachable`, `service.reachable` | After 15 minutes of silence |
-| `audit.lost`, `logs.lost` | Something was deleted or dropped before the service had it |
+| `audit.lost`, `logs.lost`, `activity.lost` | Something was deleted or dropped before the service had it |
+
+**Activity.** When the machine was working, ready, in use by its owner, paused,
+updating or in trouble, each with a short reason; and for each hour, the
+core-hours and GPU-hours that jobs had, how many jobs finished or had to stop,
+and the bytes they moved. Always. It is measured every 30 seconds. It names no
+job, person or access point, and leaves out the reasons that components give in
+their own words. A machine whose release has no component with a `report` is
+only paused, updating or in trouble, or else off.
 
 **Logs.** What the agent and the components print, as `htc-zygote logs` shows it.
 The output and files of jobs are not part of that. This is on unless `ZYGOTE_SEND_LOGS`
@@ -233,8 +241,8 @@ sent are deleted.
 - Tokens and codes that the agent knows are removed from all of this. It cannot
   know a secret that a component has from elsewhere.
 - What the service does not have yet stays on the machine, also after a restart:
-  up to about 40 MB of the audit trail, and `ZYGOTE_LOG_BUFFER_MB` of logs. Then the
-  oldest go first.
+  up to about 40 MB of the audit trail, 8 MB of activity, and
+  `ZYGOTE_LOG_BUFFER_MB` of logs. Then the oldest go first.
 - A component that prints more than 16 KB a second for long loses lines. A line
   in the log says how many. Lines are cut at 8 KB.
 - Nothing is sent before the machine is enrolled, or after the service has
@@ -280,7 +288,10 @@ line, each with the hash of the one before. Older files are compressed.
   process's report is killed then. A report that hangs holds back neither
   updates of htc-zygote nor stopping. The state of the machine takes its reason from
   the report whose category decides it. `status` shows what the reports say.
-  Hosts from before `report` refuse a release that has it.
+  It runs once more after `idle` succeeds, before the container stops.
+  Hosts from before `report` refuse a release that has it. The service sends
+  such a release only to a host that reports the release features it knows,
+  which versions up to v0.1.0-rc.13 do not.
 - For a release with [`isolation`](../release/isolation.go), htc-zygote loads
   its rules, the nftables table `inet htc_zygote`, before it makes any of the
   release's networks or starts any of its components. It keeps them as the
@@ -402,7 +413,7 @@ from the service's repository.
 | `/etc/htc-zygote/config.d/` | `00-install.conf` from `install`, and the administrator's files |
 | `/etc/htc-zygote/keys/` | Release keys from `install` |
 | `/etc/htc-zygote/config.json` | Settings of earlier releases, if the administrator has any |
-| `/var/lib/htc-zygote/` | Service and release keys that `install` kept in JSON, host key, state, pool token, audit trail, logs that wait to be sent, and the files made for containers |
+| `/var/lib/htc-zygote/` | Service and release keys that `install` kept in JSON, host key, state, pool token, audit trail, logs and activity that wait to be sent, and the files made for containers |
 | `/run/htc-zygote/` | Control socket, and what containers may know about the machine |
 | `/usr/local/lib/htc-zygote/` | Program, previous version and guard |
 | `/usr/local/sbin/htc-zygote` | Link to the program |
