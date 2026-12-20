@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
+	"golang.org/x/sys/windows/svc/mgr"
 
 	"github.com/bbockelm/htc-fleet/windows/service"
 	"github.com/bbockelm/htc-fleet/windows/wsl"
@@ -85,7 +87,21 @@ func Unregister(ctx context.Context, out io.Writer) error {
 	var said strings.Builder
 	ctx, cancel := context.WithTimeout(ctx, unregisterWait)
 	defer cancel()
+	// The installer's Restart Manager stops the service before this runs.
+	if err := startStopped(); err != nil {
+		_, _ = fmt.Fprintf(&said, "could not start the service: %v\n", err)
+	}
 	code, err := ControlContext(ctx, service.Uninstall, io.MultiWriter(out, &said))
+	for errors.Is(err, errNotRunning) && ctx.Err() == nil {
+		// Until the service has started and named its pipe.
+		t := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+		case <-t.C:
+		}
+		t.Stop()
+		code, err = ControlContext(ctx, service.Uninstall, io.MultiWriter(out, &said))
+	}
 	if err == nil && code != 0 {
 		err = fmt.Errorf("the service ended with %d", code)
 	}
@@ -96,6 +112,25 @@ func Unregister(ctx context.Context, out io.Writer) error {
 	}
 	return errors.Join(err, os.WriteFile(filepath.Join(filepath.Dir(p.Log), unregisterLog),
 		[]byte(strings.ReplaceAll(said.String(), "\n", "\r\n")), 0o600))
+}
+
+// startStopped starts the service if it is stopped.
+func startStopped() error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = m.Disconnect() }()
+	s, err := m.OpenService(ServiceName)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close() }()
+	st, err := s.Query()
+	if err != nil || st.State != svc.Stopped {
+		return err
+	}
+	return s.Start()
 }
 
 // logsBefore is what Unregister and the service wrote, read before remove
