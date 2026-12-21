@@ -130,6 +130,9 @@ type work struct {
 	what      string
 	cancel    context.CancelFunc
 	abandoned bool // the goal has changed since
+	// driver is the component that provides the driver of a network being
+	// made, if that is the work.
+	driver string
 }
 
 // engine makes Docker match what is wanted. Each step compares the two and
@@ -890,6 +893,13 @@ func (e *engine) needed(b *box, v *view) bool {
 			return true
 		}
 	}
+	// A network being made is not there to be seen yet, but Docker needs its
+	// driver to make it and to remove it.
+	for _, w := range e.busy {
+		if w.driver != "" && w.driver == b.name {
+			return true
+		}
+	}
 	for _, n := range v.nets {
 		if n.Labels[labelAfter] != b.name {
 			continue
@@ -1278,6 +1288,7 @@ func (e *engine) ensureNetwork(ctx context.Context, n *release.Network, v *view)
 		}
 		return err
 	}, func(err error) { e.failed(about, err) })
+	e.busy[about].driver = n.After
 }
 
 func (e *engine) ensureComponent(ctx context.Context, p *part, v *view) {

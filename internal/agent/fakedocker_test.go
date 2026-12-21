@@ -52,6 +52,10 @@ type fakeDocker struct {
 	// done, until it is closed; netRemoving counts the removals held so.
 	netRemoveHangs chan struct{}
 	netRemoving    int
+	// netCreateHangs, if set, holds each creation of a network, before it is
+	// done, until it is closed; netCreating counts the creations held so.
+	netCreateHangs chan struct{}
+	netCreating    int
 	log            []string // every change, in order
 	problems       []string
 	// panics counts the calls, by name, that are to panic.
@@ -504,6 +508,15 @@ func (s *session) Networks(_ context.Context, label string) (out []docker.Networ
 }
 
 func (s *session) CreateNetwork(_ context.Context, cfg *docker.NetworkConfig) error {
+	s.mu.Lock()
+	hang := s.netCreateHangs
+	if hang != nil {
+		s.netCreating++
+	}
+	s.mu.Unlock()
+	if hang != nil {
+		<-hang
+	}
 	return s.change(func() error {
 		if s.noNetwork != "" {
 			return errors.New(s.noNetwork)

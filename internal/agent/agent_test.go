@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -788,6 +789,32 @@ func TestRevokedWhileStarting(t *testing.T) {
 		w.until("a network", time.Minute, func() bool { return len(w.docker.networks) == 1 })
 		time.Sleep(5 * time.Second) // the container of ep is being made
 		w.fleet.Revoke(true)
+		w.until("a stop", time.Minute, func() bool { return len(w.docker.containers) == 0 && len(w.docker.networks) == 0 })
+	})
+}
+
+// A revocation while the network of jobs is being made stops vpn, which
+// provides its driver, only after the network is made and removed again:
+// Docker needs the driver for both.
+func TestRevokedWhileMakingTheNetwork(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		hang := make(chan struct{})
+		w.docker.netCreateHangs = hang
+		w.want(sample("1"))
+		w.start(0)
+		w.until("a network being made", time.Minute, func() bool { return w.docker.netCreating == 1 })
+		w.fleet.Revoke(true)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if !strings.Contains(w.log(), "the service has removed this machine") {
+			t.Fatal("the revocation was not noticed")
+		}
+		w.docker.mu.Lock()
+		if w.docker.running("vpn") == nil {
+			t.Error("vpn was stopped while its network was being made")
+		}
+		w.docker.mu.Unlock()
+		close(hang)
 		w.until("a stop", time.Minute, func() bool { return len(w.docker.containers) == 0 && len(w.docker.networks) == 0 })
 	})
 }
