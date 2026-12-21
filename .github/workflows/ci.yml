@@ -272,6 +272,11 @@ jobs:
         run: |
           go list -f '{{.Dir}}' ./... | grep -v /macmini/ | xargs golangci-lint run
           golangci-lint run --build-tags e2e ./e2e/mac
+      - name: Build the Mac app, and run its checks
+        working-directory: macmini/app
+        run: |
+          swift build
+          swift run FleetCoreChecks
       - name: Build the unsigned package around a stand-in for HTCondor
         run: |
           condor=$RUNNER_TEMP/condor

@@ -1,0 +1,152 @@
+// The tests of FleetCore: swift run fleet-core-checks exits 1 if one fails.
+import Darwin
+import FleetCore
+import Foundation
+
+var failures = 0
+
+func check(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
+    if !ok {
+        failures += 1
+        print("line \(line): \(what())")
+    }
+}
+
+// Addresses: https, with a host, and nothing that needs quoting.
+for (given, want) in [
+    ("https://fleet.example.org", "https://fleet.example.org"),
+    ("https://fleet.example.org/", "https://fleet.example.org"),
+    ("https://fleet.example.org:8443/fleet", "https://fleet.example.org:8443/fleet"),
+] {
+    check(fleetAddress(given) == want, "\(given): \(String(describing: fleetAddress(given)))")
+}
+for given in [
+    "", "fleet.example.org", "http://fleet.example.org", "HTTPS://fleet.example.org", "file:///etc/passwd", "https://",
+    "https://user@fleet.example.org", "https://fleet.example.org/?x=1", "https://fleet.example.org/#x",
+    "https://fleet.example.org/a b", "https://fleet.example.org/'$(id)'", "https://fleet.example.org/\"",
+    "https://fleet.example.org/\\", "https://fleet.example.org/\n", "https://fleet.example.org/%27", "javascript:alert(1)",
+] {
+    check(fleetAddress(given) == nil, "accepted \(given)")
+}
+
+// Links of the Add a machine page.
+func link(_ s: String) -> URL { URL(string: s)! }
+check(connectLink(link("htc-fleet://connect?service=https%3A%2F%2Ffleet.example.org")) == .success("https://fleet.example.org"), "encoded")
+check(connectLink(link("htc-fleet://connect?service=https://fleet.example.org/")) == .success("https://fleet.example.org"), "plain")
+check(connectLink(link("HTC-FLEET://Connect/?service=https://fleet.example.org")) == .success("https://fleet.example.org"), "case")
+check(connectLink(connectLinkFor("https://fleet.example.org")!) == .success("https://fleet.example.org"), "round trip")
+for s in [
+    "htc-fleet://connect?service=http://fleet.example.org", "htc-fleet://connect?service=https://u@fleet.example.org",
+    "htc-fleet://connect?service=https%3A%2F%2Ffleet.example.org%2F%27%24(id)",
+] {
+    if case .success(let a) = connectLink(link(s)) { check(false, "\(s) gave \(a)") }
+    if case .failure(let e) = connectLink(link(s)) { check(e.message.contains("cannot be used"), "\(s): \(e.message)") }
+}
+for s in [
+    "htc-fleet://enroll?service=https://fleet.example.org", "https://connect?service=https://fleet.example.org",
+    "htc-fleet://connect", "htc-fleet://connect?service=https://a.org&service=https://b.org",
+    "htc-fleet://connect?service=https://a.org&yes=1", "htc-fleet://connect/now?service=https://a.org",
+    "htc-fleet://connect?service=https://a.org#x",
+] {
+    check(connectLink(link(s)) == .failure(.notAConnectLink), "\(s): \(connectLink(link(s)))")
+}
+
+// What the administrator approves.
+let command = AdminCommand(service: "https://fleet.example.org", uid: 501)
+check(command.shell == "'/opt/htc-zygote/htc-zygote' 'connect' '-service' 'https://fleet.example.org' '-for' '501'", command.shell)
+check(command.appleScript.hasPrefix("do shell script \"'/opt/htc-zygote/htc-zygote' 'connect'"), command.appleScript)
+check(command.appleScript.hasSuffix("with administrator privileges"), command.appleScript)
+check(shellQuote("a'b") == "'a'\\''b'", shellQuote("a'b"))
+check(appleScriptString("say \"hi\" \\ there") == "\"say \\\"hi\\\" \\\\ there\"", appleScriptString("say \"hi\" \\ there"))
+
+// A link only fills in the address; nothing runs before the click.
+var flow = ConnectFlow()
+flow.open(link: link("htc-fleet://connect?service=https://fleet.example.org"), glance: nil)
+check(flow.step == .confirm(service: "https://fleet.example.org"), "after a link: \(flow.step)")
+flow.update(Glance(connected: true))
+check(flow.step == .confirm(service: "https://fleet.example.org"), "a status does not confirm: \(flow.step)")
+flow.authorized(.ran)
+check(flow.step == .confirm(service: "https://fleet.example.org"), "nothing ran yet: \(flow.step)")
+// What is typed does not replace the link's address.
+let approved = flow.confirm(address: "https://elsewhere.example.org", uid: 501)
+check(approved == AdminCommand(service: "https://fleet.example.org", uid: 501), "\(String(describing: approved))")
+check(flow.step == .authorizing(service: "https://fleet.example.org"), "\(flow.step)")
+check(flow.confirm(address: "https://fleet.example.org", uid: 501) == nil, "confirmed twice")
+flow.authorized(.cancelled)
+check(flow.step == .confirm(service: "https://fleet.example.org"), "cancelled: \(flow.step)")
+_ = flow.confirm(address: "", uid: 501)
+flow.authorized(.ran)
+check(flow.step == .following(service: "https://fleet.example.org"), "\(flow.step)")
+flow.update(Glance(service: "https://fleet.example.org", connecting: Connecting(code: "BCDF-GHJK", link: "https://fleet.example.org/authorize")))
+check(flow.step == .following(service: "https://fleet.example.org") && flow.connecting?.code == "BCDF-GHJK", "\(flow)")
+flow.update(Glance(service: "https://fleet.example.org", connected: true, state: Glance.lending))
+check(flow.step == .connected(service: "https://fleet.example.org"), "\(flow.step)")
+
+// A refusal ends it.
+flow = ConnectFlow()
+flow.open(link: link("htc-fleet://connect?service=https://fleet.example.org"), glance: nil)
+_ = flow.confirm(address: "", uid: 501)
+flow.authorized(.ran)
+flow.update(Glance(connecting: Connecting(failed: "Staff turned this machine down.")))
+check(flow.step == .failed("Staff turned this machine down."), "\(flow.step)")
+
+// From the menu, the address is typed, and must be https.
+flow = ConnectFlow()
+flow.open(glance: nil)
+check(flow.step == .confirm(service: nil), "\(flow.step)")
+check(flow.confirm(address: "http://fleet.example.org", uid: 501) == nil && flow.step == .confirm(service: nil), "http: \(flow.step)")
+check(flow.confirm(address: " https://fleet.example.org/ ", uid: 501) == AdminCommand(service: "https://fleet.example.org", uid: 501), "typed")
+
+// A Mac that is connected stays with its fleet.
+flow = ConnectFlow()
+flow.open(link: link("htc-fleet://connect?service=https://other.example.org"),
+          glance: Glance(service: "https://fleet.example.org", connected: true, state: Glance.lending))
+if case .failed(let text) = flow.step { check(text.contains("fleet.example.org"), text) } else { check(false, "\(flow.step)") }
+check(flow.confirm(address: "https://other.example.org", uid: 501) == nil, "confirmed while connected elsewhere")
+var idle = ConnectFlow()
+check(idle.confirm(address: "https://fleet.example.org", uid: 501) == nil && idle.step == .idle, "confirmed without being asked")
+flow.open(link: link("htc-fleet://connect?service=https://fleet.example.org"),
+          glance: Glance(service: "https://fleet.example.org", connected: true, state: Glance.lending))
+check(flow.step == .connected(service: "https://fleet.example.org"), "\(flow.step)")
+flow.open(link: link("htc-fleet://connect?service=http://fleet.example.org"), glance: nil)
+if case .failed = flow.step {} else { check(false, "http link: \(flow.step)") }
+
+// What the agent says.
+let json = """
+{"service":"https://fleet.example.org","connected":false,"state":"not-connected","reason":"This machine is not connected to a fleet.",
+ "connecting":{"code":"BCDF-GHJK","link":"https://fleet.example.org/authorize?user_code=BCDF-GHJK","expires":"2026-12-21T17:15:04.123456-06:00"}}
+"""
+if let g = try? Glance.decode(Data(json.utf8)) {
+    check(g.title == "Not connected" && g.connecting?.code == "BCDF-GHJK" && g.connecting?.expiry != nil, "\(g)")
+} else {
+    check(false, "cannot decode \(json)")
+}
+check((try? Glance.decode(Data("{\"connected\":true,\"state\":\"lending\",\"reason\":\"Ready for jobs.\",\"machine_page\":\"https://f/machines/h-1\"}".utf8)))?.machinePage == "https://f/machines/h-1", "machine page")
+check(browsable("https://fleet.example.org/machines/h-1") != nil && browsable("http://fleet.example.org") == nil && browsable("file:///etc") == nil, "browsable")
+
+// HTTP answers.
+if let (status, body) = parseResponse(Data("HTTP/1.0 403 Forbidden\r\nContent-Type: text/plain\r\n\r\nonly the person\n".utf8)) {
+    check(status == 403 && String(decoding: body, as: UTF8.self) == "only the person\n", "\(status)")
+} else {
+    check(false, "403 not read")
+}
+check(parseResponse(Data("HTTP/1.1 204 No Content\r\n\r\n".utf8))?.0 == 204, "204")
+check(parseResponse(Data("garbage".utf8)) == nil, "garbage")
+check(adminFailure("htc-zygote: this machine is connected to https://a.org; remove it there first\n") ==
+      "This machine is connected to https://a.org; remove it there first.", adminFailure("htc-zygote: x"))
+
+// The client against a socket that is not there.
+do {
+    _ = try AgentClient(path: "/private/var/run/htc-zygote/nothing-here.sock").glance()
+    check(false, "answered")
+} catch let e as AgentError {
+    check(e == .notRunning, "\(e)")
+} catch {
+    check(false, "\(error)")
+}
+
+if failures > 0 {
+    print("\(failures) failed")
+    exit(1)
+}
+print("ok")
