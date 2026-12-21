@@ -1,0 +1,158 @@
+// Package macpackage tests the scripts of the htc-mac package, which the
+// chtc-mac release runs as its processes.
+package macpackage
+
+import (
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The package's own directories, which a test puts below a directory of its own.
+var packageDirs = []string{"/opt/htc-mac", "/private/var/htc-mac"}
+
+// mac is a pretend Mac with the package installed below root, and HTCondor
+// laid out as its release has it.
+type mac struct {
+	t     *testing.T
+	root  string
+	stubs string // programs that stand in for the system's and record their arguments
+}
+
+func newMac(t *testing.T) *mac {
+	t.Helper()
+	// Short, for the guard's socket.
+	root, err := os.MkdirTemp("", "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	m := &mac{t: t, root: root, stubs: filepath.Join(root, "stubs")}
+	opt, v := root+"/opt/htc-mac", root+"/private/var/htc-mac"
+	for _, d := range []string{m.stubs, opt + "/etc", opt + "/libexec", opt + "/condor/bin", opt + "/condor/sbin", v + "/pool.d", v + "/execute", v + "/run"} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.write(opt+"/etc/volume", "5F0E2D1C-0000-4000-8000-000000000000\n", 0o644)
+	m.write(opt+"/etc/condor_config", "", 0o644)
+	for _, name := range []string{"start-condor", "reload-condor", "check-pool"} {
+		m.write(opt+"/libexec/"+name, m.script(name), 0o755)
+	}
+	// As in HTCondor's release: the daemons in sbin, the tools in bin.
+	m.write(opt+"/condor/sbin/condor_master", m.recorder("condor_master", `"CONDOR_CONFIG=$CONDOR_CONFIG"`), 0o755)
+	m.write(opt+"/condor/bin/condor_who", "#!/bin/sh\nexit 0\n", 0o755)
+	// The jobs' volume is mounted as start-condor mounts it.
+	m.write(m.stubs+"/mount", "#!/bin/sh\necho \"/dev/disk3s7 on "+v+"/execute (apfs, local, nodev, nosuid, journaled, noowners, nobrowse)\"\n", 0o755)
+	for _, name := range []string{"diskutil", "chown", "sleep", "pkill"} {
+		m.write(m.stubs+"/"+name, m.recorder(name), 0o755)
+	}
+	m.pool("COLLECTOR_HOST = cm.example.org\nAllowedJobs = True\n")
+	return m
+}
+
+func (m *mac) write(path, text string, mode os.FileMode) {
+	m.t.Helper()
+	if err := os.WriteFile(path, []byte(text), mode); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// script is a script of the package with its directories below root, and
+// the stubs first on the PATH that it sets.
+func (m *mac) script(name string) string {
+	m.t.Helper()
+	b, err := os.ReadFile(name) //nolint:gosec // the package's own file
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	text, rest := string(b), string(b)
+	for _, d := range packageDirs {
+		text = strings.ReplaceAll(text, d, m.root+d)
+		rest = strings.ReplaceAll(rest, d, "")
+	}
+	if strings.Contains(rest, "/opt/") || strings.Contains(rest, "/private/") {
+		m.t.Fatalf("%s names a directory other than %s, which this test does not move", name, strings.Join(packageDirs, " and "))
+	}
+	switch n := strings.Count(text, " PATH="); n {
+	case 0:
+	case 1:
+		text = strings.Replace(text, " PATH=", " PATH="+m.stubs+":", 1)
+	default:
+		m.t.Fatalf("%s sets PATH %d times", name, n)
+	}
+	return text
+}
+
+// recorder is a program that appends its name, its arguments and more to
+// root/ran, one line each time it runs.
+func (m *mac) recorder(name string, more ...string) string {
+	return "#!/bin/sh\necho " + name + ` "$@" ` + strings.Join(more, " ") + " >> " + m.root + "/ran\n"
+}
+
+func (m *mac) pool(text string) { m.write(m.root+"/private/var/htc-mac/pool.d/pool.conf", text, 0o644) }
+
+// guard listens where the guard does.
+func (m *mac) guard() {
+	m.t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(m.t.Context(), "unix", m.root+"/private/var/htc-mac/run/guard")
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	m.t.Cleanup(func() { _ = ln.Close() })
+}
+
+// run runs a script of the package with the PATH of htc-zygote's hooks, and
+// returns its output, whether it succeeded, and what the stubs recorded.
+func (m *mac) run(name string) (out string, ok bool, ran string) {
+	m.t.Helper()
+	cmd := exec.CommandContext(m.t.Context(), "bash", m.root+"/opt/htc-mac/libexec/"+name) //nolint:gosec // the test's own copy
+	cmd.Env = []string{"PATH=" + m.stubs + ":/usr/bin:/bin:/usr/sbin:/sbin"}
+	b, err := cmd.CombinedOutput()
+	r, _ := os.ReadFile(m.root + "/ran") //nolint:gosec // the test's own file
+	_ = os.Remove(m.root + "/ran")
+	return string(b), err == nil, string(r)
+}
+
+func TestStartCondor(t *testing.T) {
+	m := newMac(t)
+	m.guard()
+	out, ok, ran := m.run("start-condor")
+	want := "condor_master -f CONDOR_CONFIG=" + m.root + "/opt/htc-mac/etc/condor_config\n"
+	if !ok || !strings.HasSuffix(ran, want) {
+		t.Fatalf("start-condor did not run HTCondor's condor_master:\n%s\nthe stubs ran:\n%s", out, ran)
+	}
+}
+
+func TestStartCondorWaitsForTheGuard(t *testing.T) {
+	m := newMac(t)
+	out, ok, ran := m.run("start-condor")
+	if ok || !strings.Contains(out, "waiting for the guard") || strings.Contains(ran, "condor_master") {
+		t.Fatalf("without the guard: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+}
+
+func TestStartCondorRefusesMoreThanThePool(t *testing.T) {
+	m := newMac(t)
+	m.guard()
+	m.pool("COLLECTOR_HOST = cm.example.org\nDAEMON_LIST = MASTER, STARTD, SCHEDD\n")
+	out, ok, ran := m.run("start-condor")
+	if ok || strings.Contains(ran, "condor_master") {
+		t.Fatalf("with more than the pool's settings: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+}
+
+func TestReloadCondor(t *testing.T) {
+	m := newMac(t)
+	out, ok, ran := m.run("reload-condor")
+	if !ok || ran != "pkill -HUP -U root -x condor_master\n" {
+		t.Fatalf("reload-condor: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+	m.pool("COLLECTOR_HOST = cm.example.org\ninclude : /etc/passwd\n")
+	if out, ok, ran := m.run("reload-condor"); ok || ran != "" {
+		t.Fatalf("with more than the pool's settings: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+}
