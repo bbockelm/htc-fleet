@@ -11,6 +11,7 @@ for label in $(launchctl list | awk '$3 ~ /^edu\.wisc\.chtc\.htc-fleet\./ { prin
     launchctl bootout "system/$label" 2> /dev/null
 done
 pkill -9 -U _htcjob1
+pkill -x htc-fleet-app
 if volume=$(cat /opt/htc-mac/etc/volume 2> /dev/null) && [ -n "$volume" ]; then
     diskutil unmount force "$volume" > /dev/null 2>&1
     # Without the volume's number nothing could find it again.
@@ -25,5 +26,5 @@ rm -rf /Library/LaunchDaemons/edu.wisc.chtc.htc-mac.guard.plist \
     /Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist \
     /opt/htc-zygote /usr/local/bin/htc-zygote /usr/local/lib/htc-zygote /usr/local/share/htc-zygote \
     /etc/htc-zygote /private/var/db/htc-zygote /private/var/run/htc-zygote /private/var/log/htc-zygote.log \
-    /private/var/htc-mac /opt/htc-mac
+    /private/var/htc-mac /opt/htc-mac "/Applications/HTC Fleet.app"
 pkgutil --forget edu.wisc.chtc.htc-mac

@@ -213,3 +213,88 @@ func TestReloadCondor(t *testing.T) {
 		t.Fatalf("with more than the pool's settings: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
 	}
 }
+
+// openApp runs scripts/open-app with the app below root and the stubs first
+// on its PATH, as stat says user is at the screen and pkill says whether the
+// app ran. It returns whether it succeeded and what the stubs recorded.
+func (m *mac) openApp(user string, ran bool, env ...string) (bool, string) {
+	m.t.Helper()
+	app := m.root + "/Applications/HTC Fleet.app"
+	if err := os.MkdirAll(app+"/Contents/MacOS", 0o750); err != nil {
+		m.t.Fatal(err)
+	}
+	text := strings.ReplaceAll(m.script("scripts/open-app"), "/Applications/HTC Fleet.app", app)
+	m.write(m.root+"/open-app", text, 0o755)
+	m.write(m.stubs+"/stat", "#!/bin/sh\necho "+user+"\n", 0o755)
+	m.write(m.stubs+"/id", "#!/bin/sh\necho 501\n", 0o755)
+	m.write(m.stubs+"/pgrep", "#!/bin/sh\nexit 1\n", 0o755)
+	status := map[bool]string{true: "0", false: "1"}[ran]
+	m.write(m.stubs+"/pkill", m.recorder("pkill")+"exit "+status+"\n", 0o755)
+	for _, name := range []string{"launchctl", "sudo", "open"} {
+		m.write(m.stubs+"/"+name, m.recorder(name), 0o755)
+	}
+	cmd := exec.CommandContext(m.t.Context(), "bash", m.root+"/open-app") //nolint:gosec // the test's own copy
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, env...)
+	out, err := cmd.CombinedOutput()
+	if len(out) > 0 {
+		m.t.Logf("open-app: %s", out)
+	}
+	r, _ := os.ReadFile(m.root + "/ran") //nolint:gosec // the test's own file
+	_ = os.Remove(m.root + "/ran")
+	return err == nil, string(r)
+}
+
+func TestOpenApp(t *testing.T) {
+	m := newMac(t)
+	app := m.root + "/Applications/HTC Fleet.app"
+	open := "launchctl asuser 501 sudo -u alice open -a " + app + " --args --installed\n"
+	for _, c := range []struct {
+		name string
+		user string
+		ran  bool
+		env  []string
+		want string // what ran after pkill
+	}{
+		{"after Installer", "alice", false, nil, open},
+		{"after an upgrade in Installer", "alice", true, nil, open},
+		{"after the installer command", "alice", false, []string{"COMMAND_LINE_INSTALL=1"}, ""},
+		{"after an upgrade with the installer command", "alice", true, []string{"COMMAND_LINE_INSTALL=1"}, open},
+		{"at the login window", "loginwindow", false, nil, ""},
+		{"with nobody there", "root", false, nil, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ok, ran := m.openApp(c.user, c.ran, c.env...)
+			first, rest, _ := strings.Cut(ran, "\n")
+			if !ok {
+				t.Errorf("failed")
+			}
+			if c.user == "alice" && first != "pkill -U 501 -x htc-fleet-app" || c.user != "alice" && ran != "" {
+				t.Errorf("first ran %q", ran)
+			}
+			if c.user == "alice" && rest != c.want {
+				t.Errorf("then ran %q, want %q", rest, c.want)
+			}
+		})
+	}
+}
+
+// The postinstall opens the app last, and remove takes it away.
+func TestPackageHasTheApp(t *testing.T) {
+	post, err := os.ReadFile("scripts/postinstall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(post)), "\n")
+	if lines[len(lines)-1] != `"$(dirname "$0")/open-app"` {
+		t.Errorf("postinstall ends with %q", lines[len(lines)-1])
+	}
+	remove, err := os.ReadFile("remove")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"pkill -x htc-fleet-app\n", ` "/Applications/HTC Fleet.app"` + "\n"} {
+		if !strings.Contains(string(remove), want) {
+			t.Errorf("remove lacks %q", want)
+		}
+	}
+}

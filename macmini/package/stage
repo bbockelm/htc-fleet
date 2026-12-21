@@ -4,9 +4,9 @@
 #   package/stage HTCONDOR VERSION DIR [BINARIES]
 #
 # HTCONDOR is a release directory as build-htcondor makes it. BINARIES holds
-# htc-mac, htc-mac-gpu and htc-zygote as package/binaries makes them; without
-# it they are built, with COMMIT, if set, in htc-zygote's version. DIR/make-pkg
-# then makes the package from DIR alone.
+# htc-mac, htc-mac-gpu, htc-zygote and htc-fleet-app as package/binaries makes
+# them; without it they are built, with COMMIT, if set, in htc-zygote's
+# version. DIR/make-pkg then makes the package from DIR alone.
 set -euo pipefail
 [ $# = 3 ] || [ $# = 4 ] || { sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,6 +18,7 @@ out=$(cd "$3" && pwd)
 root=$out/root
 opt=$root/opt/htc-mac
 zygote=$root/opt/htc-zygote
+app="$root/Applications/HTC Fleet.app/Contents"
 if [ $# = 4 ]; then
     binaries=$(cd "$4" && pwd)
 else
@@ -28,6 +29,13 @@ fi
 mkdir -p "$opt"/{bin,etc/condor,libexec,condor} "$zygote" "$root/usr/local/bin" "$root/Library/LaunchDaemons"
 install -m 755 "$binaries/htc-mac" "$binaries/htc-mac-gpu" "$opt/bin/"
 install -m 755 "$binaries/htc-zygote" "$zygote/htc-zygote"
+# The menu bar app. Its version is the release's, without what follows "-".
+mkdir -p "$app/MacOS"
+install -m 755 "$binaries/htc-fleet-app" "$app/MacOS/htc-fleet-app"
+short=${version#v}
+sed -e "s|@VERSION@|${version#v}|g" -e "s|@SHORT_VERSION@|${short%%[-+]*}|g" "$repo/macmini/app/Info.plist" > "$app/Info.plist"
+chmod 644 "$app/Info.plist"
+printf 'APPL????' > "$app/PkgInfo"
 [ $# = 4 ] || rm -r "$binaries"
 # What "htc-zygote package-files" writes on a Mac.
 sed 's|@BINARY@|/opt/htc-zygote/htc-zygote|g' "$repo/internal/setup/htc-zygote.plist" \
@@ -45,4 +53,5 @@ for d in bin sbin lib libexec; do cp -R "$condor/$d" "$opt/condor/"; done
 
 cp -R "$here/scripts" "$out/scripts"
 cp "$here/make-pkg" "$out/make-pkg"
+cp "$repo/macmini/app/entitlements.plist" "$out/app.entitlements"
 echo "${version#v}" > "$out/version"

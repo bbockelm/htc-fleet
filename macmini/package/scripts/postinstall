@@ -115,3 +115,5 @@ if [ -e /private/etc/htc-zygote/htc-zygote.conf ] || [ -e /private/var/db/htc-zy
 else
     echo "To set it up: sudo htc-zygote install -service URL -release-keys /opt/htc-zygote/release-keys"
 fi
+
+"$(dirname "$0")/open-app"

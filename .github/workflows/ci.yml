@@ -289,9 +289,16 @@ jobs:
             opt/htc-mac/libexec/start-condor opt/htc-mac/libexec/reload-condor opt/htc-mac/libexec/check-pool; do
             grep -qx "./$f" "$RUNNER_TEMP/payload" || { echo "::error::the package lacks /$f"; exit 1; }
           done
+          for f in "Applications/HTC Fleet.app/Contents/MacOS/htc-fleet-app" "Applications/HTC Fleet.app/Contents/Info.plist"; do
+            grep -qxF "./$f" "$RUNNER_TEMP/payload" || { echo "::error::the package lacks /$f"; exit 1; }
+          done
           if grep -E '^\./opt/htc-mac/etc/config\.d' "$RUNNER_TEMP/payload"; then
             echo "::error::the package would replace the lab's settings"; exit 1
           fi
+          # The app goes to /Applications, wherever another copy is.
+          pkgutil --expand dist/htc-mac.pkg "$RUNNER_TEMP/flat"
+          [ "$(xmllint --xpath 'count(//relocate/bundle)' "$RUNNER_TEMP/flat/PackageInfo")" = 0 ] ||
+            { echo "::error::the app is relocatable"; exit 1; }
       - name: As installed, the package lets nobody's jobs run
         run: |
           pkgutil --expand-full dist/htc-mac.pkg "$RUNNER_TEMP/package"
