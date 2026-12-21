@@ -184,13 +184,24 @@ func pageFile(t *testing.T, p *browser, name, id string) {
 	for _, path := range []string{"", "/activity?period=24h", "/team", "/audit?sort=at&order=desc", "/logs?source=" + m.Logs[0].Name} {
 		answers["/machines/"+name+strings.SplitN(path, "?", 2)[0]] = json.RawMessage(p.expect(200, "GET", "/machines/"+id+path, nil, nil))
 	}
+	session := p.expect(200, "GET", "/session", nil, nil)
+	answers["/session"] = json.RawMessage(session)
+	var keys struct {
+		ReleaseKeys []string `json:"release_keys"`
+	}
+	if err := json.Unmarshal([]byte(session), &keys); err != nil {
+		t.Fatal(err)
+	}
 	data, err := json.MarshalIndent(answers, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	volatile := []struct{ value, as string }{
 		{id, name}, {m.Fingerprint, "fingerprint-of-" + name}, {m.Key, "key-of-" + name}, {m.Principal, "principal-of-" + name},
-		{m.Machine.ReportingKey, "reporting-key-of-" + name},
+		{m.Machine.ReportingKey, "reporting-key-of-" + name}, {p.csrf, "csrf"},
+	}
+	for i, k := range keys.ReleaseKeys {
+		volatile = append(volatile, struct{ value, as string }{k, fmt.Sprintf("release-key-%d", i+1)})
 	}
 	for i, tok := range m.PoolTokens {
 		volatile = append(volatile, struct{ value, as string }{tok.ID, fmt.Sprintf("pool-token-%d-of-%s", i+1, name)})

@@ -1163,5 +1163,19 @@
     "since": null,
     "next_change": null,
     "choices": []
+  },
+  "/session": {
+    "signed_in": true,
+    "name": "stan",
+    "principal": "https://idp.example.org,stan",
+    "staff": true,
+    "may_enroll": true,
+    "csrf": "csrf",
+    "provider": "127.0.0.1",
+    "version": "dev",
+    "service": "http://127.0.0.1:8001",
+    "release_keys": [
+      "release-key-1"
+    ]
   }
 }
