@@ -334,3 +334,34 @@ func TestRun(t *testing.T) {
 		t.Errorf("the monitor watched %v", watched)
 	}
 }
+
+// condor_gpu_discovery lists the devices' ads by ID as text, so GPU-apple10
+// comes before GPU-apple2.
+func TestDevicesInIDOrder(t *testing.T) {
+	var devices []device
+	for i := range 11 {
+		devices = append(devices, device{Name: strings.Repeat("x", i+1)})
+	}
+	o, err := parseOptions([]string{"-properties"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := discover(&out, o, devices); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if name, _, ok := strings.Cut(line, "=[ id="); ok && name != "Common" {
+			got = append(got, name)
+		}
+	}
+	want := []string{"GPU_apple0", "GPU_apple1", "GPU_apple10", "GPU_apple2", "GPU_apple3", "GPU_apple4",
+		"GPU_apple5", "GPU_apple6", "GPU_apple7", "GPU_apple8", "GPU_apple9"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q\n%s", got, out.String())
+	}
+	if first := strings.SplitN(out.String(), "\n", 2)[0]; !strings.HasPrefix(first, `DetectedGPUs="GPU-apple0, GPU-apple1, GPU-apple2,`) {
+		t.Errorf("detected in index order: %s", first)
+	}
+}
