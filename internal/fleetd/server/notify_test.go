@@ -2,11 +2,13 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/notify"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
 const slackAddr = "127.0.0.1:8003"
@@ -261,6 +264,81 @@ func TestNotifySlackDown(t *testing.T) {
 		}
 		if l := logs.String(); !strings.Contains(l, "not sent") || strings.Contains(l, "services/secret") {
 			t.Errorf("%s", l)
+		}
+	})
+}
+
+// A journal that was cut short or replaced is posted once.
+func TestNotifyJournalCut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slack := &slackHook{}
+		f := newFleet(t, withSlack(slack, true))
+		f.owner()
+		f.stop()
+		if err := os.RemoveAll(filepath.Dir(journalPath(f.cfg.DataDir))); err != nil {
+			t.Fatal(err)
+		}
+		f.start()
+		settle()
+		slack.want(t, 1, "The audit journal was cut short or replaced", "It was cut short or replaced.", "<"+f.url+"/audit|Open Audit log>")
+		f.stop()
+		f.start()
+		settle()
+		slack.want(t, 1)
+	})
+}
+
+// A machine's broken trail is posted, and not again within a day, also after
+// a restart.
+func TestNotifyTrailBroken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slack := &slackHook{}
+		f := newFleet(t, withSlack(slack, true))
+		olive := f.owner()
+		h := f.joined(olive, "one <!channel>")
+		tr := trailOf(t, 4)
+		ctx := t.Context()
+		first := batch(t, tr, 1, 10)
+		if _, err := h.SendAudit(ctx, first); err != nil {
+			t.Fatal(err)
+		}
+		settle()
+		slack.want(t, 0)
+		// Records go missing and one is changed: the service asks for the
+		// missing ones once, and then takes what comes after.
+		next := first.First + int64(len(first.Lines))
+		changed := func() {
+			t.Helper()
+			for i := range 3 {
+				tr.Record("zygote.later", "agent", fmt.Sprint(i), "success", nil)
+			}
+			rest := batch(t, tr, next, 100)
+			gap := api.AuditBatch{StreamID: rest.StreamID, First: rest.First + 1, Lines: slices.Clone(rest.Lines[1:])}
+			gap.Lines[0] = strings.Replace(gap.Lines[0], "agent", "nobody", 1)
+			must(t, h.Login(ctx))
+			for range 2 {
+				if _, err := h.SendAudit(ctx, gap); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next = rest.First + int64(len(rest.Lines))
+		}
+		changed()
+		settle()
+		slack.want(t, 1, "A machine's audit trail is broken", "<"+f.url+"/machines/"+h.Token.HostID+"|one &lt;!channel&gt;>",
+			"1 problem (owned by olive)", "<"+f.url+"/audit|Open Audit log>")
+		changed()
+		f.stop()
+		f.start()
+		changed()
+		settle()
+		slack.want(t, 1)
+		pass(trailBrokenQuiet)
+		changed()
+		settle()
+		slack.want(t, 2, "A machine's audit trail is broken")
+		if n := len(f.audit(store.AuditFilter{Events: []string{"fleet.trail.broken"}})); n != 4 {
+			t.Errorf("%d breaks in the audit log", n)
 		}
 	})
 }

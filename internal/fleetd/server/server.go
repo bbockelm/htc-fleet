@@ -327,7 +327,7 @@ func (s *Server) open(ctx context.Context) error {
 		Total: int64(lim.TotalMB) << 20, Keep: lim.Keep.D()}, nil); err != nil {
 		return err
 	}
-	if s.journal, err = openJournal(ctx, s.cfg, s.store, s.log); err != nil {
+	if s.journal, err = openJournal(ctx, s.cfg, s.store, s.log, s.notify); err != nil {
 		return err
 	}
 	if s.cfg.Audit.ReadAddress != "" {

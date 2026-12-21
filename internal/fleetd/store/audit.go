@@ -394,6 +394,20 @@ func (s *Store) LastAudit(ctx context.Context, e Event) (string, error) {
 	return detail, err
 }
 
+// LastAuditAt is when the last entry of an event about a host was made, or
+// zero if there is none.
+func (s *Store) LastAuditAt(ctx context.Context, e Event, hostID string) (time.Time, error) {
+	var at int64
+	err := s.db.QueryRowContext(ctx, `SELECT at FROM audit WHERE host_id = ? AND event = ? ORDER BY id DESC LIMIT 1`, hostID, e.Name).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return fromMillis(at), nil
+}
+
 // Journaled is how far the service's entries have been copied to its
 // journal.
 type Journaled struct {

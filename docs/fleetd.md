@@ -701,8 +701,9 @@ minute. Off, its page and its API answer 404. `fleet.leaderboard.named` records 
 
 htc-fleetd posts to the webhook when a machine waits for staff approval, an
 update of htc-zygote stops, a commit of the repository is refused, a Windows
-PC reports a problem after reporting none, and a person who is not staff
-creates a team. Each message says what happened and links to the page where
+PC reports a problem after reporting none, a person who is not staff creates
+a team, the audit journal is found cut short or replaced, and a machine's
+audit trail is found broken, at most once a day for each machine. Each message says what happened and links to the page where
 staff act; nothing can be done from Slack. Notices of one kind within 30
 seconds are one message, which lists 10 and counts the rest, and messages of
 one kind are at least 5 minutes apart. A post that fails is tried again for

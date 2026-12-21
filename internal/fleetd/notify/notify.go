@@ -21,6 +21,8 @@ const (
 	CommitRefused                  // a commit of the fleet's repository was refused
 	Distress                       // a Windows PC reported a problem
 	TeamWaiting                    // a new team waits to be made visible
+	JournalCut                     // the audit journal was cut short or replaced
+	TrailBroken                    // a machine's audit trail is broken
 )
 
 type kindText struct {
@@ -36,6 +38,8 @@ var kinds = map[Kind]kindText{
 	CommitRefused:  {"A commit to the fleet repository was refused", "%d commits to the fleet repository were refused", "/configuration", "Open Configuration", "commit refused"},
 	Distress:       {"A Windows PC reported a problem", "%d Windows PCs reported a problem", "/fleet", "Open Fleet", "distress"},
 	TeamWaiting:    {"A new team is waiting to be made visible", "%d new teams are waiting to be made visible", "/teams", "Open Teams", "team waiting"},
+	JournalCut:     {"The audit journal was cut short or replaced", "The audit journal was cut short or replaced %d times", "/audit", "Open Audit log", "journal cut"},
+	TrailBroken:    {"A machine's audit trail is broken", "%d machines' audit trails are broken", "/audit", "Open Audit log", "trail broken"},
 }
 
 func (k Kind) String() string { return kinds[k].name }

@@ -138,6 +138,7 @@ func (s *Server) apiAudit(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	if len(res.Broken) > 0 {
 		s.log.Warn("a machine's audit trail is broken", "host", q.host.ID, "stream", b.StreamID, "problems", len(res.Broken))
+		s.notifyTrailBroken(r.Context(), q.host, len(res.Broken))
 		s.noteLimited(r.Context(), q.host.ID, store.Service, store.TrailBroken, q.host.ID, truncate(strings.Join(res.Broken, " "), maxMessage),
 			store.Fields{"Stream": b.StreamID, "First": b.First, "Problems": len(res.Broken)})
 	}

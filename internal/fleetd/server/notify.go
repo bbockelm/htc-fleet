@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -48,6 +49,29 @@ func (s *Server) notifyWaiting(h *store.Host) {
 func (s *Server) notifyDistress(h *store.Host, problem string) {
 	s.notify.Notify(notify.Notice{Kind: notify.Distress, Name: h.Label, Link: s.page("/machines/" + h.ID),
 		Detail: problem + " (owned by " + display(h.OwnerName, h.Owner) + ")"})
+}
+
+// trailBrokenQuiet is how long after a machine's trail was found broken
+// another break of it is not told.
+const trailBrokenQuiet = 24 * time.Hour
+
+// notifyTrailBroken tells staff of a machine whose audit trail is broken,
+// unless its trail was found broken within trailBrokenQuiet. Call it before
+// the audit log has the new break.
+func (s *Server) notifyTrailBroken(ctx context.Context, h *store.Host, problems int) {
+	if s.notify == nil {
+		return
+	}
+	last, err := s.store.LastAuditAt(ctx, store.TrailBroken, h.ID)
+	if err != nil {
+		s.log.Warn("reading the audit log", "err", err)
+		return
+	}
+	if !last.IsZero() && time.Since(last) < trailBrokenQuiet {
+		return
+	}
+	s.notify.Notify(notify.Notice{Kind: notify.TrailBroken, Name: h.Label, Link: s.page("/machines/" + h.ID),
+		Detail: count(problems, "problem") + " (owned by " + display(h.OwnerName, h.Owner) + ")"})
 }
 
 // webNotifications is whether staff are told through Slack, and when a
