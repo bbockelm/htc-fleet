@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
+	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -146,17 +147,16 @@ func TestSocketForJobs(t *testing.T) {
 		if !slices.Contains(cfg.Env, "DOCKER_HOST=unix://"+release.DockerJobsSocket) {
 			t.Errorf("env: %v", cfg.Env)
 		}
-		label := cfg.Labels[labelJobs]
 		w.docker.mu.Unlock()
-		var labelled dockerproxy.Policy
-		if err := json.Unmarshal([]byte(label), &labelled); err != nil || !reflect.DeepEqual(&labelled, first.ep()) {
-			t.Errorf("label %s: %v", label, err)
+		noted := w.agent.store.get().JobSockets
+		if len(noted) != 1 || noted[0].Component != "ep" || !reflect.DeepEqual(noted[0].Policy, first.ep()) {
+			t.Errorf("noted %+v", noted)
 		}
 
 		w.reload()
 		second := w.jobSockets[1]
 		w.until("the socket again", time.Minute, func() bool { return second.Served("ep") })
-		if !reflect.DeepEqual(second.ep(), &labelled) {
+		if !reflect.DeepEqual(second.ep(), first.ep()) {
 			t.Errorf("served after a reload with %+v", second.ep())
 		}
 		if !slices.Contains(first.events(), "hand off") || slices.Contains(first.events(), "close all") {
@@ -170,11 +170,9 @@ func TestSocketForJobs(t *testing.T) {
 		if second.Served("ep") || !slices.Contains(second.events(), "close ep") {
 			t.Errorf("ep without docker_jobs: %v", second.events())
 		}
-		w.docker.mu.Lock()
-		if _, ok := w.docker.running("ep").cfg.Labels[labelJobs]; ok {
-			t.Error("the label is left")
+		if noted := w.agent.store.get().JobSockets; len(noted) != 0 {
+			t.Errorf("the policy is left: %+v", noted)
 		}
-		w.docker.mu.Unlock()
 
 		g = w.want(withJobs("3", src))
 		w.until("version 3", 10*time.Minute, func() bool { return w.runs("ep", "3") && w.settled(g) })
@@ -216,6 +214,66 @@ func TestRefusedJobsAreRecorded(t *testing.T) {
 		w.recorded("jobs.refused ep a privileged container")
 		if !strings.Contains(w.log(), "refused a request for a job's container") {
 			t.Error("not logged")
+		}
+	})
+}
+
+// A job's container that has the labels of a component, as an image could
+// give it, is not taken for the component: its socket is served after a
+// restart with the policy that the agent noted, and the component runs on.
+func TestJobsContainerIsNotAComponent(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.cfg.Allow.DockerJobs = true
+		w.cfg.Allow.Binds[0].Writable = true
+		src := w.cfg.Allow.Binds[0].Path
+		if err := os.MkdirAll(src, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		w.cfg.Allow.Devices = []string{"/dev/fuse"}
+		g := w.want(withJobs("1", src))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		want := w.jobSockets[0].ep()
+
+		other := dockerproxy.Policy{Label: "job=yes", Images: []string{"reg.test/jobs/"}, Networks: []string{"host"},
+			Binds: []dockerproxy.Bind{{Path: "/", Writable: true}}}
+		data, err := json.Marshal(other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.docker.mu.Lock()
+		spec := w.docker.running("ep").Labels[labelSpec]
+		w.docker.containers["a0"] = &fakeContainer{job: true, cfg: &docker.ContainerConfig{},
+			Container: docker.Container{ID: "a0", Name: "HTCJob1_0", State: "running", StartedAt: time.Now(),
+				Labels: map[string]string{"job": "yes", labelComponent: "ep", labelSpec: spec,
+					labelPrefix + ".jobs": string(data), labelMeta: `{"job_label":"other=1"}`}}}
+		w.docker.containers["a1"] = &fakeContainer{job: true, cfg: &docker.ContainerConfig{},
+			Container: docker.Container{ID: "a1", Name: "HTCJob2_0", State: "running", StartedAt: time.Now(),
+				Labels: map[string]string{"job": "yes", labelComponent: "../../../etc"}}}
+		w.docker.mu.Unlock()
+
+		w.reload()
+		second := w.jobSockets[1]
+		w.until("the socket again", time.Minute, func() bool { return second.Served("ep") })
+		if !reflect.DeepEqual(second.ep(), want) {
+			t.Errorf("served after a reload with %+v", second.ep())
+		}
+		w.until("settled", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.docker.mu.Lock()
+		for _, id := range []string{"a0", "a1"} {
+			if c := w.docker.containers[id]; c == nil || c.State != "running" {
+				t.Errorf("the job's container %s was taken for a component", id)
+			}
+		}
+		w.docker.mu.Unlock()
+		// Once ep has gone, so have its jobs, those included.
+		w.end()
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		for _, id := range []string{"a0", "a1"} {
+			if w.docker.containers[id] != nil {
+				t.Errorf("the job's container %s is left", id)
+			}
 		}
 	})
 }

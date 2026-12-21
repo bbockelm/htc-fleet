@@ -116,7 +116,7 @@ func (f *fakeDocker) event() {
 // running returns the container of a component that runs, or nil.
 func (f *fakeDocker) running(name string) *fakeContainer {
 	for _, c := range f.containers {
-		if c.Labels[labelComponent] == name && c.Running() {
+		if c.Labels[labelComponent] == name && c.Running() && !c.job {
 			return c
 		}
 	}

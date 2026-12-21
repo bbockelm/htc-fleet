@@ -901,7 +901,7 @@ func stopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool, kernel t
 	}
 	s := st.get()
 	var errs []error
-	list, err := d.Containers(ctx, labelComponent)
+	list, err := componentContainers(ctx, d, s.JobLabels, slog.Default())
 	errs = append(errs, err)
 	for _, c := range list {
 		if c.Running() {
@@ -1032,8 +1032,12 @@ func WaitForLock(ctx context.Context, cfg *Config, limit time.Duration) (func(),
 
 // FindComponent returns the container of a component, and the names of all
 // components that have one.
-func FindComponent(ctx context.Context, d dockerAPI, name string) (names []string, id string, err error) {
-	list, err := d.Containers(ctx, labelComponent)
+func FindComponent(ctx context.Context, cfg *Config, d dockerAPI, name string) (names []string, id string, err error) {
+	var jobLabels []string
+	if st, err := openStore(cfg.stateDir); err == nil {
+		jobLabels = st.get().JobLabels
+	}
+	list, err := componentContainers(ctx, d, jobLabels, slog.Default())
 	for _, c := range list {
 		names = append(names, c.Labels[labelComponent])
 		if c.Labels[labelComponent] == name {

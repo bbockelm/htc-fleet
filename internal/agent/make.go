@@ -222,6 +222,9 @@ func (m *maker) prepare(ctx context.Context) (*docker.ContainerConfig, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the Docker socket for jobs: %w", err)
 		}
+		if err := m.noteJobSocket(jobs); err != nil {
+			return nil, fmt.Errorf("the Docker socket for jobs: %w", err)
+		}
 		mounts = append(mounts, docker.Mount{Type: "bind", Source: dir, Target: jobsMount,
 			BindOptions: &docker.BindOptions{Propagation: "rprivate"}})
 	}
@@ -230,11 +233,6 @@ func (m *maker) prepare(ctx context.Context) (*docker.ContainerConfig, error) {
 	}
 	cfg := m.config(mounts, profile)
 	if jobs != nil {
-		data, err := json.Marshal(jobs)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Labels[labelJobs] = string(data)
 		cfg.Env = slices.DeleteFunc(cfg.Env, func(e string) bool { return strings.HasPrefix(e, "DOCKER_HOST=") })
 		cfg.Env = append(cfg.Env, "DOCKER_HOST=unix://"+release.DockerJobsSocket)
 		slices.Sort(cfg.Env)

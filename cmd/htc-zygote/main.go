@@ -844,7 +844,7 @@ func logs(ctx context.Context, cfg *agent.Config, f flags, args []string) error 
 		return cmd.Run()
 	}
 	d := agent.NewRuntime(cfg)
-	names, id, err := agent.FindComponent(ctx, d, args[0])
+	names, id, err := agent.FindComponent(ctx, cfg, d, args[0])
 	if err != nil {
 		return err
 	}

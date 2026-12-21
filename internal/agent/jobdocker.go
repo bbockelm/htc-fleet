@@ -1,22 +1,20 @@
 package agent
 
 import (
-	"encoding/json"
+	"context"
 	"log/slog"
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
+	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/release"
 )
-
-// labelJobs is on the container of a component with docker_jobs: what its
-// jobs may have, as JSON. Its socket is served by that after a restart.
-const labelJobs = labelPrefix + ".jobs"
 
 // jobSockets serves the Docker sockets of components with docker_jobs.
 type jobSockets interface {
@@ -75,35 +73,85 @@ func (e *engine) jobLabelsAndNames() (labels, names []string) {
 	return labels, slices.Compact(names)
 }
 
-// serveJobs serves the socket of each container that has one, as the label
-// of the container says, and closes the sockets of components that have
-// neither a container nor one on its way.
+// serveJobs serves the socket of each container of a component that has
+// one, with the policy that the agent noted when it made the container, and
+// closes the sockets of components that have neither a container nor one on
+// its way. It forgets the policies of containers that are gone.
 func (e *engine) serveJobs(boxes []*box) {
+	starting := func(name string) bool { w := e.busy[name]; return w != nil && w.what == "start" }
+	made := func(j JobSocket) bool {
+		return slices.ContainsFunc(boxes, func(b *box) bool { return b.name == j.Component && b.spec == j.Spec })
+	}
 	keep := map[string]bool{}
-	for _, b := range boxes {
-		raw := b.Labels[labelJobs]
-		if raw == "" {
+	sockets := e.store.get().JobSockets
+	for _, j := range sockets {
+		if j.Policy == nil || !made(j) {
 			continue
 		}
-		keep[b.name] = true
-		if e.jobs.Served(b.name) {
+		keep[j.Component] = true
+		if e.jobs.Served(j.Component) {
 			continue // the maker's policy is the newer
 		}
-		var p dockerproxy.Policy
-		if err := json.Unmarshal([]byte(raw), &p); err != nil {
-			e.log.Error("a container's label cannot be read", "component", b.name, "error", err)
-			continue
-		}
-		if _, err := e.jobs.Serve(b.name, &p); err != nil {
-			e.log.Error("could not serve the Docker socket of a component", "component", b.name, "error", err)
+		if _, err := e.jobs.Serve(j.Component, j.Policy); err != nil {
+			e.log.Error("could not serve the Docker socket of a component", "component", j.Component, "error", err)
 		}
 	}
-	for name, w := range e.busy {
-		if w.what == "start" {
+	for name := range e.busy {
+		if starting(name) {
 			keep[name] = true
 		}
 	}
 	e.jobs.Keep(keep)
+	gone := func(j JobSocket) bool { return j.Policy == nil || !made(j) && !starting(j.Component) }
+	if slices.ContainsFunc(sockets, gone) {
+		if err := e.store.update(func(s *State) { s.JobSockets = slices.DeleteFunc(s.JobSockets, gone) }); err != nil {
+			e.log.Error("could not forget the policy of a Docker socket", "error", err)
+		}
+	}
+}
+
+// noteJobSocket keeps the policy of the component's socket for the
+// container that is made from now on, to serve it again after a restart.
+func (m *maker) noteJobSocket(p *dockerproxy.Policy) error {
+	c := m.part.c
+	return m.store.update(func(s *State) {
+		s.JobSockets = slices.DeleteFunc(s.JobSockets, func(j JobSocket) bool { return j.Component == c.Name && j.Spec == m.part.hash })
+		s.JobSockets = append(s.JobSockets, JobSocket{Component: c.Name, Spec: m.part.hash, Policy: p})
+	})
+}
+
+// isJob reports whether a container has one of the job labels that are
+// KEY=VALUE, as the socket for jobs gives every job's container. A label
+// that is a KEY alone may be on a component's own container too.
+func isJob(labels map[string]string, jobLabels []string) bool {
+	for _, l := range jobLabels {
+		k, v, ok := strings.Cut(l, "=")
+		if got, has := labels[k]; ok && has && got == v {
+			return true
+		}
+	}
+	return false
+}
+
+// componentContainers lists the containers of components. One with a job
+// label of KEY=VALUE is a job's, whatever else its labels say, as Docker
+// gives a container the labels of its image; one whose name is not a
+// component's is left out too, as names make paths.
+func componentContainers(ctx context.Context, d dockerAPI, jobLabels []string, log *slog.Logger) ([]docker.Container, error) {
+	list, err := d.Containers(ctx, labelComponent)
+	var out []docker.Container
+	for _, c := range list {
+		name := c.Labels[labelComponent]
+		switch {
+		case isJob(c.Labels, jobLabels):
+			log.Debug("a job's container has the label of a component", "container", c.ID, "component", name)
+		case !release.ValidName(name):
+			log.Debug("a container has the label of a component with a name that no component can have", "container", c.ID)
+		default:
+			out = append(out, c)
+		}
+	}
+	return out, err
 }
 
 // jobsMount is where a component's container sees the directory of its

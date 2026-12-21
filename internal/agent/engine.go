@@ -667,7 +667,8 @@ func (e *engine) observe(ctx context.Context) ([]*box, []docker.Network, error) 
 		}
 		e.info = &info
 	}
-	list, err := e.docker.Containers(ctx, labelComponent)
+	jobLabels, _ := e.jobLabelsAndNames()
+	list, err := componentContainers(ctx, e.docker, jobLabels, e.log)
 	if err != nil {
 		e.info = nil // it may come back as another version
 		return nil, nil, err
@@ -727,6 +728,9 @@ func (e *engine) lost(b *box, when string) {
 // leave notes that this program is about to stop or remove a container.
 func (e *engine) leave(b *box) {
 	e.leaving[b.ID] = time.Now()
+	if !release.ValidName(b.name) {
+		return // it has no record
+	}
 	rec := e.record(b)
 	rec.Leaving = true
 	if err := e.files.saveRecord(b.name, rec); err != nil {
@@ -810,7 +814,9 @@ func (e *engine) startingOwner(label string) bool {
 	return false
 }
 
-// removeLabelled removes every container with a label, except our own.
+// removeLabelled removes every container with a label, except our own. A
+// container with a label of KEY=VALUE is a job's, whatever else its labels
+// say, as Docker gives a container the labels of its image.
 func removeLabelled(ctx context.Context, d dockerAPI, label string) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -821,7 +827,7 @@ func removeLabelled(ctx context.Context, d dockerAPI, label string) (int, error)
 	n := 0
 	var errs []error
 	for _, c := range list {
-		if c.Labels[labelComponent] != "" {
+		if c.Labels[labelComponent] != "" && !isJob(c.Labels, []string{label}) {
 			continue
 		}
 		if err := d.Remove(ctx, c.ID); err != nil {

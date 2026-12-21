@@ -346,6 +346,10 @@ var (
 	varRE    = regexp.MustCompile(`\{\{([^{}]*)\}\}`)
 )
 
+// ValidName reports whether name is well formed as the name of a component,
+// a network or a release.
+func ValidName(name string) bool { return nameRE.MatchString(name) }
+
 // Validate reports whether the release is well formed. It says nothing about
 // whether a host is willing to run it; that is the host's own policy.
 func (r *Release) Validate() error {
