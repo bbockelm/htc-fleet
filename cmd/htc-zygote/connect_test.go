@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/agent"
 )
@@ -38,25 +40,40 @@ func TestServiceAddress(t *testing.T) {
 // fakeMachine is a machine as connect sees it.
 type fakeMachine struct {
 	service   string // in the settings; empty if there are none
+	from      string // where the settings set it
 	installs  []string
 	running   string // the service that the agent answers for
 	enrolled  bool
+	state     string // the service of the state, if it is not that of the settings
+	unreached bool   // the service does not answer
 	connected []int
 	events    []agent.EnrollEvent
+	silent    bool // the agent says nothing until the request ends
 }
 
 func (m *fakeMachine) connector(out io.Writer) *connector {
 	return &connector{
-		load: func() (*agent.Config, error) {
+		lock: func(context.Context) (func(), error) { return func() {}, nil },
+		load: func() (settingsNow, error) {
 			if m.service == "" {
-				return nil, errors.New("no settings")
+				return settingsNow{}, errors.New("no settings")
 			}
-			return &agent.Config{Service: m.service}, nil
+			return settingsNow{service: m.service, from: cmp.Or(m.from, agent.InstallConf+":3")}, nil
 		},
-		keys: func() ([]string, error) { return []string{"key"}, nil },
+		enrolled: func() (string, bool, error) {
+			return cmp.Or(m.state, m.service), m.enrolled, nil
+		},
+		probe: func(_ context.Context, service string) error {
+			if m.unreached {
+				return errors.New("cannot reach " + service + ": no such host")
+			}
+			return nil
+		},
+		keys: func(context.Context, string) ([]string, error) { return []string{"key"}, nil },
 		install: func(_ context.Context, service string, _ []string) error {
 			m.installs = append(m.installs, service)
-			m.service, m.running, m.enrolled = service, service, false
+			m.service, m.running = service, service
+			m.enrolled = m.enrolled && m.state == service
 			return nil
 		},
 		status: func(context.Context) (*agent.Overview, error) {
@@ -65,16 +82,28 @@ func (m *fakeMachine) connector(out io.Writer) *connector {
 			}
 			return &agent.Overview{Service: m.running, Enrolled: m.enrolled}, nil
 		},
-		connect: func(_ context.Context, uid int) (io.ReadCloser, error) {
+		connect: func(ctx context.Context, uid int) (io.ReadCloser, error) {
 			m.connected = append(m.connected, uid)
+			if m.silent {
+				return io.NopCloser(&blocked{ctx}), nil
+			}
 			var b bytes.Buffer
 			for _, ev := range m.events {
 				_ = json.NewEncoder(&b).Encode(ev)
 			}
 			return io.NopCloser(&b), nil
 		},
-		out: out,
+		out:    out,
+		follow: time.Second,
 	}
+}
+
+// blocked is a body that says nothing until its request ends.
+type blocked struct{ ctx context.Context }
+
+func (b *blocked) Read([]byte) (int, error) {
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
 }
 
 func TestConnect(t *testing.T) {
@@ -93,13 +122,31 @@ func TestConnect(t *testing.T) {
 			"https://fleet.test", 0, true, "BCDF-GHJK", ""},
 		{"set up for another, not enrolled", fakeMachine{service: "https://old.test", running: "https://old.test", events: []agent.EnrollEvent{code}},
 			"https://fleet.test", 1, true, "BCDF-GHJK", ""},
+		{"set up for another, agent not running", fakeMachine{service: "https://old.test", events: []agent.EnrollEvent{code}},
+			"https://fleet.test", 1, true, "BCDF-GHJK", ""},
 		{"enrolled here", fakeMachine{service: "https://fleet.test", running: "https://fleet.test", enrolled: true},
 			"https://fleet.test", 0, false, "is connected to https://fleet.test", ""},
 		{"enrolled elsewhere", fakeMachine{service: "https://old.test", running: "https://old.test", enrolled: true},
 			"https://fleet.test", 0, false, "", "connected to https://old.test"},
+		{"enrolled elsewhere, agent not running", fakeMachine{service: "https://old.test", enrolled: true},
+			"https://fleet.test", 0, false, "", "connected to https://old.test"},
+		{"enrolled elsewhere by its state, agent not running", fakeMachine{service: "https://fleet.test", state: "https://old.test", enrolled: true},
+			"https://fleet.test", 0, false, "", "connected to https://old.test"},
+		{"enrolled with a fleet that cannot be told", fakeMachine{state: "", enrolled: true},
+			"https://fleet.test", 0, false, "", "connected to a fleet"},
+		{"the administrator's", fakeMachine{service: "https://admin.test", from: "/etc/htc-zygote/config.d/50-site.conf:2", running: "https://admin.test"},
+			"https://fleet.test", 0, false, "", "settings name another fleet, which they keep: https://admin.test, in /etc/htc-zygote/config.d/50-site.conf:2"},
+		{"the administrator's, the same", fakeMachine{service: "https://fleet.test", from: "/etc/htc-zygote/config.d/50-site.conf:2", running: "https://fleet.test",
+			events: []agent.EnrollEvent{code}}, "https://fleet.test", 0, true, "BCDF-GHJK", ""},
+		{"kept by install", fakeMachine{service: "https://old.test", from: agent.FromState, running: "https://old.test", events: []agent.EnrollEvent{code}},
+			"https://fleet.test", 1, true, "BCDF-GHJK", ""},
+		{"unreachable", fakeMachine{service: "https://old.test", running: "https://old.test", unreached: true},
+			"https://typo.test", 0, false, "", "cannot reach https://typo.test: no such host; nothing on this machine was changed"},
 		{"not https", fakeMachine{}, "http://fleet.test", 0, false, "", "not an https address"},
-		{"refused", fakeMachine{events: []agent.EnrollEvent{{Note: "Trying again."}, {Fail: "the request was turned down"}}},
-			"https://fleet.test", 1, true, "Trying again.", "turned down"},
+		{"trying again", fakeMachine{events: []agent.EnrollEvent{{Note: "Trying again."}, {Fail: "the request was turned down"}}},
+			"https://fleet.test", 1, true, "Trying again.", ""},
+		{"refused", fakeMachine{events: []agent.EnrollEvent{{Fail: "the request was turned down"}}}, "https://fleet.test", 1, true, "", "turned down"},
+		{"silent", fakeMachine{silent: true}, "https://fleet.test", 1, true, "goes on connecting by itself", ""},
 		{"agent stops", fakeMachine{}, "https://fleet.test", 1, true, "", "the agent stopped"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -119,8 +166,8 @@ func TestConnect(t *testing.T) {
 	}
 }
 
-// Settings of the administrator's that name another service win, and connect
-// says so instead of enrolling there.
+// Settings that install does not own and that name another service win,
+// and connect says so instead of enrolling there.
 func TestConnectKeepsTheAdministratorsService(t *testing.T) {
 	m := &fakeMachine{service: "https://admin.test", running: "https://admin.test"}
 	c := m.connector(io.Discard)
@@ -130,5 +177,31 @@ func TestConnectKeepsTheAdministratorsService(t *testing.T) {
 	}
 	if len(m.connected) != 0 {
 		t.Errorf("connected")
+	}
+}
+
+// Nothing is written before the checks: neither for an administrator's
+// settings, nor a machine connected elsewhere, nor a service that does not
+// answer.
+func TestConnectChangesNothingWhenItRefuses(t *testing.T) {
+	for name, m := range map[string]*fakeMachine{
+		"administrator": {service: "https://admin.test", from: "/etc/htc-zygote/htc-zygote.conf:1"},
+		"elsewhere":     {service: "https://old.test", enrolled: true},
+		"unreached":     {service: "https://old.test", unreached: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := m.connector(io.Discard)
+			asked := 0
+			c.keys = func(context.Context, string) ([]string, error) {
+				asked++
+				return nil, nil
+			}
+			if err := c.run(t.Context(), "https://fleet.test", 501); err == nil {
+				t.Errorf("connected")
+			}
+			if asked != 0 || len(m.installs) != 0 || len(m.connected) != 0 {
+				t.Errorf("keys %d, installed %q, connected %v", asked, m.installs, m.connected)
+			}
+		})
 	}
 }

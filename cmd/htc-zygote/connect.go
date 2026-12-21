@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/agent"
@@ -44,15 +46,43 @@ func serviceAddress(s string) (string, error) {
 
 // connector connects a machine to a fleet service: it sets htc-zygote up
 // for the service if it is not, and starts an enrollment that a user at the
-// screen follows.
+// screen follows. It changes nothing on a machine that is connected to
+// another fleet, whose settings an administrator wrote for another fleet, or
+// when the service does not answer as a fleet.
 type connector struct {
-	load    func() (*agent.Config, error)
-	keys    func() ([]string, error)
-	install func(ctx context.Context, service string, keys []string) error
-	status  func(ctx context.Context) (*agent.Overview, error)
-	connect func(ctx context.Context, uid int) (io.ReadCloser, error)
-	out     io.Writer
-	wait    time.Duration // for the agent to start with the service
+	lock func(ctx context.Context) (func(), error)
+	load func() (settingsNow, error)
+	// enrolled reads this machine's state without the agent.
+	enrolled func() (service string, enrolled bool, err error)
+	probe    func(ctx context.Context, service string) error
+	keys     func(ctx context.Context, service string) ([]string, error)
+	install  func(ctx context.Context, service string, keys []string) error
+	status   func(ctx context.Context) (*agent.Overview, error)
+	connect  func(ctx context.Context, uid int) (io.ReadCloser, error)
+	out      io.Writer
+	wait     time.Duration // for the agent to start with the service
+	follow   time.Duration // for the enrollment's first word
+}
+
+// settingsNow is what connect needs of the machine's settings.
+type settingsNow struct {
+	service string
+	from    string // where the service is set: a file and line, agent.FromState or agent.FromDefault
+}
+
+// administered reports whether a file of an administrator's, rather than
+// install, names the service.
+func (s settingsNow) administered() bool {
+	return s.from != "" && s.from != agent.FromState && s.from != agent.FromDefault && !strings.HasPrefix(s.from, agent.InstallConf+":")
+}
+
+// connectedElsewhere is the answer for a machine that is connected to
+// another fleet, or to one that cannot be told.
+func connectedElsewhere(service string) error {
+	if service == "" {
+		return errors.New("this machine is connected to a fleet; to connect it elsewhere, remove it there first")
+	}
+	return fmt.Errorf("this machine is connected to %s; to connect it elsewhere, remove it there first", service)
 }
 
 func (c *connector) run(ctx context.Context, address string, uid int) error {
@@ -60,26 +90,49 @@ func (c *connector) run(ctx context.Context, address string, uid int) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := c.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	say := func(format string, args ...any) { _, _ = fmt.Fprintf(c.out, format+"\n", args...) }
-	cfg, err := c.load()
-	if err != nil || cfg.Service != service {
-		if err == nil {
-			if o, err := c.status(ctx); err == nil && o.Enrolled && !o.Revoked {
-				return fmt.Errorf("this machine is connected to %s; to connect it elsewhere, remove it there first", o.Service)
-			}
+	now, loadErr := c.load()
+	setUp := loadErr == nil && now.service == service
+	if loadErr == nil && !setUp && now.administered() {
+		return fmt.Errorf("this machine's settings name another fleet, which they keep: %s, in %s", now.service, now.from)
+	}
+	switch o, err := c.status(ctx); {
+	case err == nil && o.Enrolled && !o.Revoked && o.Service != service:
+		return connectedElsewhere(o.Service)
+	case err == nil && o.Enrolled && !o.Revoked && setUp:
+		say("This machine is connected to %s.", service)
+		return nil
+	case err != nil:
+		// The agent does not answer: its state says.
+		was, enrolled, err := c.enrolled()
+		if err != nil {
+			return err
 		}
-		keys, err := c.keys()
+		if enrolled && was != service {
+			return connectedElsewhere(was)
+		}
+	}
+	if err := c.probe(ctx, service); err != nil {
+		return fmt.Errorf("%w; nothing on this machine was changed", err)
+	}
+	if !setUp {
+		keys, err := c.keys(ctx, service)
 		if err != nil {
 			return err
 		}
 		if err := c.install(ctx, service, keys); err != nil {
 			return err
 		}
-		if cfg, err = c.load(); err != nil {
+		if now, err = c.load(); err != nil {
 			return err
 		}
-		if cfg.Service != service {
-			return fmt.Errorf("this machine's settings name another fleet, which they keep: %s", cfg.Service)
+		if now.service != service {
+			return fmt.Errorf("this machine's settings name another fleet, which they keep: %s", now.service)
 		}
 	}
 	o, err := c.agentFor(ctx, service)
@@ -90,33 +143,50 @@ func (c *connector) run(ctx context.Context, address string, uid int) error {
 		say("This machine is connected to %s.", service)
 		return nil
 	}
-	body, err := c.connect(ctx, uid)
+	return c.begin(ctx, service, uid)
+}
+
+// begin starts the enrollment, which goes on by itself, and says how it
+// begins.
+func (c *connector) begin(ctx context.Context, service string, uid int) error {
+	say := func(format string, args ...any) { _, _ = fmt.Fprintf(c.out, format+"\n", args...) }
+	first, cancel := context.WithTimeout(ctx, c.follow)
+	defer cancel()
+	goesOn := func() error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		say("The fleet has not answered yet. This machine goes on connecting by itself; the HTC Fleet app shows how it stands.")
+		return nil
+	}
+	body, err := c.connect(first, uid)
 	if err != nil {
+		if first.Err() != nil {
+			return goesOn()
+		}
 		return err
 	}
 	defer func() { _ = body.Close() }()
-	dec := json.NewDecoder(body)
-	for {
-		var ev agent.EnrollEvent
-		if err := dec.Decode(&ev); err != nil {
-			return errors.New("the agent stopped. To try again: sudo htc-zygote enroll")
+	var ev agent.EnrollEvent
+	if err := json.NewDecoder(body).Decode(&ev); err != nil {
+		if first.Err() != nil {
+			return goesOn()
 		}
-		switch {
-		case ev.Code != nil:
-			say("To connect this machine, open %s and check that it shows the code %s.", ev.Code.VerificationURI, ev.Code.UserCode)
-			return nil
-		case ev.Awaiting != nil:
-			say("Accepted by %s. Waiting for staff to approve it.", ev.Awaiting.Owner)
-			return nil
-		case ev.Note != "":
-			say("%s", ev.Note)
-		case ev.Fail != "":
-			return errors.New(ev.Fail)
-		case ev.Done:
-			say("This machine is connected to %s.", service)
-			return nil
-		}
+		return errors.New("the agent stopped. To try again: sudo htc-zygote enroll")
 	}
+	switch {
+	case ev.Code != nil:
+		say("To connect this machine, open %s and check that it shows the code %s.", ev.Code.VerificationURI, ev.Code.UserCode)
+	case ev.Awaiting != nil:
+		say("Accepted by %s. Waiting for staff to approve it.", ev.Awaiting.Owner)
+	case ev.Note != "":
+		say("%s", ev.Note)
+	case ev.Fail != "":
+		return errors.New(ev.Fail)
+	case ev.Done:
+		say("This machine is connected to %s.", service)
+	}
+	return nil
 }
 
 // agentFor waits for the agent to answer for the service.
@@ -141,6 +211,46 @@ func (c *connector) agentFor(ctx context.Context, service string) (*agent.Overvi
 	}
 }
 
+// fleetKeys returns the release keys to trust for the fleet at service:
+// those in the file at path, which on a Mac are the package's own.
+func fleetKeys(_ context.Context, path, _ string) ([]string, error) {
+	if path == "" && runtime.GOOS == "darwin" {
+		path = macKeys
+	}
+	if path == "" {
+		return nil, errors.New("want -release-keys")
+	}
+	return readKeys(path)
+}
+
+// connectLock keeps a second connect waiting until the first is over.
+func connectLock(ctx context.Context) (func(), error) {
+	dir := agent.DefaultPaths().RunDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // the console socket is here too
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "connect.lock"), os.O_CREATE|os.O_RDONLY, 0o600) //nolint:gosec // our own directory
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) //nolint:gosec // a small number
+		if err == nil {
+			return func() { _ = f.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			_ = f.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
 // connectCommand is "htc-zygote connect -service URL -for UID": what the Mac
 // app runs, once an administrator approved it, to connect the Mac. UID is the
 // user who may follow the enrollment on the console socket.
@@ -156,16 +266,29 @@ func connectCommand(ctx context.Context, f flags) error {
 		}
 	}
 	c := &connector{
-		load: func() (*agent.Config, error) { return agent.LoadConfig(f.config) },
-		keys: func() ([]string, error) {
-			path := f.keys
-			if path == "" && runtime.GOOS == "darwin" {
-				path = macKeys
+		lock: connectLock,
+		load: func() (settingsNow, error) {
+			cfg, err := agent.LoadConfig(f.config)
+			if err != nil {
+				return settingsNow{}, err
 			}
-			if path == "" {
-				return nil, errors.New("want -release-keys")
+			return settingsNow{service: cfg.Service, from: cfg.Origins()["FLEETD_URL"]}, nil
+		},
+		enrolled: func() (string, bool, error) {
+			cfg, err := agent.LoadConfig(f.config)
+			if err != nil {
+				cfg = agent.DefaultPaths()
 			}
-			return readKeys(path)
+			return agent.EnrolledWith(cfg)
+		},
+		probe: func(ctx context.Context, service string) error {
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			cfg, _ := agent.LoadConfig(f.config) // for its roots, if it has any
+			return agent.Probe(ctx, cfg, service)
+		},
+		keys: func(ctx context.Context, service string) ([]string, error) {
+			return fleetKeys(ctx, f.keys, service)
 		},
 		install: setup.Install,
 		status: func(ctx context.Context) (*agent.Overview, error) {
@@ -192,8 +315,9 @@ func connectCommand(ctx context.Context, f flags) error {
 			}
 			return resp.Body, nil
 		},
-		out:  os.Stdout,
-		wait: time.Minute,
+		out:    os.Stdout,
+		wait:   time.Minute,
+		follow: 20 * time.Second,
 	}
 	return c.run(ctx, f.service, uid)
 }
