@@ -1,0 +1,1154 @@
+{
+  "/machines/linux": {
+    "id": "linux",
+    "label": "linux.example.org",
+    "owner": "olive",
+    "owner_person": {
+      "principal": "principal-of-linux",
+      "name": "olive"
+    },
+    "state": {
+      "key": "running",
+      "tone": "good",
+      "text": "Running the latest configuration."
+    },
+    "hostname": "linux.example.org",
+    "product": "NVIDIA DGX Spark",
+    "arch": "arm64",
+    "profile": "spark",
+    "release": "chtc-spark test",
+    "running": "chtc-spark test",
+    "paused": false,
+    "agent": {
+      "version": "test",
+      "current": null,
+      "updates": "on",
+      "text": "Updates automatically."
+    },
+    "seen_at": "2000-01-01T01:00:00Z",
+    "created_at": "2000-01-01T00:00:00Z",
+    "principal": "principal-of-linux",
+    "key": "key-of-linux",
+    "fingerprint": "fingerprint-of-linux",
+    "source_ip": "127.0.0.1",
+    "suspended": false,
+    "revoked_at": null,
+    "machine": {
+      "hostname": "linux.example.org",
+      "product": "NVIDIA DGX Spark",
+      "platform": "linux/arm64",
+      "arch": "arm64",
+      "os": "Ubuntu 24.04.3 LTS",
+      "cpus": 20,
+      "memory_mb": 122880,
+      "gpu": "NVIDIA GB10",
+      "gpus": 1,
+      "zygote_version": "test"
+    },
+    "components": [
+      {
+        "name": "guard",
+        "image": "ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "state": "running",
+        "since": "2000-01-01T01:00:00Z"
+      },
+      {
+        "name": "watch",
+        "image": "ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "state": "running",
+        "since": "2000-01-01T01:00:00Z"
+      },
+      {
+        "name": "cache",
+        "image": "ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "state": "running",
+        "since": "2000-01-01T01:00:00Z"
+      },
+      {
+        "name": "ep",
+        "image": "ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "state": "running",
+        "since": "2000-01-01T01:00:00Z"
+      }
+    ],
+    "reported_at": "2000-01-01T01:00:00Z",
+    "clock_off": 0,
+    "profile_description": "CHTC's release for this kind of machine.",
+    "settings": [
+      {
+        "name": "CONDOR_HOST",
+        "type": "string",
+        "description": "The pool's central manager",
+        "pattern": "[A-Za-z0-9.-]+",
+        "kind": "pool",
+        "inherited": "cm.chtc.wisc.edu",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false
+      },
+      {
+        "name": "DEFAULT_CONTAINER_IMAGE",
+        "type": "string",
+        "description": "The image for jobs that name none",
+        "pattern": "\"docker://[a-z0-9][A-Za-z0-9._:/@-]+\"",
+        "inherited": "\"docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\"",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false
+      },
+      {
+        "name": "DrainRetirement",
+        "type": "int",
+        "description": "Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on, unless the owner needs the machine. At most 2 minutes less than the ep component's drain_limit_seconds.",
+        "min": 0,
+        "max": 14280,
+        "kind": "duration",
+        "inherited": "14280",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "at_most",
+          "value": "14280",
+          "binds": false
+        }
+      },
+      {
+        "name": "EvictFreeMemory",
+        "type": "int",
+        "description": "Free memory, in MB, below which the job is asked to leave, with a minute to save its work",
+        "min": 512,
+        "kind": "megabytes",
+        "inherited": "16384",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "at_least",
+          "value": "16384",
+          "binds": false
+        }
+      },
+      {
+        "name": "HTC_EP_ALLOWED_NETWORKS",
+        "type": "string",
+        "description": "Private or local networks that jobs and HTCondor may reach: IPv4 CIDRs separated by commas",
+        "pattern": "([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?",
+        "kind": "networks",
+        "inherited": "",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "subset",
+          "value": "",
+          "binds": false
+        }
+      },
+      {
+        "name": "HTC_EP_BLOCKED_NETWORKS",
+        "type": "string",
+        "description": "More networks that they may not reach",
+        "pattern": "([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?",
+        "kind": "networks",
+        "inherited": "",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "superset",
+          "value": "",
+          "binds": false
+        }
+      },
+      {
+        "name": "HTC_EP_JOB_NETWORK",
+        "type": "enum",
+        "description": "What jobs can reach. nat: the internet, from the owner's address, but not this machine or its networks. none: nothing.",
+        "enum": [
+          "nat",
+          "none"
+        ],
+        "inherited": "nat",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "order",
+          "value": "nat",
+          "order": [
+            "none",
+            "vpn",
+            "nat"
+          ],
+          "binds": false
+        }
+      },
+      {
+        "name": "HTC_EP_PELICAN_CACHE_SIZE",
+        "type": "int",
+        "description": "Disk space, in MB, for a cache of the public OSDF objects that jobs download. 0: no cache. It gets half of the disk space that is free above RESERVED_DISK if that is less.",
+        "min": 0,
+        "kind": "megabytes",
+        "inherited": "0",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "at_most",
+          "value": "0",
+          "binds": false
+        }
+      },
+      {
+        "name": "HurryFreeMemory",
+        "type": "int",
+        "description": "Free memory, in MB, below which the job is killed",
+        "min": 512,
+        "kind": "megabytes",
+        "inherited": "10240",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "at_least",
+          "value": "10240",
+          "binds": false
+        }
+      },
+      {
+        "name": "KillFreeMemory",
+        "type": "int",
+        "description": "Free memory, in MB, below which jobs are killed without waiting for Docker",
+        "min": 256,
+        "kind": "megabytes",
+        "inherited": "6144",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "at_least",
+          "value": "6144",
+          "binds": false
+        }
+      },
+      {
+        "name": "RESERVED_DISK",
+        "type": "int",
+        "description": "Free disk space, in MB, below which no job runs",
+        "min": 1024,
+        "kind": "megabytes",
+        "inherited": "102400",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "at_least",
+          "value": "102400",
+          "binds": false
+        }
+      },
+      {
+        "name": "RESERVED_MEMORY",
+        "type": "int",
+        "description": "Memory, in MB, that jobs are never offered",
+        "min": 1024,
+        "kind": "megabytes",
+        "inherited": "24576",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "at_least",
+          "value": "24576",
+          "binds": false
+        }
+      },
+      {
+        "name": "START",
+        "type": "expr",
+        "description": "When a job may start here. The release's own conditions (the owner is away, the job may be interrupted, and it asks for a GPU where the machine has one) apply as well.",
+        "inherited": "$(START)",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "adds",
+          "value": "$(START)",
+          "binds": false
+        }
+      },
+      {
+        "name": "StartFreeMemory",
+        "type": "int",
+        "description": "Free memory, in MB, that a job needs before it may start",
+        "min": 1024,
+        "kind": "megabytes",
+        "inherited": "32768",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "at_least",
+          "value": "32768",
+          "binds": false
+        }
+      },
+      {
+        "name": "StartIdleTime",
+        "type": "int",
+        "description": "Seconds without the owner before a job may start",
+        "min": 60,
+        "max": 86400,
+        "kind": "duration",
+        "inherited": "900",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "at_least",
+          "value": "900",
+          "binds": false
+        }
+      }
+    ],
+    "rendered": [
+      {
+        "name": "guard",
+        "image": "ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "command": [
+          "/usr/local/lib/htc-ep/guard"
+        ],
+        "network": "host",
+        "env": {},
+        "mounts": [
+          "/run/htc-ep at /run/htc-ep",
+          "/run/systemd/resolve at /run/systemd/resolve, read-only"
+        ],
+        "powers": [
+          "shares the machine's network",
+          "has the capability NET_ADMIN"
+        ],
+        "files": [
+          {
+            "path": "/etc/htc-ep/network",
+            "text": "POOL=cm.chtc.wisc.edu\nALLOW_NETS=\nBLOCK_NETS=\n"
+          }
+        ]
+      },
+      {
+        "name": "watch",
+        "image": "ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "command": [
+          "/usr/local/lib/htc-ep/watch"
+        ],
+        "network": "none",
+        "env": {},
+        "mounts": [
+          "/run/htc-ep at /run/htc-ep",
+          "/run/htc-zygote/host at /run/htc-zygote/host, read-only",
+          "/run/systemd/sessions at /run/systemd/sessions, read-only",
+          "/dev at /host/dev, read-only",
+          "/sys/fs/cgroup/htc.slice at /host/cgroup, read-only"
+        ],
+        "powers": [
+          "sees every process on the machine",
+          "uses the GPUs",
+          "has the capability SETGID",
+          "has the capability SETUID"
+        ],
+        "files": []
+      },
+      {
+        "name": "cache",
+        "image": "ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "command": [
+          "/usr/local/lib/htc-ep/cache"
+        ],
+        "network": "htc-ep",
+        "env": {},
+        "mounts": [
+          "htc-ep-pelican at /var/lib/htc-ep-pelican",
+          "/run/htc-ep/firewall at /run/htc-ep/firewall, read-only",
+          "/run/htc-ep/cache at /run/htc-ep/cache"
+        ],
+        "powers": [],
+        "files": [
+          {
+            "path": "/etc/htc-ep/cache",
+            "text": "SIZE=0\nRESERVED_DISK=102400\n"
+          }
+        ]
+      },
+      {
+        "name": "ep",
+        "image": "ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "command": [
+          "/usr/local/lib/htc-ep/ep"
+        ],
+        "network": "htc-ep",
+        "env": {},
+        "mounts": [
+          "/var/lib/htc-ep/execute at /var/lib/htc-ep/execute",
+          "/run/htc-ep at /run/htc-ep, read-only",
+          "/sys/fs/cgroup/htc.slice at /host/cgroup",
+          "/etc/hostname at /host/hostname, read-only"
+        ],
+        "powers": [
+          "controls Docker (root access to the machine)",
+          "uses the GPUs",
+          "has the capability CHOWN",
+          "has the capability DAC_OVERRIDE",
+          "has the capability FOWNER",
+          "has the capability KILL",
+          "has the capability SETGID",
+          "has the capability SETUID"
+        ],
+        "files": [
+          {
+            "path": "/etc/htc-ep/condor.d/10-machine.conf",
+            "text": "# This machine's place in the pool. CONDOR_HOST and the other settings of the release\n# are in 30-defaults.conf, 40-profile.conf and 50-machine.conf, which htc-zygote writes.\n\n# The image of this container\nHTC_EP_IMAGE = ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\n\nCOLLECTOR_HOST = $(CONDOR_HOST)\nTRUST_DOMAIN = $(CONDOR_HOST)\n# The startd joins once this machine has passed its self-test.\nDAEMON_LIST = MASTER $(ReadyDaemons)\ninclude : /run/htc-ep-local/name.conf\n\nSEC_DEFAULT_AUTHENTICATION = REQUIRED\nSEC_DEFAULT_AUTHENTICATION_METHODS = FS, IDTOKENS\n\n# Reach this machine through the collector's CCB; nothing dials in.\nCCB_ADDRESS = $(CONDOR_HOST)\n\n# The token only advertises a startd, so the master has nobody to tell.\nMASTER.COLLECTOR_HOST =\n\n# Every job runs in a Docker container of its own, made by a wrapper from what the hook decides.\nDOCKER = /usr/local/lib/htc-ep/docker\nDOCKER_PERFORM_TEST = False\nDOCKER_NETWORKS = none chtc-jobs chtc-vpn\nDOCKER_IMAGE_CACHE_SIZE = 4\nSTARTER_JOB_HOOK_KEYWORD = SPARK\nSPARK_HOOK_PREPARE_JOB = /usr/local/lib/htc-ep/prepare-job\nUSE_DEFAULT_CONTAINER = True\nSINGULARITY =\ninclude command : /usr/local/lib/htc-ep/cache-reserve\ninclude : /run/htc-ep-local/detected.conf\nSTARTD_ATTRS = $(STARTD_ATTRS) HasSIF SifMethod\n\n# The same path here and on the host, because Docker mounts it in the jobs' containers\nEXECUTE = /var/lib/htc-ep/execute\n\n# Nothing a job supplies may run in this container, nor reach into it.\nSTARTER_DISABLE_USER_SUPPLIED_TRANSFER_PLUGINS = True\nSTARTER_ALLOW_JOB_PRE_AND_POST_CMD = False\nSTARTER_ALLOW_RUNAS_OWNER = False\nJOB_INHERITS_STARTER_ENVIRONMENT = False\nENABLE_SSH_TO_JOB = False\nENABLE_CHIRP = False\n# These would be mounted from the sandbox, where a job could replace them with links.\nMOUNT_UNDER_SCRATCH =\n\n# HTCondor's own plugin, with this machine's Pelican cache in front of it if there is one\nPELICAN_PLUGIN = /usr/local/lib/htc-ep/pelican_plugin\n\n# A machine has one GPU or none; the wrapper gives it to the job.\nSTARTER_HIDE_GPU_DEVICES = False\n\n# ep report counts the jobs that ended from this file.\nSTARTD_HISTORY = $(LOG)/startd_history\n\n# What can be seen of the owner, from the watch container, and of this machine\nSTARTD_CRON_JOBLIST = $(STARTD_CRON_JOBLIST) OWNER\nSTARTD_CRON_OWNER_EXECUTABLE = /usr/local/lib/htc-ep/owner-probe\nSTARTD_CRON_OWNER_MODE = Periodic\nSTARTD_CRON_OWNER_PERIOD = 5s\nSTARTD_CRON_OWNER_ENV = \"IDLE_SECONDS=$INT(StartIdleTime) OWNER_DISK_MB=$INT(RESERVED_DISK) CACHE_DISK_MB=$INT(PelicanCacheUnfilled) START_FREE_MB=$INT(StartFreeMemory) EVICT_FREE_MB=$INT(EvictFreeMemory) HURRY_FREE_MB=$INT(HurryFreeMemory) JOB_NETWORK=$(HTC_EP_JOB_NETWORK)\"\n\n# evict reads this one.\nHTC_EP_KILL_FREE_MEMORY = $INT(KillFreeMemory)\n\nIsDesktop = True\nBackfillSlot = True\nPoolName = \"CHTC\"\nJobNetwork = \"$(HTC_EP_JOB_NETWORK)\"\nSTARTD_ATTRS = $(STARTD_ATTRS) IsDesktop BackfillSlot PoolName JobNetwork\n"
+          },
+          {
+            "path": "/etc/htc-ep/condor.d/20-policy.conf",
+            "text": "# Execution point policy: run interruptible GPU jobs while the owner is away, or\n# interruptible jobs of any kind on a machine without a GPU. owner-probe\n# decides when that is, from StartIdleTime and the *FreeMemory settings.\n\n# is_resumable is how CHTC users say a job may be interrupted.\nWantsThisMachine = ((TARGET.is_resumable ?: False) \u0026\u0026 \\\n    ((TARGET.RequestGPUs ?: 0) \u003e 0 || (MY.TotalGPUs ?: 0) == 0))\n\n# Jobs that cannot run here should go elsewhere, not go on hold.\nCanRunHere = (TARGET.JobUniverse == 5 \u0026\u0026 (TARGET.DockerSendCredentials ?: False) == False \u0026\u0026 \\\n    (TARGET.ContainerServiceNames ?: \"\") == \"\")\n\n# A profile may narrow START, as in START = $(START) \u0026\u0026 (TARGET.WantTestMachines =?= true).\n# 90-release.conf adds the conditions above to whatever START it leaves.\nSTART = True\nPREEMPT = JobsMustLeave =!= False\nIS_OWNER = False\n\n# Evict rather than suspend: a suspended job keeps its GPU memory.\nWANT_SUSPEND = False\nSUSPEND = False\nCONTINUE = True\n# While HTCondor drains the machine, as when the execution point is replaced, a running\n# job may go on for DrainRetirement seconds from the start of the drain, a release\n# setting, unless the owner needs the machine. JobStart and the drain's start are the\n# slot's, so this is the time left of the drain.\nMaxJobRetirementTime = ifThenElse((Draining ?: False) \u0026\u0026 JobsMustLeave =?= False, \\\n    LastDrainStartTime + $(DrainRetirement) - JobStart, 0)\nMachineMaxVacateTime = 60\nWANT_VACATE = JobsMustDie =!= True\nKILL = JobsMustDie =?= True\nCLAIM_WORKLIFE = 1200\n"
+          },
+          {
+            "path": "/etc/htc-ep/condor.d/30-defaults.conf",
+            "text": "# Written by htc-zygote: the release's defaults.\nCONDOR_HOST = cm.chtc.wisc.edu\nDEFAULT_CONTAINER_IMAGE = \"docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\"\nDrainRetirement = 14280\nEvictFreeMemory = 16384\nHTC_EP_ALLOWED_NETWORKS = \nHTC_EP_BLOCKED_NETWORKS = \nHTC_EP_JOB_NETWORK = nat\nHTC_EP_PELICAN_CACHE_SIZE = 0\nHurryFreeMemory = 10240\nKillFreeMemory = 6144\nRESERVED_DISK = 102400\nRESERVED_MEMORY = 24576\nSTART = ($(START))\nStartFreeMemory = 32768\nStartIdleTime = 900\n"
+          },
+          {
+            "path": "/etc/htc-ep/condor.d/40-profile.conf",
+            "text": "# Written by htc-zygote: the values of the machine's profile.\n"
+          },
+          {
+            "path": "/etc/htc-ep/condor.d/41-profile.conf",
+            "text": "# Written by htc-zygote: the values of the machine's profile.\n"
+          },
+          {
+            "path": "/etc/htc-ep/condor.d/50-machine.conf",
+            "text": "# Written by htc-zygote: the machine's own values.\n"
+          },
+          {
+            "path": "/etc/htc-ep/condor.d/51-machine.conf",
+            "text": "# Written by htc-zygote: the machine's own values.\n"
+          },
+          {
+            "path": "/etc/htc-ep/condor.d/90-release.conf",
+            "text": "# Read after the values that htc-zygote writes, so that they cannot loosen these conditions.\nSTART = ($(START)) \u0026\u0026 $(WantsThisMachine) \u0026\u0026 $(CanRunHere) \u0026\u0026 JobsMayStart =?= True\n\n# What the Pelican cache may still take is not for jobs. owner-probe takes it off again.\nRESERVED_DISK = $(RESERVED_DISK) + $(PelicanCacheUnfilled)\n"
+          }
+        ],
+        "token_file": "/etc/condor/tokens.d/pool"
+      }
+    ],
+    "isolation": null,
+    "pool_tokens": [
+      {
+        "id": "pool-token-1-of-linux",
+        "subject": "linux@pool.example.org",
+        "issued_at": "2000-01-01T01:00:00Z",
+        "expires": "2000-01-02T01:00:00Z"
+      }
+    ],
+    "sends_logs": true,
+    "logs": [
+      {
+        "name": "guard",
+        "bytes": 140,
+        "last": "2000-01-01T01:00:00Z"
+      }
+    ],
+    "trail_at": null,
+    "docker_problem": "",
+    "send_problem": "",
+    "isolation_problem": "",
+    "install_problem": "",
+    "host_settings": null,
+    "events": [
+      {
+        "at": "2000-01-01T01:00:00Z",
+        "text": "First report."
+      }
+    ],
+    "distress": [],
+    "profiles": [
+      "default",
+      "other",
+      "spark"
+    ],
+    "staff": true
+  },
+  "/machines/linux/activity": {
+    "from": "1999-12-31T01:00:00Z",
+    "to": "2000-01-01T01:00:00Z",
+    "gpus": true,
+    "now": {
+      "state": "off",
+      "since": "2000-01-01T00:00:00Z"
+    },
+    "spans": [
+      {
+        "start": "2000-01-01T00:00:00Z",
+        "end": "2000-01-01T01:00:00Z",
+        "state": "off"
+      }
+    ],
+    "hours": [
+      {
+        "start": "1999-12-31T01:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T02:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T03:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T04:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T05:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T06:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T07:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T08:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T09:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T10:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T11:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T12:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T13:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T14:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T15:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T16:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T17:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T18:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T19:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T20:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T21:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T22:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T23:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "2000-01-01T00:00:00Z",
+        "states": {
+          "off": 3600
+        },
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      }
+    ],
+    "days": [],
+    "markers": [],
+    "totals": {
+      "states": {
+        "off": 3600
+      },
+      "cpu_core_s": 0,
+      "gpu_s": 0,
+      "jobs_done": 0,
+      "jobs_cut": 0,
+      "bytes_in": 0,
+      "bytes_out": 0
+    }
+  },
+  "/machines/linux/audit": {
+    "entries": [
+      {
+        "id": "s8",
+        "source": "service",
+        "at": "2000-01-01T01:00:00Z",
+        "who": "linux.example.org",
+        "principal": "machine:linux",
+        "address": "127.0.0.1",
+        "event": "fleet.token.minted",
+        "action": "got a pool token",
+        "outcome": "success",
+        "host": "linux",
+        "label": "linux.example.org",
+        "detail": "Token pool-token-1-of-linux, for 24h0m0s.",
+        "fields": {
+          "Expires": 946774800,
+          "Id": "pool-token-1-of-linux",
+          "Identity": "linux@pool.example.org",
+          "Lifetime": 86400
+        }
+      },
+      {
+        "id": "s7",
+        "source": "service",
+        "at": "2000-01-01T00:00:00Z",
+        "who": "linux.example.org",
+        "principal": "machine:linux",
+        "address": "127.0.0.1",
+        "event": "fleet.enrollment.finished",
+        "action": "joined",
+        "outcome": "success",
+        "host": "linux",
+        "label": "linux.example.org"
+      },
+      {
+        "id": "s6",
+        "source": "service",
+        "at": "2000-01-01T00:00:00Z",
+        "who": "olive",
+        "principal": "principal-of-linux",
+        "who_person": {
+          "principal": "principal-of-linux",
+          "name": "olive"
+        },
+        "address": "127.0.0.1",
+        "event": "fleet.machine.authorized",
+        "action": "authorized the machine",
+        "outcome": "success",
+        "host": "linux",
+        "label": "linux.example.org",
+        "detail": "It called itself \"linux.example.org\", from 127.0.0.1.",
+        "fields": {
+          "Address": "127.0.0.1",
+          "Basis": "code",
+          "Hostname": "linux.example.org",
+          "Key": "key-of-linux",
+          "Name": "linux.example.org",
+          "Profile": "spark"
+        }
+      }
+    ],
+    "total": 3,
+    "all": 3,
+    "most": 100000,
+    "page": 1,
+    "size": 50,
+    "events": [
+      {
+        "name": "fleet.machine.requested",
+        "text": "asked to add the machine"
+      },
+      {
+        "name": "fleet.machine.authorized",
+        "text": "authorized the machine"
+      },
+      {
+        "name": "fleet.machine.refused",
+        "text": "refused a machine"
+      },
+      {
+        "name": "fleet.machine.registered",
+        "text": "registered the machine's key"
+      },
+      {
+        "name": "fleet.machine.approved",
+        "text": "approved the machine"
+      },
+      {
+        "name": "fleet.machine.denied",
+        "text": "turned the machine down"
+      },
+      {
+        "name": "fleet.machine.lapsed",
+        "text": "dropped a machine whose approval period expired"
+      },
+      {
+        "name": "fleet.machine.revoked",
+        "text": "revoked the machine"
+      },
+      {
+        "name": "fleet.machine.renamed",
+        "text": "renamed the machine"
+      },
+      {
+        "name": "fleet.machine.suspended",
+        "text": "suspended the machine"
+      },
+      {
+        "name": "fleet.machine.resumed",
+        "text": "resumed the machine"
+      },
+      {
+        "name": "fleet.machine.profile",
+        "text": "changed the profile"
+      },
+      {
+        "name": "fleet.machine.values",
+        "text": "changed values"
+      },
+      {
+        "name": "fleet.machine.tested",
+        "text": "tested a setting from the service"
+      },
+      {
+        "name": "fleet.approval.created",
+        "text": "approved a list of machines"
+      },
+      {
+        "name": "fleet.approval.withdrawn",
+        "text": "withdrew a list of machines"
+      },
+      {
+        "name": "fleet.approval.key_withdrawn",
+        "text": "took a machine off a list"
+      },
+      {
+        "name": "fleet.grant.created",
+        "text": "gave a person a grant to add machines without approval"
+      },
+      {
+        "name": "fleet.grant.changed",
+        "text": "changed when a person's grant ends"
+      },
+      {
+        "name": "fleet.grant.withdrawn",
+        "text": "withdrew a person's grant"
+      },
+      {
+        "name": "fleet.enrollment.started",
+        "text": "asked to join"
+      },
+      {
+        "name": "fleet.enrollment.awaiting",
+        "text": "got its credentials and is waiting for staff approval"
+      },
+      {
+        "name": "fleet.enrollment.finished",
+        "text": "joined"
+      },
+      {
+        "name": "fleet.enrollment.lapsed",
+        "text": "dropped a request that nobody answered"
+      },
+      {
+        "name": "fleet.session.started",
+        "text": "signed in"
+      },
+      {
+        "name": "fleet.session.ended",
+        "text": "signed out"
+      },
+      {
+        "name": "fleet.session.refused",
+        "text": "could not sign in"
+      },
+      {
+        "name": "fleet.tool.approved",
+        "text": "let a command-line tool read machines as them"
+      },
+      {
+        "name": "fleet.tool.refused",
+        "text": "refused a command-line tool's request to read machines as them"
+      },
+      {
+        "name": "fleet.tool.token",
+        "text": "gave a command-line tool an access token"
+      },
+      {
+        "name": "fleet.access.refused",
+        "text": "was refused"
+      },
+      {
+        "name": "fleet.assertion.refused",
+        "text": "could not prove which machine it is"
+      },
+      {
+        "name": "fleet.audit.omitted",
+        "text": "left refusals out of this log because there were too many"
+      },
+      {
+        "name": "fleet.token.minted",
+        "text": "got a pool token"
+      },
+      {
+        "name": "fleet.update.found",
+        "text": "found an update of htc-zygote"
+      },
+      {
+        "name": "fleet.update.offered",
+        "text": "offered an update of htc-zygote"
+      },
+      {
+        "name": "fleet.update.stopped",
+        "text": "stopped an update of htc-zygote"
+      },
+      {
+        "name": "fleet.update.resumed",
+        "text": "resumed an update of htc-zygote"
+      },
+      {
+        "name": "fleet.configuration.accepted",
+        "text": "accepted a commit"
+      },
+      {
+        "name": "fleet.configuration.refused",
+        "text": "refused a commit"
+      },
+      {
+        "name": "fleet.audit.journal_cut",
+        "text": "found its audit journal cut short or replaced"
+      },
+      {
+        "name": "fleet.trail.broken",
+        "text": "found the machine's audit trail broken"
+      },
+      {
+        "name": "fleet.trail.trimmed",
+        "text": "removed the oldest records of the machine's audit trail to stay within the limit"
+      },
+      {
+        "name": "fleet.team.created",
+        "text": "created a team"
+      },
+      {
+        "name": "fleet.team.shown",
+        "text": "made a team visible"
+      },
+      {
+        "name": "fleet.team.hidden",
+        "text": "hid a team"
+      },
+      {
+        "name": "fleet.team.asked",
+        "text": "asked to join a team"
+      },
+      {
+        "name": "fleet.team.withdrawn",
+        "text": "withdrew a request to join a team"
+      },
+      {
+        "name": "fleet.team.joined",
+        "text": "let a person into a team"
+      },
+      {
+        "name": "fleet.team.declined",
+        "text": "turned down a person for a team"
+      },
+      {
+        "name": "fleet.team.left",
+        "text": "left a team"
+      },
+      {
+        "name": "fleet.team.removed",
+        "text": "removed a person from a team"
+      },
+      {
+        "name": "fleet.team.lead",
+        "text": "changed who leads a team"
+      },
+      {
+        "name": "fleet.team.renamed",
+        "text": "renamed a team"
+      },
+      {
+        "name": "fleet.team.deleted",
+        "text": "deleted a team"
+      },
+      {
+        "name": "fleet.machine.team",
+        "text": "changed which team the machine counts toward"
+      },
+      {
+        "name": "fleet.institution.created",
+        "text": "created an institution"
+      },
+      {
+        "name": "fleet.institution.admins",
+        "text": "changed the admins of an institution"
+      },
+      {
+        "name": "fleet.institution.asked",
+        "text": "asked for a team to join an institution"
+      },
+      {
+        "name": "fleet.institution.joined",
+        "text": "took a team into an institution"
+      },
+      {
+        "name": "fleet.institution.declined",
+        "text": "turned down a team for an institution"
+      },
+      {
+        "name": "fleet.institution.left",
+        "text": "took a team out of an institution"
+      },
+      {
+        "name": "fleet.institution.withdrawn",
+        "text": "withdrew a team's request to join an institution"
+      },
+      {
+        "name": "fleet.institution.renamed",
+        "text": "renamed an institution"
+      },
+      {
+        "name": "fleet.institution.deleted",
+        "text": "deleted an institution"
+      },
+      {
+        "name": "fleet.leaderboard.named",
+        "text": "changed how they appear on the leaderboard"
+      },
+      {
+        "name": "fleet.leaderboard.hidden",
+        "text": "took a person off the leaderboard"
+      },
+      {
+        "name": "fleet.leaderboard.shown",
+        "text": "put a person back on the leaderboard"
+      }
+    ],
+    "machine_events": []
+  },
+  "/machines/linux/logs": {
+    "lines": [
+      {
+        "time": "2000-01-01T01:00:00Z",
+        "text": "guard started"
+      },
+      {
+        "time": "2000-01-01T01:00:00Z",
+        "text": "watch started"
+      },
+      {
+        "time": "2000-01-01T01:00:00Z",
+        "text": "cache started"
+      },
+      {
+        "time": "2000-01-01T01:00:00Z",
+        "text": "ep started"
+      }
+    ],
+    "newer": "1.140"
+  },
+  "/machines/linux/team": {
+    "team": null,
+    "since": null,
+    "next_change": null,
+    "choices": []
+  }
+}

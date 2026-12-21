@@ -348,8 +348,14 @@ func (h *Host) StatusFor(d *api.Desired) (*api.Status, error) {
 	if d.Suspended {
 		state = "stopped"
 	}
+	// As the agent reports them: a container with its image, a process with
+	// its program.
 	for _, c := range full.Components {
-		s.Components = append(s.Components, api.ComponentStatus{Name: c.Name, Image: c.Image, State: state, Since: time.Now()})
+		st := api.ComponentStatus{Name: c.Name, Image: c.Image, State: state, Since: time.Now()}
+		if c.IsProcess() {
+			st.Image, st.Program = "", c.Program
+		}
+		s.Components = append(s.Components, st)
 	}
 	return s, nil
 }

@@ -1025,6 +1025,12 @@ rm -rf internal/fleetd/webui/dist && cp -R web/out internal/fleetd/webui/dist
 go run -tags embed_frontend ./cmd/htc-fleetd demo
 ```
 
+The machine page's test renders what the service answers for a Linux machine,
+a Mac and a Windows PC, from `web/src/testdata/machines`. A change to what the
+service sends makes `go test ./internal/fleetd/server` fail until
+`go test ./internal/fleetd/server -run TestMachinePages -args -update` rewrites
+those files.
+
 For pages that reload as you edit them, run these and open
 <http://localhost:3000>:
 

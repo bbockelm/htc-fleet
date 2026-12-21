@@ -1,0 +1,798 @@
+{
+  "/machines/mac": {
+    "id": "mac",
+    "label": "mac.example.org",
+    "owner": "olive",
+    "owner_person": {
+      "principal": "principal-of-mac",
+      "name": "olive"
+    },
+    "state": {
+      "key": "failed",
+      "tone": "bad",
+      "text": "A component of the release is failing."
+    },
+    "hostname": "mac.example.org",
+    "product": "Mac mini",
+    "arch": "arm64",
+    "profile": "mac",
+    "release": "chtc-mac test",
+    "running": "chtc-mac test",
+    "paused": false,
+    "agent": {
+      "version": "test",
+      "current": null,
+      "updates": "on",
+      "text": "Updates automatically."
+    },
+    "seen_at": "2000-01-01T02:00:00Z",
+    "created_at": "2000-01-01T01:00:00Z",
+    "principal": "principal-of-mac",
+    "key": "key-of-mac",
+    "fingerprint": "fingerprint-of-mac",
+    "source_ip": "127.0.0.1",
+    "suspended": false,
+    "revoked_at": null,
+    "machine": {
+      "hostname": "mac.example.org",
+      "product": "Mac mini",
+      "serial": "C02TEST0001",
+      "platform": "darwin/arm64",
+      "arch": "arm64",
+      "os": "macOS 26.2",
+      "cpus": 20,
+      "memory_mb": 122880,
+      "gpu": "Apple M4",
+      "zygote_version": "test"
+    },
+    "components": [
+      {
+        "name": "guard",
+        "program": "/opt/htc-mac/bin/htc-mac",
+        "state": "running",
+        "since": "2000-01-01T02:00:00Z"
+      },
+      {
+        "name": "condor",
+        "program": "/opt/htc-mac/libexec/start-condor",
+        "state": "failed",
+        "since": "2000-01-01T02:00:00Z",
+        "error": "exited with status 127 five times: exec: condor_master: not found"
+      }
+    ],
+    "reported_at": "2000-01-01T02:00:00Z",
+    "clock_off": 0,
+    "profile_description": "CHTC's release for this kind of machine.",
+    "settings": [
+      {
+        "name": "AllowedJobs",
+        "type": "expr",
+        "description": "Which jobs may run here, of those whose users the Mac allows: one ClassAd expression, with no $, such as (TARGET.AcctGroup ?: \"\") == \"llm-course\"",
+        "inherited": "True",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false
+      },
+      {
+        "name": "CONDOR_HOST",
+        "type": "string",
+        "description": "The pool's central manager",
+        "pattern": "[A-Za-z0-9.-]+",
+        "kind": "pool",
+        "inherited": "cm.chtc.wisc.edu",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false
+      }
+    ],
+    "rendered": [
+      {
+        "name": "guard",
+        "image": "",
+        "program": "/opt/htc-mac/bin/htc-mac",
+        "command": [
+          "guard"
+        ],
+        "network": "",
+        "env": {},
+        "mounts": [],
+        "powers": [],
+        "files": []
+      },
+      {
+        "name": "condor",
+        "image": "",
+        "program": "/opt/htc-mac/libexec/start-condor",
+        "command": null,
+        "network": "",
+        "env": {},
+        "mounts": [],
+        "powers": [],
+        "files": [
+          {
+            "path": "/private/var/htc-mac/pool.d/pool.conf",
+            "text": "COLLECTOR_HOST = cm.chtc.wisc.edu\nAllowedJobs = True\n"
+          }
+        ],
+        "token_file": "/private/var/htc-mac/tokens.d/pool"
+      }
+    ],
+    "isolation": null,
+    "pool_tokens": [
+      {
+        "id": "pool-token-1-of-mac",
+        "subject": "mac@pool.example.org",
+        "issued_at": "2000-01-01T02:00:00Z",
+        "expires": "2000-01-02T02:00:00Z"
+      }
+    ],
+    "sends_logs": true,
+    "logs": [
+      {
+        "name": "guard",
+        "bytes": 82,
+        "last": "2000-01-01T02:00:00Z"
+      }
+    ],
+    "trail_at": null,
+    "docker_problem": "",
+    "send_problem": "",
+    "isolation_problem": "",
+    "install_problem": "",
+    "host_settings": null,
+    "events": [
+      {
+        "at": "2000-01-01T02:00:00Z",
+        "text": "Component condor failed: exited with status 127 five times: exec: condor_master: not found"
+      },
+      {
+        "at": "2000-01-01T02:00:00Z",
+        "text": "First report."
+      }
+    ],
+    "distress": [],
+    "profiles": [
+      "mac"
+    ],
+    "staff": true
+  },
+  "/machines/mac/activity": {
+    "from": "1999-12-31T02:00:00Z",
+    "to": "2000-01-01T02:00:00Z",
+    "gpus": true,
+    "now": {
+      "state": "off",
+      "since": "2000-01-01T01:00:00Z"
+    },
+    "spans": [
+      {
+        "start": "2000-01-01T01:00:00Z",
+        "end": "2000-01-01T02:00:00Z",
+        "state": "off"
+      }
+    ],
+    "hours": [
+      {
+        "start": "1999-12-31T02:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T03:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T04:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T05:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T06:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T07:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T08:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T09:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T10:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T11:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T12:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T13:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T14:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T15:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T16:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T17:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T18:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T19:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T20:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T21:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T22:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "1999-12-31T23:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "2000-01-01T00:00:00Z",
+        "states": {},
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      },
+      {
+        "start": "2000-01-01T01:00:00Z",
+        "states": {
+          "off": 3600
+        },
+        "cpu_core_s": 0,
+        "gpu_s": 0,
+        "jobs_done": 0,
+        "jobs_cut": 0,
+        "bytes_in": 0,
+        "bytes_out": 0
+      }
+    ],
+    "days": [],
+    "markers": [],
+    "totals": {
+      "states": {
+        "off": 3600
+      },
+      "cpu_core_s": 0,
+      "gpu_s": 0,
+      "jobs_done": 0,
+      "jobs_cut": 0,
+      "bytes_in": 0,
+      "bytes_out": 0
+    }
+  },
+  "/machines/mac/audit": {
+    "entries": [
+      {
+        "id": "s12",
+        "source": "service",
+        "at": "2000-01-01T02:00:00Z",
+        "who": "mac.example.org",
+        "principal": "machine:mac",
+        "address": "127.0.0.1",
+        "event": "fleet.token.minted",
+        "action": "got a pool token",
+        "outcome": "success",
+        "host": "mac",
+        "label": "mac.example.org",
+        "detail": "Token pool-token-1-of-mac, for 24h0m0s.",
+        "fields": {
+          "Expires": 946778400,
+          "Id": "pool-token-1-of-mac",
+          "Identity": "mac@pool.example.org",
+          "Lifetime": 86400
+        }
+      },
+      {
+        "id": "s11",
+        "source": "service",
+        "at": "2000-01-01T01:00:00Z",
+        "who": "mac.example.org",
+        "principal": "machine:mac",
+        "address": "127.0.0.1",
+        "event": "fleet.enrollment.finished",
+        "action": "joined",
+        "outcome": "success",
+        "host": "mac",
+        "label": "mac.example.org"
+      },
+      {
+        "id": "s10",
+        "source": "service",
+        "at": "2000-01-01T01:00:00Z",
+        "who": "olive",
+        "principal": "principal-of-mac",
+        "who_person": {
+          "principal": "principal-of-mac",
+          "name": "olive"
+        },
+        "address": "127.0.0.1",
+        "event": "fleet.machine.authorized",
+        "action": "authorized the machine",
+        "outcome": "success",
+        "host": "mac",
+        "label": "mac.example.org",
+        "detail": "It called itself \"mac.example.org\", from 127.0.0.1.",
+        "fields": {
+          "Address": "127.0.0.1",
+          "Basis": "code",
+          "Hostname": "mac.example.org",
+          "Key": "key-of-mac",
+          "Name": "mac.example.org",
+          "Profile": "mac"
+        }
+      }
+    ],
+    "total": 3,
+    "all": 3,
+    "most": 100000,
+    "page": 1,
+    "size": 50,
+    "events": [
+      {
+        "name": "fleet.machine.requested",
+        "text": "asked to add the machine"
+      },
+      {
+        "name": "fleet.machine.authorized",
+        "text": "authorized the machine"
+      },
+      {
+        "name": "fleet.machine.refused",
+        "text": "refused a machine"
+      },
+      {
+        "name": "fleet.machine.registered",
+        "text": "registered the machine's key"
+      },
+      {
+        "name": "fleet.machine.approved",
+        "text": "approved the machine"
+      },
+      {
+        "name": "fleet.machine.denied",
+        "text": "turned the machine down"
+      },
+      {
+        "name": "fleet.machine.lapsed",
+        "text": "dropped a machine whose approval period expired"
+      },
+      {
+        "name": "fleet.machine.revoked",
+        "text": "revoked the machine"
+      },
+      {
+        "name": "fleet.machine.renamed",
+        "text": "renamed the machine"
+      },
+      {
+        "name": "fleet.machine.suspended",
+        "text": "suspended the machine"
+      },
+      {
+        "name": "fleet.machine.resumed",
+        "text": "resumed the machine"
+      },
+      {
+        "name": "fleet.machine.profile",
+        "text": "changed the profile"
+      },
+      {
+        "name": "fleet.machine.values",
+        "text": "changed values"
+      },
+      {
+        "name": "fleet.machine.tested",
+        "text": "tested a setting from the service"
+      },
+      {
+        "name": "fleet.approval.created",
+        "text": "approved a list of machines"
+      },
+      {
+        "name": "fleet.approval.withdrawn",
+        "text": "withdrew a list of machines"
+      },
+      {
+        "name": "fleet.approval.key_withdrawn",
+        "text": "took a machine off a list"
+      },
+      {
+        "name": "fleet.grant.created",
+        "text": "gave a person a grant to add machines without approval"
+      },
+      {
+        "name": "fleet.grant.changed",
+        "text": "changed when a person's grant ends"
+      },
+      {
+        "name": "fleet.grant.withdrawn",
+        "text": "withdrew a person's grant"
+      },
+      {
+        "name": "fleet.enrollment.started",
+        "text": "asked to join"
+      },
+      {
+        "name": "fleet.enrollment.awaiting",
+        "text": "got its credentials and is waiting for staff approval"
+      },
+      {
+        "name": "fleet.enrollment.finished",
+        "text": "joined"
+      },
+      {
+        "name": "fleet.enrollment.lapsed",
+        "text": "dropped a request that nobody answered"
+      },
+      {
+        "name": "fleet.session.started",
+        "text": "signed in"
+      },
+      {
+        "name": "fleet.session.ended",
+        "text": "signed out"
+      },
+      {
+        "name": "fleet.session.refused",
+        "text": "could not sign in"
+      },
+      {
+        "name": "fleet.tool.approved",
+        "text": "let a command-line tool read machines as them"
+      },
+      {
+        "name": "fleet.tool.refused",
+        "text": "refused a command-line tool's request to read machines as them"
+      },
+      {
+        "name": "fleet.tool.token",
+        "text": "gave a command-line tool an access token"
+      },
+      {
+        "name": "fleet.access.refused",
+        "text": "was refused"
+      },
+      {
+        "name": "fleet.assertion.refused",
+        "text": "could not prove which machine it is"
+      },
+      {
+        "name": "fleet.audit.omitted",
+        "text": "left refusals out of this log because there were too many"
+      },
+      {
+        "name": "fleet.token.minted",
+        "text": "got a pool token"
+      },
+      {
+        "name": "fleet.update.found",
+        "text": "found an update of htc-zygote"
+      },
+      {
+        "name": "fleet.update.offered",
+        "text": "offered an update of htc-zygote"
+      },
+      {
+        "name": "fleet.update.stopped",
+        "text": "stopped an update of htc-zygote"
+      },
+      {
+        "name": "fleet.update.resumed",
+        "text": "resumed an update of htc-zygote"
+      },
+      {
+        "name": "fleet.configuration.accepted",
+        "text": "accepted a commit"
+      },
+      {
+        "name": "fleet.configuration.refused",
+        "text": "refused a commit"
+      },
+      {
+        "name": "fleet.audit.journal_cut",
+        "text": "found its audit journal cut short or replaced"
+      },
+      {
+        "name": "fleet.trail.broken",
+        "text": "found the machine's audit trail broken"
+      },
+      {
+        "name": "fleet.trail.trimmed",
+        "text": "removed the oldest records of the machine's audit trail to stay within the limit"
+      },
+      {
+        "name": "fleet.team.created",
+        "text": "created a team"
+      },
+      {
+        "name": "fleet.team.shown",
+        "text": "made a team visible"
+      },
+      {
+        "name": "fleet.team.hidden",
+        "text": "hid a team"
+      },
+      {
+        "name": "fleet.team.asked",
+        "text": "asked to join a team"
+      },
+      {
+        "name": "fleet.team.withdrawn",
+        "text": "withdrew a request to join a team"
+      },
+      {
+        "name": "fleet.team.joined",
+        "text": "let a person into a team"
+      },
+      {
+        "name": "fleet.team.declined",
+        "text": "turned down a person for a team"
+      },
+      {
+        "name": "fleet.team.left",
+        "text": "left a team"
+      },
+      {
+        "name": "fleet.team.removed",
+        "text": "removed a person from a team"
+      },
+      {
+        "name": "fleet.team.lead",
+        "text": "changed who leads a team"
+      },
+      {
+        "name": "fleet.team.renamed",
+        "text": "renamed a team"
+      },
+      {
+        "name": "fleet.team.deleted",
+        "text": "deleted a team"
+      },
+      {
+        "name": "fleet.machine.team",
+        "text": "changed which team the machine counts toward"
+      },
+      {
+        "name": "fleet.institution.created",
+        "text": "created an institution"
+      },
+      {
+        "name": "fleet.institution.admins",
+        "text": "changed the admins of an institution"
+      },
+      {
+        "name": "fleet.institution.asked",
+        "text": "asked for a team to join an institution"
+      },
+      {
+        "name": "fleet.institution.joined",
+        "text": "took a team into an institution"
+      },
+      {
+        "name": "fleet.institution.declined",
+        "text": "turned down a team for an institution"
+      },
+      {
+        "name": "fleet.institution.left",
+        "text": "took a team out of an institution"
+      },
+      {
+        "name": "fleet.institution.withdrawn",
+        "text": "withdrew a team's request to join an institution"
+      },
+      {
+        "name": "fleet.institution.renamed",
+        "text": "renamed an institution"
+      },
+      {
+        "name": "fleet.institution.deleted",
+        "text": "deleted an institution"
+      },
+      {
+        "name": "fleet.leaderboard.named",
+        "text": "changed how they appear on the leaderboard"
+      },
+      {
+        "name": "fleet.leaderboard.hidden",
+        "text": "took a person off the leaderboard"
+      },
+      {
+        "name": "fleet.leaderboard.shown",
+        "text": "put a person back on the leaderboard"
+      }
+    ],
+    "machine_events": []
+  },
+  "/machines/mac/logs": {
+    "lines": [
+      {
+        "time": "2000-01-01T02:00:00Z",
+        "text": "guard started"
+      },
+      {
+        "time": "2000-01-01T02:00:00Z",
+        "text": "condor started"
+      }
+    ],
+    "newer": "1.82"
+  },
+  "/machines/mac/team": {
+    "team": null,
+    "since": null,
+    "next_change": null,
+    "choices": []
+  }
+}
