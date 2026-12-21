@@ -158,7 +158,11 @@
     "profiles": [
       "mac"
     ],
-    "staff": true
+    "staff": true,
+    "auto_update": {
+      "on": false,
+      "blocked": false
+    }
   },
   "/machines/mac/activity": {
     "from": "1999-12-31T02:00:00Z",
@@ -544,6 +548,14 @@
       {
         "name": "fleet.machine.resumed",
         "text": "resumed the machine"
+      },
+      {
+        "name": "fleet.machine.auto_update_on",
+        "text": "let the machine update itself"
+      },
+      {
+        "name": "fleet.machine.auto_update_off",
+        "text": "stopped the machine from updating itself"
       },
       {
         "name": "fleet.machine.profile",

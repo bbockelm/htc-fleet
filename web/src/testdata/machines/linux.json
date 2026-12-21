@@ -894,6 +894,14 @@
         "text": "resumed the machine"
       },
       {
+        "name": "fleet.machine.auto_update_on",
+        "text": "let the machine update itself"
+      },
+      {
+        "name": "fleet.machine.auto_update_off",
+        "text": "stopped the machine from updating itself"
+      },
+      {
         "name": "fleet.machine.profile",
         "text": "changed the profile"
       },
