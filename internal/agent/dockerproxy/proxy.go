@@ -72,6 +72,11 @@ type Manager struct {
 	maxConns  int32
 	bodyLimit time.Duration
 
+	// What Docker last said of its cgroup driver, and when.
+	driverMu      sync.Mutex
+	driverSystemd bool
+	driverAt      time.Time
+
 	// stored, if set, keeps a listener with the service manager, so that
 	// it outlasts a crash of the agent; unstored forgets it.
 	stored   func(name string, f *os.File) error
@@ -437,6 +442,7 @@ func (s *Server) route(ctx context.Context, req *http.Request, p *Policy) (*forw
 	case parts[0] == "networks" && len(parts) == 2 && m == http.MethodGet:
 		id, err := s.jobNetwork(ctx, p, parts[1])
 		f.path = "/networks/" + id
+		f.mode, f.filter = filtered, func(data []byte) ([]byte, error) { return s.filterNetwork(p, data) }
 		return f, err
 	case parts[0] == "volumes" && len(parts) == 2 && m == http.MethodGet:
 		return nil, &notFound{"volume", parts[1]}
@@ -520,7 +526,15 @@ func (s *Server) routeContainers(ctx context.Context, req *http.Request, p *Poli
 	case len(parts) == 1 && parts[0] == "prune" && m == http.MethodPost:
 		return f, p.forceLabel(q)
 	case len(parts) == 1 && parts[0] == "create" && m == http.MethodPost:
-		return withBody(req, f, p.create)
+		if err := p.containerName(q.Get("name")); err != nil {
+			return nil, err
+		}
+		systemd, err := s.m.systemd(ctx)
+		if err != nil {
+			return nil, err
+		}
+		how := creating{image: func(ref string) (*imageInfo, error) { return s.inspectImage(ctx, ref) }, systemd: systemd}
+		return withBody(req, f, func(body []byte) ([]byte, error) { return p.create(body, how) })
 	case len(parts) == 0 || parts[0] == "":
 		return nil, refuse("jobs have no use for %s /containers", m)
 	}
@@ -538,12 +552,12 @@ func (s *Server) routeContainers(ctx context.Context, req *http.Request, p *Poli
 	if len(parts) != 2 {
 		return nil, refuse("jobs have no use for %s %s", m, req.URL.Path)
 	}
-	return routeContainer(req, p, c, parts[0], parts[1], f)
+	return s.routeContainer(ctx, req, p, c, parts[0], parts[1], f)
 }
 
 // routeContainer decides what becomes of a request about a job's container,
 // which the client called ref.
-func routeContainer(req *http.Request, p *Policy, c *container, ref, action string, f *forwarding) (*forwarding, error) {
+func (s *Server) routeContainer(ctx context.Context, req *http.Request, p *Policy, c *container, ref, action string, f *forwarding) (*forwarding, error) {
 	m := req.Method
 	f.path += "/" + action
 	switch {
@@ -554,7 +568,7 @@ func routeContainer(req *http.Request, p *Policy, c *container, ref, action stri
 	case m == http.MethodPost && slices.Contains([]string{"stop", "kill", "wait", "pause", "unpause", "resize"}, action):
 		return f, nil
 	case m == http.MethodPost && action == "start":
-		if err := p.startable(c); err != nil {
+		if err := p.startable(c, func() (*imageInfo, error) { return s.inspectImage(ctx, c.Image) }); err != nil {
 			return nil, err
 		}
 		return f, nil
@@ -686,6 +700,7 @@ func readBody(req *http.Request) ([]byte, error) {
 // container is what the proxy needs to know of a container.
 type container struct {
 	ID     string `json:"Id"`
+	Image  string // its ID
 	Config struct {
 		Labels map[string]string
 	}
@@ -700,11 +715,17 @@ type container struct {
 		Devices     []struct{ PathOnHost string }
 	}
 	Mounts []struct {
-		Type   string
-		Source string
-		RW     bool
+		Type        string
+		Name        string
+		Source      string
+		Destination string
+		Driver      string
+		RW          bool
 	}
 }
+
+// anonymousRE is the name that Docker gives a volume of its own making.
+var anonymousRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // jobContainer finds the container that ref names, which must be a job's.
 // Docker takes a full ID, a name or the start of an ID; what is done next
@@ -723,8 +744,8 @@ func (s *Server) jobContainer(ctx context.Context, p *Policy, ref string) (*cont
 }
 
 // startable checks again, before it starts, what a job's container was made
-// with.
-func (p *Policy) startable(c *container) error {
+// with. image inspects the container's image.
+func (p *Policy) startable(c *container, image func() (*imageInfo, error)) error {
 	h := c.HostConfig
 	switch {
 	case h.Privileged:
@@ -744,7 +765,21 @@ func (p *Policy) startable(c *container) error {
 			return refuse("the container has device %s", d.PathOnHost)
 		}
 	}
+	var img *imageInfo
 	for _, mt := range c.Mounts {
+		if mt.Type == "volume" {
+			// Docker makes a volume of its own for each VOLUME of the
+			// image, which only this container has.
+			if img == nil {
+				var err error
+				if img, err = image(); err != nil {
+					return err
+				}
+			}
+			if _, ok := img.Config.Volumes[mt.Destination]; ok && mt.Driver == "local" && anonymousRE.MatchString(mt.Name) {
+				continue
+			}
+		}
 		if mt.Type != "bind" {
 			return refuse("the container has a mount of type %s", mt.Type)
 		}
@@ -753,6 +788,22 @@ func (p *Policy) startable(c *container) error {
 		}
 	}
 	return nil
+}
+
+// inspectImage looks at an image that a job's container is to have, or has.
+func (s *Server) inspectImage(ctx context.Context, ref string) (*imageInfo, error) {
+	var img imageInfo
+	if !validRef(ref) {
+		return nil, &notFound{"image", ref}
+	}
+	status, err := s.lookup(ctx, "/images/"+ref+"/json", &img)
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusNotFound || !idRE.MatchString(img.ID) {
+		return nil, &notFound{"image", ref}
+	}
+	return &img, nil
 }
 
 // jobNetwork finds the network that ref names, which must be a job's.
@@ -790,11 +841,38 @@ func (s *Server) jobImage(ctx context.Context, p *Policy, ref string) error {
 // lookup asks Docker for path, and decodes the answer into out. It returns
 // the status, and an error only if Docker could not answer.
 func (s *Server) lookup(ctx context.Context, path string, out any) (int, error) {
+	return s.m.lookup(ctx, path, out)
+}
+
+// driverPeriod is how long the proxy goes by what Docker said of its cgroup
+// driver.
+const driverPeriod = 5 * time.Minute
+
+// systemd reports whether Docker's cgroup driver is systemd, as Docker said
+// within driverPeriod.
+func (m *Manager) systemd(ctx context.Context) (bool, error) {
+	m.driverMu.Lock()
+	defer m.driverMu.Unlock()
+	if !m.driverAt.IsZero() && time.Since(m.driverAt) < driverPeriod {
+		return m.driverSystemd, nil
+	}
+	var info struct{ CgroupDriver string }
+	if _, err := m.lookup(ctx, "/info", &info); err != nil {
+		return false, err
+	}
+	if info.CgroupDriver == "" {
+		return false, errors.New("Docker did not say what its cgroup driver is") //nolint:staticcheck // a name
+	}
+	m.driverSystemd, m.driverAt = info.CgroupDriver == "systemd", time.Now()
+	return m.driverSystemd, nil
+}
+
+func (m *Manager) lookup(ctx context.Context, path string, out any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil) //nolint:gosec // Docker's own socket
 	if err != nil {
 		return 0, err
 	}
-	resp, err := s.m.client.Do(req) //nolint:gosec // Docker's own socket
+	resp, err := m.client.Do(req) //nolint:gosec // Docker's own socket
 	if err != nil {
 		return 0, errors.New("Docker cannot be reached") //nolint:staticcheck // a name
 	}
@@ -842,16 +920,25 @@ func (p *Policy) forceLabel(q url.Values) error {
 	return nil
 }
 
+// infoFields are what the proxy passes on of Docker's info: what the docker
+// command shows of the server, and HTCondor and the component's scripts
+// read, such as the cgroup driver.
+var infoFields = []string{"ServerVersion", "CgroupDriver", "CgroupVersion", "OSType", "OperatingSystem", "OSVersion",
+	"Architecture", "KernelVersion", "NCPU", "MemTotal", "Driver"}
+
 // redactInfo leaves out of Docker's info what jobs have no use for.
 func redactInfo(data []byte) ([]byte, error) {
 	var info map[string]json.RawMessage
 	if err := json.Unmarshal(data, &info); err != nil {
 		return nil, err
 	}
-	for _, k := range []string{"HttpProxy", "HttpsProxy", "NoProxy", "Labels", "RegistryConfig", "Plugins"} {
-		delete(info, k)
+	out := map[string]json.RawMessage{}
+	for _, k := range infoFields {
+		if v, ok := info[k]; ok {
+			out[k] = v
+		}
 	}
-	return json.Marshal(info)
+	return json.Marshal(out)
 }
 
 // names keeps those of the names that a job may use.
@@ -906,7 +993,8 @@ func (p *Policy) filterImage(ref string, data []byte) ([]byte, error) {
 	return json.Marshal(img)
 }
 
-// filterNetworks keeps the networks that jobs may be on.
+// filterNetworks keeps the networks that jobs may be on, without what is on
+// them.
 func (p *Policy) filterNetworks(data []byte) ([]byte, error) {
 	var list []map[string]json.RawMessage
 	if err := json.Unmarshal(data, &list); err != nil {
@@ -917,10 +1005,49 @@ func (p *Policy) filterNetworks(data []byte) ([]byte, error) {
 		var name string
 		_ = json.Unmarshal(n["Name"], &name)
 		if slices.Contains(p.Networks, name) {
+			for _, k := range []string{"Containers", "Services", "Peers"} {
+				delete(n, k)
+			}
 			out = append(out, n)
 		}
 	}
 	return json.Marshal(out)
+}
+
+// filterNetwork keeps of what is on a job's network only the containers of
+// jobs.
+func (s *Server) filterNetwork(p *Policy, data []byte) ([]byte, error) {
+	var n map[string]json.RawMessage
+	if err := json.Unmarshal(data, &n); err != nil {
+		return nil, err
+	}
+	for _, k := range []string{"Services", "Peers"} {
+		delete(n, k)
+	}
+	var on map[string]json.RawMessage
+	if raw, ok := n["Containers"]; ok && json.Unmarshal(raw, &on) == nil && len(on) > 0 {
+		q := url.Values{}
+		if err := p.forceLabel(q); err != nil {
+			return nil, err
+		}
+		q.Set("all", "1")
+		ctx, cancel := context.WithTimeout(context.Background(), lookupLimit)
+		defer cancel()
+		var jobs []struct {
+			ID string `json:"Id"`
+		}
+		if _, err := s.lookup(ctx, "/containers/json?"+q.Encode(), &jobs); err != nil {
+			return nil, err
+		}
+		kept := map[string]json.RawMessage{}
+		for _, j := range jobs {
+			if v, ok := on[j.ID]; ok {
+				kept[j.ID] = v
+			}
+		}
+		n["Containers"], _ = json.Marshal(kept)
+	}
+	return json.Marshal(n)
 }
 
 // limiter spaces out the reports of refusals.

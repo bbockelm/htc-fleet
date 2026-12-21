@@ -50,18 +50,18 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	info, err := docker.New(*upstream).Info(ctx)
-	if err != nil {
+	if _, err := docker.New(*upstream).Info(ctx); err != nil {
 		return err
 	}
 	name, digest, _ := strings.Cut(c.Image, "@")
 	if colon := strings.LastIndex(name, ":"); colon > strings.LastIndex(name, "/") {
 		name = name[:colon]
 	}
-	p, err := dockerproxy.ForComponent(&c, name+"@"+digest, *gpus, *apparmor, info.CgroupDriver == "systemd")
+	p, err := dockerproxy.ForComponent(&c, name+"@"+digest, *gpus, *apparmor)
 	if err != nil {
 		return err
 	}
+	p.Reserved = []string{c.Name, "htc-" + c.Name}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	m := dockerproxy.New(*upstream, *dir, log, func(r dockerproxy.Refusal) {
 		fmt.Fprintf(os.Stderr, "refused %s for %s: %s (%d more)\n", r.Request, r.Component, r.Reason, r.Repeats)

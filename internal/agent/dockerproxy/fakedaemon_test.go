@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,7 @@ type fakeDaemon struct {
 	loaded     []string          // names in archives that were loaded
 	waits      chan struct{}     // closed to end every wait
 	apiVersion string            // what _ping and version say
+	driver     string            // the cgroup driver, as info says
 }
 
 type seenRequest struct {
@@ -44,15 +46,18 @@ type seenRequest struct {
 }
 
 type fakeBox struct {
-	ID, Name   string
-	Labels     map[string]string
-	HostConfig map[string]any
-	Mounts     []map[string]any
+	ID, Name, Image string
+	Labels          map[string]string
+	HostConfig      map[string]any
+	Mounts          []map[string]any
 }
 
 type fakeImage struct {
 	ID                    string
 	RepoTags, RepoDigests []string
+	Labels                map[string]string
+	Env                   []string
+	Volumes               map[string]struct{}
 }
 
 // shortDir is a directory whose name leaves room for a socket's.
@@ -69,7 +74,7 @@ func shortDir(t *testing.T) string {
 func newFakeDaemon(t *testing.T) *fakeDaemon {
 	t.Helper()
 	f := &fakeDaemon{t: t, socket: filepath.Join(shortDir(t), "d.sock"), containers: map[string]*fakeBox{},
-		execs: map[string]string{}, waits: make(chan struct{}), apiVersion: fakeMaxAPI}
+		execs: map[string]string{}, waits: make(chan struct{}), apiVersion: fakeMaxAPI, driver: "systemd"}
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", f.socket)
 	if err != nil {
 		t.Fatal(err)
@@ -191,8 +196,11 @@ func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 	case p == "/version":
 		jsonAnswer(w, 200, map[string]string{"Version": "27.0.0", "ApiVersion": f.apiVersion})
 	case p == "/info":
-		jsonAnswer(w, 200, map[string]any{"CgroupDriver": "systemd", "HttpProxy": "http://owner:secret@proxy", "Name": "host",
-			"Swarm": map[string]any{"ControlAvailable": false}})
+		f.mu.Lock()
+		driver := f.driver
+		f.mu.Unlock()
+		jsonAnswer(w, 200, map[string]any{"CgroupDriver": driver, "HttpProxy": "http://owner:secret@proxy", "Name": "host",
+			"Swarm": map[string]any{"ControlAvailable": false}, "ServerVersion": "27.0.0"})
 	case p == "/events":
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(200)
@@ -212,13 +220,14 @@ func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 		jsonAnswer(w, 200, map[string]any{"ContainersDeleted": []string{}})
 	case p == "/containers/create":
 		var cfg struct {
+			Image      string
 			Labels     map[string]string
 			HostConfig map[string]any
 		}
 		_ = json.Unmarshal(body, &cfg)
 		f.mu.Lock()
 		b := f.addLocked(r.URL.Query().Get("name"), false, cfg.HostConfig)
-		b.Labels = cfg.Labels
+		b.Labels, b.Image = cfg.Labels, cfg.Image
 		f.mu.Unlock()
 		jsonAnswer(w, http.StatusCreated, map[string]any{"Id": b.ID})
 	case parts[0] == "containers" && len(parts) >= 2:
@@ -246,7 +255,8 @@ func (f *fakeDaemon) serveObjects(w http.ResponseWriter, r *http.Request, p stri
 	case parts[0] == "images" && r.Method == http.MethodGet && strings.HasSuffix(p, "/json"):
 		ref := strings.TrimSuffix(strings.TrimPrefix(p, "/images/"), "/json")
 		if img := f.image(ref); img != nil {
-			jsonAnswer(w, 200, map[string]any{"Id": img.ID, "RepoTags": img.RepoTags, "RepoDigests": img.RepoDigests, "Architecture": "amd64"})
+			jsonAnswer(w, 200, map[string]any{"Id": img.ID, "RepoTags": img.RepoTags, "RepoDigests": img.RepoDigests, "Architecture": "amd64",
+				"Config": map[string]any{"Labels": img.Labels, "Env": img.Env, "Volumes": img.Volumes}})
 			return
 		}
 		notFoundAnswer(w, "image")
@@ -259,7 +269,15 @@ func (f *fakeDaemon) serveObjects(w http.ResponseWriter, r *http.Request, p stri
 	case parts[0] == "networks" && len(parts) == 2:
 		for _, n := range [][2]string{{"jobs", "n1"}, {"owners", "n2"}, {"none", "n3"}} {
 			if parts[1] == n[0] || parts[1] == n[1] {
-				jsonAnswer(w, 200, map[string]string{"Name": n[0], "Id": n[1], "Driver": "bridge"})
+				on := map[string]any{}
+				f.mu.Lock()
+				for _, b := range f.containers {
+					if b.HostConfig["NetworkMode"] == n[0] {
+						on[b.ID] = map[string]string{"Name": b.Name, "IPv4Address": "10.0.0.2/24"}
+					}
+				}
+				f.mu.Unlock()
+				jsonAnswer(w, 200, map[string]any{"Name": n[0], "Id": n[1], "Driver": "bridge", "Containers": on})
 				return
 			}
 		}
@@ -275,7 +293,7 @@ func (f *fakeDaemon) image(ref string) *fakeImage {
 	for i := range f.images {
 		img := &f.images[i]
 		if img.ID == ref || strings.HasPrefix(strings.TrimPrefix(img.ID, "sha256:"), ref) ||
-			strings.Contains(strings.Join(append(img.RepoTags, img.RepoDigests...), "\n")+"\n", ref+"\n") {
+			slices.Contains(img.RepoTags, ref) || slices.Contains(img.RepoDigests, ref) {
 			return img
 		}
 	}
@@ -305,7 +323,7 @@ func (f *fakeDaemon) containerAction(w http.ResponseWriter, r *http.Request, ref
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	case action == "json":
-		jsonAnswer(w, 200, map[string]any{"Id": b.ID, "Name": "/" + b.Name, "Config": map[string]any{"Labels": b.Labels},
+		jsonAnswer(w, 200, map[string]any{"Id": b.ID, "Name": "/" + b.Name, "Image": b.Image, "Config": map[string]any{"Labels": b.Labels},
 			"HostConfig": b.HostConfig, "Mounts": b.Mounts, "State": map[string]any{"Running": false, "ExitCode": 0}})
 	case action == "attach":
 		hijack(w, r, "attached:")

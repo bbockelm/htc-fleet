@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"path"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/htcondor/golang-htcondor/audit"
@@ -46,7 +47,32 @@ func (a *Agent) refusedJob(r dockerproxy.Refusal) {
 // jobPolicy is what the component's jobs may have on this machine.
 func (m *maker) jobPolicy(profile string) (*dockerproxy.Policy, error) {
 	c := m.part.c
-	return dockerproxy.ForComponent(c, pinned(c.Image), m.gpus, profile, m.info.CgroupDriver == "systemd")
+	p, err := dockerproxy.ForComponent(c, pinned(c.Image), m.gpus, profile)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range m.jobLabels {
+		p.JobLabels = addOnce(p.JobLabels, l)
+	}
+	p.Reserved = m.reserved
+	return p, nil
+}
+
+// jobLabelsAndNames are the job labels of the components that may have
+// containers here, and the names of the components and their containers.
+func (e *engine) jobLabelsAndNames() (labels, names []string) {
+	labels = e.store.get().JobLabels
+	if g := e.goal.plan; g != nil {
+		for _, c := range g.rel.Components {
+			if c.JobLabel != "" {
+				labels = addOnce(labels, c.JobLabel)
+			}
+			names = append(names, c.Name, e.cfg.containerPrefix+c.Name)
+		}
+	}
+	slices.Sort(labels)
+	slices.Sort(names)
+	return labels, slices.Compact(names)
 }
 
 // serveJobs serves the socket of each container that has one, as the label

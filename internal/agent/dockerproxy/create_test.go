@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // starter is what the starter, through the docker wrapper, asks for: the
@@ -260,7 +261,12 @@ func TestCreateAddsWhatIsAlwaysThere(t *testing.T) {
 		!slices.Equal(sent.HostConfig.SecurityOpt, []string{"no-new-privileges"}) || sent.HostConfig.CgroupParent != "htc.slice" {
 		t.Fatalf("sent %+v", sent)
 	}
-	r.change(func(p *Policy) { p.Systemd = false })
+	r.d.mu.Lock()
+	r.d.driver = "cgroupfs"
+	r.d.mu.Unlock()
+	r.m.driverMu.Lock()
+	r.m.driverAt = time.Time{} // as when driverPeriod has passed
+	r.m.driverMu.Unlock()
 	if got := r.do("POST", api+"/containers/create", body); got.status != http.StatusCreated {
 		t.Fatalf("%d %s", got.status, got.body)
 	}

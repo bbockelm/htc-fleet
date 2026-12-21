@@ -117,13 +117,14 @@ func TestSocketForJobs(t *testing.T) {
 		want := &dockerproxy.Policy{
 			Label: "job=yes", Images: []string{"reg.test/jobs/"}, OwnImage: image("ep-1"),
 			Networks: []string{"none", "jobs"}, Binds: []dockerproxy.Bind{{Path: src + "/execute", Writable: true}},
-			Devices: []string{"/dev/fuse"}, MinUID: 1000,
+			Devices: []string{"/dev/fuse"}, MinUID: 1000, JobLabels: []string{"job=yes"},
+			Reserved: []string{"ep", "htc-ep", "vpn", "htc-vpn"},
 		}
 		got := first.ep()
 		if got == nil {
 			t.Fatal("no socket for ep")
 		}
-		want.Systemd = got.Systemd // the fake Docker's cgroup driver is not the point
+		slices.Sort(want.Reserved)
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("policy\n got %+v\nwant %+v", got, want)
 		}

@@ -125,18 +125,22 @@ func reloadHash(c *release.Component) string {
 // maker makes one container. It has all it needs, so that it can work on the
 // side.
 type maker struct {
-	docker      dockerAPI
-	jobs        jobSockets
-	cfg         *Config
-	files       *shared
-	collector   *collector
-	info        docker.Info
-	store       *store
-	pull        func(context.Context, string) error
-	loadProfile func(ctx context.Context, component, text string) (string, error)
-	gpus        bool // the host has GPUs to give
-	part        *part
-	token       string // empty if there is none
+	docker dockerAPI
+	jobs   jobSockets
+	// jobLabels and reserved go into the policy of a socket for jobs: the
+	// job labels of every component, and the names of components and their
+	// containers.
+	jobLabels, reserved []string
+	cfg                 *Config
+	files               *shared
+	collector           *collector
+	info                docker.Info
+	store               *store
+	pull                func(context.Context, string) error
+	loadProfile         func(ctx context.Context, component, text string) (string, error)
+	gpus                bool // the host has GPUs to give
+	part                *part
+	token               string // empty if there is none
 }
 
 func (e *engine) newMaker(p *part) *maker {
@@ -146,6 +150,9 @@ func (e *engine) newMaker(p *part) *maker {
 	}
 	if p.c.TokenFile != "" && e.tokens.valid() {
 		m.token = e.tokens.current.Token
+	}
+	if p.c.DockerJobs != nil {
+		m.jobLabels, m.reserved = e.jobLabelsAndNames()
 	}
 	return m
 }

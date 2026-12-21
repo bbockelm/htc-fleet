@@ -218,10 +218,30 @@ var (
 	}
 )
 
+// imageInfo is what the proxy needs to know of an image.
+type imageInfo struct {
+	ID     string `json:"Id"`
+	Config struct {
+		Labels  map[string]string
+		Env     []string
+		Volumes map[string]struct{}
+	}
+}
+
+// creating is what a create request is checked against, besides the
+// policy.
+type creating struct {
+	// image inspects an image.
+	image func(ref string) (*imageInfo, error)
+	// systemd says that Docker's cgroup driver is systemd.
+	systemd bool
+}
+
 // create checks the body of a create request, and returns what goes on to
-// Docker: the job's label added, and no-new-privileges, every capability
-// dropped but those allowed, and a cgroup within htc.slice.
-func (p *Policy) create(body []byte) ([]byte, error) {
+// Docker: the image by the ID that was checked, the job's label added, and
+// no-new-privileges, every capability dropped but those allowed, and a
+// cgroup within htc.slice.
+func (p *Policy) create(body []byte, how creating) ([]byte, error) {
 	if err := uniqueKeys("the container", body); err != nil {
 		return nil, err
 	}
@@ -235,6 +255,19 @@ func (p *Policy) create(body []byte) ([]byte, error) {
 	}
 	if !p.image(image) {
 		return nil, refuse("a job may not use image %q", image)
+	}
+	// Docker gives the container the image's labels and environment. The
+	// image is checked, and goes on by its ID, so that the name cannot be
+	// given to another in between.
+	img, err := how.image(image)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.imageLabels(img.Config.Labels); err != nil {
+		return nil, err
+	}
+	if err := p.imageEnv(img.Config.Env); err != nil {
+		return nil, err
 	}
 	user, err := top.str("User")
 	if err != nil {
@@ -256,7 +289,7 @@ func (p *Policy) create(body []byte) ([]byte, error) {
 	if err := p.labels(top); err != nil {
 		return nil, err
 	}
-	host, err := p.hostConfig(top["HostConfig"])
+	host, err := p.hostConfig(top["HostConfig"], how.systemd)
 	if err != nil {
 		return nil, err
 	}
@@ -272,11 +305,9 @@ func (p *Policy) create(body []byte) ([]byte, error) {
 	if nc != nil {
 		top.set("NetworkingConfig", nc)
 	}
-	top.set("Image", image)
+	top.set("Image", img.ID)
 	top.set("User", user)
-	if env != nil {
-		top.set("Env", env)
-	}
+	top.set("Env", p.jobEnv(env))
 	top.set("HostConfig", host)
 	return json.Marshal(top)
 }
@@ -289,12 +320,17 @@ func (p *Policy) labels(top object) error {
 			return refuse("Labels is not an object of strings")
 		}
 	}
+	key, value := p.labelKV()
 	for k := range labels {
 		if strings.HasPrefix(strings.ToLower(k), policy.ReservedLabelPrefix) {
 			return refuse("a job's container may not have label %s", k)
 		}
+		for _, l := range p.JobLabels {
+			if other, _, _ := strings.Cut(l, "="); strings.EqualFold(k, other) && k != key {
+				return refuse("a job's container may not have label %s, which marks the containers of jobs", k)
+			}
+		}
 	}
-	key, value := p.labelKV()
 	labels[key] = value
 	top.set("Labels", labels)
 	return nil
@@ -348,7 +384,7 @@ func mustJSON(v any) json.RawMessage {
 }
 
 // hostConfig checks HostConfig, and returns it as it goes to Docker.
-func (p *Policy) hostConfig(raw json.RawMessage) (object, error) {
+func (p *Policy) hostConfig(raw json.RawMessage, systemd bool) (object, error) {
 	if raw == nil {
 		raw = json.RawMessage("{}")
 	}
@@ -414,7 +450,7 @@ func (p *Policy) hostConfig(raw json.RawMessage) (object, error) {
 	if err != nil {
 		return nil, err
 	}
-	parent, err := p.cgroupParent(asked)
+	parent, err := cgroupParent(asked, systemd)
 	if err != nil {
 		return nil, err
 	}

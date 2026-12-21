@@ -50,13 +50,20 @@ func newRig(t *testing.T, opts ...func(*Manager)) *rig {
 		Networks: []string{"none", "jobs"}, DNS: []string{"10.77.0.1"},
 		Binds:   []Bind{{Path: r.execute, Writable: true}, {Path: r.cache}},
 		Devices: []string{"/dev/fuse"}, GPUs: true, AppArmor: "htc-ep",
-		Env: []string{"NVIDIA_DRIVER_CAPABILITIES=compute,utility"}, MinUID: 1900000000, Systemd: true,
+		Env: []string{"NVIDIA_DRIVER_CAPABILITIES=compute,utility"}, MinUID: 1900000000,
 	}
 	sum, err := SeccompHash(`{"defaultAction": "SCMP_ACT_ERRNO"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.policy.Seccomp = sum
+	r.policy.JobLabels = []string{r.policy.Label, "other.job=yes"}
+	r.policy.Reserved = []string{"ep", "htc-ep", "vpn", "htc-vpn"}
+	r.d.images = []fakeImage{
+		{ID: "sha256:" + strings.Repeat("1", 64), RepoTags: []string{"chtc-job/ubuntu:24.04"}},
+		{ID: "sha256:" + strings.Repeat("2", 64), RepoTags: []string{"htcondor.org/alice/ubuntu:24.04"}},
+		{ID: "sha256:" + strings.Repeat("3", 64), RepoDigests: []string{r.policy.OwnImage}},
+	}
 	r.m = New(r.d.socket, filepath.Join(root, "run"), slog.New(slog.DiscardHandler), func(f Refusal) {
 		r.mu.Lock()
 		defer r.mu.Unlock()

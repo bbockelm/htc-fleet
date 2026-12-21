@@ -60,8 +60,12 @@ type Policy struct {
 	// MinUID is the lowest user and group number that a job's container
 	// may run as. It is at least 1.
 	MinUID int `json:"min_uid,omitempty"`
-	// Systemd says that Docker's cgroup driver is systemd.
-	Systemd bool `json:"systemd,omitempty"`
+	// JobLabels are the KEY=VALUE labels of the jobs of every component,
+	// this one's included. No other container may have their keys.
+	JobLabels []string `json:"job_labels,omitempty"`
+	// Reserved are names that a job's container may not have: those of the
+	// components and their containers.
+	Reserved []string `json:"reserved,omitempty"`
 }
 
 // Bind is a host path that jobs' containers may mount.
@@ -73,15 +77,16 @@ type Bind struct {
 // ForComponent is the policy of a component with docker_jobs. image is the
 // component's own image by digest; gpus says that the component has the
 // host's GPUs; apparmor is the name of the component's AppArmor profile, if
-// it has one in place; systemd says that Docker's cgroup driver is systemd.
-func ForComponent(c *release.Component, image string, gpus bool, apparmor string, systemd bool) (*Policy, error) {
+// it has one in place. The caller fills in JobLabels and Reserved.
+func ForComponent(c *release.Component, image string, gpus bool, apparmor string) (*Policy, error) {
 	j := c.DockerJobs
 	if j == nil {
 		return nil, errors.New("the component has no docker_jobs")
 	}
 	p := &Policy{
 		Label: c.JobLabel, Images: j.Images, OwnImage: image, Networks: j.Networks, DNS: j.DNS,
-		Devices: j.Devices, GPUs: j.GPUs && gpus, CapAdd: j.CapAdd, Env: j.Env, MinUID: j.MinUID, Systemd: systemd,
+		Devices: j.Devices, GPUs: j.GPUs && gpus, CapAdd: j.CapAdd, Env: j.Env, MinUID: j.MinUID,
+		JobLabels: []string{c.JobLabel},
 	}
 	for _, b := range j.Binds {
 		p.Binds = append(p.Binds, Bind{Path: b.Path, Writable: b.Writable})
@@ -226,21 +231,21 @@ func (p *Policy) capAllowed(name string) bool {
 var slicePattern = regexp.MustCompile(`^htc(-[A-Za-z0-9_]+)*\.slice$`)
 
 // cgroupParent is what a job's container gets: within htc.slice, as the
-// container of the component is.
-func (p *Policy) cgroupParent(asked string) (string, error) {
+// container of the component is. systemd says that Docker's cgroup driver
+// is systemd, which takes a slice's name; cgroupfs takes a path.
+func cgroupParent(asked string, systemd bool) (string, error) {
 	switch {
-	case asked == "" && p.Systemd:
+	case asked == "" && systemd:
 		return "htc.slice", nil
 	case asked == "":
 		return "/htc.slice", nil
-	case strings.HasPrefix(asked, "/"):
-		if path.Clean(asked) == asked && (asked == "/htc.slice" || strings.HasPrefix(asked, "/htc.slice/")) {
-			return asked, nil
-		}
-	case slicePattern.MatchString(asked):
+	case systemd && slicePattern.MatchString(asked):
+		return asked, nil
+	case !systemd && strings.HasPrefix(asked, "/") && path.Clean(asked) == asked &&
+		(asked == "/htc.slice" || strings.HasPrefix(asked, "/htc.slice/")):
 		return asked, nil
 	}
-	return "", refuse("a job's container may not be in cgroup %s, which is outside htc.slice", asked)
+	return "", refuse("a job's container may not be in cgroup %s, which is not within htc.slice as Docker's cgroup driver names it", asked)
 }
 
 // env checks a container's environment.
@@ -250,6 +255,84 @@ func (p *Policy) env(entries []string) error {
 		if strings.HasPrefix(strings.ToUpper(name), "NVIDIA_") && !slices.Contains(p.Env, e) {
 			return refuse("a job may not set %s", name)
 		}
+	}
+	return nil
+}
+
+// The variables of NVIDIA's container runtime that say which GPUs and
+// which of their drivers' libraries a container gets.
+const (
+	nvidiaDevices      = "NVIDIA_VISIBLE_DEVICES"
+	nvidiaCapabilities = "NVIDIA_DRIVER_CAPABILITIES"
+)
+
+// nvidiaHarmless are variables of NVIDIA's container runtime that an image
+// may set: they only ask that the driver be recent enough, or name the
+// image. Images for CUDA set them.
+var nvidiaHarmless = []string{"NVIDIA_REQUIRE_", "NVIDIA_DISABLE_REQUIRE", "NVIDIA_PRODUCT_NAME"}
+
+// jobEnv adds to a container's environment, which env has checked, what
+// NVIDIA's container runtime would otherwise take from the image: no GPUs
+// unless the policy gives them, and only the driver capabilities that it
+// allows.
+func (p *Policy) jobEnv(entries []string) []string {
+	has := func(name string) bool {
+		return slices.ContainsFunc(entries, func(e string) bool { return strings.HasPrefix(e, name+"=") })
+	}
+	out := slices.Clone(entries)
+	if !p.GPUs && !has(nvidiaDevices) {
+		out = append(out, nvidiaDevices+"=void")
+	}
+	if !has(nvidiaCapabilities) {
+		caps := nvidiaCapabilities + "=compute,utility"
+		if i := slices.IndexFunc(p.Env, func(e string) bool { return strings.HasPrefix(e, nvidiaCapabilities+"=") }); i >= 0 {
+			caps = p.Env[i]
+		}
+		out = append(out, caps)
+	}
+	return out
+}
+
+// imageEnv checks the environment that an image gives its containers.
+// NVIDIA's variables are as for a job's own, but for those that jobEnv
+// sets in its place, and those that are harmless.
+func (p *Policy) imageEnv(entries []string) error {
+	for _, e := range entries {
+		name, _, _ := strings.Cut(e, "=")
+		upper := strings.ToUpper(name)
+		switch {
+		case !strings.HasPrefix(upper, "NVIDIA_"), slices.Contains(p.Env, e):
+		case name == nvidiaCapabilities, name == nvidiaDevices:
+		case slices.ContainsFunc(nvidiaHarmless, func(h string) bool { return strings.HasPrefix(name, h) }):
+		default:
+			return refuse("a job's image may not set %s", name)
+		}
+	}
+	return nil
+}
+
+// imageLabels checks the labels that an image gives its containers: none
+// with the agent's prefix, nor the key of a job's label, which only the
+// proxy gives.
+func (p *Policy) imageLabels(labels map[string]string) error {
+	for k := range labels {
+		if strings.HasPrefix(strings.ToLower(k), policy.ReservedLabelPrefix) {
+			return refuse("a job's image may not have label %s", k)
+		}
+		for _, l := range p.JobLabels {
+			if key, _, _ := strings.Cut(l, "="); strings.EqualFold(k, key) {
+				return refuse("a job's image may not have label %s, which marks the containers of jobs", k)
+			}
+		}
+	}
+	return nil
+}
+
+// containerName checks the name that a job's container is to have.
+func (p *Policy) containerName(name string) error {
+	n := strings.TrimPrefix(name, "/")
+	if strings.HasPrefix(strings.ToLower(n), "htc-") || slices.ContainsFunc(p.Reserved, func(r string) bool { return strings.EqualFold(r, n) }) {
+		return refuse("a job's container may not be named %s", n)
 	}
 	return nil
 }
