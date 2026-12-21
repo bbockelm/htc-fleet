@@ -635,6 +635,10 @@
         "text": "gave an app an access token"
       },
       {
+        "name": "fleet.app.revoked",
+        "text": "ended an app's access to read machines as a person"
+      },
+      {
         "name": "fleet.access.refused",
         "text": "was refused"
       },

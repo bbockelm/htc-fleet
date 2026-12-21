@@ -14,6 +14,7 @@ const mine: [string, string][] = [
   ['/teams', 'Teams'],
   ['/institutions', 'Institutions'],
   ['/add', 'Add a machine'],
+  ['/apps', 'Connected apps'],
 ];
 const staff: [string, string][] = [
   ['/fleet', 'Fleet'],

@@ -18,6 +18,8 @@ const login: AppLogin = {
   created_at: new Date().toISOString(),
   expires_at: '',
   staff: false,
+  idle_seconds: 14 * 86_400,
+  lifetime_seconds: 90 * 86_400,
 };
 
 function show(l: AppLogin) {
@@ -43,6 +45,7 @@ describe('the page that connects an app', () => {
     expect(screen.getByText('localhost:33418')).toBeInTheDocument();
     expect(screen.getByText(/It can see your machines/)).toBeInTheDocument();
     expect(screen.getByText('It cannot change anything.')).toBeInTheDocument();
+    expect(screen.getByText(/ends after 14 days without use, 90 days after you allow it/)).toBeInTheDocument();
     const to = vi.spyOn(leave, 'to').mockImplementation(() => {});
     const decide = vi.spyOn(api, 'decideAppLogin').mockResolvedValue({ state: 'approved', redirect: 'http://localhost:33418/callback?code=c' });
     fireEvent.click(screen.getByRole('button', { name: 'Allow it to read as me' }));

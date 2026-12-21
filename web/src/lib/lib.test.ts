@@ -1,13 +1,16 @@
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from './api';
-import { ago, count, fromLocal, memory, personText, shortImage, shortKey, shortPrincipal, size, toLocal } from './format';
+import { ago, count, fromLocal, lasting, memory, personText, shortImage, shortKey, shortPrincipal, size, toLocal } from './format';
 import { useResolvedParams } from './useResolvedParams';
 
 const nav = vi.hoisted(() => ({ params: {} as Record<string, string>, path: '/' }));
 vi.mock('next/navigation', () => ({ useParams: () => nav.params, usePathname: () => nav.path }));
 
 describe('format', () => {
+  it('says how long something lasts', () => {
+    expect([lasting(14 * 86_400), lasting(86_400), lasting(7200), lasting(90), lasting(1)]).toEqual(['14 days', '1 day', '2 hours', '2 minutes', '1 minute']);
+  });
   it('says how long ago', () => {
     const now = Date.parse('2026-05-01T12:00:00Z');
     expect(ago(null, now)).toBe('never');

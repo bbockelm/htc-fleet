@@ -189,6 +189,8 @@ func (s *Server) appRoutes() []route {
 		{"GET", authorizePath, anyone, s.oauthAuthorize},
 		{"GET", webPrefix + "/app-logins/{id}", signedIn, s.webAppLogin},
 		{"POST", webPrefix + "/app-logins/{id}", signedIn, s.webDecideAppLogin},
+		{"GET", webPrefix + "/apps", signedIn, s.webAppGrants},
+		{"POST", webPrefix + "/apps/{id}/revoke", signedIn, s.webRevokeAppGrant},
 		// Every tool there only reads: see mcpServer.
 		{"", mcpPath, mcpReader, s.serveMCP},
 	}

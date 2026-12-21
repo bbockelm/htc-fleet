@@ -456,7 +456,7 @@ func (s *Server) pruneOnce(ctx context.Context) error {
 		s.noteOmitted(ctx),
 		s.store.Prune(ctx, store.Lifetimes{SessionIdle: o.SessionIdle.D(), Session: o.SessionLifetime.D(),
 			Approval: s.cfg.Enrollment.ApprovalLifetime.D(), RoutineAudit: a.KeepRoutine.D(), Trail: a.KeepMachines.D(),
-			People: a.KeepPeople.D(), Login: loginLife, Activity: s.activityLimits().Keep}),
+			People: a.KeepPeople.D(), Login: loginLife, Activity: s.activityLimits().Keep, AppIdle: s.cfg.MCP.AppIdle.D()}),
 		s.logs.Prune())
 }
 

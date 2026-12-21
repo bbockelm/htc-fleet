@@ -71,7 +71,7 @@ type Config struct {
 	// in. Set only by the HTCondor form.
 	PublicLeaderboard bool `json:"-"`
 	// MCP serves the MCP endpoint, for apps that read as a person. Set only
-	// by the HTCondor form.
+	// by the HTCondor form; the JSON form has the defaults.
 	MCP MCP `json:"-"`
 
 	// AllowPlainHTTP permits an http public URL that is not loopback. Only
@@ -111,6 +111,9 @@ type MCP struct {
 	// domain with its subdomains, or only the subdomains if it begins with a
 	// dot.
 	ClientDomains []string
+	// An app's access ends AppIdle after its last use and AppLifetime after
+	// the person allowed it, whatever becomes of the browser session.
+	AppIdle, AppLifetime Duration
 }
 
 // Git is the repository of releases and profiles.
@@ -272,6 +275,7 @@ func loadJSON(path string) (*Config, error) {
 		return nil, err
 	}
 	c := file.config()
+	c.MCP.Enabled = knobMCP.Default()
 	dir, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
 		return nil, err
@@ -345,6 +349,8 @@ func (c *Config) Finish() error {
 	setDefault(&c.PoolTokens.Identity, "{host}@"+c.PoolTokens.TrustDomain)
 	setDefault(&c.PoolTokens.Lifetime, Duration(24*time.Hour))
 	setDefault(&c.Enrollment.ApprovalLifetime, Duration(14*24*time.Hour))
+	setDefault(&c.MCP.AppIdle, Duration(14*24*time.Hour))
+	setDefault(&c.MCP.AppLifetime, Duration(90*24*time.Hour))
 	const day = 24 * time.Hour
 	setDefault(&c.Audit.KeepRoutine, Duration(90*day))
 	setDefault(&c.Audit.KeepPeople, Duration(400*day))
@@ -541,6 +547,9 @@ func (c *Config) checkKeys() error {
 func (c *Config) checkRest() error {
 	var errs []error
 	n := c.Setting
+	if c.MCP.AppIdle.D() < time.Minute || c.MCP.AppLifetime.D() < time.Minute {
+		errs = append(errs, fmt.Errorf("%s and %s must be at least a minute", knobMCPAppIdle.Name(), knobMCPAppLifetime.Name()))
+	}
 	for _, scope := range c.PoolTokens.Scopes {
 		if err := mint.CheckScope(scope); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", n("pool_tokens.scopes"), err))

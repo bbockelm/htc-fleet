@@ -376,6 +376,23 @@ export interface AppLogin {
   created_at: string;
   expires_at: string;
   staff: boolean; // it would see every machine
+  // Its access would end this long after its last use, or after it is
+  // allowed, in seconds.
+  idle_seconds: number;
+  lifetime_seconds: number;
+}
+
+// ConnectedApp is an app that a person allowed to read machines as them.
+export interface ConnectedApp {
+  id: string;
+  app: string;
+  client_id: string;
+  client_host: string;
+  person: Person;
+  approved_at: string;
+  used_at: string;
+  ends_at: string; // unless it is used again sooner
+  staff: boolean; // it sees every machine
 }
 
 export interface Approval {
@@ -947,6 +964,8 @@ export const api = {
   appLogin: (request: string) => call<AppLogin>('GET', `/app-logins/${id(request)}`),
   decideAppLogin: (request: string, accept: boolean) =>
     call<{ state: 'approved' | 'refused'; redirect: string }>('POST', `/app-logins/${id(request)}`, { accept }),
+  connectedApps: (everyone: boolean) => call<{ apps: ConnectedApp[] }>('GET', everyone ? '/apps?everyone=true' : '/apps').then((r) => r.apps),
+  revokeApp: (app: string) => call('POST', `/apps/${id(app)}/revoke`),
   approvals: () => call<{ machines: Approval[] }>('GET', '/approvals').then((r) => r.machines),
   decideApproval: (m: string, approve: boolean) => call('POST', `/approvals/${id(m)}`, { approve }),
   grants: () => call<{ grants: Grant[] }>('GET', '/grants').then((r) => r.grants),

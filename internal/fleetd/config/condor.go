@@ -204,8 +204,9 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 			PerMachineMB: r.mb(knobActivityMachineMB),
 		},
 		PublicLeaderboard: knobPublicLeaderboard.Get(cc),
-		MCP:               MCP{Enabled: knobMCP.Get(cc), ClientDomains: knobMCPClientDomains.Get(cc)},
-		condor:            cc,
+		MCP: MCP{Enabled: knobMCP.Get(cc), ClientDomains: knobMCPClientDomains.Get(cc), AppIdle: r.duration(knobMCPAppIdle),
+			AppLifetime: r.duration(knobMCPAppLifetime)},
+		condor: cc,
 	}
 	r.poolTokens(c)
 	r.advertise(c)

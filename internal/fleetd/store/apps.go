@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -19,6 +21,12 @@ import (
 // clients, and their codes and tokens are kept in app_tokens, apart from those
 // of hosts: an authorization code, its PKCE request, access tokens and refresh
 // tokens. A code and its PKCE request have the same signature.
+//
+// Each person's approval of an app is a row of app_grants, which every code
+// and token of the approval names by its request_id. It records who approved
+// it and the groups that mattered as of groups_at, the person's sign-in then
+// or since, and ends on its own: idle for too long, at expires_at, or when it
+// is revoked. The browser session that approved it has no part in it.
 //
 // A refresh token that is used again after it was rotated ends its grant,
 // unless it was rotated less than RefreshReuseGrace ago: an app that sent
@@ -39,6 +47,20 @@ CREATE TABLE IF NOT EXISTS app_tokens (
 );
 CREATE INDEX IF NOT EXISTS app_tokens_request ON app_tokens(request_id, kind);
 CREATE INDEX IF NOT EXISTS app_tokens_expires ON app_tokens(expires_at);
+CREATE TABLE IF NOT EXISTS app_grants (
+	id         TEXT PRIMARY KEY,
+	request_id TEXT NOT NULL UNIQUE,
+	principal  TEXT NOT NULL,
+	name       TEXT NOT NULL,
+	client_id  TEXT NOT NULL,
+	app_name   TEXT NOT NULL,
+	groups     TEXT NOT NULL,
+	groups_at  INTEGER NOT NULL,
+	created_at INTEGER NOT NULL,
+	used_at    INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS app_grants_principal ON app_grants(principal);
 `
 
 // Kinds of rows in app_tokens.
@@ -228,8 +250,162 @@ func (o *OAuth) RevokeRefreshToken(ctx context.Context, requestID string) error 
 	return err
 }
 
-// RevokeApp ends every token of an app.
+// RevokeApp ends every grant and token of an app.
 func (o *OAuth) RevokeApp(ctx context.Context, clientID string) error {
-	_, err := o.s.conn(ctx).ExecContext(ctx, `DELETE FROM app_tokens WHERE client_id = ? AND kind IN (?, ?)`, clientID, appAccess, appRefresh)
+	c := o.s.conn(ctx)
+	_, err := c.ExecContext(ctx, `DELETE FROM app_tokens WHERE client_id = ? AND kind IN (?, ?)`, clientID, appAccess, appRefresh)
+	if err == nil {
+		_, err = c.ExecContext(ctx, `DELETE FROM app_grants WHERE client_id = ?`, clientID)
+	}
+	return err
+}
+
+// AppGrant is a person's approval of an app.
+type AppGrant struct {
+	ID        string // what people name it by
+	RequestID string // of its codes and tokens
+	Principal string // who approved it
+	Name      string
+	ClientID  string
+	AppName   string
+	// Groups are those that mattered when the person signed in at GroupsAt,
+	// for the approval or since.
+	Groups    []string
+	GroupsAt  time.Time
+	CreatedAt time.Time
+	UsedAt    time.Time // to the minute
+	ExpiresAt time.Time // at the latest
+}
+
+// Ends is when g ends if it is not used again, with idle.
+func (g *AppGrant) Ends(idle time.Duration) time.Time {
+	return minTime(g.ExpiresAt, g.UsedAt.Add(idle))
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+const appGrantColumns = `id, request_id, principal, name, client_id, app_name, groups, groups_at, created_at, used_at, expires_at`
+
+func scanAppGrant(row interface{ Scan(...any) error }) (*AppGrant, error) {
+	var g AppGrant
+	var groups string
+	var groupsAt, created, used, expires int64
+	if err := row.Scan(&g.ID, &g.RequestID, &g.Principal, &g.Name, &g.ClientID, &g.AppName, &groups, &groupsAt, &created, &used,
+		&expires); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(groups), &g.Groups); err != nil {
+		return nil, err
+	}
+	g.GroupsAt, g.CreatedAt, g.UsedAt, g.ExpiresAt = fromMillis(groupsAt), fromMillis(created), fromMillis(used), fromMillis(expires)
+	return &g, nil
+}
+
+// AddAppGrant records a person's approval of an app, which lasts at most
+// lifetime. It sets the grant's ID and times.
+func (s *Store) AddAppGrant(ctx context.Context, g *AppGrant, lifetime time.Duration) error {
+	now := s.now()
+	g.ID, g.CreatedAt, g.UsedAt, g.ExpiresAt = secret.New(), now, now, now.Add(lifetime)
+	if g.Groups == nil {
+		g.Groups = []string{}
+	}
+	_, err := s.conn(ctx).ExecContext(ctx, `INSERT INTO app_grants (`+appGrantColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		g.ID, g.RequestID, g.Principal, g.Name, g.ClientID, g.AppName, toJSON(g.Groups), millis(g.GroupsAt), millis(now), millis(now),
+		millis(g.ExpiresAt))
+	return err
+}
+
+// UseAppGrant returns the live grant of the codes and tokens of requestID, and
+// notes its use. One idle for longer than idle, or past its end, is ended,
+// with its tokens, and ErrNotFound is returned.
+func (s *Store) UseAppGrant(ctx context.Context, requestID string, idle time.Duration) (*AppGrant, error) {
+	g, err := scanAppGrant(s.conn(ctx).QueryRowContext(ctx, `SELECT `+appGrantColumns+` FROM app_grants WHERE request_id = ?`, requestID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	if !now.Before(g.Ends(idle)) {
+		return nil, errors.Join(ErrNotFound, s.InTx(ctx, func(ctx context.Context) error { return s.endAppGrant(ctx, g) }))
+	}
+	if now.Sub(g.UsedAt) >= time.Minute {
+		// It may have been revoked since it was read.
+		if err := execOne(ctx, s.conn(ctx), ErrNotFound, `UPDATE app_grants SET used_at = ? WHERE id = ?`, millis(now), g.ID); err != nil {
+			return nil, err
+		}
+		g.UsedAt = fromMillis(millis(now))
+	}
+	return g, nil
+}
+
+// endAppGrant deletes a grant and its codes and tokens.
+func (s *Store) endAppGrant(ctx context.Context, g *AppGrant) error {
+	c := s.conn(ctx)
+	if _, err := c.ExecContext(ctx, `DELETE FROM app_tokens WHERE request_id = ?`, g.RequestID); err != nil {
+		return err
+	}
+	return execOne(ctx, c, ErrNotFound, `DELETE FROM app_grants WHERE id = ?`, g.ID)
+}
+
+// AppGrants returns the live grants of a person, or everybody's if principal
+// is empty, the newest first.
+func (s *Store) AppGrants(ctx context.Context, principal string, idle time.Duration) ([]*AppGrant, error) {
+	now := millis(s.now())
+	rows, err := s.read.QueryContext(ctx, `SELECT `+appGrantColumns+` FROM app_grants
+		WHERE (?1 = '' OR principal = ?1) AND expires_at > ?2 AND used_at > ?3 ORDER BY created_at DESC, id`,
+		principal, now, now-idle.Milliseconds())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []*AppGrant{}
+	for rows.Next() {
+		g, err := scanAppGrant(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// RevokeAppGrant ends the grant with id at once, with its tokens, as a asked.
+// If owner is not empty, the grant must be theirs. It returns the grant, or
+// ErrNotFound.
+func (s *Store) RevokeAppGrant(ctx context.Context, a Actor, id, owner string) (*AppGrant, error) {
+	var g *AppGrant
+	err := s.InTx(ctx, func(ctx context.Context) error {
+		var err error
+		g, err = scanAppGrant(s.conn(ctx).QueryRowContext(ctx, `SELECT `+appGrantColumns+` FROM app_grants WHERE id = ? AND (?2 = '' OR principal = ?2)`,
+			id, owner))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.endAppGrant(ctx, g); err != nil {
+			return err
+		}
+		return s.Audit(ctx, a, AppRevoked, "", fmt.Sprintf("%s (%s) may no longer read machines as %s (%s).", quote(g.AppName), g.ClientID,
+			quote(g.Name), g.Principal), Fields{"Client": g.ClientID, "Person": g.Principal, "Name": g.Name})
+	})
+	return g, err
+}
+
+// signedInApps gives a person's grants the groups of a new sign-in.
+func signedInApps(ctx context.Context, t *sql.Tx, a Actor, groups []string, at time.Time) error {
+	if groups == nil {
+		groups = []string{}
+	}
+	_, err := t.ExecContext(ctx, `UPDATE app_grants SET name = ?, groups = ?, groups_at = ? WHERE principal = ?`,
+		a.Name, toJSON(groups), millis(at), a.Principal)
 	return err
 }

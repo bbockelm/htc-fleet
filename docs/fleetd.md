@@ -726,8 +726,7 @@ log records each tool that a person allows (`fleet.tool.approved`) or refuses
 
 ## Reading with Claude
 
-With `FLEETD_MCP = True`, apps such as Claude read the same over MCP, at
-`/mcp`. In Claude Code:
+Apps such as Claude read the same over MCP, at `/mcp`. In Claude Code:
 
 ```
 claude mcp add --transport http fleet https://fleet.example.org/mcp
@@ -745,17 +744,24 @@ machines waiting for approval, the update of htc-zygote, the fleet's activity
 and the state of the repository. Staff tools link to the pages where staff act.
 
 An app is named by the URL of its description, a Client ID Metadata Document,
-which the service fetches over https from a public address. Access tokens last
-an hour; refresh tokens last until the person signs out of the browser session
-that allowed the app, or it ends. A token works at `/mcp` only. The audit log
-records each app that a person allows (`fleet.app.approved`) or refuses
-(`fleet.app.refused`), and each access token it gets with a code
-(`fleet.app.token`).
+which the service fetches over https from a public address. A token works at
+`/mcp` only. Access tokens last an hour. The app's access ends
+`FLEETD_MCP_APP_IDLE` after its last use, `FLEETD_MCP_APP_LIFETIME` after the
+person allowed it, or when the person removes it on the Connected apps page;
+staff see and remove everyone's there. Signing out of the browser does not end
+it. The app reads as staff only while the person's last sign-in, at the
+approval or since, said so and is no older than `FLEETD_SESSION_LIFETIME`.
+
+The audit log records each app that a person allows (`fleet.app.approved`),
+refuses (`fleet.app.refused`) or removes (`fleet.app.revoked`), and each access
+token it gets with a code (`fleet.app.token`).
 
 | Setting | Default | |
 |---|---|---|
-| `FLEETD_MCP` | `False` | Serve `/mcp` |
+| `FLEETD_MCP` | `True` | Serve `/mcp` |
 | `FLEETD_MCP_CLIENT_DOMAINS` | any | Domains whose apps may connect, and their subdomains; `.example.org` for the subdomains only |
+| `FLEETD_MCP_APP_IDLE` | `336h` | A connected app's access ends this long after its last use |
+| `FLEETD_MCP_APP_LIFETIME` | `2160h` | A connected app's access ends at the latest this long after the person allowed it |
 
 ## The repository
 

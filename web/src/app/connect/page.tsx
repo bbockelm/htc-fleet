@@ -1,9 +1,11 @@
 'use client';
 
 import { useMutation, useQuery } from '@tanstack/react-query';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Ago, Card, ErrorText, Loaded, Notice, Page } from '@/components/ui';
 import { api, type AppLogin } from '@/lib/api';
+import { lasting } from '@/lib/format';
 import { useSession } from '@/lib/hooks';
 import { leave } from './leave';
 
@@ -74,7 +76,13 @@ function Request({ request, login: l }: { request: string; login: AppLogin }) {
           logs.
         </li>
         <li>It cannot change anything.</li>
-        <li>Its access ends when you sign out here.</li>
+        <li>
+          Its access ends after {lasting(l.idle_seconds)} without use, {lasting(l.lifetime_seconds)} after you allow it, or when you remove it from{' '}
+          <Link href="/apps" prefetch={false} className="link">
+            Connected apps
+          </Link>
+          . Signing out here does not end it.
+        </li>
         <li>
           The request came from {l.source_ip}, <Ago at={l.created_at} />.
         </li>

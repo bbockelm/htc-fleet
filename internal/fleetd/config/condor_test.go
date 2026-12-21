@@ -122,7 +122,9 @@ func TestKnobDefaults(t *testing.T) {
 		"FLEETD_ZYGOTE_DIR":              c.ZygoteDir == "",
 		"FLEETD_ADVERTISE_HOSTS":         reflect.ValueOf(c.Advertise).IsZero(),
 		"FLEETD_PUBLIC_LEADERBOARD":      !c.PublicLeaderboard,
-		"FLEETD_MCP":                     !c.MCP.Enabled && c.MCP.ClientDomains == nil,
+		"FLEETD_MCP":                     c.MCP.Enabled && c.MCP.ClientDomains == nil,
+		"FLEETD_MCP_APP_IDLE":            c.MCP.AppIdle.D() == 14*day,
+		"FLEETD_MCP_APP_LIFETIME":        c.MCP.AppLifetime.D() == 90*day,
 		"warnings":                       len(c.Warnings()) == 0,
 	} {
 		if !ok {
@@ -183,6 +185,10 @@ func TestKnobs(t *testing.T) {
 		{"FLEETD_PUBLIC_LEADERBOARD = true", func(c *Config) bool { return c.PublicLeaderboard }},
 		{"FLEETD_MCP = true\nFLEETD_MCP_CLIENT_DOMAINS = claude.ai, .example.org", func(c *Config) bool {
 			return c.MCP.Enabled && slices.Equal(c.MCP.ClientDomains, []string{"claude.ai", ".example.org"})
+		}},
+		{"FLEETD_MCP = false", func(c *Config) bool { return !c.MCP.Enabled }},
+		{"FLEETD_MCP_APP_IDLE = 24h\nFLEETD_MCP_APP_LIFETIME = 720h", func(c *Config) bool {
+			return c.MCP.AppIdle.D() == day && c.MCP.AppLifetime.D() == 30*day
 		}},
 		{"FLEETD_OAUTH2_CLIENT_SECRET_FILE = secret", func(c *Config) bool { return c.OIDC.ClientSecretFile == "secret" }},
 		{"FLEETD_OAUTH2_SCOPES = openid email\n", func(c *Config) bool { return slices.Equal(c.OIDC.Scopes, []string{"openid", "email"}) }},

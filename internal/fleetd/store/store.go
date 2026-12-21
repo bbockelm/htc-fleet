@@ -659,6 +659,8 @@ type Lifetimes struct {
 	People time.Duration
 	// Login is how long a sign-in in flight lasts.
 	Login time.Duration
+	// AppIdle is how long an app's grant lasts without use.
+	AppIdle time.Duration
 }
 
 // keepRequests is how long a request is kept after it expired, and a client
@@ -691,6 +693,7 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			{`DELETE FROM hosts WHERE state = 'awaiting' AND created_at < ?`, now.Add(-keep.Approval)},
 			{`DELETE FROM access_tokens WHERE expires_at < ?`, now},
 			{`DELETE FROM app_tokens WHERE expires_at < ?`, now},
+			{`DELETE FROM app_grants WHERE expires_at < ?`, now},
 			{`DELETE FROM used_assertions WHERE expires_at < ?`, now},
 			{`DELETE FROM clients WHERE created_at < ? AND id ` + withoutHost + ` AND id NOT IN (SELECT client_id FROM device_codes)`,
 				now.Add(-keepRequests)},
@@ -710,6 +713,14 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			if _, err := t.ExecContext(ctx, q.query, millis(q.at)); err != nil {
 				return err
 			}
+		}
+		if keep.AppIdle > 0 {
+			if _, err := t.ExecContext(ctx, `DELETE FROM app_grants WHERE used_at < ?`, millis(now.Add(-keep.AppIdle))); err != nil {
+				return err
+			}
+		}
+		if _, err := t.ExecContext(ctx, `DELETE FROM app_tokens WHERE request_id NOT IN (SELECT request_id FROM app_grants)`); err != nil {
+			return err
 		}
 		// After what is about them.
 		var err error
@@ -733,6 +744,7 @@ func forgetPeople(ctx context.Context, t *sql.Tx, before time.Time) (hosts []str
 		AND principal NOT IN (SELECT by FROM enroll_grants)
 		AND principal NOT IN (SELECT principal FROM team_members)
 		AND principal NOT IN (SELECT principal FROM team_requests)
+		AND principal NOT IN (SELECT principal FROM app_grants)
 		AND principal NOT IN (SELECT value FROM institution_admins WHERE kind = 'person') RETURNING principal`, millis(before))
 	if err != nil {
 		return nil, err

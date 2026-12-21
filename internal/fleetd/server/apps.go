@@ -22,9 +22,11 @@ import (
 // Apps such as Claude read what a person may see at mcpPath. An app is an
 // OAuth client named by the URL of its metadata (a Client ID Metadata
 // Document), which the service fetches. It asks with the authorization code
-// grant and PKCE; the person signs in and allows it on connectPage, and its
-// tokens are bound to that browser session, as a command-line tool's are.
-// They are good at mcpPath only.
+// grant and PKCE; the person signs in and allows it on connectPage. The
+// approval is a grant of its own (store.AppGrant), apart from the browser
+// session: signing out does not end it. It ends after FLEETD_MCP_APP_IDLE
+// without use, FLEETD_MCP_APP_LIFETIME after the approval, or when the person
+// or staff revoke it. Its tokens are good at mcpPath only.
 
 const (
 	mcpPath          = "/mcp"
@@ -33,7 +35,7 @@ const (
 	connectPage      = "/connect"
 
 	// offlineScope may be asked for, and changes nothing: an app's refresh
-	// tokens last as long as the session that allowed it.
+	// tokens last as long as its grant.
 	offlineScope = "offline_access"
 
 	appRequestLife  = 10 * time.Minute
@@ -88,7 +90,8 @@ func (st appStrategy) NewClient(ctx context.Context, record *oauth2.ClientIDMeta
 	cc.Scopes = slices.Clone(appScopes)
 	cc.Resource = []string{st.s.mcpResource()}
 	cc.Audience = nil
-	return &app{Client: cc, refreshLife: st.s.cfg.OIDC.SessionLifetime.D()}, nil
+	m := st.s.cfg.MCP
+	return &app{Client: cc, refreshLife: min(m.AppIdle.D(), m.AppLifetime.D())}, nil
 }
 
 // appDocuments keeps the apps' metadata in memory, at most maxAppDocuments.
@@ -444,6 +447,10 @@ type webAppInfo struct {
 	ExpiresAt    time.Time `json:"expires_at"`
 	// Staff says that the app would see every machine.
 	Staff bool `json:"staff"`
+	// The app's access would end this long after its last use, or after the
+	// approval, in seconds.
+	IdleSeconds     int64 `json:"idle_seconds"`
+	LifetimeSeconds int64 `json:"lifetime_seconds"`
 }
 
 // appLimit limits how often a person and an address look for requests, or
@@ -471,7 +478,8 @@ func (s *Server) webAppLogin(w http.ResponseWriter, r *http.Request, q *request)
 		return
 	}
 	writeJSON(w, http.StatusOK, webAppInfo{Name: a.name, ClientID: a.client, ClientHost: hostOf(a.client), RedirectHost: a.redirect,
-		SourceIP: a.peer, CreatedAt: a.created, ExpiresAt: a.created.Add(appRequestLife), Staff: q.staff})
+		SourceIP: a.peer, CreatedAt: a.created, ExpiresAt: a.created.Add(appRequestLife), Staff: q.staff,
+		IdleSeconds: int64(s.cfg.MCP.AppIdle.D() / time.Second), LifetimeSeconds: int64(s.cfg.MCP.AppLifetime.D() / time.Second)})
 }
 
 func (s *Server) webDecideAppLogin(w http.ResponseWriter, r *http.Request, q *request) {
@@ -513,8 +521,8 @@ func (s *Server) webDecideAppLogin(w http.ResponseWriter, r *http.Request, q *re
 }
 
 // answerApp records a person's answer to an app's request, with the audit
-// entry, and returns where the browser goes next. An approval binds the grant
-// to the person's session.
+// entry, and returns where the browser goes next. An approval records the
+// grant, with the groups that the person's session had.
 func (s *Server) answerApp(ctx context.Context, q *request, a *appRequest, accept bool) (string, error) {
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.PublicURL+authorizePath+"?"+a.form.Encode(), nil)
 	if err != nil {
@@ -541,7 +549,7 @@ func (s *Server) answerApp(ctx context.Context, q *request, a *appRequest, accep
 		s.oauth.WriteAuthorizeError(context.WithValue(ctx, answeredKey{}, true), h, ar, oauth2.ErrAccessDenied.WithHint("The person did not allow the app."))
 		return h.location(), nil
 	}
-	session := &oauth2.DefaultSession{Subject: actor.Principal, Extra: map[string]any{toolSessionKey: store.SessionHash(q.sessionID)}}
+	session := &oauth2.DefaultSession{Subject: actor.Principal}
 	ar.GrantScope(api.ScopePerson)
 	if requestedOffline(ar) {
 		ar.GrantScope(offlineScope)
@@ -551,6 +559,11 @@ func (s *Server) answerApp(ctx context.Context, q *request, a *appRequest, accep
 	err = s.store.InTx(ctx, func(ctx context.Context) error {
 		var err error
 		if resp, err = s.oauth.NewAuthorizeResponse(ctx, ar, session); err != nil {
+			return err
+		}
+		g := &store.AppGrant{RequestID: ar.GetID(), Principal: actor.Principal, Name: q.session.Name, ClientID: a.client, AppName: a.name,
+			Groups: q.session.Groups, GroupsAt: q.session.CreatedAt}
+		if err := s.store.AddAppGrant(ctx, g, s.cfg.MCP.AppLifetime.D()); err != nil {
 			return err
 		}
 		return s.store.Audit(ctx, actor, store.AppApproved, "", text, fields)
@@ -578,13 +591,13 @@ func (s *Server) appToken(w http.ResponseWriter, r *http.Request) {
 			err = refuse(http.StatusBadRequest, errUnauthorizedClient, "an app may use the authorization code and refresh token grants only")
 		}
 	}
-	var sess *store.Session
+	var g *store.AppGrant
 	if err == nil {
 		// The library holds an app to the one resource it may have, mcpPath,
 		// which it grants once the token is made.
-		sess, err = s.boundSession(ctx, req)
+		g, err = s.appGrant(ctx, req)
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errNotTool) {
-			err = refuse(http.StatusBadRequest, errInvalidGrant, "the browser session that allowed this app has ended; connect again")
+			err = refuse(http.StatusBadRequest, errInvalidGrant, "the app's access has ended; connect again")
 		}
 	}
 	var resp oauth2.AccessResponder
@@ -594,7 +607,7 @@ func (s *Server) appToken(w http.ResponseWriter, r *http.Request) {
 			if resp, err = s.oauth.NewAccessResponse(ctx, req); err != nil || !code {
 				return err
 			}
-			a := store.Actor{Principal: sess.Principal, Name: sess.Name, Peer: s.clientIP(r)}
+			a := store.Actor{Principal: g.Principal, Name: g.Name, Peer: s.clientIP(r)}
 			return s.store.Audit(ctx, a, store.AppToken, "", "", store.Fields{"Client": req.GetClient().GetID(),
 				"Expires": req.GetSession().GetExpiresAt(oauth2.AccessToken)})
 		})
@@ -606,13 +619,41 @@ func (s *Server) appToken(w http.ResponseWriter, r *http.Request) {
 	s.oauth.WriteAccessResponse(ctx, w, req, resp)
 }
 
-// appSession returns the live session that allowed an app's grant, which
-// must be for mcpPath.
-func (s *Server) appSession(ctx context.Context, req oauth2.Requester) (*store.Session, error) {
-	if !isApp(req.GetClient()) || !req.GetGrantedResource().Has(s.mcpResource()) {
+// appGrant returns the live grant of an app's request or token, and notes
+// its use.
+func (s *Server) appGrant(ctx context.Context, req oauth2.Requester) (*store.AppGrant, error) {
+	ds, ok := req.GetSession().(*oauth2.DefaultSession)
+	if !isApp(req.GetClient()) || !ok || ds.Subject == "" {
 		return nil, errNotTool
 	}
-	return s.boundSession(ctx, req)
+	g, err := s.store.UseAppGrant(ctx, req.GetID(), s.cfg.MCP.AppIdle.D())
+	if err == nil && (g.Principal != ds.Subject || g.ClientID != req.GetClient().GetID()) {
+		err = errNotTool
+	}
+	return g, err
+}
+
+// appSession is the person whose grant a token for mcpPath is of, as a
+// session: the name and groups of their approval or later sign-in. Staff
+// rights last at most FLEETD_SESSION_LIFETIME after that sign-in, as in the
+// browser.
+func (s *Server) appSession(ctx context.Context, req oauth2.Requester) (*store.Session, bool, error) {
+	if !req.GetGrantedResource().Has(s.mcpResource()) {
+		return nil, false, errNotTool
+	}
+	g, err := s.appGrant(ctx, req)
+	if err != nil {
+		return nil, false, err
+	}
+	sess := &store.Session{Principal: g.Principal, Name: g.Name, Groups: g.Groups, CreatedAt: g.GroupsAt}
+	return sess, s.grantStaff(g), nil
+}
+
+// grantStaff reports whether a grant reads as staff: its groups say so, and
+// they are no older than a session may be.
+func (s *Server) grantStaff(g *store.AppGrant) bool {
+	return time.Since(g.GroupsAt) <= s.cfg.OIDC.SessionLifetime.D() &&
+		slices.ContainsFunc(g.Groups, func(x string) bool { return slices.Contains(s.cfg.OIDC.StaffGroups, x) })
 }
 
 // mcpChallenge answers a request to mcpPath without a good token, saying
@@ -637,8 +678,9 @@ func (s *Server) appFromToken(w http.ResponseWriter, r *http.Request, q *request
 	}
 	req, err := s.accessToken(r.Context(), tok, api.ScopePerson)
 	var sess *store.Session
+	var staff bool
 	if err == nil {
-		sess, err = s.appSession(r.Context(), req)
+		sess, staff, err = s.appSession(r.Context(), req)
 	}
 	known, isKnown := errors.AsType[*oauth2.RFC6749Error](err)
 	switch {
@@ -649,7 +691,7 @@ func (s *Server) appFromToken(w http.ResponseWriter, r *http.Request, q *request
 		s.apiFail(w, r, err)
 		return false
 	}
-	q.session, q.staff, q.app = sess, s.isStaff(sess), req.GetClient().GetID()
+	q.session, q.staff, q.app = sess, staff, req.GetClient().GetID()
 	return true
 }
 
@@ -666,4 +708,70 @@ func (s *Server) mcpGuard(rt route) http.HandlerFunc {
 		}
 		rt.handler(w, r, q)
 	}
+}
+
+// webAppGrant is an app's access, as the person or staff see it.
+type webAppGrant struct {
+	ID         string    `json:"id"`
+	App        string    `json:"app"`
+	ClientID   string    `json:"client_id"`
+	ClientHost string    `json:"client_host"`
+	Person     webPerson `json:"person"`
+	ApprovedAt time.Time `json:"approved_at"`
+	UsedAt     time.Time `json:"used_at"`
+	EndsAt     time.Time `json:"ends_at"` // unless it is used again sooner
+	Staff      bool      `json:"staff"`   // it sees every machine
+}
+
+// webAppGrants lists the person's connected apps, or everybody's for staff
+// who ask with everyone=true.
+func (s *Server) webAppGrants(w http.ResponseWriter, r *http.Request, q *request) {
+	owner := q.session.Principal
+	if r.URL.Query().Get("everyone") == "true" {
+		if !q.staff {
+			webError(w, http.StatusForbidden, "staff_only", "Only staff can see everyone's apps.")
+			return
+		}
+		owner = ""
+	}
+	idle := s.cfg.MCP.AppIdle.D()
+	grants, err := s.store.AppGrants(r.Context(), owner, idle)
+	var who people
+	if err == nil {
+		principals := []string{}
+		for _, g := range grants {
+			principals = append(principals, g.Principal)
+		}
+		who, err = s.people(r.Context(), principals...)
+	}
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	out := []webAppGrant{}
+	for _, g := range grants {
+		out = append(out, webAppGrant{ID: g.ID, App: g.AppName, ClientID: g.ClientID, ClientHost: hostOf(g.ClientID),
+			Person: who.show(q, g.Principal, g.Name), ApprovedAt: g.CreatedAt, UsedAt: g.UsedAt, EndsAt: g.Ends(idle), Staff: s.grantStaff(g)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out})
+}
+
+// webRevokeAppGrant ends an app's access at once: the person's own, or
+// anybody's for staff.
+func (s *Server) webRevokeAppGrant(w http.ResponseWriter, r *http.Request, q *request) {
+	owner := q.session.Principal
+	if q.staff {
+		owner = ""
+	}
+	g, err := s.store.RevokeAppGrant(r.Context(), q.actor(), r.PathValue("id"), owner)
+	if errors.Is(err, store.ErrNotFound) {
+		webError(w, http.StatusNotFound, "not_found", "That app is no longer connected. Reload the page.")
+		return
+	}
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	s.log.Info("an app's access was ended", "client", g.ClientID, "of", g.Principal, "by", q.session.Principal)
+	writeJSON(w, http.StatusOK, struct{}{})
 }

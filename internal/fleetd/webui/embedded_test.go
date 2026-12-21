@@ -20,7 +20,7 @@ func TestEmbedded_Pages(t *testing.T) {
 	}
 	asset := regexp.MustCompile(`(?:src|href)="(/_next/[^"]+)"`)
 	inlineStyle := regexp.MustCompile(`<style|\sstyle="`)
-	for _, p := range []string{"/", "/signin", "/authorize", "/cli", "/connect", "/add", "/machines/h-abc", "/fleet", "/approvals", "/configuration", "/register", "/audit"} {
+	for _, p := range []string{"/", "/signin", "/authorize", "/cli", "/connect", "/apps", "/add", "/machines/h-abc", "/fleet", "/approvals", "/configuration", "/register", "/audit"} {
 		w := get(t, h, p)
 		body := w.Body.String()
 		if w.Code != 200 || !strings.Contains(body, "</html>") {

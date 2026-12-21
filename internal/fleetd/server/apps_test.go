@@ -281,8 +281,9 @@ func toolNames(t *testing.T, s *mcp.ClientSession) []string {
 	return out
 }
 
-func TestAppsOffByDefault(t *testing.T) {
-	f := newFleet(t, withHTTPS)
+// With FLEETD_MCP = False.
+func TestAppsOff(t *testing.T) {
+	f := newFleet(t, withHTTPS, func(f *fleet) { f.cfg.MCP.Enabled = false })
 	for _, path := range []string{authorizePath, resourceMetaPath} {
 		resp, err := f.httpDo("GET", path, "")
 		if err != nil {
@@ -657,16 +658,6 @@ func TestAppTokens(t *testing.T) {
 	if f.mcpWorks(third.Access) {
 		t.Error("the access token works after reuse")
 	}
-	// Signing out ends what the session allowed.
-	other := f.connectApp(olive)
-	olive.post("/logout", nil)
-	if status, out := f.postToken(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {other.Refresh}, "client_id": {appID}}); status != 400 ||
-		out.Error != "invalid_grant" {
-		t.Errorf("%d %+v", status, out)
-	}
-	if f.mcpWorks(other.Access) {
-		t.Error("the token works after signing out")
-	}
 }
 
 // mcpWorks reports whether an MCP client can connect with token.
@@ -684,13 +675,202 @@ func (f *fleet) mcpWorks(token string) bool {
 // ageRotated moves the rotation of every rotated refresh token back by d.
 func (f *fleet) ageRotated(d time.Duration) {
 	f.t.Helper()
+	f.exec(`UPDATE app_tokens SET rotated_at = rotated_at - ? WHERE rotated_at != 0`, d.Milliseconds())
+}
+
+// exec changes the database as the service could not.
+func (f *fleet) exec(query string, args ...any) {
+	f.t.Helper()
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(f.cfg.DataDir, store.FileName)+"?_pragma=busy_timeout(10000)")
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	_, err = db.ExecContext(f.t.Context(), `UPDATE app_tokens SET rotated_at = rotated_at - ? WHERE rotated_at != 0`, d.Milliseconds())
+	_, err = db.ExecContext(f.t.Context(), query, args...)
 	if err := errors.Join(err, db.Close()); err != nil {
 		f.t.Fatal(err)
+	}
+}
+
+// seenAt is when a browser's session was last used, in milliseconds.
+func (f *fleet) seenAt(p *browser) int64 {
+	f.t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(f.cfg.DataDir, store.FileName)+"?mode=ro")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var at int64
+	err = db.QueryRowContext(f.t.Context(), `SELECT seen_at FROM sessions WHERE id_hash = ?`, store.SessionHash(p.cookie)).Scan(&at)
+	if err := errors.Join(err, db.Close()); err != nil {
+		f.t.Fatal(err)
+	}
+	return at
+}
+
+// refreshes reports whether an app's refresh token gets new tokens.
+func (f *fleet) refreshes(refresh string) (appTokens, bool) {
+	f.t.Helper()
+	status, out := f.postToken(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {appID}})
+	if status != 200 && (status != 400 || out.Error != "invalid_grant") {
+		f.t.Errorf("refreshing: %d %+v", status, out)
+	}
+	return out, status == 200
+}
+
+// An app's access does not depend on the browser session that allowed it,
+// and does not keep that session in use.
+func TestAppOutlivesTheSession(t *testing.T) {
+	f, _ := newAppFleet(t)
+	olive := f.owner()
+	tok := f.connectApp(olive)
+	f.exec(`UPDATE sessions SET seen_at = seen_at - 600000`)
+	seen := f.seenAt(olive)
+	if e := call(t, f.mcpSession(tok.Access), "whoami", nil, nil); e != "" {
+		t.Fatal(e)
+	}
+	again, ok := f.refreshes(tok.Refresh)
+	if !ok {
+		t.Fatal("refreshing failed")
+	}
+	if got := f.seenAt(olive); got != seen {
+		t.Errorf("the session was last used at %d, not %d", got, seen)
+	}
+	// Signing out, or the session ending, leaves the app as it was.
+	olive.post("/logout", nil)
+	if !f.mcpWorks(again.Access) {
+		t.Error("the access token stopped working at sign-out")
+	}
+	other := f.connectApp(f.owner())
+	f.exec(`UPDATE sessions SET created_at = created_at - ?, seen_at = seen_at - ?`, (31 * 24 * time.Hour).Milliseconds(),
+		(31 * 24 * time.Hour).Milliseconds())
+	if status, _ := f.owner().request("GET", webPrefix+"/session", nil); status != 200 {
+		t.Fatal(status)
+	}
+	for _, tok := range []appTokens{again, other} {
+		if !f.mcpWorks(tok.Access) {
+			t.Error("an access token stopped working with its session")
+		}
+		if _, ok := f.refreshes(tok.Refresh); !ok {
+			t.Error("a refresh token stopped working with its session")
+		}
+	}
+}
+
+// An app's access ends when it is idle for too long, and at the latest a
+// fixed time after the person allowed it.
+func TestAppAccessEnds(t *testing.T) {
+	f, _ := newAppFleet(t)
+	olive := f.owner()
+	idle, lifetime := f.connectApp(olive), f.connectApp(olive)
+	var apps struct{ Apps []webAppGrant }
+	olive.expect(200, "GET", "/apps", nil, &apps)
+	if len(apps.Apps) != 2 {
+		t.Fatalf("%+v", apps)
+	}
+	for _, a := range apps.Apps {
+		if want := a.ApprovedAt.Add(f.srv.cfg.MCP.AppIdle.D()); a.EndsAt.Sub(want).Abs() > time.Minute || a.Person.Principal != olive.who.Principal ||
+			a.ClientHost != "app.example.org" || a.App == "" {
+			t.Errorf("%+v", a)
+		}
+	}
+	f.exec(`UPDATE app_grants SET used_at = used_at - ? WHERE request_id = (SELECT request_id FROM app_tokens WHERE kind = 'refresh' LIMIT 1)`,
+		(f.srv.cfg.MCP.AppIdle.D() + time.Minute).Milliseconds())
+	f.exec(`UPDATE app_grants SET used_at = ?, expires_at = ? WHERE used_at > ?`, time.Now().UnixMilli(), time.Now().Add(-time.Second).UnixMilli(),
+		time.Now().Add(-time.Hour).UnixMilli())
+	for name, tok := range map[string]appTokens{"idle": idle, "past its lifetime": lifetime} {
+		if f.mcpWorks(tok.Access) {
+			t.Errorf("%s: the access token works", name)
+		}
+		if _, ok := f.refreshes(tok.Refresh); ok {
+			t.Errorf("%s: the refresh token works", name)
+		}
+	}
+	olive.expect(200, "GET", "/apps", nil, &apps)
+	if len(apps.Apps) != 0 {
+		t.Errorf("%+v", apps)
+	}
+}
+
+// A person sees and revokes their own apps; staff see and revoke anyone's.
+// Revoking ends the app's tokens at once.
+func TestAppRevoked(t *testing.T) {
+	f, _ := newAppFleet(t)
+	olive, otto, stan := f.owner(), f.signIn("otto", "members"), f.staff()
+	mine, theirs, other := f.connectApp(olive), f.connectApp(otto), f.connectApp(olive)
+	var apps struct{ Apps []webAppGrant }
+	otto.expect(200, "GET", "/apps", nil, &apps)
+	if len(apps.Apps) != 1 || apps.Apps[0].Person.Principal != otto.who.Principal {
+		t.Fatalf("%+v", apps)
+	}
+	ottos := apps.Apps[0].ID
+	otto.expect(403, "GET", "/apps?everyone=true", nil, nil)
+	olive.expect(200, "GET", "/apps", nil, &apps)
+	if len(apps.Apps) != 2 || slices.ContainsFunc(apps.Apps, func(a webAppGrant) bool { return a.ID == ottos }) {
+		t.Fatalf("%+v", apps)
+	}
+	olive.expect(404, "POST", "/apps/"+ottos+"/revoke", nil, nil)
+	if !f.mcpWorks(theirs.Access) {
+		t.Fatal("another's revoke ended it")
+	}
+	// The newest first: other, then mine.
+	olive.expect(200, "POST", "/apps/"+apps.Apps[1].ID+"/revoke", nil, nil)
+	if f.mcpWorks(mine.Access) {
+		t.Error("the access token works after it was revoked")
+	}
+	if _, ok := f.refreshes(mine.Refresh); ok {
+		t.Error("the refresh token works after it was revoked")
+	}
+	if !f.mcpWorks(other.Access) {
+		t.Error("revoking one app ended another")
+	}
+	stan.expect(200, "GET", "/apps?everyone=true", nil, &apps)
+	if len(apps.Apps) != 2 {
+		t.Fatalf("%+v", apps)
+	}
+	stan.expect(200, "POST", "/apps/"+ottos+"/revoke", nil, nil)
+	if f.mcpWorks(theirs.Access) {
+		t.Error("the access token works after staff revoked it")
+	}
+	if _, ok := f.refreshes(theirs.Refresh); ok {
+		t.Error("the refresh token works after staff revoked it")
+	}
+	got := f.audit(store.AuditFilter{Events: []string{store.AppRevoked.Name}})
+	if len(got) != 2 {
+		t.Fatalf("%+v", got)
+	}
+	for _, e := range got {
+		if e.Actor.Principal != olive.who.Principal && e.Actor.Principal != stan.who.Principal {
+			t.Errorf("%+v", e)
+		}
+	}
+}
+
+// Staff rights of an app's access follow the person's latest sign-in, and
+// last no longer than a session may.
+func TestAppStaffRights(t *testing.T) {
+	f, _ := newAppFleet(t)
+	tok := f.connectApp(f.staff())
+	staffNow := func() bool {
+		t.Helper()
+		var who mcpWhoamiOut
+		if e := call(t, f.mcpSession(tok.Access), "whoami", nil, &who); e != "" {
+			t.Fatal(e)
+		}
+		return who.Staff
+	}
+	if !staffNow() {
+		t.Fatal("not staff")
+	}
+	f.exec(`UPDATE app_grants SET groups_at = groups_at - ?`, (f.srv.cfg.OIDC.SessionLifetime.D() + time.Minute).Milliseconds())
+	if staffNow() {
+		t.Error("staff after a session's lifetime")
+	}
+	f.staff()
+	if !staffNow() {
+		t.Error("not staff after signing in again")
+	}
+	f.signIn("stan", "members")
+	if staffNow() {
+		t.Error("staff after signing in without the group")
 	}
 }
 
@@ -764,7 +944,7 @@ func TestAppTokenExpires(t *testing.T) {
 	if !slices.Equal(req.GetGrantedResource(), oauth2.Arguments{f.url + mcpPath}) {
 		t.Errorf("for %v", req.GetGrantedResource())
 	}
-	if got := req.GetSession().GetExpiresAt(oauth2.RefreshToken); !got.IsZero() && time.Until(got) > f.srv.cfg.OIDC.SessionLifetime.D() {
+	if got := req.GetSession().GetExpiresAt(oauth2.RefreshToken); !got.IsZero() && time.Until(got) > f.srv.cfg.MCP.AppIdle.D() {
 		t.Errorf("refresh until %v", got)
 	}
 }
