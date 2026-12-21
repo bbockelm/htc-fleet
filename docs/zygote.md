@@ -339,7 +339,14 @@ line, each with the hash of the one before. Older files are compressed.
     cgroup driver is systemd, a path below `/htc.slice` where it is
     cgroupfs;
   - binds only of paths at or below one of `binds`, read-only unless it is
-    `writable`, with no symbolic link below it, and without propagation;
+    `writable`, and without propagation. Each goes to Docker as a mount of
+    a local volume of the `binds` path, `htc-bind-COMPONENT-HASH`, which the
+    agent makes as the component starts and removes once the component and
+    its jobs are gone; what is below the path is a subpath of the volume,
+    which Docker opens with no symbolic link followed. Nothing from the
+    image is copied into it. A path in `binds` must be a bind mount of the
+    component, or below a read-only one. A job may not name these volumes,
+    nor any other;
   - devices from `devices`; the GPUs, with `gpus`; environment names starting
     with `NVIDIA_` only as `env` lists them. Without `gpus` it gets
     `NVIDIA_VISIBLE_DEVICES=void`, and it always gets the
@@ -351,10 +358,16 @@ line, each with the hash of the one before. Older files are compressed.
   - none of the machine's namespaces, privileges, runtimes, sysctls or
     ulimits.
   A command run in it is not privileged, runs as its user, and is not
-  detached. Versions 1.41 to 1.52 of Docker's API are served, and a request
-  that names none may only read. A body may not name a field twice, in any
-  case. A request's head may be 64 KiB, the body of a create 1 MiB, and a
-  component may have 64 connections open at once. A request that is
+  detached. Versions 1.44 to 1.52 of Docker's API are served, and a request
+  that names none may only read; a create that mounts a subpath goes to
+  Docker as 1.45. A create may not ask for a platform. A body may not name
+  a field twice, in any case. A request's head may be 64 KiB, the body of a
+  create 1 MiB; a component may have 64 connections open at once whose
+  requests are still being read and checked, and 4096 whose requests went
+  on to Docker, such as the attach and wait of each job's container. The
+  socket needs Docker 26 or later: with an older Docker the component runs
+  without it, its status says `Docker jobs need Docker 26 or later`, and it
+  is made again with the socket once Docker is new enough. A request that is
   refused is answered with 403 and the reason, and recorded. The socket,
   and the streams through it, such as a job's output, outlast a reload or an
   update of the agent; after a crash the socket comes back, its streams do
