@@ -321,24 +321,41 @@ line, each with the hash of the one before. Older files are compressed.
   required. A job's container has:
   - an image named by `images` (`chtc-job/` allows every name below it), or
     the component's own; an ID does not count. Images are loaded, not
-    pulled, and a loaded archive may name only such images;
+    pulled, and a loaded archive may name only such images. The image may
+    have no label starting `org.htcondor.zygote.`, nor the key of any
+    component's `job_label`, and no `NVIDIA_` variable but
+    `NVIDIA_VISIBLE_DEVICES`, `NVIDIA_DRIVER_CAPABILITIES`,
+    `NVIDIA_REQUIRE_*`, `NVIDIA_DISABLE_REQUIRE` and `NVIDIA_PRODUCT_NAME`.
+    The container is made from the image's ID as it was when checked;
+  - a name that does not start with `htc-` and is not a component's, and no
+    label of another component's jobs;
   - a user, `UID:GID` in numbers, at least `min_uid` and 1;
   - one of `networks`, which may be `none` or networks of the release, and
     name servers from `dns` only;
   - a limit on its processes, no restart policy, and logs `none`, `local` or
     `json-file`;
   - no capabilities but those of `cap_add`, `no-new-privileges`, and a cgroup
-    within `htc.slice`;
+    within `htc.slice`: a slice such as `htc-jobs.slice` where Docker's
+    cgroup driver is systemd, a path below `/htc.slice` where it is
+    cgroupfs;
   - binds only of paths at or below one of `binds`, read-only unless it is
     `writable`, with no symbolic link below it, and without propagation;
   - devices from `devices`; the GPUs, with `gpus`; environment names starting
-    with `NVIDIA_` only as `env` lists them;
+    with `NVIDIA_` only as `env` lists them. Without `gpus` it gets
+    `NVIDIA_VISIBLE_DEVICES=void`, and it always gets the
+    `NVIDIA_DRIVER_CAPABILITIES` of `env`, or `compute,utility`, unless it
+    sets them;
+  - the volumes that Docker makes for the image's `VOLUME`s, and no others;
   - Docker's seccomp profile, or `seccomp`, exactly; Docker's AppArmor
     profile, or the component's own with `apparmor`;
   - none of the machine's namespaces, privileges, runtimes, sysctls or
     ulimits.
-  A command run in it is not privileged and runs as its user. A request that
-  is refused is answered with 403 and the reason, and recorded. The socket,
+  A command run in it is not privileged, runs as its user, and is not
+  detached. Versions 1.41 to 1.52 of Docker's API are served, and a request
+  that names none may only read. A body may not name a field twice, in any
+  case. A request's head may be 64 KiB, the body of a create 1 MiB, and a
+  component may have 64 connections open at once. A request that is
+  refused is answered with 403 and the reason, and recorded. The socket,
   and the streams through it, such as a job's output, outlast a reload or an
   update of the agent; after a crash the socket comes back, its streams do
   not. Hosts from
