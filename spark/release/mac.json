@@ -33,6 +33,10 @@
       "reload": [
         "/opt/htc-mac/libexec/reload-condor"
       ],
+      "report": [
+        "/opt/htc-mac/bin/htc-mac",
+        "report"
+      ],
       "stop_timeout_seconds": 20
     }
   ]

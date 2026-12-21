@@ -578,4 +578,4 @@ E2E_MAC_PKG=dist/htc-mac.pkg go test -tags e2e -count=1 -v ./e2e/mac
 The last installs the package on the Mac for good, so it is for a machine made
 for the test, such as a CI runner; the workflow `HTCondor for macOS` runs it.
 `go test ./macmini/package` runs `start-condor` and `reload-condor` below a
-temporary directory.
+temporary directory. The condor component's `report` is `htc-mac report`.

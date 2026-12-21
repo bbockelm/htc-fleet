@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -112,6 +113,12 @@ func TestChtcMacFitsThePackage(t *testing.T) {
 	}
 	if err := checkPlatform(signed, "darwin/arm64", ""); err != nil {
 		t.Fatal(err)
+	}
+	// What the machine does reaches the service only through a report.
+	for _, c := range signed.Components {
+		if want := []string{"/opt/htc-mac/bin/htc-mac", "report"}; c.Name == "condor" && !slices.Equal(c.Report, want) {
+			t.Errorf("the condor component's report is %q, want %q", c.Report, want)
+		}
 	}
 	if err := checkPlatform(signed, "linux/arm64", ""); err == nil {
 		t.Error("a Linux machine takes chtc-mac")
