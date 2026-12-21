@@ -71,6 +71,8 @@ def start(component, args):
         run.append(f"--device={device}")
     for tmpfs in component.get("tmpfs") or []:
         run.append(f"--tmpfs={tmpfs}")
+    for server in component.get("dns") or []:
+        run.append(f"--dns={server}")
     for key, value in (component.get("env") or {}).items():
         run += ["-e", f"{key}={value}"]
     if component.get("gpus") and not args.no_gpu:

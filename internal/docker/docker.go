@@ -260,6 +260,7 @@ type ContainerConfig struct {
 // HostConfig is the part of a create request about the host.
 type HostConfig struct {
 	NetworkMode    string
+	DNS            []string `json:"Dns,omitempty"`
 	RestartPolicy  RestartPolicy
 	CapDrop        []string
 	CapAdd         []string `json:",omitempty"`

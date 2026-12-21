@@ -6,7 +6,8 @@
 
 Four releases come from the one source. chtc-spark offers the job networks nat and none.
 With --vpn it is chtc-spark-vpn, which offers vpn and none, and adds the vpn component,
-the network it drives and a broker in the execution point. With --wsl it is chtc-wsl, or
+the network it drives and a broker in the execution point, and puts the cache on that
+network. With --wsl it is chtc-wsl, or
 chtc-wsl-vpn, for the htc-fleet distribution on Windows: the owner and Windows' networks
 come from htc-wsl, through /run/htc-wsl, and there are no GPUs.
 
@@ -103,8 +104,14 @@ def add_vpn(release):
         "name": "vpn", "image": parts["guard"]["image"], "command": ["/usr/local/bin/htc-ccb-vpn", "plugin"],
         "after": ["guard"], "network": "host", "cap_add": ["DAC_OVERRIDE", "NET_ADMIN"], "devices": ["/dev/net/tun"],
         "mounts": [plugins, sockets], "pids_limit": 1024, "stop_timeout_seconds": 10})
-    release["networks"] = [n for n in release["networks"] if n["name"] != "chtc-jobs"] + [
-        {"name": "chtc-vpn", "driver": "htc-ccb-vpn", "subnet": "10.77.0.0/24", "gateway": "10.77.0.1", "after": "vpn"}]
+    vpn = {"name": "chtc-vpn", "driver": "htc-ccb-vpn", "subnet": "10.77.0.0/24", "gateway": "10.77.0.1", "after": "vpn"}
+    release["networks"] = [n for n in release["networks"] if n["name"] != "chtc-jobs"] + [vpn]
+    # The cache downloads through the exit as well. It is listed after ep, whose broker its
+    # network needs, but does not wait for ep: it keeps running while ep is replaced.
+    cache = parts["cache"]
+    cache.update(network=vpn["name"], dns=[vpn["gateway"]], after=cache["after"] + ["vpn"])
+    release["components"].remove(cache)
+    release["components"].append(cache)
     # The guard lets the execution point reach the broker.
     parts["guard"]["files"] = [dict(f, template="@guard.vpn.network") if f["template"] == "@guard.network" else f
                                for f in parts["guard"]["files"]]

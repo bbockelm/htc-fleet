@@ -167,6 +167,32 @@ func TestOtherParameterSetsAreRefused(t *testing.T) {
 	}
 }
 
+// A container's name servers are IP addresses that it can ask itself, and a
+// host from before them is not sent a release that has them.
+func TestDNSOfAContainer(t *testing.T) {
+	r := sample()
+	r.Components[1].Network = "jobs"
+	r.Components[1].DNS = []string{"10.77.0.1", "2001:db8::53"}
+	if err := r.Validate(); err != nil {
+		t.Errorf("dns: %v", err)
+	}
+	if n := r.Needs(); !slices.Equal(n, []string{FeatureDNS}) || !slices.Contains(Features, n[0]) {
+		t.Errorf("with dns, it needs %q", n)
+	}
+	r.Components[1].Report = []string{"report"}
+	if n := r.Needs(); !slices.Equal(n, []string{FeatureReport, FeatureDNS}) {
+		t.Errorf("with dns and a report, it needs %q", n)
+	}
+	for _, bad := range []string{"", "10.77.0", "dns.example.org", "10.77.0.1:53", "fe80::1%eth0", "0.0.0.0", "::",
+		"2001:DB8::53", "127.0.0.53", "::1", "::ffff:127.0.0.1"} {
+		r := sample()
+		r.Components[1].DNS = []string{"10.77.0.1", bad}
+		if err := r.Validate(); err == nil || !strings.Contains(err.Error(), "dns") {
+			t.Errorf("dns %q: %v", bad, err)
+		}
+	}
+}
+
 func TestReportOfAContainer(t *testing.T) {
 	r := sample()
 	if n := r.Needs(); len(n) != 0 {

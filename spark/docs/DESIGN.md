@@ -111,7 +111,7 @@ minute to leave. `ep drain` writes what HTCondor answered to the container's log
 |---|---|
 | `htc-ep` | the pool and the internet, for HTCondor's own traffic, images and file transfers |
 | `chtc-jobs` (`nat`) | the internet |
-| `chtc-vpn` (`vpn`) | what the broker's exit allows |
+| `chtc-vpn` (`vpn`) | what the broker's exit allows; the cache is on it too |
 | none (`none`) | nothing |
 
 Jobs never reach the machine's networks, including its own VPNs. The rules on
@@ -151,8 +151,9 @@ as something else removes or changes them, as `nft flush ruleset` or a firewall
 service that starts again would. It writes its report only once the kernel lists
 the rules it loaded, and checks them every 5 seconds.
 
-With `vpn`, `htc-ccb` runs in `ep` as one of HTCondor's daemons and carries the
-jobs' traffic to the broker at the other end. The `vpn` component makes each
+In `chtc-spark-vpn`, `htc-ccb` runs in `ep` as one of HTCondor's daemons, from
+the start whatever `HTC_EP_JOB_NETWORK` says, and carries the cache's traffic and,
+with `vpn`, the jobs' to the broker at the other end. The `vpn` component makes each
 container's interface and hands it over. A job's only name server is the VPN's
 gateway. When the plugin or the broker in `ep` is missing, a job has no network
 and leaves. When the other end is missing, a job has no network until it
@@ -180,7 +181,7 @@ XRootD: it needs no root, no capability and no registration, and the federation
 does not learn of it. `pelican.env` names the Pelican release.
 
 ```
- HTCondor's plugin (ep) ─┐   /run/htc-ep/cache/pelican.sock      cache (network htc-ep)
+ HTCondor's plugin (ep) ─┐   /run/htc-ep/cache/pelican.sock      cache (network htc-ep, or chtc-vpn)
  a job's own client ─────┴──▶ door ──▶ pelican-server ──▶ OSDF director, caches, origins
                                          │
                                          └─ volume htc-ep-pelican
@@ -199,9 +200,13 @@ to fetch ahead and to evict. It refuses an object that is not cached and is
 larger than a quarter of the cache, and a partial read of one that is not
 cached. Nothing a job sends is stored: what is cached comes from the federation.
 
-**Downloads go out through `htc-ep`**, in both releases, like those of HTCondor
-itself. The guard's rules hold for every connection, also for one to an address
-that a director or a redirect names: private and local ones are refused.
+**Downloads** go out through `htc-ep` in `chtc-spark`. The guard's rules hold for
+every connection, also for one to an address that a director or a redirect names:
+private and local ones are refused. In `chtc-spark-vpn` the cache is on `chtc-vpn`,
+with the VPN's gateway as its name server, and downloads through the broker's exit,
+as jobs do. Its container starts once the broker in `ep` runs. It does not wait for
+`ep` otherwise, and keeps its network while `ep` is replaced; when the `vpn`
+component is replaced, so is the cache.
 
 **HTCondor's downloads** go through `pelican_plugin`, which runs HTCondor's plugin
 of that name with `PELICAN_CLIENT_PREFERREDCACHES` set to the socket and `+`. The

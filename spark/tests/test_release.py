@@ -126,11 +126,22 @@ class Release(unittest.TestCase):
             self.assertLess(got[2], got[0])
 
     def test_the_cache(self):
-        for flags in ([], ["--vpn"]):
+        for flags in ([], ["--vpn"], ["--wsl"], ["--wsl", "--vpn"]):
             out, release = self.write("k" + "".join(flags), *flags)
             parts = {c["name"]: c for c in release["components"]}
             cache = parts["cache"]
-            self.assertEqual((cache["network"], cache["after"]), ("htc-ep", ["guard"]))
+            if "--vpn" in flags:
+                # Through the exit, as the jobs: the network that the vpn component drives,
+                # whose gateway answers its names.
+                vpn = next(n for n in release["networks"] if n["name"] == cache["network"])
+                self.assertEqual((vpn["driver"], vpn["after"]), ("htc-ccb-vpn", "vpn"))
+                self.assertEqual((cache["dns"], cache["after"]), ([vpn["gateway"]], ["guard", "vpn"]))
+                self.assertEqual([c["name"] for c in release["components"]][-2:], ["ep", "cache"],
+                                 "listed after ep, whose broker its network needs")
+            else:
+                self.assertEqual((cache["network"], cache["after"]), ("htc-ep", ["guard"]))
+                self.assertNotIn("dns", cache)
+            self.assertEqual([n for n, c in parts.items() if "dns" in c], ["cache"] if "--vpn" in flags else [])
             self.assertEqual(set(cache) & {"cap_add", "devices", "host_pid", "gpus", "docker_socket", "token_file"}, set())
             self.assertEqual([m["source"] for m in cache["mounts"] if m["type"] == "bind" and not m.get("read_only")], ["/run/htc-ep/cache"])
             self.assertEqual([m["source"] for m in cache["mounts"] if m.get("read_only")], ["/run/htc-ep/firewall"], "only the guard's report")

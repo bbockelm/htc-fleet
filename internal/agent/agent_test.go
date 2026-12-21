@@ -136,6 +136,25 @@ func TestRunsARelease(t *testing.T) {
 	})
 }
 
+// A component's name servers go to Docker; those of the others are Docker's.
+func TestNameServers(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		r := sample("1")
+		r.Components[1].Network, r.Components[1].DNS = "jobs", []string{"10.77.0.1"}
+		g := w.want(r)
+		w.start(0)
+		w.until("the release", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		if h := w.docker.running("ep").cfg.HostConfig; h.NetworkMode != "jobs" || !slices.Equal(h.DNS, []string{"10.77.0.1"}) {
+			t.Errorf("ep: network %s, name servers %q", h.NetworkMode, h.DNS)
+		}
+		if h := w.docker.running("vpn").cfg.HostConfig; h.DNS != nil {
+			t.Errorf("vpn: name servers %q", h.DNS)
+		}
+	})
+}
+
 func TestDependencyOutlastsWhatNeedsIt(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		with := func(vpn string) *release.Release {
