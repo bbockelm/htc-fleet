@@ -56,8 +56,7 @@ func csrStatus() string {
 func refused(program, sip, detail string) error {
 	detail = strings.Join(strings.Fields(detail), " ")
 	if strings.Contains(sip, "status: disabled") {
-		return fmt.Errorf("this Mac takes no jobs while System Integrity Protection is off: a job's DYLD_ variables could "+
-			"load code into %s outside the sandbox (%s)", program, detail)
+		return fmt.Errorf("this Mac takes no jobs while System Integrity Protection is off (%s)", detail)
 	}
 	return fmt.Errorf("a job's DYLD_ variables reach %s, so it could run code outside the sandbox; "+
 		"it needs the hardened runtime, and macOS must enforce it (System Integrity Protection on) (%s)", program, detail)
