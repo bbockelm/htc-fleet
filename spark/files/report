@@ -9,7 +9,10 @@ JobsDone and JobsCut count the jobs that ran here and ended since the container
 started, from the startd's history, as the starter saw them: a job is cut short
 if the startd preempted it or drained it away, if its starter failed, or if it
 had not ended when its starter did. A job that ended on its own is done,
-whatever its exit status. One that never ran counts as neither. JobsBlockedBy and JobsReason say why no job
+whatever its exit status. One that never ran counts as neither. Jobs lists the
+last of them, newest first, as JSON: each one's access point, ID and project,
+when it started and ended, and whether it was done or cut; nothing of who ran
+it or what it ran. JobsBlockedBy and JobsReason say why no job
 may start: what owner-probe says, of the categories that decide the machine's
 state; that owner-probe has yet to run; or that the startd has yet to start or
 does not answer.
@@ -18,7 +21,9 @@ does not answer.
 import glob
 import hashlib
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -36,6 +41,11 @@ COUNTED = os.path.join(cs.LOCAL, "history-counted.json")
 # The bytes the startd counted before it last started, and what it said last
 MOVED = os.path.join(cs.LOCAL, "bytes-moved.json")
 FIRST = 1 << 16  # how far into a history file its first ad's banner must be
+# The jobs that ended last, which go with the container
+ENDED = os.path.join(cs.LOCAL, "jobs-ended.json")
+LIST = 10  # jobs that the report lists at most
+ROOM = 3500  # bytes that the report takes at most: htc-zygote refuses 4096
+TEXT = 128  # bytes of an access point's name or a project's at most
 LIMIT = 12  # seconds that the report may take
 
 
@@ -133,36 +143,91 @@ def moved(daemon):
     return min(was["before_in"] + was["in"], MOST), min(was["before_out"] + was["out"], MOST)
 
 
-def ended(ad):
-    """Whether the job of an ad in the history was done or cut short, or None
-    if it never ran. The startd writes the ad as its starter exits:
-    StarterExitStatus and the Badput attributes are its own, and the starter
-    adds JobPid once the job runs and JobDuration once it has exited."""
+def attributes(ad):
+    """The attributes of an ad in the history, by their names in lower case,
+    with their values as written."""
     attrs = {}
     for line in ad.splitlines():
         name, sep, value = line.partition(b" = ")
         if sep:
-            attrs[name.strip().lower()] = value.strip().lower()
+            attrs[name.strip().lower()] = value.strip()
+    return attrs
+
+
+def ended(attrs):
+    """Whether the job of an ad in the history was done or cut short, or None
+    if it never ran. The startd writes the ad as its starter exits:
+    StarterExitStatus and the Badput attributes are its own, and the starter
+    adds JobPid once the job runs and JobDuration once it has exited."""
     if b"jobpid" not in attrs:
         return None
-    if b"true" in (attrs.get(b"badputcausedbypreemption"), attrs.get(b"badputcausedbydraining")):
+    if b"true" in (attrs.get(b"badputcausedbypreemption", b"").lower(), attrs.get(b"badputcausedbydraining", b"").lower()):
         return "cut"
     if attrs.get(b"starterexitstatus", b"0") != b"0" or b"jobduration" not in attrs:
         return "cut"
     return "done"
 
 
+def string(value, most=TEXT):
+    """A string of an ad that people may read, or None: printable, and at most
+    most bytes."""
+    if value is None or len(value) < 2 or value[:1] != b'"' or value[-1:] != b'"':
+        return None
+    try:
+        s = re.sub(r"\\(.)", r"\1", value[1:-1].decode())
+    except UnicodeDecodeError:
+        return None
+    return s if 0 < len(s.encode()) <= most and s.isprintable() else None
+
+
+def number(value):
+    """A whole number of zero or more from an ad, or None."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return int(n) if math.isfinite(n) and 0 <= n < MOST else None
+
+
+def job(attrs, how):
+    """What the report says of a job that ended, or None: the access point
+    that sent it, its ID and project, and when its starter started and ended.
+    The startd sets CompletionDate and RemoteWallClockTime as the starter
+    exits. Who ran the job, and what, are left out."""
+    cluster, proc, end = number(attrs.get(b"clusterid")), number(attrs.get(b"procid")), number(attrs.get(b"completiondate"))
+    if cluster is None or proc is None or not end:
+        return None
+    out = {}
+    parts = (string(attrs.get(b"globaljobid"), 1024) or "").split("#")
+    if len(parts) == 3 and parts[0] and len(parts[0].encode()) <= TEXT:
+        out["ap"] = parts[0]
+    out["id"] = f"{cluster}.{proc}"
+    project = string(attrs.get(b"projectname"))
+    if project:
+        out["project"] = project
+    took = number(attrs.get(b"remotewallclocktime"))
+    if took is not None and took <= end:
+        out["start"] = end - took
+    out.update(end=end, ended=how)
+    return out
+
+
 def count(text):
-    """The jobs done and cut in the whole ads of a piece of history, and how
-    many bytes those ads take. Each ad ends with a line that starts with ***."""
+    """The jobs done and cut in the whole ads of a piece of history, how many
+    bytes those ads take, and what the report says of each job that ran. Each
+    ad ends with a line that starts with ***."""
     done = cut = used = at = 0
+    jobs = []
     for line in text.splitlines(keepends=True):
         at += len(line)
         if line.startswith(b"*** ") and line.endswith(b"\n"):
-            how = ended(text[used:at - len(line)])
+            attrs = attributes(text[used:at - len(line)])
+            how = ended(attrs)
             done, cut = done + (how == "done"), cut + (how == "cut")
+            if how and (j := job(attrs, how)):
+                jobs.append(j)
             used = at
-    return done, cut, used
+    return done, cut, used, jobs
 
 
 def banner(start):
@@ -174,11 +239,11 @@ def banner(start):
     return ""
 
 
-def history(path=HISTORY, counted=COUNTED):
+def history(path=HISTORY, counted=COUNTED, kept=ENDED):
     """Jobs done and cut since the container started, from the startd's
-    history. The startd rotates it by renaming the file, so each file is known
-    by its inode and the start of its first ad, and what was read of it is not
-    read again. Files that went away still count."""
+    history, and the last that ended. The startd rotates it by renaming the
+    file, so each file is known by its inode and the start of its first ad, and
+    what was read of it is not read again. Files that went away still count."""
     try:
         with open(counted) as f:
             known = json.load(f)
@@ -189,6 +254,7 @@ def history(path=HISTORY, counted=COUNTED):
             raise ValueError("not what this program writes")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         files, gone = {}, [0, 0]
+    found = []
     for name in glob.glob(glob.escape(path) + "*"):
         try:
             with open(name, "rb") as f:
@@ -202,7 +268,8 @@ def history(path=HISTORY, counted=COUNTED):
                 text = f.read()
         except (OSError, ValueError):
             continue
-        done, cut, used = count(text)
+        done, cut, used, jobs = count(text)
+        found += jobs
         files[inode] = {"read": seen["read"] + used, "done": seen["done"] + done, "cut": seen["cut"] + cut,
                         "banner": first if seen["read"] + used else ""}
     try:
@@ -212,13 +279,37 @@ def history(path=HISTORY, counted=COUNTED):
         os.replace(new, counted)
     except OSError:
         pass
-    return gone[0] + sum(k["done"] for k in files.values()), gone[1] + sum(k["cut"] for k in files.values())
+    return gone[0] + sum(k["done"] for k in files.values()), gone[1] + sum(k["cut"] for k in files.values()), last(found, kept)
+
+
+def last(new, path=ENDED):
+    """The LIST jobs that ended last, newest first, of those kept at path and
+    those new. A job that is listed already is listed once."""
+    try:
+        with open(path) as f:
+            was = json.load(f)
+        if not isinstance(was, list) or any(not isinstance(j, dict) or type(j.get("id")) is not str or type(j.get("end")) is not int
+                                            for j in was):
+            raise ValueError("not what this program writes")
+    except (OSError, ValueError):
+        was = []
+    jobs = {(j.get("ap"), j["id"], j["end"]): j for j in was + new}
+    out = sorted(jobs.values(), key=lambda j: j["end"], reverse=True)[:LIST]
+    if out != was:
+        try:
+            temp = f"{path}.{os.getpid()}"
+            with open(temp, "w") as f:
+                json.dump(out, f)
+            os.replace(temp, path)
+        except OSError:
+            pass
+    return out
 
 
 def report():
     """The values of the report, from wherever they are known."""
     _DEADLINE[0] = time.monotonic() + LIMIT
-    out = dict(zip(("JobsDone", "JobsCut"), history()))
+    out = dict(zip(("JobsDone", "JobsCut", "Jobs"), history()))
     if "ReadyDaemons" not in (cs.read(os.path.join(cs.LOCAL, "detected.conf")) or ""):
         out["BytesIn"], out["BytesOut"] = moved([])
         waiting = cs.vpn_waiting()
@@ -234,10 +325,28 @@ def report():
     return out | measure(slots)
 
 
+def lines(values):
+    """The lines of the report, with as many of the jobs as fit in ROOM."""
+    out = []
+    for name, value in values.items():
+        if name == "Jobs":
+            continue
+        said = str(value).replace('"', "'").replace("\n", " ")
+        out.append(f'{name} = "{said}"' if isinstance(value, str) else f"{name} = {value}")
+    room = ROOM - sum(len(line.encode()) + 1 for line in out)
+    jobs = list(values.get("Jobs") or [])
+    while jobs:
+        line = "Jobs = " + json.dumps(jobs, separators=(",", ":"))
+        if len(line) + 1 <= room:
+            out.append(line)
+            break
+        jobs.pop()
+    return out
+
+
 def main():
-    for name, value in report().items():
-        text = str(value).replace('"', "'").replace("\n", " ")
-        print(f'{name} = "{text}"' if isinstance(value, str) else f"{name} = {value}")
+    for line in lines(report()):
+        print(line)
 
 
 if __name__ == "__main__":

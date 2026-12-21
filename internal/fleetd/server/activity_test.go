@@ -1,8 +1,12 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"reflect"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,17 +15,19 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 type machineActivity struct {
-	GPUs    bool        `json:"gpus"`
-	Now     webNow      `json:"now"`
-	Spans   []webSpan   `json:"spans"`
-	Hours   []webBucket `json:"hours"`
-	Days    []webBucket `json:"days"`
-	Markers []webMarker `json:"markers"`
-	Totals  webTotals   `json:"totals"`
-	Change  *webChange  `json:"change"`
+	GPUs    bool          `json:"gpus"`
+	Now     webNow        `json:"now"`
+	Spans   []webSpan     `json:"spans"`
+	Hours   []webBucket   `json:"hours"`
+	Days    []webBucket   `json:"days"`
+	Markers []webMarker   `json:"markers"`
+	Jobs    []release.Job `json:"jobs"`
+	Totals  webTotals     `json:"totals"`
+	Change  *webChange    `json:"change"`
 }
 
 type activityList struct {
@@ -46,7 +52,8 @@ func testActivity(t *testing.T) {
 	b := api.ActivityBatch{StreamID: "s", First: 1, Records: []api.ActivityRecord{
 		{Interval: &api.ActivityInterval{Start: joined.Add(10 * time.Minute), End: joined.Add(70 * time.Minute), State: api.ActivityReady}},
 		{Interval: &api.ActivityInterval{Start: joined.Add(70 * time.Minute), End: end, State: api.ActivityWorking, Why: "jobs have 4 cores"}},
-		{Hour: &api.ActivityHour{Start: joined.Add(70 * time.Minute).Truncate(time.Hour), Source: "a", CPUCoreSeconds: 3600, JobsDone: 2, BytesIn: 1000}},
+		{Hour: &api.ActivityHour{Start: joined.Add(70 * time.Minute).Truncate(time.Hour), Source: "a", CPUCoreSeconds: 3600, JobsDone: 2, BytesIn: 1000},
+			Jobs: ranJobs(joined)},
 	}}
 	if next, err := h.SendActivity(t.Context(), b); err != nil || next != 4 {
 		t.Fatalf("next %d, %v", next, err)
@@ -66,15 +73,46 @@ func testActivity(t *testing.T) {
 	_, err = h.SendActivity(t.Context(), b)
 	wantCode(t, err, 400, errInvalidRequest)
 
-	checkMachineActivity(t, id, olive, stan, pat)
+	checkMachineActivity(t, id, joined, olive, stan, pat)
 	checkFleetActivity(t, id, other.Token.HostID, olive, stan, end.Sub(joined.Add(70*time.Minute)))
 }
 
-func checkMachineActivity(t *testing.T, id string, olive, stan, pat *browser) {
+// ranJobs are two jobs that ran on a machine that joined then.
+func ranJobs(joined time.Time) []release.Job {
+	return []release.Job{
+		{AP: "ap1.example.org", ID: "12.0", Project: "BioLab", Start: joined.Add(70 * time.Minute).UTC(), End: joined.Add(80 * time.Minute).UTC(),
+			Ended: release.JobDone},
+		{AP: "ap1.example.org", ID: "13.0", End: joined.Add(90 * time.Minute).UTC(), Ended: release.JobCut},
+	}
+}
+
+// checkMachineJobs checks the jobs of a machine's page: the newest first,
+// and nothing of them but these.
+func checkMachineJobs(t *testing.T, body string, got []release.Job, joined time.Time) {
+	t.Helper()
+	var raw struct{ Jobs []map[string]any }
+	if err := json.Unmarshal([]byte(body), &raw); err != nil || len(raw.Jobs) != 2 {
+		t.Fatalf("%v: %s", err, body)
+	}
+	for _, j := range raw.Jobs {
+		if keys := slices.Sorted(maps.Keys(j)); !slices.Equal(slices.DeleteFunc(keys, func(k string) bool {
+			return slices.Contains([]string{"ap", "id", "project", "start", "end", "ended"}, k)
+		}), nil) {
+			t.Errorf("a job says more: %v", j)
+		}
+	}
+	jobs := ranJobs(joined)
+	if !reflect.DeepEqual(got, []release.Job{jobs[1], jobs[0]}) {
+		t.Errorf("jobs %+v", got)
+	}
+}
+
+func checkMachineActivity(t *testing.T, id string, joined time.Time, olive, stan, pat *browser) {
 	t.Helper()
 	path := "/machines/" + id + "/activity?period=24h"
 	var mine machineActivity
-	olive.expect(http.StatusOK, "GET", path, nil, &mine)
+	body := olive.expect(http.StatusOK, "GET", path, nil, &mine)
+	checkMachineJobs(t, body, mine.Jobs, joined)
 	if n := len(mine.Spans); n != 3 || mine.Spans[0].State != stateOff || mine.Spans[1].State != api.ActivityReady ||
 		mine.Spans[2].State != api.ActivityWorking || !mine.Spans[2].End.Equal(time.Now()) {
 		t.Errorf("spans %+v", mine.Spans)
@@ -99,6 +137,9 @@ func checkMachineActivity(t *testing.T, id string, olive, stan, pat *browser) {
 	}
 	if b := staff.Totals.BytesIn; b == nil || *b != 1000 || staff.Totals.BytesTo != nil || len(staff.Days) != 1 || *staff.Days[0].BytesIn != 1000 {
 		t.Errorf("staff totals %+v, days %+v", staff.Totals, staff.Days)
+	}
+	if !reflect.DeepEqual(staff.Jobs, mine.Jobs) {
+		t.Errorf("staff see jobs %+v", staff.Jobs)
 	}
 	if status, _ := pat.request("GET", webPrefix+path, nil); status != http.StatusNotFound && status != http.StatusForbidden {
 		t.Errorf("another person: %d", status)

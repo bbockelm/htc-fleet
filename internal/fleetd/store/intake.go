@@ -34,6 +34,8 @@ const (
 	sqlOldestEnd
 	sqlDropOldest
 	sqlCover
+	sqlAddJob
+	sqlDropJobs
 	nIntake
 )
 
@@ -71,6 +73,11 @@ var intakeSQL = [nIntake]string{
 	sqlDropOldest: `DELETE FROM activity_intervals WHERE host_id = ?1 AND start_ms IN
 		(SELECT start_ms FROM activity_intervals WHERE host_id = ?1 ORDER BY start_ms LIMIT ?2)`,
 	sqlCover: `UPDATE activity_usage SET intervals = MAX(intervals - ?, 0), covered_to = MAX(covered_to, ?) WHERE host_id = ?`,
+
+	sqlAddJob: `INSERT INTO activity_jobs (host_id, end_ms, ap, job_id, start_ms, project, ended) VALUES (?,?,?,?,?,?,?)
+		ON CONFLICT DO NOTHING`,
+	sqlDropJobs: `DELETE FROM activity_jobs WHERE host_id = ?1 AND end_ms < (SELECT end_ms FROM activity_jobs
+		WHERE host_id = ?1 ORDER BY end_ms DESC LIMIT 1 OFFSET ?2)`,
 }
 
 // upsert writes a row, replacing values of the one with the same keys.

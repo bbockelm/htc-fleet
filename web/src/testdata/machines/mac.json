@@ -421,6 +421,7 @@
     ],
     "days": [],
     "markers": [],
+    "jobs": [],
     "totals": {
       "states": {
         "off": 3600

@@ -13,6 +13,7 @@ import (
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 const (
@@ -322,8 +323,8 @@ func nowOf(last map[string]store.ActivityInterval, h *store.Host) webNow {
 	return webNow{State: iv.State, Why: iv.Why, Since: &iv.Start}
 }
 
-// webMachineActivity is a machine's timeline: its states, its hours and what
-// its trail says, for the last 24 hours or 7 days.
+// webMachineActivity is a machine's timeline: its states, its hours, what
+// its trail says and the jobs that ended, for the last 24 hours or 7 days.
 func (s *Server) webMachineActivity(w http.ResponseWriter, r *http.Request, q *request) {
 	to := time.Now()
 	from, ok := period(w, r.URL.Query().Get("period"), to)
@@ -335,6 +336,7 @@ func (s *Server) webMachineActivity(w http.ResponseWriter, r *http.Request, q *r
 	ivs, err := s.store.Intervals(ctx, h.ID, win.from, win.to)
 	var hours, days []store.ActivityHour
 	var markers []store.Marker
+	var jobs []release.Job
 	var releases map[string]store.ReleaseName
 	var change *webChange
 	if err == nil {
@@ -345,6 +347,9 @@ func (s *Server) webMachineActivity(w http.ResponseWriter, r *http.Request, q *r
 	}
 	if err == nil {
 		markers, err = s.store.Markers(ctx, h.ID, from, to)
+	}
+	if err == nil {
+		jobs, err = s.store.Jobs(ctx, h.ID, from, to, store.MaxHostJobs)
 	}
 	if err == nil && len(markers) > 0 {
 		releases, err = s.store.ReleaseNames(ctx)
@@ -369,10 +374,12 @@ func (s *Server) webMachineActivity(w http.ResponseWriter, r *http.Request, q *r
 		Hours   []webBucket `json:"hours"`
 		Days    []webBucket `json:"days"`
 		Markers []webMarker `json:"markers"`
-		Totals  webTotals   `json:"totals"`
-		Change  *webChange  `json:"change,omitempty"`
+		// Jobs ended in the period, the newest first.
+		Jobs   []release.Job `json:"jobs"`
+		Totals webTotals     `json:"totals"`
+		Change *webChange    `json:"change,omitempty"`
 	}{From: from, To: to, GPUs: h.Machine.GPU != "", Spans: spans(ivs, win), Hours: buckets, Days: []webBucket{}, Markers: []webMarker{},
-		Totals: totals(&all, off, true), Change: change}
+		Jobs: append([]release.Job{}, jobs...), Totals: totals(&all, off, true), Change: change}
 	out.Now = webNow{State: stateOff}
 	if n := len(out.Spans); n > 0 && h.State == store.StateActive {
 		last := out.Spans[n-1]

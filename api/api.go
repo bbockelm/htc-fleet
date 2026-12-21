@@ -354,11 +354,18 @@ type ActivityBatch struct {
 // MaxActivityRecords is the most records an ActivityBatch holds.
 const MaxActivityRecords = 2000
 
-// ActivityRecord holds one of Interval and Hour.
+// ActivityRecord holds one of Interval and Hour. Jobs go with an Hour: jobs
+// that ended, at most MaxActivityJobs, which the host has not sent before. The
+// service keeps each run of a job once, by release.Job.Key, and leaves out a
+// job that cannot be true. A service from before Jobs ignores them.
 type ActivityRecord struct {
 	Interval *ActivityInterval `json:"interval,omitempty"`
 	Hour     *ActivityHour     `json:"hour,omitempty"`
+	Jobs     []release.Job     `json:"jobs,omitempty"`
 }
+
+// MaxActivityJobs is the most jobs that an ActivityRecord holds.
+const MaxActivityJobs = 100
 
 // ActivityInterval is a time in one state, at most MaxActivityInterval long.
 // Intervals do not overlap; intervals of the same state and why that meet

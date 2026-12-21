@@ -802,6 +802,17 @@ export interface ActivityMark {
   hosts?: number;
 }
 
+// ActivityJob is a job that ran on a machine and ended: done if it finished
+// on its own, cut if it had to stop early. What is not known is left out.
+export interface ActivityJob {
+  ap?: string;
+  id: string;
+  project?: string;
+  start?: string;
+  end: string;
+  ended: 'done' | 'cut';
+}
+
 export interface ActivityNow {
   state: ActivityState;
   why?: string;
@@ -816,6 +827,8 @@ export interface MachineActivity {
   spans: ActivitySpan[];
   hours: ActivityBucket[];
   markers: ActivityMark[];
+  // jobs ended in the period, the newest first.
+  jobs?: ActivityJob[];
   totals: ActivityTotals;
   // change compares with the period before, as fractions of it.
   change?: { working?: number; gpu?: number };

@@ -274,6 +274,8 @@ func checkActivity(r *api.ActivityRecord) error {
 	switch {
 	case (r.Interval == nil) == (r.Hour == nil):
 		return errors.New("neither an interval nor an hour, or both")
+	case len(r.Jobs) > 0 && r.Hour == nil || len(r.Jobs) > api.MaxActivityJobs:
+		return fmt.Errorf("%d jobs without an hour, or too many", len(r.Jobs))
 	case r.Interval != nil:
 		iv := r.Interval
 		if !slices.Contains(api.ActivityStates, iv.State) || !iv.Start.Before(iv.End) || iv.End.After(late) || iv.End.Sub(iv.Start) > api.MaxActivityInterval {

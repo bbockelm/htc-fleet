@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bytes, changed, markText, nowState, nth, ticks } from '@/lib/activity';
 import { api, type Machine, type MachineActivity as Activity } from '@/lib/api';
@@ -76,6 +76,37 @@ describe('MachineActivity', () => {
     expect(await screen.findByText(/No status yet/)).toBeInTheDocument();
     expect(screen.queryByRole('slider')).toBeNull();
     expect(screen.queryByText('What this machine has done')).toBeNull();
+  });
+  it('lists the jobs that ran, to sort and filter', async () => {
+    const jobs: Activity['jobs'] = [
+      { ap: 'ap2.example.org', id: '7.0', end: at(23), ended: 'cut' },
+      { ap: 'ap1.example.org', id: '12.3', project: 'BioLab', start: at(20), end: at(22), ended: 'done' },
+      { id: '9.0', project: 'Climate', end: at(21), ended: 'done' },
+      { ap: 'ap1.example.org', id: '2.0', project: 'BioLab', start: at(1), end: at(2), ended: 'cut' },
+    ];
+    vi.spyOn(api, 'machineActivity').mockResolvedValue({ ...activity, markers: [], jobs });
+    show(<MachineActivity machine={machine({ staff: true })} />);
+    const table = await screen.findByRole('table', { name: 'Jobs that ran here' });
+    expect(screen.queryByRole('table', { name: 'What happened' })).toBeNull();
+    expect(screen.getByText('Its owner sees the same timeline and the same jobs.')).toBeInTheDocument();
+    const ids = () => within(table).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell')[3].lastChild?.textContent);
+    // The newest first; what is not known is empty.
+    expect(ids()).toEqual(['7.0', '12.3', '9.0', '2.0']);
+    const cut = within(table).getAllByRole('row')[1];
+    expect(within(cut).getByText('Stopped early')).toBeInTheDocument();
+    expect(within(cut).getAllByRole('cell')[4].lastChild?.textContent).toBe('');
+    fireEvent.click(within(table).getByRole('button', { name: /Job ID/ }));
+    expect(ids()).toEqual(['2.0', '7.0', '9.0', '12.3']);
+    fireEvent.change(screen.getByLabelText('How it ended'), { target: { value: 'done' } });
+    expect(ids()).toEqual(['9.0', '12.3']);
+    fireEvent.change(screen.getByLabelText('Find'), { target: { value: 'biolab' } });
+    await waitFor(() => expect(ids()).toEqual(['12.3']));
+  });
+  it('shows no jobs where the service sends none', async () => {
+    vi.spyOn(api, 'machineActivity').mockResolvedValue({ ...activity, jobs: undefined });
+    show(<MachineActivity machine={machine()} />);
+    await screen.findByRole('table', { name: 'What happened' });
+    expect(screen.queryByRole('table', { name: 'Jobs that ran here' })).toBeNull();
   });
   it('switches the period', async () => {
     const get = vi.spyOn(api, 'machineActivity').mockResolvedValue(activity);
