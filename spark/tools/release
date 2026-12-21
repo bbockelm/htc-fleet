@@ -2,6 +2,7 @@
 """Write a finished release directory, ready for "htc-release sign".
 
     tools/release --image ghcr.io/owner/htc-ep@sha256:... --version 1.2 --epoch 3 OUTDIR
+    tools/release --mac --version 1.2 --epoch 3 OUTDIR
 
 Four releases come from the one source. chtc-spark offers the job networks nat and none.
 With --vpn it is chtc-spark-vpn, which offers vpn and none, and adds the vpn component,
@@ -9,8 +10,11 @@ the network it drives and a broker in the execution point. With --wsl it is chtc
 chtc-wsl-vpn, for the htc-fleet distribution on Windows: the owner and Windows' networks
 come from htc-wsl, through /run/htc-wsl, and there are no GPUs.
 
-The release's settings are declared in release/variables.info, in the format of HTCondor's
-param_info.in.
+With --mac it is chtc-mac, from release/mac.json, for Apple-silicon Macs with the htc-mac
+package: two processes of the package, and no image.
+
+The release's settings are declared in release/variables.info, or release/mac.variables.info,
+in the format of HTCondor's param_info.in.
 """
 
 import argparse
@@ -161,24 +165,30 @@ def add_wsl(release):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--image", required=True, help="the published image, with its digest")
+    parser.add_argument("--image", help="the published image, with its digest; not for --mac")
     parser.add_argument("--version", required=True)
     parser.add_argument("--epoch", required=True, type=int)
     parser.add_argument("--vpn", action="store_true")
     parser.add_argument("--wsl", action="store_true")
+    parser.add_argument("--mac", action="store_true")
     parser.add_argument("outdir", help="a directory that does not exist yet")
     args = parser.parse_args()
-    if not re.fullmatch(r"[a-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}", args.image):
+    if args.mac and (args.image or args.vpn or args.wsl):
+        parser.error("--mac takes no --image, --vpn or --wsl")
+    if not args.mac and not args.image:
+        parser.error("--image is required")
+    if not args.mac and not re.fullmatch(r"[a-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}", args.image):
         parser.error("--image must be NAME@sha256:DIGEST, with no tag")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", args.version) or args.epoch < 0:
         parser.error("bad --version or --epoch")
 
     def fill(text):
-        return text.replace("@IMAGE@", args.image).replace("@VERSION@", args.version)
+        return text.replace("@IMAGE@", args.image or "").replace("@VERSION@", args.version)
 
-    with open(os.path.join(SOURCE, "release.json"), encoding="utf-8") as f:
+    source, info = ("mac.json", "mac.variables.info") if args.mac else ("release.json", "variables.info")
+    with open(os.path.join(SOURCE, source), encoding="utf-8") as f:
         release = json.loads(fill(f.read()))
-    with open(os.path.join(SOURCE, "variables.info"), encoding="utf-8") as f:
+    with open(os.path.join(SOURCE, info), encoding="utf-8") as f:
         release["variables"] = variables(fill(f.read()))
     release["epoch"] = args.epoch
     if args.wsl:

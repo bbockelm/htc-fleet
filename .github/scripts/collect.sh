@@ -14,7 +14,7 @@ for dir in dist/single/*/; do
 	tar -C "$(dirname "$stage")" --owner=0 --group=0 --numeric-owner -czf "$out/$name.tar.gz" "$name"
 done
 cp dist/packages/*.rpm dist/packages/*.deb "$out/"
-for name in chtc-spark chtc-spark-vpn chtc-wsl chtc-wsl-vpn; do
+for name in chtc-spark chtc-spark-vpn chtc-wsl chtc-wsl-vpn chtc-mac; do
 	cp "signed/$name.json" "$out/$name-$VERSION.json"
 done
 (cd "$out" && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" .)

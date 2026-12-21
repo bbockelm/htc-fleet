@@ -39,7 +39,7 @@ def load(path):
 
 
 def images(release):
-    return sorted({c["image"] for c in release.get("components", [])})
+    return sorted({c["image"] for c in release.get("components", []) if "image" in c})
 
 
 def lines(release):
@@ -79,7 +79,7 @@ def main():
         sys.exit(f"these are different releases: {old['name']} and {new['name']}")
     print(f"## {new['name']} {new['version']}, epoch {new['epoch']}\n")
     print("| | Was | Will be |\n|---|---|---|")
-    for what, was, will in (("Image", "<br>".join(images(old)), "<br>".join(images(new))),
+    for what, was, will in (("Image", "<br>".join(images(old)) or ("none" if old else ""), "<br>".join(images(new)) or "none"),
                             ("Version", old.get("version", ""), new["version"]),
                             ("Epoch", old.get("epoch", ""), new["epoch"])):
         print(f"| {what} | {was or 'none'} | {will}{' (unchanged)' if str(was) == str(will) else ''} |")

@@ -217,6 +217,7 @@ docker buildx build --platform linux/arm64,linux/amd64 --push -t ghcr.io/OWNER/h
 tools/release       --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark
 tools/release --vpn --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark-vpn
 tools/release --wsl --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-wsl    # and --wsl --vpn
+tools/release --mac --version 1.2 --epoch 1 out/chtc-mac
 htc-release check out/chtc-spark
 ```
 
