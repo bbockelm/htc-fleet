@@ -75,6 +75,9 @@ var (
 	ToolApproved = Event{"fleet.tool.approved", "let a command-line tool read machines as them", false, Success}
 	ToolRefused  = Event{"fleet.tool.refused", "refused a command-line tool's request to read machines as them", true, Success}
 	ToolToken    = Event{"fleet.tool.token", "gave a command-line tool an access token", true, Success}
+	AppApproved  = Event{"fleet.app.approved", "let an app read machines as them", false, Success}
+	AppRefused   = Event{"fleet.app.refused", "refused an app's request to read machines as them", true, Success}
+	AppToken     = Event{"fleet.app.token", "gave an app an access token", true, Success}
 
 	AccessRefused    = Event{"fleet.access.refused", "was refused", true, Denied}
 	AssertionRefused = Event{"fleet.assertion.refused", "could not prove which machine it is", true, Denied}
@@ -130,7 +133,7 @@ var Events = []Event{
 	MachineRenamed, MachineSuspended, MachineResumed, MachineProfile, MachineValues, SettingTested,
 	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn, EnrollGranted, EnrollGrantChanged, EnrollGrantWithdrawn,
 	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused,
-	ToolApproved, ToolRefused, ToolToken, AccessRefused, AssertionRefused, RefusalsOmitted,
+	ToolApproved, ToolRefused, ToolToken, AppApproved, AppRefused, AppToken, AccessRefused, AssertionRefused, RefusalsOmitted,
 	TokenMinted, UpdateFound, UpdateOffered, UpdateStopped, UpdateResumed, CommitAccepted, CommitRefused, JournalCut, TrailBroken, TrailTrimmed,
 	TeamCreated, TeamShown, TeamHidden, TeamAsked, TeamWithdrawn, TeamJoined, TeamDeclined, TeamLeft, TeamRemoved, TeamLead, TeamRenamed, TeamDeleted,
 	MachineTeamChanged,

@@ -135,6 +135,11 @@ var (
 
 	knobPublicLeaderboard = condorconfig.DefineBool("FLEETD_PUBLIC_LEADERBOARD", false, condorconfig.Startup,
 		"Serve the public leaderboard, which anybody may read without signing in.")
+
+	knobMCP = condorconfig.DefineBool("FLEETD_MCP", false, condorconfig.Startup,
+		"Serve /mcp, where apps such as Claude read what a person may see, with their consent.")
+	knobMCPClientDomains = condorconfig.DefineList("FLEETD_MCP_CLIENT_DOMAINS", nil, condorconfig.Startup,
+		"Domains whose apps may ask, with their subdomains; .example.org for the subdomains only. Any if empty.")
 )
 
 // knob is what every typed knob has.
@@ -159,4 +164,5 @@ var knobs = []knob{
 	knobLogsKeep, knobLogsMachineMB, knobLogsTotalMB,
 	knobActivityKeep, knobActivityMachineMB,
 	knobPublicLeaderboard,
+	knobMCP, knobMCPClientDomains,
 }

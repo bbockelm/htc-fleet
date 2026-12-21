@@ -30,21 +30,17 @@ func (s *Server) apiMachines(w http.ResponseWriter, r *http.Request, q *request)
 	} else {
 		hosts, err = s.store.HostsOwnedBy(ctx, q.session.Principal)
 	}
-	var names map[string]store.ReleaseName
+	var list []webHost
 	if err == nil {
-		names, err = s.store.ReleaseNames(ctx)
-	}
-	var who people
-	if err == nil {
-		who, err = s.people(ctx, owners(hosts)...)
+		list, err = s.summaries(ctx, q, hosts)
 	}
 	if err != nil {
 		s.apiFail(w, r, err)
 		return
 	}
-	out := api.MachineList{Machines: make([]api.MachineSummary, len(hosts))}
-	for i, h := range hosts {
-		out.Machines[i] = apiSummary(s.summary(h, names, who, q))
+	out := api.MachineList{Machines: make([]api.MachineSummary, len(list))}
+	for i, h := range list {
+		out.Machines[i] = apiSummary(h)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -56,6 +52,11 @@ func (s *Server) apiMachine(w http.ResponseWriter, r *http.Request, q *request) 
 		s.apiFail(w, r, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, machineDetail(m))
+}
+
+// machineDetail is a machine in the form of package api.
+func machineDetail(m *webMachineInfo) api.MachineDetail {
 	out := api.MachineDetail{MachineSummary: apiSummary(m.webHost), OwnerPrincipal: m.Principal, Key: m.Key, Suspended: m.Suspended,
 		RevokedAt: m.RevokedAt, Machine: m.Machine, ReportedAt: m.ReportedAt, Components: m.Components, DockerProblem: m.DockerProblem,
 		SendProblem: m.SendProblem, IsolationProblem: m.IsolationProblem, InstallProblem: m.InstallProblem, ClockOff: m.ClockOff, SendsLogs: m.SendsLogs, Logs: make([]api.LogSource, len(m.Logs)),
@@ -72,7 +73,7 @@ func (s *Server) apiMachine(w http.ResponseWriter, r *http.Request, q *request) 
 	for i, e := range m.Events {
 		out.Events[i] = api.MachineEvent(e)
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out
 }
 
 // toolLogQuery reads the query of the logs' routes, or answers the request.
@@ -115,11 +116,16 @@ func (s *Server) apiMachineLogs(w http.ResponseWriter, r *http.Request, q *reque
 		s.apiFail(w, r, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, apiLogPage(p))
+}
+
+// apiLogPage is a page of a log in the form of package api.
+func apiLogPage(p *logstore.Page) api.LogPage {
 	out := api.LogPage{Lines: make([]api.LogEntry, len(p.Entries)), Older: p.Older, Newer: p.Newer, More: p.More}
 	for i, e := range p.Entries {
 		out.Lines[i] = api.LogEntry{Time: e.Time, Text: e.Text, Missing: e.Missing, Restarted: e.Restarted}
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out
 }
 
 // apiMachineLogDownload is all lines of a log, as webLogDownload gives them.

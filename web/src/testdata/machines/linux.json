@@ -971,6 +971,18 @@
         "text": "gave a command-line tool an access token"
       },
       {
+        "name": "fleet.app.approved",
+        "text": "let an app read machines as them"
+      },
+      {
+        "name": "fleet.app.refused",
+        "text": "refused an app's request to read machines as them"
+      },
+      {
+        "name": "fleet.app.token",
+        "text": "gave an app an access token"
+      },
+      {
         "name": "fleet.access.refused",
         "text": "was refused"
       },

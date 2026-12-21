@@ -70,6 +70,9 @@ type Config struct {
 	// PublicLeaderboard serves the leaderboard to anybody, without signing
 	// in. Set only by the HTCondor form.
 	PublicLeaderboard bool `json:"-"`
+	// MCP serves the MCP endpoint, for apps that read as a person. Set only
+	// by the HTCondor form.
+	MCP MCP `json:"-"`
 
 	// AllowPlainHTTP permits an http public URL that is not loopback. Only
 	// the demo sets it.
@@ -98,6 +101,16 @@ type OIDC struct {
 	// SessionLifetime.
 	SessionIdle     Duration `json:"session_idle"`
 	SessionLifetime Duration `json:"session_lifetime"`
+}
+
+// MCP is the endpoint at /mcp, where apps such as Claude read what a person
+// may see, with the person's consent.
+type MCP struct {
+	Enabled bool
+	// ClientDomains, if any, are the domains whose apps may ask: each is a
+	// domain with its subdomains, or only the subdomains if it begins with a
+	// dot.
+	ClientDomains []string
 }
 
 // Git is the repository of releases and profiles.

@@ -64,6 +64,8 @@ type Options struct {
 	// pages replace the web interface that the program was built with, in
 	// tests.
 	pages fs.FS
+	// appFetch replaces the client that fetches apps' metadata, in tests.
+	appFetch *http.Client
 }
 
 // These are fixed.
@@ -105,6 +107,9 @@ type Server struct {
 	repo       *fleetrepo.Repo
 	minter     *mint.Minter // nil if the service issues no pool tokens
 	oauth      *authServer
+	apps       appRequests  // waiting for a person's answer
+	appFetch   *http.Client // if not nil, fetches apps' metadata
+	mcp        http.Handler // nil if apps may not read
 	oidc       *oidcProvider
 	hub        *hub
 	builds     *builds.Set
@@ -154,7 +159,7 @@ type Server struct {
 	webhookLimit, loginLimit, codeLimit, downloadLimit  *limiter
 	distressLimit, publicLimit                          *limiter
 	knownLimit                                          *limiter // by host and network
-	testLimit                                           *limiter // by person
+	testLimit, mcpLimit                                 *limiter // by person
 	probe                                               *prober
 	// By host.
 	clientLimit, desiredLimit, statusLimit, poolLimit *limiter
@@ -235,6 +240,8 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		distressLimit: newLimiter(30, 30),
 		publicLimit:   newLimiter(publicPerMinute, publicPerMinute),
 		testLimit:     newLimiter(testsPerMinute, testsBurst),
+		mcpLimit:      newLimiter(mcpPerMinute, mcpPerMinute),
+		appFetch:      opts.appFetch,
 		probe:         newProber(),
 
 		intakes:      make(chan struct{}, maxIntakes),
@@ -290,6 +297,9 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	if err != nil {
 		return nil, err
 	}
+	if cfg.MCP.Enabled {
+		s.mcp = s.mcpHandler()
+	}
 	mux, err := s.mux()
 	if err != nil {
 		return nil, err
@@ -313,7 +323,9 @@ func (s *Server) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.oauth = newAuthServer(s, key)
+	if s.oauth, err = newAuthServer(s, key); err != nil {
+		return err
+	}
 	if err := s.openRepository(ctx); err != nil {
 		return err
 	}

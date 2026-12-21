@@ -108,12 +108,14 @@ type grant struct {
 	Granted   []string               `json:"granted"`
 	Form      url.Values             `json:"form"`
 	Session   *oauth2.DefaultSession `json:"session"`
+	// Resource is what an app's grant is for (RFC 8707).
+	Resource []string `json:"resource,omitempty"`
 }
 
 // unstored are the parameters of a request that are codes or credentials.
 // The library keeps the user code in the form of a request once a person has
 // answered it.
-var unstored = []string{"user_code", "device_code", "client_assertion", "client_secret"}
+var unstored = []string{"user_code", "device_code", "client_assertion", "client_secret", "code", "code_verifier", "refresh_token"}
 
 func grantOf(r oauth2.Requester) (string, error) {
 	session, ok := r.GetSession().(*oauth2.DefaultSession)
@@ -125,12 +127,15 @@ func grantOf(r oauth2.Requester) (string, error) {
 		delete(form, k)
 	}
 	return toJSON(grant{ID: r.GetID(), At: r.GetRequestedAt(), Requested: r.GetRequestedScopes(), Granted: r.GetGrantedScopes(),
-		Form: form, Session: session}), nil
+		Form: form, Session: session, Resource: r.GetGrantedResource()}), nil
 }
 
 func (o *OAuth) request(ctx context.Context, clientID, stored string, session oauth2.Session) (*oauth2.Request, error) {
-	client, err := o.GetClient(ctx, clientID)
-	if err != nil {
+	var client oauth2.Client
+	var err error
+	if IsApp(clientID) {
+		client = appClient(clientID)
+	} else if client, err = o.GetClient(ctx, clientID); err != nil {
 		return nil, err
 	}
 	g := grant{Session: &oauth2.DefaultSession{}}
@@ -143,11 +148,17 @@ func (o *OAuth) request(ctx context.Context, clientID, stored string, session oa
 	}
 	r := oauth2.NewRequest()
 	r.ID, r.RequestedAt, r.Client, r.RequestedScope, r.GrantedScope, r.Form, r.Session = g.ID, g.At, client, g.Requested, g.Granted, g.Form, g.Session
+	for _, res := range g.Resource {
+		r.GrantResource(res)
+	}
 	return r, nil
 }
 
 // CreateAccessTokenSession stores an access token.
 func (o *OAuth) CreateAccessTokenSession(ctx context.Context, signature string, r oauth2.Requester) error {
+	if IsApp(r.GetClient().GetID()) {
+		return o.createApp(ctx, appAccess, signature, r, o.s.expiry(r, oauth2.AccessToken, api.PersonTokenLife))
+	}
 	g, err := grantOf(r)
 	if err != nil {
 		return err
@@ -162,7 +173,7 @@ func (o *OAuth) GetAccessTokenSession(ctx context.Context, signature string, ses
 	var client, stored string
 	err := o.s.conn(ctx).QueryRowContext(ctx, `SELECT client_id, request FROM access_tokens WHERE signature = ?`, signature).Scan(&client, &stored)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, oauth2.ErrNotFound
+		return o.getApp(ctx, appAccess, signature, session, oauth2.ErrNotFound)
 	}
 	if err != nil {
 		return nil, err
@@ -173,12 +184,18 @@ func (o *OAuth) GetAccessTokenSession(ctx context.Context, signature string, ses
 // DeleteAccessTokenSession ends an access token.
 func (o *OAuth) DeleteAccessTokenSession(ctx context.Context, signature string) error {
 	_, err := o.s.conn(ctx).ExecContext(ctx, `DELETE FROM access_tokens WHERE signature = ?`, signature)
+	if err == nil {
+		err = o.deleteApp(ctx, appAccess, signature)
+	}
 	return err
 }
 
 // RevokeAccessToken ends the access tokens of a request.
 func (o *OAuth) RevokeAccessToken(ctx context.Context, requestID string) error {
 	_, err := o.s.conn(ctx).ExecContext(ctx, `DELETE FROM access_tokens WHERE request_id = ?`, requestID)
+	if err == nil {
+		_, err = o.s.conn(ctx).ExecContext(ctx, `DELETE FROM app_tokens WHERE request_id = ? AND kind = ?`, requestID, appAccess)
+	}
 	return err
 }
 
@@ -324,43 +341,3 @@ func (o *OAuth) InvalidateDeviceCodeSession(ctx context.Context, signature strin
 	}
 	return oauth2.ErrInvalidatedDeviceCode
 }
-
-// What follows belongs to grants that are not offered. The library asks for
-// the methods, and looks for a refresh token when it does not know a token.
-
-// CreateAuthorizeCodeSession is not offered.
-func (o *OAuth) CreateAuthorizeCodeSession(context.Context, string, oauth2.Requester) error {
-	return errNotOffered
-}
-
-// GetAuthorizeCodeSession finds nothing.
-func (o *OAuth) GetAuthorizeCodeSession(context.Context, string, oauth2.Session) (oauth2.Requester, error) {
-	return nil, oauth2.ErrNotFound
-}
-
-// InvalidateAuthorizeCodeSession is not offered.
-func (o *OAuth) InvalidateAuthorizeCodeSession(context.Context, string) error { return errNotOffered }
-
-// CreateRefreshTokenSession is not offered.
-func (o *OAuth) CreateRefreshTokenSession(context.Context, string, string, oauth2.Requester) error {
-	return errNotOffered
-}
-
-// GetRefreshTokenSession finds nothing.
-func (o *OAuth) GetRefreshTokenSession(context.Context, string, oauth2.Session) (oauth2.Requester, error) {
-	return nil, oauth2.ErrNotFound
-}
-
-// DeleteRefreshTokenSession has nothing to delete.
-func (o *OAuth) DeleteRefreshTokenSession(context.Context, string) error { return nil }
-
-// UpdateRefreshTokenSession is not offered.
-func (o *OAuth) UpdateRefreshTokenSession(context.Context, string, oauth2.Requester) error {
-	return errNotOffered
-}
-
-// RotateRefreshToken is not offered.
-func (o *OAuth) RotateRefreshToken(context.Context, string, string) error { return errNotOffered }
-
-// RevokeRefreshToken has nothing to revoke: there are none.
-func (o *OAuth) RevokeRefreshToken(context.Context, string) error { return nil }

@@ -724,6 +724,39 @@ A host's token does not work there, nor a person's in the host API. The audit
 log records each tool that a person allows (`fleet.tool.approved`) or refuses
 (`fleet.tool.refused`), and each token it gets (`fleet.tool.token`).
 
+## Reading with Claude
+
+With `FLEETD_MCP = True`, apps such as Claude read the same over MCP, at
+`/mcp`. In Claude Code:
+
+```
+claude mcp add --transport http fleet https://fleet.example.org/mcp
+```
+
+In claude.ai, add a custom connector with the URL
+`https://fleet.example.org/mcp`.
+
+The app opens a page of the service. The person signs in, sees the app's name,
+the host its description is on and the host the browser returns to, and allows
+it or not. The app then reads as that person, as the command-line tool does:
+their own machines, or every machine for staff. Its tools only read: machines,
+one machine in detail, a machine's logs and audit log, and, for staff, the
+machines waiting for approval, the update of htc-zygote, the fleet's activity
+and the state of the repository. Staff tools link to the pages where staff act.
+
+An app is named by the URL of its description, a Client ID Metadata Document,
+which the service fetches over https from a public address. Access tokens last
+an hour; refresh tokens last until the person signs out of the browser session
+that allowed the app, or it ends. A token works at `/mcp` only. The audit log
+records each app that a person allows (`fleet.app.approved`) or refuses
+(`fleet.app.refused`), and each access token it gets with a code
+(`fleet.app.token`).
+
+| Setting | Default | |
+|---|---|---|
+| `FLEETD_MCP` | `False` | Serve `/mcp` |
+| `FLEETD_MCP_CLIENT_DOMAINS` | any | Domains whose apps may connect, and their subdomains; `.example.org` for the subdomains only |
+
 ## The repository
 
 ```

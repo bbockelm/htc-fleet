@@ -289,12 +289,20 @@ type webUpdateInfo struct {
 }
 
 func (s *Server) webUpdates(w http.ResponseWriter, r *http.Request, _ *request) {
-	hosts, err := s.store.Hosts(r.Context())
+	out, err := s.updateInfo(r.Context())
 	if err != nil {
 		s.webFail(w, r, err)
 		return
 	}
-	out := webUpdateInfo{OnlyProfiles: []string{}, Failing: []webImpact{}}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) updateInfo(ctx context.Context) (*webUpdateInfo, error) {
+	hosts, err := s.store.Hosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &webUpdateInfo{OnlyProfiles: []string{}, Failing: []webImpact{}}
 	if snap := s.snapshot(); snap != nil {
 		u := snap.Fleet.Updates
 		out.Offer, out.Spread, out.StopAfter = u.Offer, u.Spread.D().String(), u.StopAfter
@@ -331,7 +339,7 @@ func (s *Server) webUpdates(w http.ResponseWriter, r *http.Request, _ *request) 
 			out.Offered++
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 func (s *Server) webResumeUpdate(w http.ResponseWriter, r *http.Request, q *request) {
