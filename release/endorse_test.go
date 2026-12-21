@@ -250,6 +250,8 @@ func TestEndorsementValidate(t *testing.T) {
 		"http fleet":   func(en *Endorsement) { en.Fleets = []string{"http://fleet.example.org"} },
 		"fleet query":  func(en *Endorsement) { en.Fleets = []string{"https://fleet.example.org/?a=b"} },
 		"note lines":   func(en *Endorsement) { en.Note = "a\nb" },
+		"note format":  func(en *Endorsement) { en.Note = "Example \u202eelpmaxE" },
+		"note joiner":  func(en *Endorsement) { en.Note = "Exa\u200bmple" },
 		"revoke names": func(en *Endorsement) { en.Revoked = true },
 	} {
 		en := w.endorsement()
@@ -284,5 +286,114 @@ func TestTrustAt(t *testing.T) {
 	}
 	if a, b := tr.Envelopes(), later.Envelopes(); len(a) != 1 || len(b) != 1 || !a[0].Same(b[0]) {
 		t.Error("the envelopes differ")
+	}
+}
+
+// A revocation is taken whenever it was issued, and one taken before is read
+// again even if the clock has gone back since.
+func TestEndorsementClockBack(t *testing.T) {
+	w := newEndorsing(t)
+	later := during.Add(10 * ClockAhead)
+	revoke := &Endorsement{Format: EndorsementFormat, Key: FormatPublicKey(w.fleetPub), Issued: later, Revoked: true}
+	revoked := w.sign(revoke, w.root)
+	tr, err := w.trust(during, w.sign(w.endorsement(), w.root), revoked)
+	if err != nil {
+		t.Fatalf("a revocation issued later: %v", err)
+	}
+	if _, err := tr.Open(w.release("example-spark", w.fleetKey)); err == nil || !strings.Contains(err.Error(), "was withdrawn") {
+		t.Errorf("revoked: %v", err)
+	}
+	future := w.endorsement()
+	future.Issued, future.Expires = later, later.Add(100*24*time.Hour)
+	if _, err := OpenEndorsements([]*Envelope{w.sign(future, w.root)}, w.rootsOnly, during); err == nil {
+		t.Error("an endorsement issued later was taken")
+	}
+	got, err := ReopenEndorsements([]*Envelope{w.sign(future, w.root), revoked, w.sign(w.endorsement(), w.stranger)}, w.rootsOnly)
+	if err == nil || len(got) != 2 {
+		t.Errorf("reopened %d: %v", len(got), err)
+	}
+}
+
+func TestFleetAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://fleet.example.org":            "https://fleet.example.org",
+		"https://fleet.example.org/":           "https://fleet.example.org",
+		"https://Fleet.Example.ORG":            "https://fleet.example.org",
+		"https://fleet.example.org:443":        "https://fleet.example.org",
+		"https://fleet.example.org.":           "https://fleet.example.org",
+		"https://FLEET.example.org.:443/":      "https://fleet.example.org",
+		"https://fleet.example.org:8443":       "https://fleet.example.org:8443",
+		"https://fleet.example.org./a/":        "https://fleet.example.org/a",
+		"https://[2001:DB8::1]:443":            "https://[2001:db8::1]",
+		"https://[2001:db8::1]:8443/":          "https://[2001:db8::1]:8443",
+		"http://fleet.example.org":             "",
+		"https://":                             "",
+		"https://.":                            "",
+		"https://user@fleet.example.org":       "",
+		"https://fleet.example.org/?a=b":       "",
+		"https://fleet.example.org/?":          "",
+		"https://fleet.example.org/#a":         "",
+		"https://fleet.example.org:443x":       "",
+		"fleet.example.org":                    "",
+		"https://fleet.example.org:443/path/.": "https://fleet.example.org/path/.",
+	} {
+		got, err := FleetAddress(in)
+		if want == "" {
+			if err == nil {
+				t.Errorf("%s: %s", in, got)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Errorf("%s: %q, %v; want %q", in, got, err, want)
+		}
+	}
+	// An endorsement for an address in one form is for the service in another.
+	w := newEndorsing(t)
+	en := w.endorsement()
+	en.Fleets = []string{"https://FLEET.example.org.:443/"}
+	if !en.For(fleet) || !en.For("https://fleet.example.org:443") {
+		t.Error("not for the same service")
+	}
+}
+
+// What the service sends leaves out endorsements that have expired, but
+// never a revocation.
+func TestTrustCurrent(t *testing.T) {
+	w := newEndorsing(t)
+	other := w.stranger.PublicKey()
+	revoke := &Endorsement{Format: EndorsementFormat, Key: FormatPublicKey(other), Issued: issued, Revoked: true}
+	revoked := w.sign(revoke, w.root)
+	tr, err := w.trust(during, w.sign(w.endorsement(), w.root), revoked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tr.Current(); len(got) != 2 {
+		t.Errorf("before expiry: %d", len(got))
+	}
+	if got := tr.At(issued.Add(400 * 24 * time.Hour)).Current(); len(got) != 1 || got[0] != revoked {
+		t.Errorf("after expiry: %d", len(got))
+	}
+}
+
+// Check reads a release whose key's endorsement has lapsed, and says why it
+// is not trusted; one that no endorsement covers is an error.
+func TestTrustCheck(t *testing.T) {
+	w := newEndorsing(t)
+	tr, _ := w.trust(during, w.sign(w.endorsement(), w.root))
+	r, d, why, err := tr.At(issued.Add(400 * 24 * time.Hour)).Check(w.release("example-spark", w.fleetKey))
+	if err != nil || r == nil || d == nil || !strings.Contains(why, "expired on 2028-01-01") {
+		t.Errorf("expired: %v %v %q %v", r, d, why, err)
+	}
+	if _, _, _, err := tr.Check(w.release("upstream", w.fleetKey)); !errors.Is(err, ErrUntrusted) {
+		t.Errorf("other name: %v", err)
+	}
+	revoke := &Endorsement{Format: EndorsementFormat, Key: FormatPublicKey(w.fleetPub), Issued: during, Revoked: true}
+	tr, _ = w.trust(during, w.sign(w.endorsement(), w.root), w.sign(revoke, w.root))
+	if _, _, why, err := tr.Check(w.release("upstream", w.fleetKey)); err != nil || !strings.Contains(why, "was withdrawn") {
+		t.Errorf("revoked: %q %v", why, err)
+	}
+	if _, _, why, err := tr.Check(w.release("upstream", w.root)); err != nil || why != "" {
+		t.Errorf("own key: %q %v", why, err)
 	}
 }

@@ -66,8 +66,8 @@ func (en *Endorsement) Validate() error {
 	if en.Issued.IsZero() {
 		return errors.New("an endorsement has a time of issue")
 	}
-	if len(en.Note) > noteText || strings.ContainsFunc(en.Note, unicode.IsControl) {
-		return fmt.Errorf("an endorsement's note is at most %d characters, on one line", noteText)
+	if len(en.Note) > noteText || strings.ContainsFunc(en.Note, hiddenRune) {
+		return fmt.Errorf("an endorsement's note is at most %d characters of plain text, on one line", noteText)
 	}
 	if en.Revoked {
 		if len(en.Names) > 0 || len(en.Fleets) > 0 || !en.Expires.IsZero() {
@@ -87,7 +87,7 @@ func (en *Endorsement) Validate() error {
 		return fmt.Errorf("an endorsement names at most %d fleets", maxScope)
 	}
 	for _, f := range en.Fleets {
-		if _, err := fleetAddress(f); err != nil {
+		if _, err := FleetAddress(f); err != nil {
 			return err
 		}
 	}
@@ -100,14 +100,29 @@ func (en *Endorsement) Validate() error {
 	return nil
 }
 
-// fleetAddress is a service's address as an endorsement compares it: https,
-// the host in lower case, no "/" at the end.
-func fleetAddress(s string) (string, error) {
+// hiddenRune reports whether r is a control character, or a format
+// character such as one that changes the direction of text.
+func hiddenRune(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }
+
+// FleetAddress is a service's address as endorsements, the service and its
+// machines compare it: https, the host in lower case and without a "." at its
+// end, no port 443, and no "/" at the end.
+func FleetAddress(s string) (string, error) {
 	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
 		return "", fmt.Errorf("fleet %q is not a service's https address", s)
 	}
-	return "https://" + strings.ToLower(u.Host) + strings.TrimRight(u.EscapedPath(), "/"), nil
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" {
+		return "", fmt.Errorf("fleet %q is not a service's https address", s)
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		host += ":" + port
+	}
+	return "https://" + host + strings.TrimRight(u.EscapedPath(), "/"), nil
 }
 
 // Covers reports whether the endorsement lets its key sign a release of the
@@ -127,11 +142,11 @@ func (en *Endorsement) For(fleet string) bool {
 	if len(en.Fleets) == 0 || fleet == "" {
 		return true
 	}
-	want, err := fleetAddress(fleet)
+	want, err := FleetAddress(fleet)
 	if err != nil {
 		return false
 	}
-	return slices.ContainsFunc(en.Fleets, func(f string) bool { a, _ := fleetAddress(f); return a == want })
+	return slices.ContainsFunc(en.Fleets, func(f string) bool { a, _ := FleetAddress(f); return a == want })
 }
 
 // SignEndorsement validates en and signs it.
@@ -152,8 +167,13 @@ type Endorsed struct {
 }
 
 // OpenEndorsement verifies e against the trusted keys, and only then reads
-// the endorsement. One issued more than ClockAhead after now is refused.
+// the endorsement. One issued more than ClockAhead after now is refused,
+// unless it is a revocation.
 func OpenEndorsement(e *Envelope, trusted []*mldsa.PublicKey, now time.Time) (*Endorsed, error) {
+	return openEndorsement(e, trusted, now, true)
+}
+
+func openEndorsement(e *Envelope, trusted []*mldsa.PublicKey, now time.Time, checkIssued bool) (*Endorsed, error) {
 	var en Endorsement
 	if err := open(endorsementContext, e, trusted, &en); err != nil {
 		return nil, fmt.Errorf("endorsement: %w (key %s)", err, e.KeyID)
@@ -161,7 +181,7 @@ func OpenEndorsement(e *Envelope, trusted []*mldsa.PublicKey, now time.Time) (*E
 	if err := en.Validate(); err != nil {
 		return nil, err
 	}
-	if en.Issued.After(now.Add(ClockAhead)) {
+	if checkIssued && !en.Revoked && en.Issued.After(now.Add(ClockAhead)) {
 		return nil, fmt.Errorf("endorsement issued on %s, which has yet to come", day(en.Issued))
 	}
 	pub, _ := ParsePublicKey(en.Key) // checked by Validate
@@ -171,13 +191,24 @@ func OpenEndorsement(e *Envelope, trusted []*mldsa.PublicKey, now time.Time) (*E
 // OpenEndorsements opens each of es as OpenEndorsement does. It returns those
 // that it could, and why it could not the others.
 func OpenEndorsements(es []*Envelope, trusted []*mldsa.PublicKey, now time.Time) ([]*Endorsed, error) {
+	return openEndorsements(es, trusted, now, true)
+}
+
+// ReopenEndorsements opens endorsements that were taken before, as
+// OpenEndorsements does but whatever their time of issue: that was checked
+// when they were taken, and the clock may have gone back since.
+func ReopenEndorsements(es []*Envelope, trusted []*mldsa.PublicKey) ([]*Endorsed, error) {
+	return openEndorsements(es, trusted, time.Time{}, false)
+}
+
+func openEndorsements(es []*Envelope, trusted []*mldsa.PublicKey, now time.Time, checkIssued bool) ([]*Endorsed, error) {
 	var out []*Endorsed
 	var errs []error
 	for _, e := range es {
 		if e == nil {
 			continue
 		}
-		d, err := OpenEndorsement(e, trusted, now)
+		d, err := openEndorsement(e, trusted, now, checkIssued)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -275,12 +306,24 @@ func (t *Trust) Endorsed() []*Endorsed {
 	return out
 }
 
-// Envelopes are those of Endorsed: what a host keeps and what the service
-// sends.
+// Envelopes are those of Endorsed: what a host keeps.
 func (t *Trust) Envelopes() []*Envelope {
 	var out []*Envelope
 	for _, d := range t.Endorsed() {
 		out = append(out, d.Envelope)
+	}
+	return out
+}
+
+// Current are the envelopes of Endorsed that still matter at t's time: what
+// the service sends. An endorsement that has expired is left out; a
+// revocation never is.
+func (t *Trust) Current() []*Envelope {
+	var out []*Envelope
+	for _, d := range t.Endorsed() {
+		if d.Revoked || t.now.Before(d.Expires) {
+			out = append(out, d.Envelope)
+		}
 	}
 	return out
 }
@@ -290,14 +333,16 @@ func (t *Trust) Envelopes() []*Envelope {
 func (t *Trust) Effect() string {
 	var b strings.Builder
 	for _, d := range t.Endorsed() {
-		if d.Problem(t.fleet, t.now) == "" && !t.isRoot(d.KeyID) {
+		if d.Problem(t.fleet, t.now) == "" && !t.IsRoot(d.KeyID) {
 			b.WriteString(d.KeyID + " " + d.Envelope.Digest() + "\n")
 		}
 	}
 	return b.String()
 }
 
-func (t *Trust) isRoot(id string) bool {
+// IsRoot reports whether the key is one of t's own. An endorsement of such a
+// key has no effect: the key signs anything, and nothing revokes it.
+func (t *Trust) IsRoot(id string) bool {
 	return slices.ContainsFunc(t.roots, func(k *mldsa.PublicKey) bool { return KeyID(k) == id })
 }
 
@@ -311,23 +356,40 @@ func (t *Trust) Open(e *Envelope) (*Release, error) {
 // OpenSigned is Open, and also returns the endorsement of the key that signed
 // the release, or nil if one of t's own keys did.
 func (t *Trust) OpenSigned(e *Envelope) (*Release, *Endorsed, error) {
-	if t.isRoot(e.KeyID) {
-		r, err := Open(e, t.roots)
-		return r, nil, err
-	}
-	d := t.endorsed[e.KeyID]
-	if d == nil {
-		return nil, nil, fmt.Errorf("release: %w (key %s)", ErrUntrusted, e.KeyID)
-	}
-	if why := d.Problem(t.fleet, t.now); why != "" {
-		return nil, nil, fmt.Errorf("release: %w: the endorsement of key %s %s", ErrUntrusted, e.KeyID, why)
-	}
-	r, err := Open(e, []*mldsa.PublicKey{d.pub})
+	r, d, why, err := t.Check(e)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !d.Covers(r.Name) {
-		return nil, nil, fmt.Errorf("release %s %s is signed by key %s, which may sign only %s", r.Name, r.Version, e.KeyID, d.Scope())
+	if why != "" {
+		return nil, nil, fmt.Errorf("release: %w: %s", ErrUntrusted, why)
 	}
 	return r, d, nil
+}
+
+// Check verifies a release as Open does, but also returns one whose key's
+// endorsement no longer lets it sign at t's time, and says why it does not:
+// it expired, was withdrawn, or is for other fleets. Such a release is read
+// even though t does not trust it, so that the service can say what became
+// of it. The error is set if no key of t's, endorsed or not, signed the
+// release, or if the key may not sign a release of its name.
+func (t *Trust) Check(e *Envelope) (r *Release, d *Endorsed, why string, err error) {
+	if t.IsRoot(e.KeyID) {
+		r, err := Open(e, t.roots)
+		return r, nil, "", err
+	}
+	d = t.endorsed[e.KeyID]
+	if d == nil {
+		return nil, nil, "", fmt.Errorf("release: %w (key %s)", ErrUntrusted, e.KeyID)
+	}
+	r, err = Open(e, []*mldsa.PublicKey{d.pub})
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if !d.Revoked && !d.Covers(r.Name) {
+		return nil, nil, "", fmt.Errorf("release %s %s: %w: key %s may sign only %s", r.Name, r.Version, ErrUntrusted, e.KeyID, d.Scope())
+	}
+	if p := d.Problem(t.fleet, t.now); p != "" {
+		why = "the endorsement of key " + e.KeyID + " " + p
+	}
+	return r, d, why, nil
 }
