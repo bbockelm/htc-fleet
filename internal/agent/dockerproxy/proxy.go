@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -958,7 +957,7 @@ func (p *Policy) mountSpecs(binds []string, specs []mountSpec, volume func(Bind)
 			return refuse("the container has options of another type for the mount of %s", s.Source)
 		case !s.ReadOnly && !p.Binds[i].Writable:
 			return refuse("the container may mount %s only read-only", p.Binds[i].Path)
-		case !path.IsAbs(s.Target):
+		case !cleanPath(s.Target):
 			return refuse("the container mounts %s at %q", p.Binds[i].Path, s.Target)
 		}
 		if o := s.VolumeOptions; o != nil {

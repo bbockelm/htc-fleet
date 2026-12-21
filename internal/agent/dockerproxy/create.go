@@ -679,7 +679,7 @@ func (p *Policy) jobMounts(h object, how *creating) error {
 // one part at a time, below the volume, and follows no symbolic link on the
 // way. Nothing from the image is copied into the volume.
 func (p *Policy) jobMount(src, target string, readOnly bool, how *creating) (object, error) {
-	if !path.IsAbs(target) {
+	if !cleanPath(target) {
 		return nil, refuse("a job may not mount at %q", target)
 	}
 	b, sub, err := p.bindOf(src)
@@ -710,6 +710,11 @@ func (p *Policy) jobMount(src, target string, readOnly bool, how *creating) (obj
 	m.set("ReadOnly", readOnly)
 	m.set("VolumeOptions", options)
 	return m, nil
+}
+
+// cleanPath reports whether p is an absolute path as path.Clean leaves it.
+func cleanPath(p string) bool {
+	return path.IsAbs(p) && path.Clean(p) == p
 }
 
 // bindOptions checks the options of a bind mount.

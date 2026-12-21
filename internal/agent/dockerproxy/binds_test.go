@@ -262,6 +262,8 @@ func TestStartChecksMounts(t *testing.T) {
 		"the image copied in":    {nil, []map[string]any{with(good, "VolumeOptions", map[string]any{"Subpath": "dir_1"})}, []map[string]any{goodPoint}, "options"},
 		"no volume options":      {nil, []map[string]any{with(good, "VolumeOptions", nil)}, []map[string]any{goodPoint}, "options"},
 		"bind options":           {nil, []map[string]any{with(good, "BindOptions", map[string]any{"Propagation": "rshared"})}, []map[string]any{goodPoint}, "another type"},
+		"a target not clean":     {nil, []map[string]any{spec(execute.Volume, "/s/", "dir_1", false)}, []map[string]any{point(execute.Volume, "/s", true)}, `at \"/s/\"`},
+		"a relative target":      {nil, []map[string]any{spec(execute.Volume, "s", "dir_1", false)}, []map[string]any{point(execute.Volume, "s", true)}, `at \"s\"`},
 		"a path out":             {nil, []map[string]any{spec(execute.Volume, "/s", "../x", false)}, []map[string]any{goodPoint}, "below"},
 		"the cache writable":     {nil, []map[string]any{spec(cache.Volume, "/c", "", false)}, []map[string]any{point(cache.Volume, "/c", true)}, "read-only"},
 		"mounted writable":       {nil, []map[string]any{spec(cache.Volume, "/c", "", true)}, []map[string]any{point(cache.Volume, "/c", true)}, "otherwise"},
