@@ -46,7 +46,8 @@ trap 'failed=1; exit' INT TERM
 
 # The machine's side
 mkdir -p "$work"/{bin,etc/config.d,run,execute,log,spool,lock,job,tokens}
-(cd "$here/.." && go build -buildvcs=false -o "$work/bin/htc-mac" ./cmd/htc-mac) || { failed=1; exit; }
+(cd "$here/.." && go build -buildvcs=false -o "$work/bin/htc-mac" ./cmd/htc-mac &&
+    go build -buildvcs=false -o "$work/bin/htc-mac-gpu" ./cmd/htc-mac-gpu) || { failed=1; exit; }
 codesign -f -s - -o runtime "$work/bin/htc-mac" 2>/dev/null
 ln -s htc-mac "$work/bin/job-wrapper"
 ln -s htc-mac "$work/bin/prepare-job"
