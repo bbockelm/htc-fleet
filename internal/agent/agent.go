@@ -89,7 +89,7 @@ type Options struct {
 	// invocation replaces systemd's ID of this run of the unit, for tests.
 	invocation func() string
 	// makePlan replaces makePlan, for tests.
-	makePlan func(d *api.Desired, trust *release.Trust, allow *Policy, maxEpoch int, platform, kind string) (*plan, error)
+	makePlan func(d *api.Desired, trust *release.Trust, allow *Policy, epochs map[string]int, platform, kind string) (*plan, error)
 }
 
 // ErrRunning means that another agent has the state directory.

@@ -214,7 +214,7 @@ func (w *world) startAgain(crashAt int) {
 		Docker: d, Transport: w, Program: w.program, Clock: func() time.Duration { return time.Since(w.boot) },
 		isolationLaunch: w.host.launch,
 		boot:            w.bootID, invocation: w.invocation,
-		makePlan: func(d *api.Desired, keys *release.Trust, allow *Policy, maxEpoch int, platform, kind string) (*plan, error) {
+		makePlan: func(d *api.Desired, keys *release.Trust, allow *Policy, epochs map[string]int, platform, kind string) (*plan, error) {
 			w.mu.Lock()
 			n := w.panics["plan"]
 			if n > 0 {
@@ -224,7 +224,7 @@ func (w *world) startAgain(crashAt int) {
 			if n > 0 {
 				panic("cannot make a plan")
 			}
-			return makePlan(d, keys, allow, maxEpoch, platform, kind)
+			return makePlan(d, keys, allow, epochs, platform, kind)
 		},
 		hasGPU: func() bool {
 			w.docker.mu.Lock()

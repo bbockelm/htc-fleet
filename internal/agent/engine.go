@@ -170,7 +170,7 @@ type engine struct {
 	holdWhy string
 	began   time.Time
 	// makePlan is makePlan, or what tests have in its place.
-	makePlan func(d *api.Desired, trust *release.Trust, allow *Policy, maxEpoch int, platform, kind string) (*plan, error)
+	makePlan func(d *api.Desired, trust *release.Trust, allow *Policy, epochs map[string]int, platform, kind string) (*plan, error)
 
 	// keys is what the machine trusts to sign releases.
 	keys *keyring
@@ -372,7 +372,7 @@ func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
 	var p *plan
 	// A release that this program cannot read is refused, even if it panics.
 	err := panics.Catch("reading a release", func() (err error) {
-		p, err = e.makePlan(d, e.trust, e.cfg.Allow, s.MaxEpoch, e.cfg.hostPlatform(), e.cfg.hostKind())
+		p, err = e.makePlan(d, e.trust, e.cfg.Allow, s.Epochs, e.cfg.hostPlatform(), e.cfg.hostKind())
 		return err
 	})
 	e.panics.Log(e.log, err)
@@ -1566,7 +1566,10 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 		good := s.Desired
 		e.save(func(s *State) {
 			s.Good, s.Trial, s.Failed = good, nil, nil
-			s.MaxEpoch = max(s.MaxEpoch, p.rel.Epoch)
+			s.Epochs = epochRan(s.Epochs, p.rel.Name, p.rel.Epoch)
+			if !p.endorsed {
+				s.MaxEpoch = max(s.MaxEpoch, p.rel.Epoch)
+			}
 		})
 		v.again(0)
 	}

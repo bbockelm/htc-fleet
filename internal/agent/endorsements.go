@@ -2,6 +2,7 @@ package agent
 
 import (
 	"crypto/mldsa"
+	"encoding/json"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -18,8 +19,8 @@ import (
 const endorsementsFile = "endorsements.json"
 
 // maxEndorsements is the most endorsements that the agent reads of what the
-// service sends at once.
-const maxEndorsements = 64
+// service sends at once. Revocations are read first.
+const maxEndorsements = 256
 
 // keyring is what the agent trusts to sign releases: FLEET_RELEASE_KEYS, and
 // the keys that they endorse for this machine's service.
@@ -38,13 +39,14 @@ type keptEndorsements struct {
 }
 
 func openKeyring(cfg *Config, log *slog.Logger) *keyring {
-	k := &keyring{path: filepath.Join(cfg.stateDir, endorsementsFile), roots: cfg.keys, fleet: cfg.Service, log: log}
+	k := &keyring{path: filepath.Join(cfg.stateDir, endorsementsFile), roots: cfg.keys, fleet: cfg.fleetAddress(), log: log}
 	var kept keptEndorsements
 	if err := readJSON(k.path, &kept); err != nil {
 		log.Error("could not read the endorsements of release keys", "error", err)
 	}
 	now := time.Now()
-	got, err := release.OpenEndorsements(kept.Endorsements, k.roots, now)
+	// Their time of issue was checked when they were taken.
+	got, err := release.ReopenEndorsements(kept.Endorsements, k.roots)
 	if err != nil {
 		log.Warn("some endorsements of release keys that were kept are not signed by a key of FLEET_RELEASE_KEYS, and are dropped",
 			"error", err)
@@ -61,13 +63,28 @@ func (k *keyring) take(sent []*release.Envelope, now time.Time) ([]*release.Endo
 	defer k.mu.Unlock()
 	held := k.trust.Envelopes()
 	var fresh []*release.Envelope
-	for _, e := range sent[:min(len(sent), maxEndorsements)] {
+	for _, e := range sent {
 		if e != nil && !slices.ContainsFunc(held, e.Same) {
 			fresh = append(fresh, e)
 		}
 	}
 	if len(fresh) == 0 {
 		return nil, nil
+	}
+	if len(fresh) > maxEndorsements {
+		// Which are revocations is read before they are verified, only to
+		// put them first.
+		var revocations, others []*release.Envelope
+		for _, e := range fresh {
+			if revokes(e) {
+				revocations = append(revocations, e)
+			} else {
+				others = append(others, e)
+			}
+		}
+		k.log.Warn("the service sent more endorsements of release keys than are read at once; the rest are dropped",
+			"sent", len(fresh), "read", maxEndorsements, "dropped", len(fresh)-maxEndorsements)
+		fresh = append(revocations, others...)[:maxEndorsements]
 	}
 	got, refused := release.OpenEndorsements(fresh, k.roots, now)
 	next := release.NewTrust(k.roots, k.fleet, now, append(k.trust.Endorsed(), got...)...)
@@ -86,6 +103,15 @@ func (k *keyring) take(sent []*release.Envelope, now time.Time) ([]*release.Endo
 		k.log.Error("could not keep the endorsements of release keys", "error", err)
 	}
 	return changed, refused
+}
+
+// revokes reports whether e says that it is a revocation, without checking
+// its signature.
+func revokes(e *release.Envelope) bool {
+	var en struct {
+		Revoked bool `json:"revoked"`
+	}
+	return json.Unmarshal(e.Payload, &en) == nil && en.Revoked
 }
 
 // at is what the agent trusts at now.
