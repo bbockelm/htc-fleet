@@ -459,6 +459,9 @@ func appArmor(dir string) func(context.Context, string, string) (string, error) 
 		if err := makeDir(dir, 0o700); err != nil {
 			return "", err
 		}
+		if !parserKnowsUserns(ctx, dir) {
+			text = withoutUserns(text)
+		}
 		file := filepath.Join(dir, component)
 		if err := writeFile(dir, file, []byte(text), 0o600); err != nil {
 			return "", err
@@ -474,6 +477,51 @@ func appArmor(dir string) func(context.Context, string, string) (string, error) 
 		_, err = appArmorParser(ctx, "--replace", "--skip-cache", file)
 		return name, err
 	}
+}
+
+// usernsRule is AppArmor 4's rule for user namespaces. AppArmor 3, as in
+// Ubuntu 22.04, cannot parse it, and does not restrict user namespaces.
+const usernsRule = "userns,"
+
+// parserKnowsUserns says whether this machine's apparmor_parser parses the
+// rule for user namespaces. It asks once, with a profile of its own that it
+// does not load.
+func parserKnowsUserns(ctx context.Context, dir string) bool {
+	usernsMu.Lock()
+	defer usernsMu.Unlock()
+	if usernsAsked {
+		return usernsKnows
+	}
+	file := filepath.Join(dir, ".userns-probe")
+	if err := writeFile(dir, file, []byte("profile htc-userns-probe {\n  "+usernsRule+"\n}\n"), 0o600); err != nil {
+		return true // the profile itself then says what is wrong
+	}
+	defer func() { _ = os.Remove(file) }()
+	_, err := appArmorParser(ctx, "--skip-kernel-load", "--skip-cache", file)
+	if ctx.Err() != nil {
+		return true
+	}
+	usernsAsked, usernsKnows = true, err == nil
+	return usernsKnows
+}
+
+var (
+	usernsMu    sync.Mutex
+	usernsAsked bool
+	usernsKnows bool
+)
+
+// withoutUserns drops the rule for user namespaces from a profile. Without
+// the rule the profile allows less, never more.
+func withoutUserns(text string) string {
+	var b strings.Builder
+	for line := range strings.Lines(text) {
+		if rule := strings.TrimSpace(line); rule == usernsRule || strings.HasPrefix(rule, "userns ") && strings.HasSuffix(rule, ",") {
+			continue
+		}
+		b.WriteString(line)
+	}
+	return b.String()
 }
 
 // profileName returns the one profile that the parser found.
