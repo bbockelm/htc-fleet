@@ -571,4 +571,10 @@ go test -race ./...                              # any machine
 go test -tags e2e -timeout 60m -v ./e2e          # needs Docker
 CGO_ENABLED=0 go test -c -tags kernel -o agent.test ./internal/agent
 sudo ./agent.test -test.run Kernel               # the isolation process, as root
+E2E_MAC_PKG=dist/htc-mac.pkg go test -tags e2e -count=1 -v ./e2e/mac
 ```
+
+The last installs the package on the Mac for good, so it is for a machine made
+for the test, such as a CI runner; the workflow `HTCondor for macOS` runs it.
+`go test ./macmini/package` runs `start-condor` and `reload-condor` below a
+temporary directory.

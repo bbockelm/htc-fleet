@@ -223,6 +223,8 @@ The sandbox made no difference that could be told from noise.
 
 The prototype ran without administrator rights: one account, a personal pool, a simulated owner and simulated logins. htc-zygote's tests run the guard and HTCondor as process components against a simulated launchd: start order, crashes, rollback, drain and replace, reloads, removal and the policy's refusals. They run `launchctl` against the real launchd in the user's own domain, and lint each plist that htc-zygote writes with `plutil`. The package is built unsigned.
 
+The workflow `HTCondor for macOS` installs the package on a CI runner, enrolls it with a test htc-fleetd and runs chtc-mac until HTCondor's daemons are up (`e2e/mac`).
+
 These have not run: the package's scripts, htc-zygote in the system domain as root, a component under another account, the two accounts, cleaning up as root, Metal with nobody logged in, sleep, FileVault, packet filter rules, the proxy, MLX, signing and notarizing, and enrollment.
 
 `demo/run` repeats the demonstration. `go test ./macmini/...` runs the hostile job.

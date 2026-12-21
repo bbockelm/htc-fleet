@@ -113,8 +113,11 @@ package installs on.
 The workflow `HTCondor for macOS` runs the build. It keeps the result in the
 cache, under a key made of those files, that macOS and the version of Xcode. A release
 takes it from the cache of `main`, and builds it if it is not there. The
-workflow also runs on pull requests that change these files, on `main` after
-them, and twice a week.
+workflow also runs on every push to `main`, on pull requests that change the
+Mac's side (its `paths`), and twice a week. On `main` and pull requests it then
+builds the package with that HTCondor, installs it on the runner, enrolls the
+runner with a test htc-fleetd and runs chtc-mac until `condor_master` has
+started `condor_startd` and stayed up 30 seconds (`e2e/mac`).
 
 To change the version, put the new tag, its commit and any changed library in
 `macmini/htcondor.env`. This shows the commit, in the line that ends in `^{}`
