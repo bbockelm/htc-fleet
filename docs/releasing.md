@@ -70,7 +70,9 @@ Until then the release gets the package that `mac-stage` made, unsigned, as
 shows it to staff alone. With signing set up, the release gets the signed
 package and not the unsigned one.
 
-`mac-sign` runs in `release-signing` too, and waits for an approval. Read the
+`mac-sign` runs in `release-signing` too, and waits for an approval. `sign`
+waits for it, so that the update lists the signed Mac package, which Macs
+install themselves; without it the update lists the Linux packages alone. Read the
 summary of `mac-stage` first. The job checks out the release's commit,
 takes the two programs from `mac-stage` and HTCondor from `mac-htcondor` after
 checking them against those digests, and stages and signs with

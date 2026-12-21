@@ -232,8 +232,12 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		// This very program, even after an update replaced the file.
 		isolate = []string{running, "htc-zygote", "isolate"}
 	}
+	var installer *agent.Installer
+	if runtime.GOOS == "darwin" {
+		installer = agent.NewInstaller(version.Version, filepath.Join(cfg.StateDir(), "package"))
+	}
 	a, unlock, err := agent.New(cfg, agent.Options{Program: &agent.Program{
-		Path: self, Sum: sum, Notice: setup.Stale(),
+		Path: self, Sum: sum, Notice: setup.Stale(), Installer: installer,
 		Mode: func(ctx context.Context) string { return setup.SelfUpdate(ctx, cfg) },
 	}, IsolationCommand: isolate})
 	if err != nil {

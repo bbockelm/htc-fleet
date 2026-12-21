@@ -131,7 +131,7 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 // updateFailed reports whether a host could not install the update that it
 // was offered. A report from before the offer is about an earlier try.
 func updateFailed(h *store.Host, u *builds.Update) bool {
-	return h.State == store.StateActive && h.Offered == u.Digest && h.Status != nil && h.Status.SelfUpdate == api.SelfUpdateOn &&
+	return h.State == store.StateActive && h.Offered == u.Digest && updatesItself(h.Status) &&
 		h.Status.UpdateError != "" && h.Status.UpdateDigest == u.Digest && h.StatusAt.After(h.OfferedAt) && !runsUpdate(h, u)
 }
 
@@ -164,7 +164,7 @@ func (s *Server) updateQueue(hosts []*store.Host, digest string, included func(p
 		if h.State != store.StateActive || h.Status == nil || !included(h.Profile) {
 			continue
 		}
-		acts := h.Status.SelfUpdate == api.SelfUpdateOn
+		acts := updatesItself(h.Status)
 		if acts {
 			total++
 		}
@@ -202,6 +202,35 @@ func due(now, last time.Time, spread time.Duration, total int) (int, time.Time) 
 	return int(n), last.Add(n * each)
 }
 
+// updatesItself reports whether a host installs the updates that it is
+// offered.
+func updatesItself(st *api.Status) bool {
+	return st != nil && (st.SelfUpdate == api.SelfUpdateOn || st.SelfUpdate == api.SelfUpdatePackageOn)
+}
+
+// isMac reports whether a host is a Mac.
+func isMac(h *store.Host) bool { return strings.HasPrefix(h.Machine.Platform, "darwin/") }
+
+// hostUpdate is what a host is told of updates of htc-zygote.
+type hostUpdate struct {
+	update, packages *release.Envelope
+	auto             bool
+}
+
+func (u hostUpdate) fill(d *api.Desired) {
+	d.Update, d.Packages, d.AutoUpdate = u.update, u.packages, u.auto
+}
+
+// updateFor is the update for a host, and, for a Mac whose owner lets it
+// install the update's package, the signed list of packages.
+func (s *Server) updateFor(h *store.Host) hostUpdate {
+	u := hostUpdate{update: s.offer(h), auto: h.AutoUpdate}
+	if st := s.update.Load(); u.auto && u.update != nil {
+		u.packages = st.update.PackageList
+	}
+	return u
+}
+
 // offer is the update for a host, or nil.
 func (s *Server) offer(h *store.Host) *release.Envelope {
 	st, snap := s.update.Load(), s.snapshot()
@@ -223,6 +252,8 @@ type webAgent struct {
 	Updates string `json:"updates"` // api.SelfUpdate*, or "" if unknown
 	Text    string `json:"text"`    // how it is updated
 	Error   string `json:"error,omitempty"`
+	// Last is the last update that a Mac installed itself.
+	Last *api.Updated `json:"last,omitempty"`
 }
 
 func (s *Server) agent(h *store.Host) webAgent {
@@ -238,16 +269,25 @@ func (s *Server) agent(h *store.Host) webAgent {
 	if h.Status == nil || h.State != store.StateActive {
 		return out
 	}
-	out.Updates, out.Error = h.Status.SelfUpdate, h.Status.UpdateError
+	out.Updates, out.Error, out.Last = h.Status.SelfUpdate, h.Status.UpdateError, h.Status.Updated
 	if d := h.Status.UpdateDigest; d != "" && st != nil && st.update != nil && (d != st.update.Digest || runsUpdate(h, st.update)) {
 		out.Error = "" // it is about an update that is no longer offered, or about the installation
 	}
 	switch out.Updates {
 	case api.SelfUpdatePackage:
 		out.Text = "Updated by the package manager."
+		if isMac(h) {
+			out.Text = "Updated by installing a newer package."
+			if h.AutoUpdate {
+				out.Text = "Updates turned on here, but the machine does not update itself yet."
+			}
+		}
 	case api.SelfUpdateOff:
 		out.Text = "Updates turned off by the owner."
-	case api.SelfUpdateOn:
+		if isMac(h) && h.AutoUpdate {
+			out.Text = "Updates turned on here, but this Mac's own settings keep it from updating itself."
+		}
+	case api.SelfUpdateOn, api.SelfUpdatePackageOn:
 		out.Text = "Updates automatically."
 		if out.Current == nil || *out.Current {
 			break

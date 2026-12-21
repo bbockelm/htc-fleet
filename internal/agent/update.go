@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -50,6 +51,10 @@ type Program struct {
 	Mode func(context.Context) string
 	// Notice is what is wrong with the installation, for the service.
 	Notice string
+	// Installer, on a Mac, installs packages of updates once the owner lets
+	// it. Mode is then api.SelfUpdatePackage, or api.SelfUpdateOff if this
+	// machine forbids it.
+	Installer *Installer
 
 	mode     string
 	trial    *updateTrial // what update/trial says, if that is about this program
@@ -166,7 +171,7 @@ func (p *Program) replace(ctx context.Context, f *fleet, u *release.Update, sum 
 	}
 	defer func() { _ = os.Remove(file.Name()) }()
 	h := sha256.New()
-	err = f.download(ctx, "htc-zygote-"+runtime.GOOS+"-"+runtime.GOARCH, io.MultiWriter(file, h))
+	err = f.download(ctx, api.DownloadPath+"htc-zygote-"+runtime.GOOS+"-"+runtime.GOARCH, maxProgramSize, io.MultiWriter(file, h))
 	if err != nil {
 		return errors.Join(err, file.Close())
 	}
@@ -219,11 +224,12 @@ func tryProgram(ctx context.Context, path string) error {
 	}
 }
 
-// download copies a build from the service.
-func (f *fleet) download(ctx context.Context, name string, w io.Writer) error {
+// download copies a file at path on the service, of at most limit bytes.
+func (f *fleet) download(ctx context.Context, path string, limit int64, w io.Writer) error {
+	name := path[strings.LastIndex(path, "/")+1:]
 	ctx, cancel := context.WithTimeout(ctx, downloadLimit)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.base+api.DownloadPath+name, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.base+path, nil)
 	if err != nil {
 		return err
 	}
@@ -235,11 +241,11 @@ func (f *fleet) download(ctx context.Context, name string, w io.Writer) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("could not download %s: %s", name, resp.Status)
 	}
-	n, err := io.Copy(w, io.LimitReader(resp.Body, maxProgramSize+1))
+	n, err := io.Copy(w, io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return fmt.Errorf("could not download %s: %w", name, err)
 	}
-	if n > maxProgramSize {
+	if n > limit {
 		return fmt.Errorf("%s is too large", name)
 	}
 	return nil
@@ -249,6 +255,9 @@ func (f *fleet) download(ctx context.Context, name string, w io.Writer) error {
 // that names another one. It returns why that has not happened.
 func (e *engine) keepCurrent(ctx context.Context, d *decision, s *State, v *view) string {
 	p := e.program
+	if p.Installer != nil {
+		return e.keepPackage(ctx, d, s, v)
+	}
 	if p.mode != api.SelfUpdateOn || s.Desired == nil || s.Desired.Update == nil || s.Revoked || e.stopping {
 		return ""
 	}
@@ -311,12 +320,13 @@ func (e *engine) keepCurrent(ctx context.Context, d *decision, s *State, v *view
 	return p.err
 }
 
-// condemn remembers that a build does not work here.
-func (e *engine) condemn(event, sum, version, why string) {
+// condemn remembers that a build does not work here, and returns why.
+func (e *engine) condemn(event, sum, version, why string) string {
 	reason := fmt.Sprintf("update %s did not work: %s", version, why)
 	e.log.Error("not updated", "why", reason)
 	e.trail.record(event, audit.AppEvent{Subject: sum, Error: reason})
 	e.save(func(s *State) { s.BadUpdate = &Failed{Key: sum, Reason: reason} })
+	return reason
 }
 
 // quiet reports whether no component is being changed. Components that fail

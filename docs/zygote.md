@@ -131,7 +131,7 @@ ZYGOTE_SEND_LOGS = False
 | `ZYGOTE_ALLOWED_USERS` | none | Accounts besides root that a process may run as |
 | `ZYGOTE_ALLOWED_CONDOR_SETTINGS` | none | Names of HTCondor's configuration that a process's files may set |
 | `ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS` | none | Names that a process's files may set to one ClassAd expression |
-| `ZYGOTE_SELF_UPDATE` | `True` | Take updates of htc-zygote from the service |
+| `ZYGOTE_SELF_UPDATE` | `True` | Take updates of htc-zygote from the service; on a Mac, `False` forbids them and `True` leaves the choice to the service |
 | `ZYGOTE_SEND_LOGS` | `True` | Send logs to the service |
 | `ZYGOTE_LOG_BUFFER_MB` | `64` | Logs kept until the service has them, 4 to 65536 |
 
@@ -414,6 +414,21 @@ An agent from a package is left to the package manager, which upgrades it
 from the service's repository. The machine's page on the service shows the
 commands that upgrade it.
 
+A Mac installs the Mac package of an update itself once its owner, or staff,
+turns on automatic updates on the machine's page; it is off for every Mac
+until then. `ZYGOTE_SELF_UPDATE = False` on the Mac forbids it whatever the
+page says, and the page shows that; `True`, or no setting, leaves it to the
+page. The agent downloads the package from the service and installs it only
+if its SHA-256 is the one that the signed update lists, `pkgutil` finds it
+signed by the Developer ID Installer of the team that signs the releases, the
+update's epoch is not below the highest installed, and no component is being
+changed. It runs `installer -pkg FILE -target /` in a session of its own; the
+package's script starts the new version, which reports the update as
+installed. A package that fails the signature check, or whose installer fails
+or takes more than an hour, is not tried again; the machine's page shows why.
+A Mac's agent keeps the package in `/private/var/db/htc-zygote/package/` while
+it is installed.
+
 ## Files
 
 | | |
@@ -544,7 +559,10 @@ downloaded with `curl` has no such mark.
 
 `install` bootstraps the LaunchDaemon `edu.wisc.chtc.htc-zygote`, or makes a
 running agent start the program on disk again. A new version of the package
-does the same once `install` has run. `self_update` is always `package`.
+does the same once `install` has run. `self_update` is `package`;
+`package-on` once the owner has turned on automatic updates on the service;
+`off` with `ZYGOTE_SELF_UPDATE = False`. See
+[Updates of htc-zygote](#updates-of-htc-zygote).
 `sudo launchctl kickstart -k system/edu.wisc.chtc.htc-zygote` restarts the
 agent and its components; `remove` stops both for good, and keeps the
 package's `10-mac.conf`.

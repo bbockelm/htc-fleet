@@ -11,7 +11,7 @@ got=$(mktemp)
 (cd bin/zygote && sha256sum htc-zygote-linux-* packages/*) > "$want"
 (cd bin && sha256sum update.json) >> "$want"
 sort -k2 -o "$want" "$want"
-[ "$(grep -c ' packages/' "$want")" = 4 ] || { echo "::error::bin/zygote/packages does not hold four packages"; exit 1; }
+[ "$(grep -c ' packages/htc-zygote' "$want")" = 4 ] || { echo "::error::bin/zygote/packages does not hold four packages of htc-zygote"; exit 1; }
 # shellcheck disable=SC2016 # expanded in the container
 docker run --rm --entrypoint /bin/sh "$image" -euc '
 	cd /usr/share/htc-fleet/zygote

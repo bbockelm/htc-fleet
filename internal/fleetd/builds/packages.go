@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // PackagesDir is the directory beside the builds that holds packages of
@@ -22,6 +24,7 @@ const PackagesDir = "packages"
 const (
 	Deb = "deb"
 	RPM = "rpm"
+	Pkg = "pkg"
 )
 
 // Names as nfpm writes them: htc-zygote_1.2.3-1_amd64.deb and
@@ -140,13 +143,47 @@ func (s *Set) Packages(trusted []*mldsa.PublicKey) ([]*Package, error) {
 	return out, errors.Join(errs...)
 }
 
+// MacPackage returns the Mac package in the directory PackagesDir beside the
+// builds: the one of the version that the update names, if the update lists
+// it with the same SHA-256. It is nil if there is none.
+func (s *Set) MacPackage(trusted []*mldsa.PublicKey) (*Package, error) {
+	all, dir, err := s.find()
+	if len(all) == 0 || dir == "" {
+		return nil, err
+	}
+	u, err := s.Update(trusted)
+	if err != nil || u == nil {
+		return nil, err
+	}
+	name := release.MacPackage(u.Version)
+	listed, ok := u.Packages[name]
+	if !ok {
+		return nil, nil
+	}
+	p := &Package{Name: name, Format: Pkg, Arch: "arm64", Version: u.Version, path: filepath.Join(dir, PackagesDir, name)}
+	sum, err := s.sumFile(p.path, false)
+	switch {
+	case err != nil:
+		return nil, err
+	case sum == "":
+		return nil, nil
+	case sum != listed:
+		return nil, fmt.Errorf("%s is not offered: its SHA-256 is not the one that %s lists", name, UpdateFile)
+	}
+	p.SHA256 = sum
+	return p, nil
+}
+
 // Open opens the package's file, which must not be a symbolic link.
 func (p *Package) Open() (*os.File, error) { return openRegular(p.path) }
 
 // ContentType is the media type of the package.
 func (p *Package) ContentType() string {
-	if p.Format == Deb {
+	switch p.Format {
+	case Deb:
 		return "application/vnd.debian.binary-package"
+	case Pkg:
+		return "application/octet-stream"
 	}
 	return "application/x-rpm"
 }
