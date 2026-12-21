@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { AuditLog } from '@/components/AuditLog';
+import { ComponentStatuses, running } from '@/components/ComponentStatuses';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DataTable } from '@/components/DataTable';
 import { HostProblems } from '@/components/HostProblems';
@@ -16,9 +17,9 @@ import { PersonName } from '@/components/Person';
 import { ProfileForm } from '@/components/ProfileForm';
 import { SettingsForm, type Changes as NewValues } from '@/components/SettingsForm';
 import { WindowsReports } from '@/components/WindowsReports';
-import { AgentVersion, Ago, Badge, ErrorText, Facts, Loaded, Notice, Page, NowBadge, Section, SignedElsewhere, StaffOnly } from '@/components/ui';
+import { AgentVersion, Ago, ErrorText, Facts, Loaded, Notice, Page, NowBadge, Section, SignedElsewhere, StaffOnly } from '@/components/ui';
 import { api, type Machine } from '@/lib/api';
-import { count, dateTime, memory, shortImage, shortKey } from '@/lib/format';
+import { count, dateTime, memory, shortKey } from '@/lib/format';
 import { useChange } from '@/lib/hooks';
 import type { Column } from '@/lib/table';
 import { useResolvedParams } from '@/lib/useResolvedParams';
@@ -87,18 +88,7 @@ function Details({ machine: m }: { machine: Machine }) {
             ['Last contact', <Ago key="seen" at={m.seen_at} />],
           ]}
         />
-        {m.components.length > 0 && (
-          <ul className="mt-4 divide-y divide-line border-t border-line text-sm">
-            {m.components.map((c) => (
-              <li key={c.name} className="py-2">
-                <span className="mr-2 font-medium">{c.name}</span>
-                <Badge tone={c.state === 'running' ? 'good' : c.state === 'failed' ? 'bad' : 'idle'}>{c.state}</Badge>
-                <span className="ml-2 break-all text-muted">{shortImage(c.image)}</span>
-                {c.error && <p className="break-words text-bad">{c.error}</p>}
-              </li>
-            ))}
-          </ul>
-        )}
+        <ComponentStatuses components={m.components} />
         {m.staff && !revoked && !awaiting && <Suspend machine={m} />}
       </Section>
 
@@ -160,7 +150,7 @@ function Details({ machine: m }: { machine: Machine }) {
       </Section>
 
       {m.rendered.length > 0 && (
-        <Section title="Software running" open={false} hint={[count(m.rendered.length, 'container'), m.isolation && 'isolated networks'].filter(Boolean).join(', ')}>
+        <Section title="Software running" open={false} hint={[running(m.rendered), m.isolation && 'isolated networks'].filter(Boolean).join(', ')}>
           <div className="mb-3">
             <SignedElsewhere />
           </div>
@@ -170,7 +160,7 @@ function Details({ machine: m }: { machine: Machine }) {
               <div className="space-y-3 pt-2">
                 <Facts
                   rows={[
-                    ['Image', <code key="i" className="break-all">{c.image}</code>],
+                    c.program ? ['Program', <code key="p" className="break-all">{c.program}</code>] : ['Image', <code key="i" className="break-all">{c.image}</code>],
                     ['Command', c.command?.length ? <code key="c" className="break-all">{c.command.join(' ')}</code> : ''],
                     ['Network', c.network],
                     ['Environment', Object.entries(c.env ?? {}).map(([k, v]) => `${k}=${v}`).join(', ')],

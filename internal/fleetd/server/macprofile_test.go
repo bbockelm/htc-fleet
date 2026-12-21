@@ -80,6 +80,10 @@ func TestMacReleases(t *testing.T) {
 	if got := staff.machine(mac.Token.HostID).Profiles; !slices.Equal(got, []string{"mac", "mac-b"}) {
 		t.Errorf("offered for the Mac: %q", got)
 	}
+	// Its page shows the program that a process runs.
+	if r := staff.machine(mac.Token.HostID).Rendered; len(r) != 1 || r[0].Program != "/opt/x/bin/x" || r[0].Image != "" {
+		t.Errorf("rendered for the Mac: %+v", r)
+	}
 	if got := staff.machine(linux.Token.HostID).Profiles; !slices.Equal(got, []string{"default", "other"}) {
 		t.Errorf("offered for the other: %q", got)
 	}

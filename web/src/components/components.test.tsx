@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { api, type Session, type Updates } from '@/lib/api';
 import { AppShell } from './AppShell';
+import { ComponentStatuses, running } from './ComponentStatuses';
 import { CopyLine } from './CopyLine';
 import { HostProblems } from './HostProblems';
 import { spread, UpdateStatus } from './UpdateStatus';
@@ -90,6 +91,27 @@ describe('CopyLine', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
     await waitFor(() => expect(screen.getByRole('button')).toHaveTextContent('Copied'));
     expect(writeText).toHaveBeenCalledWith('curl x | sh');
+  });
+});
+
+describe('ComponentStatuses', () => {
+  it('shows the image of a container and the program of a process', () => {
+    render(
+      <ComponentStatuses
+        components={[
+          { name: 'ep', image: 'ghcr.io/x/ep@sha256:abc', state: 'running', since: '2026-05-01T12:00:00Z' },
+          { name: 'condor', program: '/opt/htc-mac/libexec/start-condor', state: 'failed', since: '2026-05-01T12:00:00Z', error: 'exited with status 127' },
+        ]}
+      />,
+    );
+    expect(screen.getByText('ghcr.io/x/ep')).toBeVisible();
+    expect(screen.getByText('/opt/htc-mac/libexec/start-condor')).toBeVisible();
+    expect(screen.getByText('exited with status 127')).toBeVisible();
+  });
+  it('counts containers and programs', () => {
+    expect(running([{}, {}])).toBe('2 containers');
+    expect(running([{ program: '/a' }])).toBe('1 program');
+    expect(running([{}, { program: '/a' }, { program: '/b' }])).toBe('1 container, 2 programs');
   });
 });
 

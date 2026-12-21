@@ -5,7 +5,7 @@ set -u
 var=/private/var/htc-mac
 volume=$(cat /opt/htc-mac/etc/volume) || exit 1
 [ -e "$var/pool.d/pool.conf" ] || { sleep 60; exit 0; }
-export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config PATH=/opt/htc-mac/condor/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config PATH=/opt/htc-mac/condor/bin:/opt/htc-mac/condor/sbin:/usr/bin:/bin:/usr/sbin:/sbin
 
 # condor_master reads pool.d as root.
 /opt/htc-mac/libexec/check-pool "$var/pool.d" || { sleep 60; exit 1; }
