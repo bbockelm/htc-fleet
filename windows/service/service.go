@@ -343,7 +343,7 @@ func (s *Service) load(ctx context.Context) (*wsl.Settings, *wsl.Report, error) 
 	s.settings = settings
 	s.vmStale = s.vmStale || vmStale
 	s.mu.Unlock()
-	return settings, wsl.FilesReport(wsl.DistroConf(), zygote), nil
+	return settings, wsl.FilesReport(wsl.DistroConf(), zygote, settings.CA), nil
 }
 
 // silence waits until the link has said nothing for Timing.Silent, and

@@ -6,8 +6,15 @@ package link
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -63,6 +70,7 @@ func newWorld(t *testing.T) *world {
 		Run:       filepath.Join(dir, "run"),
 		WSLConf:   filepath.Join(dir, "etc", "wsl.conf"),
 		ZygoteDir: filepath.Join(dir, "etc", "htc-zygote", "config.d"),
+		CA:        filepath.Join(dir, "etc", "htc-zygote", "windows-ca.pem"),
 		Jobs:      filepath.Join(dir, "jobs"),
 		Uptime:    filepath.Join(dir, "uptime"),
 	}
@@ -216,7 +224,7 @@ func TestFiles(t *testing.T) {
 		// The link sends its state when it starts, and when it is done with the files.
 		return func() bool { return w.states() >= n }
 	}
-	w.serveUntil("the files", ran(2), wsl.FilesReport(wsl.DistroConf(), files))
+	w.serveUntil("the files", ran(2), wsl.FilesReport(wsl.DistroConf(), files, nil))
 	if read(t, w.l.P.WSLConf) != wsl.DistroConf() || read(t, filepath.Join(w.l.P.ZygoteDir, files[0][0])) != files[0][1] {
 		t.Error("files not written")
 	}
@@ -232,7 +240,7 @@ func TestFiles(t *testing.T) {
 	// The same files again change nothing, and wsl.conf is not current until
 	// the distribution starts with it.
 	w.ran = nil
-	w.serveUntil("the same files", ran(4), wsl.FilesReport(wsl.DistroConf(), files))
+	w.serveUntil("the same files", ran(4), wsl.FilesReport(wsl.DistroConf(), files, nil))
 	if len(w.ran) != 1 || strings.Join(w.ran[0], " ") != "systemctl cat htc-zygote.service" {
 		t.Errorf("%q", w.ran)
 	}
@@ -252,6 +260,53 @@ func TestFiles(t *testing.T) {
 	if v, _ := state[len(state)-1].Get("WslConfCurrent"); v != "true" {
 		t.Error(state[len(state)-1].Text())
 	}
+}
+
+// The certificate authorities of AUTH_SSL_CLIENT_CAFILE on Windows come with
+// a file that names them for htc-zygote, and go with it.
+func TestFilesCA(t *testing.T) {
+	w := newWorld(t)
+	ca := testCA(t)
+	caConf := filepath.Join(w.l.P.ZygoteDir, "20-windows-90-ca.conf")
+	files := [][2]string{{"20-windows-00-htc-fleet.conf", `AUTH_SSL_CLIENT_CAFILE = C:\ProgramData\htc-fleet\ca.pem` + "\n"}}
+	ran := func(n int) func() bool { return func() bool { return w.states() >= n } }
+	w.serveUntil("the files with certificates", ran(2), wsl.FilesReport(wsl.DistroConf(), files, ca))
+	if read(t, w.l.P.CA) != string(ca) {
+		t.Error("the certificates are not there")
+	}
+	if text := read(t, caConf); !strings.HasSuffix(text, "\nAUTH_SSL_CLIENT_CAFILE = "+wsl.ZygoteCA+"\n") {
+		t.Errorf("%s: %q", caConf, text)
+	}
+	before := len(w.commands())
+	w.serveUntil("the files without certificates", ran(4), wsl.FilesReport(wsl.DistroConf(), files, nil))
+	for _, path := range []string{w.l.P.CA, caConf} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("%s stayed: %v", path, err)
+		}
+	}
+	if !slices.Contains(w.commands()[before:], "systemctl reload-or-restart htc-zygote.service") {
+		t.Errorf("htc-zygote did not read its settings again: %q", w.commands())
+	}
+	bad := wsl.FilesReport(wsl.DistroConf(), files, nil).Set("CA", "bm90IFBFTQ==") // "not PEM"
+	if err := w.l.files(bad); err == nil || !strings.Contains(err.Error(), "no certificate") {
+		t.Errorf("took certificates that are not: %v", err)
+	}
+}
+
+// testCA is a certificate authority in PEM.
+func testCA(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
 // Without htc-zygote, the files from Windows install it, and what fails is
@@ -301,7 +356,7 @@ func TestInstallsZygote(t *testing.T) {
 	}
 	first := "installing htc-zygote: exit 1: Docker does not answer"
 	files := func(text string) *wsl.Report {
-		return wsl.FilesReport(wsl.DistroConf(), [][2]string{{"20-windows-00-htc-fleet.conf", text}})
+		return wsl.FilesReport(wsl.DistroConf(), [][2]string{{"20-windows-00-htc-fleet.conf", text}}, nil)
 	}
 	w.serveUntil("the installation", seen("", first, ""), files("FLEETD_URL = https://fleet.example.org\n"))
 	if got := w.commands(); !slices.Equal(got, []string{cat, install, cat, install, cat, install}) {
@@ -378,7 +433,7 @@ func TestReadsWhileInstalling(t *testing.T) {
 		return 0, nil
 	}
 	files := func(text string) *wsl.Report {
-		return wsl.FilesReport(wsl.DistroConf(), [][2]string{{"20-windows-00-htc-fleet.conf", text}})
+		return wsl.FilesReport(wsl.DistroConf(), [][2]string{{"20-windows-00-htc-fleet.conf", text}}, nil)
 	}
 	pr, pw := io.Pipe()
 	ended := make(chan error, 1)
