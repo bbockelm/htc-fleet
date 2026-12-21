@@ -31,6 +31,10 @@ A host on another machine needs an address that it can reach:
 htc-fleetd demo -listen 0.0.0.0:8380 -idp-listen 0.0.0.0:8381 -public-url http://192.0.2.1:8380
 ```
 
+A host requires https: `-tls-cert` and `-tls-key` name the service's
+certificate and key, and the host's `AUTH_SSL_CLIENT_CAFILE` names the
+authority that signed the certificate, if the host does not trust it already.
+
 The identity provider is always at `localhost`, so sign in from a browser on
 the machine that runs the demo. Do not put the demo on an untrusted network.
 
