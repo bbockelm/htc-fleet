@@ -41,14 +41,13 @@ func (s *Server) forward(c *net.UnixConn, br *bufio.Reader, req *http.Request, f
 			out.ContentLength = int64(sr.Len())
 		}
 	}
-	if f.mode == duplex {
-		for _, k := range []string{"Connection", "Upgrade"} {
-			if v := req.Header.Values(k); len(v) > 0 {
-				out.Header[k] = v
-			}
-		}
-	} else {
-		out.Close = true
+	// One request for each connection to Docker: the proxy passes on
+	// nothing else that the client sends on it, unless Docker takes the
+	// connection over for a stream.
+	out.Close = true
+	if f.mode == takeover && len(req.Header.Values("Upgrade")) > 0 {
+		out.Header.Set("Connection", "Upgrade")
+		out.Header.Set("Upgrade", "tcp")
 	}
 	if err := out.Write(up); err != nil {
 		_ = up.Close()
@@ -87,14 +86,33 @@ func (s *Server) forward(c *net.UnixConn, br *bufio.Reader, req *http.Request, f
 		}
 		return false
 	}
+	duplex := f.mode == takeover && takenOver(resp)
+	if f.header != nil {
+		f.header(resp.Header)
+	}
 	w := bufio.NewWriter(c)
-	writeHead(w, resp, f.mode == duplex)
+	writeHead(w, resp, duplex)
 	if err := w.Flush(); err != nil {
 		_ = up.Close()
 		return false
 	}
-	sp := &splice{m: s.m, client: c, upstream: up, duplex: f.mode == duplex}
+	sp := &splice{m: s.m, client: c, upstream: up, duplex: duplex}
 	return sp.start(br, ubr)
+}
+
+// takenOver reports whether Docker took the connection over for a stream
+// both ways, as it does for attach and for the start of a command once it
+// has checked the request: with 101, or 200 and the type of a stream, and no
+// length. Any other answer is the whole of what Docker does with the
+// connection.
+func takenOver(resp *http.Response) bool {
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		return true
+	}
+	kind, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	kind = strings.TrimSpace(kind)
+	return resp.StatusCode == http.StatusOK && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 &&
+		(kind == "application/vnd.docker.raw-stream" || kind == "application/vnd.docker.multiplexed-stream")
 }
 
 // recording keeps the first error of a reader other than its end.

@@ -593,3 +593,18 @@ func (p *Policy) exec(body []byte) ([]byte, error) {
 	delete(e, "User")
 	return json.Marshal(e)
 }
+
+// execStart checks the body of a request to start a command in a job's
+// container. The command's streams go through the request's connection, so
+// that the proxy sees the end of it: it may not be detached.
+func execStart(body []byte) ([]byte, error) {
+	s, err := fields("the start of the command", body, "Detach", "Tty", "ConsoleSize")
+	if err != nil {
+		return nil, err
+	}
+	if b, err := s.boolean("Detach"); err != nil || b {
+		return nil, refuse("a command in a job's container is started attached")
+	}
+	delete(s, "Detach")
+	return json.Marshal(s)
+}

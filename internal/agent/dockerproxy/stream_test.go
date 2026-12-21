@@ -149,7 +149,7 @@ func TestStreamingAnswers(t *testing.T) {
 func TestVersionsAndHTCondorsRequests(t *testing.T) {
 	r := newRig(t)
 	job := r.d.add("HTCJob1_0_slot1_1_PID9", true)
-	for _, prefix := range []string{"", "/v1.24", "/v1.43", "/v1.47"} {
+	for _, prefix := range []string{"", "/v1.41", "/v1.43", "/v1.47"} {
 		if got := r.do("GET", prefix+"/containers/"+job.Name+"/json", nil); got.status != 200 {
 			t.Fatalf("%s: %d %s", prefix, got.status, got.body)
 		}

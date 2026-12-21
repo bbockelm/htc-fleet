@@ -2,6 +2,7 @@ package dockerproxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -321,7 +322,7 @@ type mode int
 
 const (
 	plain    mode = iota // as Docker sends it
-	duplex               // as a stream both ways, once its head is sent
+	takeover             // as a stream both ways, if Docker takes the connection over
 	filtered             // its JSON changed by filter
 )
 
@@ -332,6 +333,8 @@ type forwarding struct {
 	body   io.Reader // nil to send none
 	mode   mode
 	filter func([]byte) ([]byte, error)
+	// header changes the head of Docker's answer, if set.
+	header func(http.Header)
 }
 
 // route decides what becomes of a request.
@@ -339,15 +342,20 @@ func (s *Server) route(ctx context.Context, req *http.Request, p *Policy) (*forw
 	if p == nil {
 		return nil, refuse("this socket has no policy yet")
 	}
-	_, rest := splitVersion(req.URL.Path)
+	version, rest := splitVersion(req.URL.Path)
+	if err := checkVersion(version, req.Method); err != nil {
+		return nil, err
+	}
 	parts := strings.Split(strings.TrimPrefix(rest, "/"), "/")
 	q := req.URL.Query()
 	f := &forwarding{path: rest, query: q}
 	m := req.Method
 	switch {
 	case parts[0] == "_ping" && len(parts) == 1 && (m == http.MethodGet || m == http.MethodHead):
+		f.header = capPing
 		return f, nil
 	case rest == "/version" && m == http.MethodGet:
+		f.mode, f.filter = filtered, capVersion
 		return f, nil
 	case rest == "/info" && m == http.MethodGet:
 		f.mode, f.filter = filtered, redactInfo
@@ -380,6 +388,65 @@ func splitVersion(p string) (string, string) {
 		return m[1], m[2]
 	}
 	return "", p
+}
+
+// The versions of Docker's API that the proxy passes on: 1.41 (Docker 20.10)
+// to 1.52 (Docker 29). Below 1.41, Docker gives a container the machine's
+// cgroup namespace on cgroup v1 unless it asks for its own. The docker
+// command asks _ping for the version, which the proxy answers with no more
+// than the highest here.
+const (
+	minAPI = 41
+	maxAPI = 52
+)
+
+// checkVersion refuses an API version that the proxy does not pass on. A
+// request with none gets Docker's own, whatever that is, so it may only
+// read: HTCondor asks for the stats of a container so.
+func checkVersion(version, method string) error {
+	if version == "" {
+		if method != http.MethodGet && method != http.MethodHead {
+			return refuse("a request that changes something must name the version of the API")
+		}
+		return nil
+	}
+	minor, ok := apiMinor(strings.TrimPrefix(version, "/v"))
+	if !ok || minor < minAPI || minor > maxAPI {
+		return refuse("version %s of the API is not served here: 1.%d to 1.%d are", strings.TrimPrefix(version, "/v"), minAPI, maxAPI)
+	}
+	return nil
+}
+
+// apiMinor is the minor number of an API version 1.N, as Docker compares
+// versions: as numbers.
+func apiMinor(v string) (int, bool) {
+	major, minor, ok := strings.Cut(v, ".")
+	a, err1 := atoiStrict(major)
+	b, err2 := atoiStrict(minor)
+	return b, ok && err1 == nil && err2 == nil && a == 1
+}
+
+// capPing gives the docker command no higher version of the API than the
+// proxy serves, so that it uses one that is.
+func capPing(h http.Header) {
+	if minor, ok := apiMinor(h.Get("Api-Version")); ok && minor > maxAPI {
+		h.Set("Api-Version", fmt.Sprintf("1.%d", maxAPI))
+	}
+}
+
+// capVersion does for Docker's version what capPing does for _ping.
+func capVersion(data []byte) ([]byte, error) {
+	var v map[string]json.RawMessage
+	if err := json.Unmarshal(data, &v); err != nil {
+		return nil, err
+	}
+	var api string
+	if json.Unmarshal(v["ApiVersion"], &api) == nil {
+		if minor, ok := apiMinor(api); ok && minor > maxAPI {
+			v["ApiVersion"], _ = json.Marshal(fmt.Sprintf("1.%d", maxAPI))
+		}
+	}
+	return json.Marshal(v)
 }
 
 func (s *Server) routeContainers(ctx context.Context, req *http.Request, p *Policy, parts []string, f *forwarding) (*forwarding, error) {
@@ -429,7 +496,7 @@ func routeContainer(req *http.Request, p *Policy, c *container, ref, action stri
 		}
 		return f, nil
 	case m == http.MethodPost && action == "attach":
-		f.mode = duplex
+		f.mode = takeover
 		return f, nil
 	case m == http.MethodPost && action == "exec":
 		return withBody(req, f, p.exec)
@@ -471,11 +538,10 @@ func (s *Server) routeExec(ctx context.Context, req *http.Request, p *Policy, id
 	}
 	f.path = "/exec/" + e.ID + "/" + action
 	if action == "start" {
-		body, err := readBody(req)
-		if err != nil {
+		if _, err := withBody(req, f, execStart); err != nil {
 			return nil, err
 		}
-		f.mode, f.body = duplex, strings.NewReader(string(body))
+		f.mode = takeover
 	}
 	return f, nil
 }
@@ -547,6 +613,9 @@ func readBody(req *http.Request) ([]byte, error) {
 	}
 	if len(data) > maxBody {
 		return nil, refuse("the request is too big")
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return []byte("{}"), nil // as Docker takes no body
 	}
 	return data, nil
 }

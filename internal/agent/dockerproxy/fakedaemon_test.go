@@ -3,6 +3,7 @@ package dockerproxy
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -34,6 +35,7 @@ type fakeDaemon struct {
 	execs      map[string]string // exec ID: container ID
 	loaded     []string          // names in archives that were loaded
 	waits      chan struct{}     // closed to end every wait
+	apiVersion string            // what _ping and version say
 }
 
 type seenRequest struct {
@@ -67,7 +69,7 @@ func shortDir(t *testing.T) string {
 func newFakeDaemon(t *testing.T) *fakeDaemon {
 	t.Helper()
 	f := &fakeDaemon{t: t, socket: filepath.Join(shortDir(t), "d.sock"), containers: map[string]*fakeBox{},
-		execs: map[string]string{}, waits: make(chan struct{})}
+		execs: map[string]string{}, waits: make(chan struct{}), apiVersion: fakeMaxAPI}
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", f.socket)
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +146,11 @@ func (f *fakeDaemon) find(ref string) (*fakeBox, int) {
 	return found, 0
 }
 
-var fakeVersion = regexp.MustCompile(`^/v[0-9.]+(/.*)$`)
+var fakeVersion = regexp.MustCompile(`^/v([0-9]\.[0-9]{2})(/.*)$`)
+
+// fakeMaxAPI is the highest version of the API that the fake serves, as the
+// minor number in two digits.
+const fakeMaxAPI = "1.47"
 
 func jsonAnswer(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -159,11 +165,20 @@ func notFoundAnswer(w http.ResponseWriter, what string) {
 func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	if m := fakeVersion.FindStringSubmatch(p); m != nil {
-		p = m[1]
+		p = m[2]
+	}
+	if v := fakeVersion.FindStringSubmatch(r.URL.Path); v != nil && v[1] > fakeMaxAPI {
+		// As Docker's check of the version: an error, before any hijack.
+		f.mu.Lock()
+		f.seen = append(f.seen, seenRequest{r.Method, r.URL.Path, r.URL.RawQuery, nil})
+		f.mu.Unlock()
+		jsonAnswer(w, http.StatusBadRequest, map[string]string{"message": "client version " + v[1] + " is too new"})
+		return
 	}
 	var body []byte
 	if r.URL.Path != "/images/load" && !strings.HasSuffix(r.URL.Path, "/images/load") {
 		body, _ = io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	f.mu.Lock()
 	f.seen = append(f.seen, seenRequest{r.Method, r.URL.Path, r.URL.RawQuery, body})
@@ -171,10 +186,10 @@ func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
 	switch {
 	case p == "/_ping":
-		w.Header().Set("Api-Version", "1.47")
+		w.Header().Set("Api-Version", f.apiVersion)
 		_, _ = io.WriteString(w, "OK")
 	case p == "/version":
-		jsonAnswer(w, 200, map[string]string{"Version": "27.0.0", "ApiVersion": "1.47"})
+		jsonAnswer(w, 200, map[string]string{"Version": "27.0.0", "ApiVersion": f.apiVersion})
 	case p == "/info":
 		jsonAnswer(w, 200, map[string]any{"CgroupDriver": "systemd", "HttpProxy": "http://owner:secret@proxy", "Name": "host",
 			"Swarm": map[string]any{"ControlAvailable": false}})
@@ -336,6 +351,13 @@ func (f *fakeDaemon) execAction(w http.ResponseWriter, r *http.Request, id, acti
 	case "json":
 		jsonAnswer(w, 200, map[string]any{"ID": id, "ContainerID": c, "ExitCode": 0})
 	case "start":
+		// As Docker: a detached command is started with no hijack.
+		var start struct{ Detach bool }
+		data, _ := io.ReadAll(r.Body)
+		if json.Unmarshal(data, &start) == nil && start.Detach {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		hijack(w, r, "exec:")
 	default:
 		w.WriteHeader(200)
