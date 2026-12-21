@@ -293,6 +293,10 @@ line, each with the hash of the one before. Older files are compressed.
   Hosts from before `report` refuse a release that has it. The service sends
   such a release only to a host that reports the release features it knows,
   which versions up to v0.1.0-rc.13 do not.
+- `dns` lists a container's name servers, as IP addresses, which it asks
+  through its own network; a loopback address is refused. Without it the
+  container has Docker's. Hosts from before `dns` refuse a release that has
+  it, and the service holds it from them as it does a release with `report`.
 - For a release with [`isolation`](../release/isolation.go), htc-zygote loads
   its rules, the nftables table `inet htc_zygote`, before it makes any of the
   release's networks or starts any of its components. It keeps them as the

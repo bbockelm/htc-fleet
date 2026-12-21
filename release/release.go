@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"path"
 	"regexp"
 	"slices"
@@ -34,19 +35,26 @@ const (
 // Formats are the release formats that this package reads.
 var Formats = []int{Format, FormatConf}
 
-// FeatureReport is the report command of a component.
-const FeatureReport = "report"
+// The features of releases that hosts from before them refuse.
+const (
+	FeatureReport = "report" // the report command of a component
+	FeatureDNS    = "dns"    // the name servers of a container
+)
 
 // Features are what a release of these formats may use that hosts from before
 // it refuse. Those hosts do not report it.
-var Features = []string{FeatureReport}
+var Features = []string{FeatureReport, FeatureDNS}
 
 // Needs returns which of Features the release uses.
 func (r *Release) Needs() []string {
+	var out []string
 	if slices.ContainsFunc(r.Components, func(c Component) bool { return len(c.Report) > 0 }) {
-		return []string{FeatureReport}
+		out = append(out, FeatureReport)
 	}
-	return nil
+	if slices.ContainsFunc(r.Components, func(c Component) bool { return len(c.DNS) > 0 }) {
+		out = append(out, FeatureDNS)
+	}
+	return out
 }
 
 // Release is everything a host needs to run, except its own values.
@@ -153,8 +161,12 @@ type Component struct {
 	User    string   `json:"user,omitempty"`  // process: an account of the host; root if empty
 	After   []string `json:"after,omitempty"` // components that must be running first
 
-	Network string            `json:"network,omitempty"` // "none", "bridge", "host" or the name of a Network
-	Env     map[string]string `json:"env,omitempty"`     // values are templates
+	Network string `json:"network,omitempty"` // "none", "bridge", "host" or the name of a Network
+	// DNS are the IP addresses of the container's name servers, which it asks
+	// through its own network, so none is a loopback address. Empty leaves
+	// them to Docker. Hosts from before it refuse a release that has it.
+	DNS     []string          `json:"dns,omitempty"`
+	Env     map[string]string `json:"env,omitempty"` // values are templates
 	CapAdd  []string          `json:"cap_add,omitempty"`
 	Devices []string          `json:"devices,omitempty"`
 	GPUs    bool              `json:"gpus,omitempty"` // the host's GPUs, if it has any
@@ -381,6 +393,16 @@ func (c *Component) validate(r *Release) (errs []error) {
 	}
 	if c.TokenFile != "" && !cleanAbs(c.TokenFile) {
 		bad("token_file %q is not a clean absolute path", c.TokenFile)
+	}
+	for _, server := range c.DNS {
+		a, err := netip.ParseAddr(server)
+		switch {
+		case err != nil || a.Zone() != "" || a.IsUnspecified() || a.String() != server:
+			bad("dns %q is not an IP address", server)
+		case a.IsLoopback():
+			// Docker would ask it from the host.
+			bad("dns %s is a loopback address", server)
+		}
 	}
 	return errs
 }

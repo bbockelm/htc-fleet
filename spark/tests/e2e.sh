@@ -231,7 +231,7 @@ as_user sh -c 'cat > alpine.sif' < "$work/alpine.sif"
 on_cm condor_token_create -identity "EP@$cm" -authz ADVERTISE_STARTD > "$work/token"
 [[ -s $work/token ]] || die "no token"
 
-up() { agent up "$rendered" --token "$work/token" --no-gpu; }
+up() { agent up "$rendered" "$@" --token "$work/token" --no-gpu; }
 attached() { on_cm condor_status -constraint PartitionableSlot -af JobNetwork | has -x "$1"; }
 
 step "The machine joins once everything says it may"
@@ -661,7 +661,7 @@ step "HTC_EP_JOB_NETWORK = vpn, with a VPN that fails: no job falls back to anot
 agent down "$rendered"
 render -set CCB_OUTBOUND_NEXT_HOP=wss://$cm/ccb/tunnel "$work/release-vpn"
 host 'mkdir -p /host/run/htc-ep; echo > /host/run/htc-ep/test-gpu-pids'
-up
+up guard watch vpn ep   # the cache's network would fail it
 fallback=$(submit fallback "universe = docker
 docker_image = $cm:5000/alpine:3.22
 $probe")
@@ -722,6 +722,9 @@ exit_broker
 render -set CCB_OUTBOUND_NEXT_HOP=wss://$cm/ccb/tunnel "$work/release-real"
 up
 wait_for "the slot in the pool" 120 attached vpn
+[[ $(docker inspect -f '{{range $net, $v := .NetworkSettings.Networks}}{{$net}} {{end}}' spark-cache) == "chtc-vpn " ]] ||
+    die "the cache is not on the VPN alone"
+ok "the cache is on the VPN alone"
 gpu_procs ''; owner_paused False
 net_hosts chtc-vpn
 f=$(submit tunnel "universe = docker

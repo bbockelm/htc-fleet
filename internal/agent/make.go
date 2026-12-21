@@ -361,6 +361,7 @@ func (m *maker) config(mounts []docker.Mount, profile string) *docker.ContainerC
 		Labels: map[string]string{labelComponent: c.Name, labelSpec: m.part.hash, labelMeta: string(meta)},
 		HostConfig: docker.HostConfig{
 			NetworkMode:   c.Network,
+			DNS:           c.DNS,
 			RestartPolicy: docker.RestartPolicy{Name: "no"},
 			CapDrop:       []string{"ALL"},
 			CapAdd:        c.CapAdd,

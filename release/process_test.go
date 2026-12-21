@@ -55,6 +55,7 @@ func TestProcesses(t *testing.T) {
 		"image":              func(r *Release) { r.Components[0].Image = sample().Components[0].Image },
 		"mount":              func(r *Release) { r.Components[0].Mounts = []Mount{{Type: "bind", Source: "/x", Target: "/x"}} },
 		"network":            func(r *Release) { r.Components[0].Network = "host" },
+		"name servers":       func(r *Release) { r.Components[0].DNS = []string{"192.0.2.53"} },
 		"Docker socket":      func(r *Release) { r.Components[0].DockerSocket = true },
 		"job label":          func(r *Release) { r.Components[0].JobLabel = "job" },
 		"no program":         func(r *Release) { r.Components[0].Program = "" },

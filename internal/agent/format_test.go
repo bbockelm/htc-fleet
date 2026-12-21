@@ -226,3 +226,58 @@ func TestSparkReloads(t *testing.T) {
 		}
 	}
 }
+
+// TestSparkCacheNetwork checks that the Pelican cache of the Spark releases
+// with the VPN downloads through it, on the network of the vpn component with
+// that network's gateway for its names, and that of the others through htc-ep.
+func TestSparkCacheNetwork(t *testing.T) {
+	policy, err := DefaultPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flags := range [][]string{{}, {"--vpn"}, {"--wsl"}, {"--wsl", "--vpn"}} {
+		vpn := slices.Contains(flags, "--vpn")
+		r := toolRelease(t, append([]string{"--version", "test", "--epoch", "0",
+			"--image", "ghcr.io/bbockelm/htc-ep@sha256:" + strings.Repeat("0", 64)}, flags...)...)
+		var l release.Layers
+		if vpn {
+			l.Machine = map[string]string{"CCB_OUTBOUND_NEXT_HOP": "wss://ccb.example.org/ccb/tunnel"}
+		}
+		rendered, err := r.RenderLayers(l)
+		if err != nil {
+			t.Fatalf("%v: %v", flags, err)
+		}
+		// The distribution for Windows has its own policy.
+		if err := policy.Check(rendered, nil); err != nil && !slices.Contains(flags, "--wsl") {
+			t.Errorf("%v: %v", flags, err)
+		}
+		p := &plan{rel: rendered, networks: map[string]string{}, parts: map[string]*part{}, needs: map[string][]string{}}
+		if err := p.hashAll(); err != nil {
+			t.Fatalf("%v: %v", flags, err)
+		}
+		cache := p.parts["cache"]
+		if !vpn {
+			if cache.c.Network != "htc-ep" || cache.c.DNS != nil || slices.Contains(rendered.Needs(), release.FeatureDNS) ||
+				!slices.Equal(cache.meta.After, []string{"guard"}) {
+				t.Errorf("%v: cache on %s, name servers %q, after %q; release needs %q",
+					flags, cache.c.Network, cache.c.DNS, cache.meta.After, rendered.Needs())
+			}
+			continue
+		}
+		i := slices.IndexFunc(rendered.Networks, func(n release.Network) bool { return n.Name == cache.c.Network })
+		if i < 0 {
+			t.Fatalf("%v: the cache is on %s, which the release does not make", flags, cache.c.Network)
+		}
+		n := rendered.Networks[i]
+		if n.Driver != "htc-ccb-vpn" || n.After != "vpn" || !slices.Equal(cache.c.DNS, []string{n.Gateway}) {
+			t.Errorf("%v: cache on %+v, name servers %q", flags, n, cache.c.DNS)
+		}
+		// It starts after the driver, and is replaced with it, but not with ep.
+		if !slices.Contains(p.needs["cache"], n.Name) || !slices.Equal(cache.meta.After, []string{"guard", "vpn"}) {
+			t.Errorf("%v: the cache needs %q, after %q", flags, p.needs["cache"], cache.meta.After)
+		}
+		if !slices.Contains(rendered.Needs(), release.FeatureDNS) {
+			t.Errorf("%v: the release needs %q", flags, rendered.Needs())
+		}
+	}
+}

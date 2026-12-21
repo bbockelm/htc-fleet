@@ -76,7 +76,7 @@ lists them.
 | `DrainRetirement` | 14280 | Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on; at most 14280 |
 | `RESERVED_MEMORY` | 24576 | Memory, in MB, that jobs are never offered |
 | `RESERVED_DISK` | 102400 | Free disk space, in MB, below which no job runs |
-| `HTC_EP_PELICAN_CACHE_SIZE` | 0 | Disk space, in MB, for a cache of public OSDF objects, such as models; 0: no cache. It gets half of the space that is free above `RESERVED_DISK` if that is less, and at least 1024. |
+| `HTC_EP_PELICAN_CACHE_SIZE` | 0 | Disk space, in MB, for a cache of public OSDF objects, such as models; 0: no cache. It gets half of the space that is free above `RESERVED_DISK` if that is less, and at least 1024. In `chtc-spark-vpn` it downloads through the VPN's exit. |
 | `StartFreeMemory` | 32768 | Free memory, in MB, needed before a job starts |
 | `EvictFreeMemory` | 16384 | Free memory, in MB, below which the job is asked to leave |
 | `HurryFreeMemory` | 10240 | Free memory, in MB, below which the startd kills the job |
@@ -232,7 +232,9 @@ The broker at the far end of the VPN is an `htc-ccb` with `CCB_CARRIER_LISTEN`,
 `CCB_OUTBOUND_PROXY = True` and `CCB_VPN_EXIT = True`. It must accept the
 machines' token: `CCB.ALLOW_DAEMON = EP@POOL/*`. For machines with
 `USE_OUTBOUND_CCB`, its `CCB_OUTBOUND_TARGET_ALLOWLIST` must name the pool and the
-access points.
+access points. The Pelican cache of `chtc-spark-vpn` downloads through it too: a
+`CCB_VPN_TARGET_ALLOWLIST` there must allow the OSDF's directors, caches and
+origins.
 
 Raise the epoch only to stop machines from going back to an older release.
 
