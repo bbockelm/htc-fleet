@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -69,8 +70,8 @@ func (m *maker) bindVolumes(ctx context.Context, p *dockerproxy.Policy) error {
 	keep := map[string]bool{}
 	for _, b := range p.Binds {
 		keep[b.Volume] = true
-		if fi, err := os.Lstat(b.Path); err == nil && !fi.IsDir() {
-			return fmt.Errorf("%s is not a directory", b.Path)
+		if err := plainDir(b.Path); err != nil {
+			return err
 		}
 		want := docker.Volume{Name: b.Volume, Driver: "local", Options: dockerproxy.BindVolumeOptions(b.Path),
 			Labels: map[string]string{labelVolume: b.Volume, labelBind: label}}
@@ -79,7 +80,8 @@ func (m *maker) bindVolumes(ctx context.Context, p *dockerproxy.Policy) error {
 			return err
 		}
 		if v.Labels[labelVolume] == "" || v.Labels[labelBind] == "" {
-			return fmt.Errorf("another volume in Docker is named %s, and was not made by htc-zygote for jobs", b.Volume)
+			return fmt.Errorf("another volume in Docker is named %s, and was not made by htc-zygote for jobs; "+
+				"remove it with: docker volume rm %s", b.Volume, b.Volume)
 		}
 		if sameVolume(v, want) {
 			continue
@@ -99,6 +101,30 @@ func (m *maker) bindVolumes(ctx context.Context, p *dockerproxy.Policy) error {
 		}
 	}
 	return removeBindVolumes(ctx, m.docker, label, keep)
+}
+
+// plainDir checks that the path of a bind, as far as it exists, is a
+// directory that no symbolic link leads to: Docker looks the path up again
+// each time a job mounts the volume after none did.
+func plainDir(p string) error {
+	dir := "/"
+	for _, name := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
+		dir = path.Join(dir, name)
+		fi, err := os.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("the bind %s for jobs goes through the symbolic link %s", p, dir)
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("%s is not a directory", dir)
+		}
+	}
+	return nil
 }
 
 // sameVolume reports whether a volume was made as want says.

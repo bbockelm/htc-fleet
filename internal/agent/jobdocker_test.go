@@ -347,6 +347,42 @@ func TestBindVolumesForJobs(t *testing.T) {
 	})
 }
 
+// The path of a bind for jobs may not have a symbolic link in it, as far as
+// it exists.
+func TestPlainDir(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "a", "b"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "a"), filepath.Join(dir, "l")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "a", "b"), filepath.Join(dir, "a", "lb")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "f"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{
+		"a/b":        "",
+		"a/b/none/x": "",
+		"none":       "",
+		"l":          "symbolic link " + dir + "/l",
+		"l/b":        "symbolic link " + dir + "/l",
+		"a/lb":       "symbolic link " + dir + "/a/lb",
+		"f":          "not a directory",
+		"f/x":        "not a directory",
+	} {
+		err := plainDir(dir + "/" + p)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v, want %q", p, err, want)
+		}
+	}
+}
+
 // A volume of a bind that was made otherwise, and that a container still
 // uses, or one that htc-zygote did not make, keeps the component from
 // starting, and says why.
@@ -356,7 +392,7 @@ func TestBindVolumesInTheWay(t *testing.T) {
 		why    string
 	}{
 		"used":    {func(name string) docker.Volume { return bindVolume(name, "job=yes", "/") }, "containers still use it"},
-		"foreign": {func(name string) docker.Volume { return docker.Volume{Name: name, Driver: "local"} }, "not made by htc-zygote"},
+		"foreign": {func(name string) docker.Volume { return docker.Volume{Name: name, Driver: "local"} }, "not made by htc-zygote for jobs; remove it with: docker volume rm htc-bind-ep-"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {
