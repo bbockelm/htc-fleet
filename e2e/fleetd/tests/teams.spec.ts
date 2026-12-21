@@ -86,12 +86,12 @@ test('a team is made visible, takes members, joins an institution and gets machi
 
   // Anyone signed in sees the team and its institution on the leaderboard.
   await otto.goto(demo.url + '/leaderboard');
-  await otto.getByRole('button', { name: 'Teams' }).click();
+  await otto.getByRole('button', { name: 'Teams', exact: true }).click();
   await expect(otto).toHaveURL(/unit=teams/);
   const row = otto.getByRole('row', { name: /Chen Lab/ });
   await expect(row).toContainText('UW–Madison');
   await expect(row).toContainText('1');
-  await otto.getByRole('button', { name: 'Institutions' }).click();
+  await otto.getByRole('button', { name: 'Institutions', exact: true }).click();
   await expect(otto).toHaveURL(/unit=institutions/);
   await expect(otto.getByRole('row', { name: /UW–Madison/ })).toBeVisible();
   await accessible(otto);

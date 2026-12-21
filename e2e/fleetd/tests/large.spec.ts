@@ -200,7 +200,7 @@ test('an owner sees what the machines did, on their list and on a machine', asyn
   await expect(page.getByRole('table').getByText(/^You/).first()).toBeVisible();
   await both(page, 'leaderboard-people');
   for (const unit of ['Teams', 'Institutions']) {
-    await page.getByRole('button', { name: unit }).click();
+    await page.getByRole('button', { name: unit, exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`unit=${unit.toLowerCase()}`));
     await expect(page.getByRole('paragraph').filter({ hasText: 'How to read: the rank follows' })).toBeVisible();
     await both(page, `leaderboard-${unit.toLowerCase()}`);
