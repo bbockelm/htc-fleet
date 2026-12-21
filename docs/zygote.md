@@ -555,8 +555,10 @@ fails, it removes the LaunchDaemon. Then:
 sudo htc-zygote install -service URL -release-keys /opt/htc-zygote/release-keys
 ```
 
-The service's Add a machine page offers the package of the service's release,
-with the commands that download it, check its SHA-256, install it with
+The service's Add a machine page offers the package of the service's release
+with Download for Mac, and Add this Mac, the link
+`htc-fleet://connect?service=URL`. Under Use Terminal instead are the
+commands that download it, check its SHA-256, install it with
 `sudo installer -pkg FILE -target /`, run `install` with the service's
 release keys, and show the machine's code. A release whose package is not yet
 signed has `htc-mac-VERSION-arm64-unsigned.pkg`, which the page shows to staff
@@ -599,6 +601,29 @@ With its status, htc-zygote tells the service the machine's platform, and on a
 Mac its model and serial number. The service does not yet choose releases by
 platform: a Mac that is offered a release for Linux refuses it, and says so.
 
+### The HTC Fleet app
+
+The package installs `/Applications/HTC Fleet.app`, a menu bar app. After an
+install in Installer it opens for the user at the screen and offers Connect;
+`sudo installer` opens it only to restart a copy that ran before. The menu
+shows the fleet, whether the Mac lends, is paused or does not work and why,
+and offers Connect, Pause Lending, Resume Lending, Open Machine Page and Open
+at Login. Quitting the app leaves the Mac lending. Pause and resume need no
+administrator.
+
+Connect, and Add this Mac, show the fleet's address, which must be https,
+and do nothing until the person clicks Connect. macOS then asks for an
+administrator's name and password, and runs `htc-zygote connect` as root.
+The app shows the code, with Open in Browser, until the Mac is connected.
+
+macOS (13 and later) shows a notice "Background Items Added" for the
+LaunchDaemon `edu.wisc.chtc.htc-zygote` when it starts, and for HTC Fleet
+when it opens at login. Both are listed in System Settings > General > Login
+Items & Extensions; turning htc-zygote off there stops the Mac lending, and
+turning HTC Fleet off only keeps the app from opening at login.
+`background.mobileconfig` keeps the daemons on, without the notice, on Macs
+that an MDM manages.
+
 ## Tests
 
 ```
@@ -611,5 +636,7 @@ E2E_MAC_PKG=dist/htc-mac.pkg go test -tags e2e -count=1 -v ./e2e/mac
 
 The last installs the package on the Mac for good, so it is for a machine made
 for the test, such as a CI runner; the workflow `HTCondor for macOS` runs it.
-`go test ./macmini/package` runs `start-condor` and `reload-condor` below a
-temporary directory. The condor component's `report` is `htc-mac report`.
+`go test ./macmini/package` runs `start-condor`, `reload-condor` and the
+package's `open-app` below a temporary directory. The condor component's
+`report` is `htc-mac report`. In `macmini/app`, `swift run FleetCoreChecks`
+runs the app's checks.
