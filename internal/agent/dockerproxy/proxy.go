@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -69,17 +71,17 @@ type Manager struct {
 	handlers  sync.WaitGroup
 	limiter   limiter
 	// maxConns is the most connections open at once on a component's
-
-	// What Docker last said of its cgroup driver, and when.
-	driverMu      sync.Mutex
-	driverSystemd bool
-	driverAt      time.Time
 	// socket whose requests are read and checked, maxStreams the most whose
 	// requests went on to Docker, and bodyLimit the time to send a body that
 	// is checked.
 	maxConns   int32
 	maxStreams int32
 	bodyLimit  time.Duration
+
+	// What Docker last said of itself, and when.
+	factsMu sync.Mutex
+	facts   daemonFacts
+	factsAt time.Time
 
 	// stored, if set, keeps a listener with the service manager, so that
 	// it outlasts a crash of the agent; unstored forgets it.
@@ -466,11 +468,14 @@ const (
 
 // forwarding is a request as it goes on to Docker.
 type forwarding struct {
-	path   string // without the version
-	query  url.Values
-	body   io.Reader // nil to send none
-	mode   mode
-	filter func([]byte) ([]byte, error)
+	// version is the version of the API that Docker is asked with, if not
+	// the request's.
+	version string
+	path    string // without the version
+	query   url.Values
+	body    io.Reader // nil to send none
+	mode    mode
+	filter  func([]byte) ([]byte, error)
 	// header changes the head of Docker's answer, if set.
 	header func(http.Header)
 }
@@ -529,13 +534,14 @@ func splitVersion(p string) (string, string) {
 	return "", p
 }
 
-// The versions of Docker's API that the proxy passes on: 1.41 (Docker 20.10)
-// to 1.52 (Docker 29). Below 1.41, Docker gives a container the machine's
-// cgroup namespace on cgroup v1 unless it asks for its own. The docker
-// command asks _ping for the version, which the proxy answers with no more
-// than the highest here.
+// The versions of Docker's API that the proxy passes on: 1.44 (Docker 25)
+// to 1.52 (Docker 29). Below 1.44, Docker mounts read-only binds with what is
+// mounted below them writable; below 1.41, it gives a container the
+// machine's cgroup namespace on cgroup v1 unless it asks for its own. The
+// docker command asks _ping for the version, which the proxy answers with no
+// more than the highest here.
 const (
-	minAPI = 41
+	minAPI = 44
 	maxAPI = 52
 )
 
@@ -596,15 +602,7 @@ func (s *Server) routeContainers(ctx context.Context, req *http.Request, p *Poli
 	case len(parts) == 1 && parts[0] == "prune" && m == http.MethodPost:
 		return f, p.forceLabel(q)
 	case len(parts) == 1 && parts[0] == "create" && m == http.MethodPost:
-		if err := p.containerName(q.Get("name")); err != nil {
-			return nil, err
-		}
-		systemd, err := s.m.systemd(ctx)
-		if err != nil {
-			return nil, err
-		}
-		how := creating{image: func(ref string) (*imageInfo, error) { return s.inspectImage(ctx, ref) }, systemd: systemd}
-		return withBody(req, f, func(body []byte) ([]byte, error) { return p.create(body, how) })
+		return s.routeCreate(ctx, req, p, f)
 	case len(parts) == 0 || parts[0] == "":
 		return nil, refuse("jobs have no use for %s /containers", m)
 	}
@@ -625,6 +623,65 @@ func (s *Server) routeContainers(ctx context.Context, req *http.Request, p *Poli
 	return s.routeContainer(ctx, req, p, c, parts[0], parts[1], f)
 }
 
+// routeCreate decides what becomes of a request to make a container.
+func (s *Server) routeCreate(ctx context.Context, req *http.Request, p *Policy, f *forwarding) (*forwarding, error) {
+	name := f.query.Get("name")
+	if err := p.containerName(name); err != nil {
+		return nil, err
+	}
+	// The container's image is the one that is checked, whatever its
+	// platform.
+	if f.query.Get("platform") != "" {
+		return nil, refuse("a job's container may not ask for a platform")
+	}
+	f.query = url.Values{}
+	if name != "" {
+		f.query.Set("name", name)
+	}
+	facts, err := s.m.daemon(ctx)
+	if err != nil {
+		return nil, err
+	}
+	how := &creating{
+		image:    func(ref string) (*imageInfo, error) { return s.inspectImage(ctx, ref) },
+		volume:   func(b Bind) error { return s.bindVolume(ctx, b) },
+		systemd:  facts.systemd,
+		subpaths: facts.api >= subpathAPI,
+	}
+	if _, err := withBody(req, f, func(body []byte) ([]byte, error) { return p.create(body, how) }); err != nil {
+		return nil, err
+	}
+	// Docker takes a path within a volume only with a version of the API
+	// that has them. What the create does is the same in the versions
+	// between.
+	version, _ := splitVersion(req.URL.Path)
+	if minor, _ := apiMinor(strings.TrimPrefix(version, "/v")); how.subpath && minor < subpathAPI {
+		f.version = fmt.Sprintf("/v1.%d", subpathAPI)
+	}
+	return f, nil
+}
+
+// bindVolume checks that the volume of a bind is a local volume of the
+// bind's path, as the agent made it.
+func (s *Server) bindVolume(ctx context.Context, b Bind) error {
+	var v struct {
+		Name    string
+		Driver  string
+		Options map[string]string
+	}
+	status, err := s.lookup(ctx, "/volumes/"+url.PathEscape(b.Volume), &v)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound || v.Name != b.Volume {
+		return refuse("a job may not mount what is below %s yet: the machine has not made its volume", b.Path)
+	}
+	if v.Driver != "local" || !maps.Equal(v.Options, BindVolumeOptions(b.Path)) {
+		return refuse("a job may not mount what is below %s: its volume is not as the machine made it", b.Path)
+	}
+	return nil
+}
+
 // routeContainer decides what becomes of a request about a job's container,
 // which the client called ref.
 func (s *Server) routeContainer(ctx context.Context, req *http.Request, p *Policy, c *container, ref, action string, f *forwarding) (*forwarding, error) {
@@ -638,7 +695,8 @@ func (s *Server) routeContainer(ctx context.Context, req *http.Request, p *Polic
 	case m == http.MethodPost && slices.Contains([]string{"stop", "kill", "wait", "pause", "unpause", "resize"}, action):
 		return f, nil
 	case m == http.MethodPost && action == "start":
-		if err := p.startable(c, func() (*imageInfo, error) { return s.inspectImage(ctx, c.Image) }); err != nil {
+		image := func() (*imageInfo, error) { return s.inspectImage(ctx, c.Image) }
+		if err := p.startable(c, image, func(b Bind) error { return s.bindVolume(ctx, b) }); err != nil {
 			return nil, err
 		}
 		return f, nil
@@ -783,6 +841,8 @@ type container struct {
 		NetworkMode string
 		CapAdd      []string
 		Devices     []struct{ PathOnHost string }
+		Binds       []string
+		Mounts      []mountSpec
 	}
 	Mounts []struct {
 		Type        string
@@ -791,6 +851,22 @@ type container struct {
 		Destination string
 		Driver      string
 		RW          bool
+	}
+}
+
+// mountSpec is a mount as the container was made with it.
+type mountSpec struct {
+	Type          string
+	Source        string
+	Target        string
+	ReadOnly      bool
+	BindOptions   json.RawMessage
+	TmpfsOptions  json.RawMessage
+	VolumeOptions *struct {
+		NoCopy       bool
+		Subpath      string
+		Labels       map[string]string
+		DriverConfig json.RawMessage
 	}
 }
 
@@ -814,8 +890,9 @@ func (s *Server) jobContainer(ctx context.Context, p *Policy, ref string) (*cont
 }
 
 // startable checks again, before it starts, what a job's container was made
-// with. image inspects the container's image.
-func (p *Policy) startable(c *container, image func() (*imageInfo, error)) error {
+// with. image inspects the container's image, and volume checks the volume
+// of a bind.
+func (p *Policy) startable(c *container, image func() (*imageInfo, error), volume func(Bind) error) error {
 	h := c.HostConfig
 	switch {
 	case h.Privileged:
@@ -835,25 +912,66 @@ func (p *Policy) startable(c *container, image func() (*imageInfo, error)) error
 			return refuse("the container has device %s", d.PathOnHost)
 		}
 	}
+	if err := p.mountSpecs(h.Binds, h.Mounts, volume); err != nil {
+		return err
+	}
 	var img *imageInfo
 	for _, mt := range c.Mounts {
-		if mt.Type == "volume" {
-			// Docker makes a volume of its own for each VOLUME of the
-			// image, which only this container has.
-			if img == nil {
-				var err error
-				if img, err = image(); err != nil {
-					return err
-				}
-			}
-			if _, ok := img.Config.Volumes[mt.Destination]; ok && mt.Driver == "local" && anonymousRE.MatchString(mt.Name) {
-				continue
-			}
-		}
-		if mt.Type != "bind" {
+		if mt.Type != "volume" {
 			return refuse("the container has a mount of type %s", mt.Type)
 		}
-		if err := p.source(mt.Source, mt.RW); err != nil {
+		if i := slices.IndexFunc(p.Binds, func(b Bind) bool { return b.Volume != "" && b.Volume == mt.Name }); i >= 0 {
+			// Its spec, checked above, is at the same place.
+			spec := slices.IndexFunc(h.Mounts, func(s mountSpec) bool { return s.Source == mt.Name && s.Target == mt.Destination })
+			if mt.Driver != "local" || spec < 0 || (mt.RW && !p.Binds[i].Writable) {
+				return refuse("the container mounts the volume of %s otherwise than it may", p.Binds[i].Path)
+			}
+			continue
+		}
+		// Docker makes a volume of its own for each VOLUME of the image,
+		// which only this container has.
+		if img == nil {
+			var err error
+			if img, err = image(); err != nil {
+				return err
+			}
+		}
+		if _, ok := img.Config.Volumes[mt.Destination]; !ok || mt.Driver != "local" || !anonymousRE.MatchString(mt.Name) {
+			return refuse("the container mounts volume %s", mt.Name)
+		}
+	}
+	return nil
+}
+
+// mountSpecs checks the mounts that a job's container was made with: only
+// those that create gives Docker, mounts of the volumes of binds.
+func (p *Policy) mountSpecs(binds []string, specs []mountSpec, volume func(Bind) error) error {
+	if len(binds) > 0 {
+		return refuse("the container has binds")
+	}
+	for _, s := range specs {
+		i := slices.IndexFunc(p.Binds, func(b Bind) bool { return b.Volume != "" && b.Volume == s.Source })
+		switch {
+		case s.Type != "volume" || i < 0:
+			return refuse("the container has a mount of %s %s", s.Type, s.Source)
+		case len(s.BindOptions) > 0 && string(s.BindOptions) != "null", len(s.TmpfsOptions) > 0 && string(s.TmpfsOptions) != "null":
+			return refuse("the container has options of another type for the mount of %s", s.Source)
+		case !s.ReadOnly && !p.Binds[i].Writable:
+			return refuse("the container may mount %s only read-only", p.Binds[i].Path)
+		case !path.IsAbs(s.Target):
+			return refuse("the container mounts %s at %q", p.Binds[i].Path, s.Target)
+		}
+		if o := s.VolumeOptions; o != nil {
+			if !o.NoCopy || len(o.Labels) > 0 || len(o.DriverConfig) > 0 && string(o.DriverConfig) != "null" {
+				return refuse("the container mounts the volume of %s with options it may not have", p.Binds[i].Path)
+			}
+			if o.Subpath != "" && !validSubpath(o.Subpath) {
+				return refuse("the container mounts %q below %s", o.Subpath, p.Binds[i].Path)
+			}
+		} else {
+			return refuse("the container mounts the volume of %s with options it may not have", p.Binds[i].Path)
+		}
+		if err := volume(p.Binds[i]); err != nil {
 			return err
 		}
 	}
@@ -914,27 +1032,41 @@ func (s *Server) lookup(ctx context.Context, path string, out any) (int, error) 
 	return s.m.lookup(ctx, path, out)
 }
 
-// driverPeriod is how long the proxy goes by what Docker said of its cgroup
-// driver.
-const driverPeriod = 5 * time.Minute
+// factsPeriod is how long the proxy goes by what Docker said of itself.
+const factsPeriod = 5 * time.Minute
 
-// systemd reports whether Docker's cgroup driver is systemd, as Docker said
-// within driverPeriod.
-func (m *Manager) systemd(ctx context.Context) (bool, error) {
-	m.driverMu.Lock()
-	defer m.driverMu.Unlock()
-	if !m.driverAt.IsZero() && time.Since(m.driverAt) < driverPeriod {
-		return m.driverSystemd, nil
+// daemonFacts are what the proxy needs to know of Docker itself.
+type daemonFacts struct {
+	systemd bool // its cgroup driver is systemd
+	api     int  // the newest version of the API that it has, as 1.api
+}
+
+// daemon returns what Docker said of itself within factsPeriod.
+func (m *Manager) daemon(ctx context.Context) (daemonFacts, error) {
+	m.factsMu.Lock()
+	defer m.factsMu.Unlock()
+	if !m.factsAt.IsZero() && time.Since(m.factsAt) < factsPeriod {
+		return m.facts, nil
 	}
 	var info struct{ CgroupDriver string }
 	if _, err := m.lookup(ctx, "/info", &info); err != nil {
-		return false, err
+		return daemonFacts{}, err
 	}
 	if info.CgroupDriver == "" {
-		return false, errors.New("Docker did not say what its cgroup driver is") //nolint:staticcheck // a name
+		return daemonFacts{}, errors.New("Docker did not say what its cgroup driver is") //nolint:staticcheck // a name
 	}
-	m.driverSystemd, m.driverAt = info.CgroupDriver == "systemd", time.Now()
-	return m.driverSystemd, nil
+	var version struct {
+		APIVersion string `json:"ApiVersion"`
+	}
+	if _, err := m.lookup(ctx, "/version", &version); err != nil {
+		return daemonFacts{}, err
+	}
+	api, ok := apiMinor(version.APIVersion)
+	if !ok {
+		return daemonFacts{}, errors.New("Docker did not say what version of its API it has") //nolint:staticcheck // a name
+	}
+	m.facts, m.factsAt = daemonFacts{systemd: info.CgroupDriver == "systemd", api: api}, time.Now()
+	return m.facts, nil
 }
 
 func (m *Manager) lookup(ctx context.Context, path string, out any) (int, error) {

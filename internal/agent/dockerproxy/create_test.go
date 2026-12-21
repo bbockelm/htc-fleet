@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -85,13 +84,6 @@ func TestTheStartersContainerIsMade(t *testing.T) {
 func TestCreateRequests(t *testing.T) {
 	r := newRig(t)
 	sandbox := filepath.Join(r.execute, "dir_1", "scratch")
-	outside := shortDir(t)
-	if err := os.Symlink(outside, filepath.Join(r.execute, "dir_1", "link")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("/", filepath.Join(r.execute, "rootlink")); err != nil {
-		t.Fatal(err)
-	}
 	profile := `{ "defaultAction" : "SCMP_ACT_ERRNO" }`
 	type change func(body, h map[string]any)
 	set := func(k string, v any) change { return func(_, h map[string]any) { h[k] = v } }
@@ -130,17 +122,33 @@ func TestCreateRequests(t *testing.T) {
 		{"a bind outside", set("Binds", []string{"/etc:/etc"}), false, "may not mount /etc"},
 		{"a bind of the root", set("Binds", []string{"/:/host"}), false, "may not mount /"},
 		{"a bind with ..", set("Binds", []string{r.execute + "/../../etc:/e"}), false, "clean"},
-		{"a bind through a link", set("Binds", []string{filepath.Join(r.execute, "dir_1", "link") + ":/x"}), false, "symbolic link"},
-		{"a bind below a link", set("Binds", []string{filepath.Join(r.execute, "rootlink", "etc") + ":/x"}), false, "symbolic link"},
-		{"a bind of what is missing", set("Binds", []string{filepath.Join(r.execute, "dir_9") + ":/x"}), false, "does not exist"},
+		{"a bind with a slash at its end", set("Binds", []string{sandbox + "/:/s"}), false, "clean"},
+		{"a bind beside the sandboxes", set("Binds", []string{r.execute + "x/y:/x"}), false, "may not mount"},
+		// Docker opens what is below a bind with no link followed, and
+		// refuses what is not there, as it starts the container.
+		{"a bind through a link", set("Binds", []string{filepath.Join(r.execute, "dir_1", "link") + ":/x"}), true, ""},
+		{"a bind of what is missing", set("Binds", []string{filepath.Join(r.execute, "dir_9") + ":/x"}), true, ""},
+		{"a bind of all the sandboxes", set("Binds", []string{r.execute + ":/x"}), true, ""},
 		{"a named volume", set("Binds", []string{"data:/data"}), false, "clean absolute"},
+		{"the volume of a bind by name", set("Binds", []string{r.policy.Binds[0].Volume + ":/x"}), false, "clean absolute"},
+		{"the volume of a bind by name, within it", set("Binds", []string{r.policy.Binds[0].Volume + "/dir_1:/x"}), false, "clean absolute"},
+		{"a bind with no target", set("Binds", []string{sandbox}), false, "may not mount"},
+		{"a bind to a relative target", set("Binds", []string{sandbox + ":s"}), false, "may not mount at"},
 		{"a bind shared", set("Binds", []string{sandbox + ":/s:rshared"}), false, "option"},
 		{"a bind relabelled", set("Binds", []string{sandbox + ":/s:z"}), false, "option"},
 		{"the cache writable", set("Binds", []string{r.cache + ":/c"}), false, "read-only"},
 		{"a mount outside", set("Mounts", []map[string]any{{"Type": "bind", "Source": "/var/run/docker.sock", "Target": "/d"}}), false, "may not mount"},
 		{"a mount of the cache writable", set("Mounts", []map[string]any{{"Type": "bind", "Source": r.cache, "Target": "/c"}}), false, "read-only"},
-		{"a mount through a link", set("Mounts", []map[string]any{{"Type": "bind", "Source": filepath.Join(r.execute, "dir_1", "link"), "Target": "/x", "ReadOnly": true}}), false, "symbolic link"},
+		{"a mount through a link", set("Mounts", []map[string]any{{"Type": "bind", "Source": filepath.Join(r.execute, "dir_1", "link"), "Target": "/x", "ReadOnly": true}}), true, ""},
+		{"a mount of the cache with options", set("Mounts", []map[string]any{{"Type": "bind", "Source": r.cache, "Target": "/c", "ReadOnly": true,
+			"BindOptions": map[string]any{"Propagation": "rprivate", "NonRecursive": true, "ReadOnlyForceRecursive": true}}}), true, ""},
 		{"a volume mount", set("Mounts", []map[string]any{{"Type": "volume", "Source": "data", "Target": "/d"}}), false, "type"},
+		{"a mount of the volume of a bind", set("Mounts", []map[string]any{{"Type": "volume", "Source": r.policy.Binds[0].Volume, "Target": "/d"}}), false, "type"},
+		{"a mount of a path within the volume of a bind", set("Mounts", []map[string]any{{"Type": "volume", "Source": r.policy.Binds[0].Volume, "Target": "/d",
+			"VolumeOptions": map[string]any{"Subpath": "dir_1"}}}), false, "VolumeOptions"},
+		{"a bind mount with volume options", set("Mounts", []map[string]any{{"Type": "bind", "Source": sandbox, "Target": "/s",
+			"VolumeOptions": map[string]any{"DriverConfig": map[string]any{"Name": "local"}}}}), false, "VolumeOptions"},
+		{"a volume driver", set("VolumeDriver", "local"), false, "VolumeDriver"},
 		{"a tmpfs mount", set("Mounts", []map[string]any{{"Type": "tmpfs", "Target": "/d"}}), false, "type"},
 		{"a mount shared", set("Mounts", []map[string]any{{"Type": "bind", "Source": sandbox, "Target": "/s", "BindOptions": map[string]any{"Propagation": "rshared"}}}), false, "propagation"},
 		{"a mount that makes its source", set("Mounts", []map[string]any{{"Type": "bind", "Source": sandbox, "Target": "/s", "BindOptions": map[string]any{"CreateMountpoint": true}}}), false, "CreateMountpoint"},
@@ -264,9 +272,9 @@ func TestCreateAddsWhatIsAlwaysThere(t *testing.T) {
 	r.d.mu.Lock()
 	r.d.driver = "cgroupfs"
 	r.d.mu.Unlock()
-	r.m.driverMu.Lock()
-	r.m.driverAt = time.Time{} // as when driverPeriod has passed
-	r.m.driverMu.Unlock()
+	r.m.factsMu.Lock()
+	r.m.factsAt = time.Time{} // as when factsPeriod has passed
+	r.m.factsMu.Unlock()
 	if got := r.do("POST", api+"/containers/create", body); got.status != http.StatusCreated {
 		t.Fatalf("%d %s", got.status, got.body)
 	}
@@ -297,29 +305,9 @@ func TestNarrowerPolicy(t *testing.T) {
 	}
 }
 
-// Before a container starts, what it mounts is looked at again.
+// Before a container starts, what it was made with is looked at again.
 func TestStartLooksAgain(t *testing.T) {
 	r := newRig(t)
-	dir := filepath.Join(r.execute, "dir_2")
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	r.d.mu.Lock()
-	job := r.d.addLocked("job", true, map[string]any{"NetworkMode": "jobs"})
-	job.Mounts = []map[string]any{{"Type": "bind", "Source": dir, "RW": true}}
-	r.d.mu.Unlock()
-	if got := r.do("POST", api+"/containers/job/start", nil); got.status != http.StatusNoContent {
-		t.Fatalf("%d %s", got.status, got.body)
-	}
-	if err := os.Remove(dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("/", dir); err != nil {
-		t.Fatal(err)
-	}
-	if got := r.do("POST", api+"/containers/job/start", nil); got.status != http.StatusForbidden || !strings.Contains(got.body, "symbolic link") {
-		t.Fatalf("%d %s", got.status, got.body)
-	}
 	for name, hc := range map[string]map[string]any{
 		"privileged": {"NetworkMode": "jobs", "Privileged": true},
 		"host PID":   {"NetworkMode": "jobs", "PidMode": "host"},

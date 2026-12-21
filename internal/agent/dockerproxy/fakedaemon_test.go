@@ -36,8 +36,14 @@ type fakeDaemon struct {
 	execs      map[string]string // exec ID: container ID
 	loaded     []string          // names in archives that were loaded
 	waits      chan struct{}     // closed to end every wait
-	apiVersion string            // what _ping and version say
+	apiVersion string            // what _ping and version say, and the newest served
 	driver     string            // the cgroup driver, as info says
+	volumes    map[string]*fakeVolume
+}
+
+type fakeVolume struct {
+	Name, Driver    string
+	Options, Labels map[string]string
 }
 
 type seenRequest struct {
@@ -74,7 +80,8 @@ func shortDir(t *testing.T) string {
 func newFakeDaemon(t *testing.T) *fakeDaemon {
 	t.Helper()
 	f := &fakeDaemon{t: t, socket: filepath.Join(shortDir(t), "d.sock"), containers: map[string]*fakeBox{},
-		execs: map[string]string{}, waits: make(chan struct{}), apiVersion: fakeMaxAPI, driver: "systemd"}
+		execs: map[string]string{}, waits: make(chan struct{}), apiVersion: fakeMaxAPI, driver: "systemd",
+		volumes: map[string]*fakeVolume{}}
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", f.socket)
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +179,10 @@ func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 	if m := fakeVersion.FindStringSubmatch(p); m != nil {
 		p = m[2]
 	}
-	if v := fakeVersion.FindStringSubmatch(r.URL.Path); v != nil && v[1] > fakeMaxAPI {
+	f.mu.Lock()
+	newest := f.apiVersion
+	f.mu.Unlock()
+	if v := fakeVersion.FindStringSubmatch(r.URL.Path); v != nil && v[1] > newest {
 		// As Docker's check of the version: an error, before any hijack.
 		f.mu.Lock()
 		f.seen = append(f.seen, seenRequest{r.Method, r.URL.Path, r.URL.RawQuery, nil})
@@ -219,17 +229,7 @@ func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 	case p == "/containers/prune":
 		jsonAnswer(w, 200, map[string]any{"ContainersDeleted": []string{}})
 	case p == "/containers/create":
-		var cfg struct {
-			Image      string
-			Labels     map[string]string
-			HostConfig map[string]any
-		}
-		_ = json.Unmarshal(body, &cfg)
-		f.mu.Lock()
-		b := f.addLocked(r.URL.Query().Get("name"), false, cfg.HostConfig)
-		b.Labels, b.Image = cfg.Labels, cfg.Image
-		f.mu.Unlock()
-		jsonAnswer(w, http.StatusCreated, map[string]any{"Id": b.ID})
+		f.create(w, r, body)
 	case parts[0] == "containers" && len(parts) >= 2:
 		f.containerAction(w, r, parts[1], parts[2:], body)
 	case parts[0] == "exec" && len(parts) == 3:
@@ -239,9 +239,88 @@ func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serveObjects answers about images and networks.
+// create makes a container as Docker does, its mounts of volumes included:
+// one of a volume that is not there makes it, and one of a path within a
+// volume needs API 1.45.
+func (f *fakeDaemon) create(w http.ResponseWriter, r *http.Request, body []byte) {
+	var cfg struct {
+		Image      string
+		Labels     map[string]string
+		HostConfig map[string]any
+	}
+	_ = json.Unmarshal(body, &cfg)
+	var specs struct {
+		Mounts []struct {
+			Type, Source, Target string
+			ReadOnly             bool
+			VolumeOptions        *struct{ Subpath string }
+		}
+	}
+	data, _ := json.Marshal(cfg.HostConfig)
+	_ = json.Unmarshal(data, &specs)
+	version := "1.24"
+	if v := fakeVersion.FindStringSubmatch(r.URL.Path); v != nil {
+		version = v[1]
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var mounts []map[string]any
+	for _, m := range specs.Mounts {
+		if m.Type != "volume" {
+			continue
+		}
+		if m.VolumeOptions != nil && m.VolumeOptions.Subpath != "" && version < "1.45" {
+			jsonAnswer(w, http.StatusBadRequest, map[string]string{"message": "VolumeOptions.Subpath needs API v1.45 or newer"})
+			return
+		}
+		if f.volumes[m.Source] == nil {
+			f.volumes[m.Source] = &fakeVolume{Name: m.Source, Driver: "local"}
+		}
+		mounts = append(mounts, map[string]any{"Type": "volume", "Name": m.Source, "Source": "/var/lib/docker/volumes/" + m.Source + "/_data",
+			"Destination": m.Target, "Driver": "local", "RW": !m.ReadOnly})
+	}
+	b := f.addLocked(r.URL.Query().Get("name"), false, cfg.HostConfig)
+	b.Labels, b.Image, b.Mounts = cfg.Labels, cfg.Image, mounts
+	jsonAnswer(w, http.StatusCreated, map[string]any{"Id": b.ID})
+}
+
+// addVolume makes a local volume of a host path, as the agent does.
+func (f *fakeDaemon) addVolume(name, root string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.volumes[name] = &fakeVolume{Name: name, Driver: "local", Options: BindVolumeOptions(root)}
+}
+
+// serveObjects answers about images, networks and volumes.
 func (f *fakeDaemon) serveObjects(w http.ResponseWriter, r *http.Request, p string, parts []string) {
 	switch {
+	case p == "/volumes/create" && r.Method == http.MethodPost:
+		var v struct {
+			Name, Driver       string
+			DriverOpts, Labels map[string]string
+		}
+		data, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(data, &v)
+		f.mu.Lock()
+		if f.volumes[v.Name] == nil { // else Docker answers with the one there
+			f.volumes[v.Name] = &fakeVolume{Name: v.Name, Driver: cmpOr(v.Driver, "local"), Options: v.DriverOpts, Labels: v.Labels}
+		}
+		vol := *f.volumes[v.Name]
+		f.mu.Unlock()
+		jsonAnswer(w, http.StatusCreated, vol)
+	case parts[0] == "volumes" && len(parts) == 2 && r.Method == http.MethodGet:
+		f.mu.Lock()
+		v := f.volumes[parts[1]]
+		var vol fakeVolume
+		if v != nil {
+			vol = *v
+		}
+		f.mu.Unlock()
+		if v == nil {
+			notFoundAnswer(w, "volume: "+parts[1])
+			return
+		}
+		jsonAnswer(w, 200, vol)
 	case p == "/images/json":
 		f.mu.Lock()
 		var out []map[string]any

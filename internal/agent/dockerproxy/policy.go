@@ -10,8 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -68,10 +66,28 @@ type Policy struct {
 	Reserved []string `json:"reserved,omitempty"`
 }
 
-// Bind is a host path that jobs' containers may mount.
+// Bind is a host path that jobs' containers may mount, with what is below
+// it. Docker is asked for a mount of Volume, a local volume of the path that
+// the agent made, with what is below the path as a subpath of the volume:
+// Docker then follows no symbolic link below the path.
 type Bind struct {
 	Path     string `json:"path"`
 	Writable bool   `json:"writable,omitempty"`
+	Volume   string `json:"volume,omitempty"`
+}
+
+// BindVolumePrefix starts the names of the volumes of binds.
+const BindVolumePrefix = "htc-bind-"
+
+// BindVolume is the name of the volume of a component's bind of root.
+func BindVolume(component, root string) string {
+	sum := sha256.Sum256([]byte(root))
+	return BindVolumePrefix + component + "-" + hex.EncodeToString(sum[:8])
+}
+
+// BindVolumeOptions are the options of the local volume of root.
+func BindVolumeOptions(root string) map[string]string {
+	return map[string]string{"type": "none", "o": "bind", "device": root}
 }
 
 // ForComponent is the policy of a component with docker_jobs. image is the
@@ -89,7 +105,7 @@ func ForComponent(c *release.Component, image string, gpus bool, apparmor string
 		JobLabels: []string{c.JobLabel},
 	}
 	for _, b := range j.Binds {
-		p.Binds = append(p.Binds, Bind{Path: b.Path, Writable: b.Writable})
+		p.Binds = append(p.Binds, Bind{Path: b.Path, Writable: b.Writable, Volume: BindVolume(c.Name, b.Path)})
 	}
 	if j.Seccomp != "" {
 		sum, err := SeccompHash(j.Seccomp)
@@ -139,7 +155,7 @@ func refusalOf(format string, args ...any) *refusal {
 
 // clip cuts s to at most n bytes, at the start of a character, and marks the
 // cut.
-func clip(s string, n int) string {
+func clip(s string, n int) string { //nolint:unparam // maxReason and maxRequest are the same for now
 	if len(s) <= n {
 		return s
 	}
@@ -178,48 +194,41 @@ func (p *Policy) image(ref string) bool {
 	return (p.OwnImage != "" && ref == p.OwnImage) || p.jobImage(ref)
 }
 
-// source reports whether a job's container may mount the host path, for
-// writing if writable is set. The path and each directory on the way to it
-// must be what they seem: no symbolic link, and nothing that cannot be
-// looked at.
-func (p *Policy) source(src string, writable bool) error {
+// bindOf finds the bind that src is, or is below: the narrowest, if binds
+// nest. sub is the rest of src, "" for the bind itself.
+func (p *Policy) bindOf(src string) (b Bind, sub string, err error) {
 	if !path.IsAbs(src) || path.Clean(src) != src {
-		return refuse("a job may not mount %q, which is not a clean absolute path", src)
+		return b, "", refuse("a job may not mount %q, which is not a clean absolute path", src)
 	}
-	for _, b := range p.Binds {
-		if src != b.Path && !strings.HasPrefix(src, strings.TrimSuffix(b.Path, "/")+"/") {
-			continue
+	found := false
+	for _, c := range p.Binds {
+		rest, ok := "", src == c.Path
+		if !ok {
+			rest, ok = strings.CutPrefix(src, strings.TrimSuffix(c.Path, "/")+"/")
 		}
-		if writable && !b.Writable {
-			return refuse("a job may mount %s only read-only", src)
+		if ok && (!found || len(c.Path) > len(b.Path)) {
+			b, sub, found = c, rest, true
 		}
-		return plainPath(b.Path, src)
 	}
-	return refuse("a job may not mount %s", src)
+	if !found {
+		return b, "", refuse("a job may not mount %s", src)
+	}
+	if sub != "" && !validSubpath(sub) {
+		return b, "", refuse("a job may not mount %s, which is not a clean path below %s", src, b.Path)
+	}
+	return b, sub, nil
 }
 
-// plainPath checks every directory below root on the way to p, and p. Root is
-// the machine's, and beyond the reach of the component.
-func plainPath(root, p string) error {
-	at := root
-	for _, part := range strings.Split(strings.TrimPrefix(strings.TrimPrefix(p, root), "/"), "/") {
-		if part != "" {
-			at = path.Join(at, part)
-		}
-		fi, err := os.Lstat(at)
-		if at == root {
-			fi, err = os.Stat(at)
-		}
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return refuse("a job may not mount %s, which does not exist", p)
-		case err != nil:
-			return refuse("a job may not mount %s: %s cannot be looked at", p, at)
-		case fi.Mode()&fs.ModeSymlink != 0:
-			return refuse("a job may not mount %s: %s is a symbolic link", p, at)
-		}
+// validSubpath reports whether sub is a path within a volume as Docker
+// takes one, and as nothing else: relative, clean, and with no part that is
+// empty, "." or "..".
+func validSubpath(sub string) bool {
+	if sub == "" || path.IsAbs(sub) || path.Clean(sub) != sub {
+		return false
 	}
-	return nil
+	return !slices.ContainsFunc(strings.Split(sub, "/"), func(part string) bool {
+		return part == "" || part == "." || part == ".."
+	})
 }
 
 // capability is a capability's name without CAP_, in capitals.

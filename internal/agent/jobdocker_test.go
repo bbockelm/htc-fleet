@@ -117,7 +117,7 @@ func TestSocketForJobs(t *testing.T) {
 		first := w.jobSockets[0]
 		want := &dockerproxy.Policy{
 			Label: "job=yes", Images: []string{"reg.test/jobs/"}, OwnImage: image("ep-1"),
-			Networks: []string{"none", "jobs"}, Binds: []dockerproxy.Bind{{Path: src, Writable: true}},
+			Networks: []string{"none", "jobs"}, Binds: []dockerproxy.Bind{{Path: src, Writable: true, Volume: dockerproxy.BindVolume("ep", src)}},
 			Devices: []string{"/dev/fuse"}, MinUID: 1000, JobLabels: []string{"job=yes"},
 			Reserved: []string{"ep", "htc-ep", "vpn", "htc-vpn"},
 		}

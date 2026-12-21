@@ -48,7 +48,10 @@ func newRig(t *testing.T, opts ...func(*Manager)) *rig {
 		Label: "test.job=true", Images: []string{"chtc-job/", "htcondor.org/"},
 		OwnImage: "ghcr.io/x/ep@sha256:" + strings.Repeat("a", 64),
 		Networks: []string{"none", "jobs"}, DNS: []string{"10.77.0.1"},
-		Binds:   []Bind{{Path: r.execute, Writable: true}, {Path: r.cache}},
+		Binds: []Bind{
+			{Path: r.execute, Writable: true, Volume: BindVolume("ep", r.execute)},
+			{Path: r.cache, Volume: BindVolume("ep", r.cache)},
+		},
 		Devices: []string{"/dev/fuse"}, GPUs: true, AppArmor: "htc-ep",
 		Env: []string{"NVIDIA_DRIVER_CAPABILITIES=compute,utility"}, MinUID: 1900000000,
 	}
@@ -57,6 +60,9 @@ func newRig(t *testing.T, opts ...func(*Manager)) *rig {
 		t.Fatal(err)
 	}
 	r.policy.Seccomp = sum
+	for _, b := range r.policy.Binds {
+		r.d.addVolume(b.Volume, b.Path)
+	}
 	r.policy.JobLabels = []string{r.policy.Label, "other.job=yes"}
 	r.policy.Reserved = []string{"ep", "htc-ep", "vpn", "htc-vpn"}
 	r.d.images = []fakeImage{

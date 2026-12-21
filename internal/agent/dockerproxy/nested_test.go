@@ -73,7 +73,7 @@ func TestNestedObjectsAreRebuilt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for k, want := range map[string]string{
-		"Mounts":         `[{"BindOptions":{"Propagation":"rprivate"},"ReadOnly":true,"Source":"` + dir + `","Target":"/x","Type":"bind"}]`,
+		"Mounts":         `[{"ReadOnly":true,"Source":"` + r.policy.Binds[0].Volume + `","Target":"/x","Type":"volume","VolumeOptions":{"NoCopy":true,"Subpath":"dir_1"}}]`,
 		"LogConfig":      `{"Config":{"max-size":"1m"},"Type":"local"}`,
 		"DeviceRequests": `[{"Capabilities":[["gpu"]],"Count":-1,"Driver":"nvidia"}]`,
 		"Devices":        `[{"CgroupPermissions":"rwm","PathInContainer":"/dev/fuse","PathOnHost":"/dev/fuse"}]`,

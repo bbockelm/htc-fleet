@@ -104,7 +104,7 @@ func TestAnswerWithoutTakeoverIsTheLast(t *testing.T) {
 func TestVersionsOfTheAPI(t *testing.T) {
 	r := newRig(t)
 	job := r.d.add("job", true)
-	for _, path := range []string{"/v1.24", "/v1.40", "/v1.53", "/v2.44", "/v1.044x"} {
+	for _, path := range []string{"/v1.24", "/v1.40", "/v1.43", "/v1.53", "/v2.44", "/v1.044x"} {
 		if got := r.do("GET", path+"/containers/job/json", nil); got.status == http.StatusOK {
 			t.Errorf("%s: %d %s", path, got.status, got.body)
 		}
@@ -113,7 +113,7 @@ func TestVersionsOfTheAPI(t *testing.T) {
 		t.Errorf("a change with no version: %d %s", got.status, got.body)
 	}
 	for _, s := range r.d.requests() {
-		if strings.HasSuffix(s.Path, "/kill") || strings.Contains(s.Path, "/v1.24") || strings.Contains(s.Path, "/v1.53") {
+		if strings.HasSuffix(s.Path, "/kill") || strings.Contains(s.Path, "/v1.24") || strings.Contains(s.Path, "/v1.43") || strings.Contains(s.Path, "/v1.53") {
 			t.Errorf("Docker got %s %s", s.Method, s.Path)
 		}
 	}

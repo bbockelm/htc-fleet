@@ -146,9 +146,9 @@ func TestCgroupParentFollowsTheDriver(t *testing.T) {
 	r.d.mu.Lock()
 	r.d.driver = "systemd"
 	r.d.mu.Unlock()
-	r.m.driverMu.Lock()
-	r.m.driverAt = time.Time{}
-	r.m.driverMu.Unlock()
+	r.m.factsMu.Lock()
+	r.m.factsAt = time.Time{}
+	r.m.factsMu.Unlock()
 	if got := r.do("POST", api+"/containers/create", r.starter()); got.status != http.StatusCreated {
 		t.Errorf("a slice with systemd: %d %s", got.status, got.body)
 	}

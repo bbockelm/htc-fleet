@@ -233,15 +233,29 @@ type imageInfo struct {
 type creating struct {
 	// image inspects an image.
 	image func(ref string) (*imageInfo, error)
+	// volume checks that the volume of a bind is as the agent made it.
+	volume func(b Bind) error
 	// systemd says that Docker's cgroup driver is systemd.
 	systemd bool
+	// subpaths says that Docker mounts a path within a volume: Docker 26
+	// and later, with API 1.45.
+	subpaths bool
+
+	// subpath is set once the request has a mount of a path within a
+	// volume, which Docker takes only with a version of the API that has
+	// subpaths.
+	subpath bool
 }
+
+// subpathAPI is the first version of the API, as its minor number, with
+// which Docker mounts a path within a volume.
+const subpathAPI = 45
 
 // create checks the body of a create request, and returns what goes on to
 // Docker: the image by the ID that was checked, the job's label added, and
-// no-new-privileges, every capability dropped but those allowed, and a
-// cgroup within htc.slice.
-func (p *Policy) create(body []byte, how creating) ([]byte, error) {
+// no-new-privileges, every capability dropped but those allowed, a cgroup
+// within htc.slice, and each bind as a mount of its volume.
+func (p *Policy) create(body []byte, how *creating) ([]byte, error) {
 	if err := uniqueKeys("the container", body); err != nil {
 		return nil, err
 	}
@@ -289,7 +303,7 @@ func (p *Policy) create(body []byte, how creating) ([]byte, error) {
 	if err := p.labels(top); err != nil {
 		return nil, err
 	}
-	host, err := p.hostConfig(top["HostConfig"], how.systemd)
+	host, err := p.hostConfig(top["HostConfig"], how)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +398,7 @@ func mustJSON(v any) json.RawMessage {
 }
 
 // hostConfig checks HostConfig, and returns it as it goes to Docker.
-func (p *Policy) hostConfig(raw json.RawMessage, systemd bool) (object, error) {
+func (p *Policy) hostConfig(raw json.RawMessage, how *creating) (object, error) {
 	if raw == nil {
 		raw = json.RawMessage("{}")
 	}
@@ -418,17 +432,20 @@ func (p *Policy) hostConfig(raw json.RawMessage, systemd bool) (object, error) {
 	if n, err := h.num("PidsLimit"); err != nil || n <= 0 {
 		return nil, refuse("a job's container must have a limit on its processes")
 	}
-	steps := []func(object) error{p.restartPolicy, p.logConfig, p.caps, p.securityOpt, p.binds, p.mounts, p.devices, p.deviceRequests}
+	steps := []func(object) error{p.restartPolicy, p.logConfig, p.caps, p.securityOpt, p.devices, p.deviceRequests}
 	for _, step := range steps {
 		if err := step(h); err != nil {
 			return nil, err
 		}
 	}
+	if err := p.jobMounts(h, how); err != nil {
+		return nil, err
+	}
 	asked, err := h.str("CgroupParent")
 	if err != nil {
 		return nil, err
 	}
-	parent, err := cgroupParent(asked, systemd)
+	parent, err := cgroupParent(asked, how.systemd)
 	if err != nil {
 		return nil, err
 	}
@@ -571,53 +588,48 @@ func (p *Policy) securityOpt(h object) error {
 	return nil
 }
 
-// binds checks HostConfig.Binds: SOURCE:TARGET[:OPTIONS], where SOURCE is a
-// host path.
-func (p *Policy) binds(h object) error {
+// jobMounts checks HostConfig.Binds and HostConfig.Mounts, which may only
+// be binds, and puts each in HostConfig.Mounts as a mount of the volume of
+// the bind that it is below: see jobMount.
+func (p *Policy) jobMounts(h object, how *creating) error {
 	binds, err := h.strs("Binds")
 	if err != nil {
 		return err
 	}
+	delete(h, "Binds")
+	var out []object
 	for _, b := range binds {
+		// SOURCE:TARGET[:OPTIONS], where SOURCE is a host path
 		parts := strings.Split(b, ":")
-		if len(parts) < 2 || len(parts) > 3 || !path.IsAbs(parts[1]) {
+		if len(parts) < 2 || len(parts) > 3 {
 			return refuse("a job may not mount %q", b)
 		}
-		writable := true
+		readOnly := false
 		if len(parts) == 3 {
 			for _, o := range strings.Split(parts[2], ",") {
 				switch o {
 				case "ro":
-					writable = false
+					readOnly = true
 				case "rw", "private", "rprivate":
 				default:
 					return refuse("a job may not mount with option %q", o)
 				}
 			}
 		}
-		if err := p.source(parts[0], writable); err != nil {
+		m, err := p.jobMount(parts[0], parts[1], readOnly, how)
+		if err != nil {
 			return err
 		}
+		out = append(out, m)
 	}
-	delete(h, "Binds")
-	if len(binds) > 0 {
-		h.set("Binds", binds)
-	}
-	return nil
-}
-
-// mounts checks HostConfig.Mounts, which may only be binds.
-func (p *Policy) mounts(h object) error {
 	raw, ok := h["Mounts"]
 	delete(h, "Mounts")
-	if !ok || nullOrNothing(raw) {
-		return nil
-	}
 	var list []json.RawMessage
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return refuse("HostConfig.Mounts is not a list")
+	if ok && !nullOrNothing(raw) {
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return refuse("HostConfig.Mounts is not a list")
+		}
 	}
-	var out []object
 	for _, item := range list {
 		m, err := fields("a mount", item, "Type", "Source", "Target", "ReadOnly", "Consistency", "BindOptions")
 		if err != nil {
@@ -627,39 +639,31 @@ func (p *Policy) mounts(h object) error {
 		if err != nil || kind != "bind" {
 			return refuse("a job may not have a mount of type %q", kind)
 		}
-		target, err := m.str("Target")
-		if err != nil || !path.IsAbs(target) {
-			return refuse("a job may not mount at %q", target)
-		}
 		readOnly, err := m.boolean("ReadOnly")
 		if err != nil {
 			return err
 		}
-		consistency, err := m.str("Consistency")
-		if err != nil {
-			return err
+		if _, err := m.str("Consistency"); err != nil {
+			return err // for Docker Desktop's file sharing, which has none here
 		}
-		mount := object{}
 		if raw, ok := m["BindOptions"]; ok && !emptyStruct(raw) {
-			bo, err := bindOptions(raw)
-			if err != nil {
+			// What they ask is so of a volume's mount: no propagation, and
+			// nothing mounted below it.
+			if err := bindOptions(raw); err != nil {
 				return err
 			}
-			mount.set("BindOptions", bo)
 		}
 		src, err := m.str("Source")
 		if err != nil {
 			return err
 		}
-		if err := p.source(src, !readOnly); err != nil {
+		target, err := m.str("Target")
+		if err != nil {
 			return err
 		}
-		mount.set("Type", "bind")
-		mount.set("Source", src)
-		mount.set("Target", target)
-		mount.set("ReadOnly", readOnly)
-		if consistency != "" {
-			mount.set("Consistency", consistency)
+		mount, err := p.jobMount(src, target, readOnly, how)
+		if err != nil {
+			return err
 		}
 		out = append(out, mount)
 	}
@@ -669,31 +673,61 @@ func (p *Policy) mounts(h object) error {
 	return nil
 }
 
-// bindOptions checks the options of a bind mount, and returns them as they
-// go to Docker.
-func bindOptions(raw json.RawMessage) (object, error) {
-	bo, err := fields("a mount's BindOptions", raw, "Propagation", "NonRecursive", "ReadOnlyForceRecursive")
+// jobMount is the mount that goes to Docker for a bind of the host path src
+// at target: the volume that the agent made of the bind that src is below,
+// with the rest of src as a path within the volume. Docker opens that path
+// one part at a time, below the volume, and follows no symbolic link on the
+// way. Nothing from the image is copied into the volume.
+func (p *Policy) jobMount(src, target string, readOnly bool, how *creating) (object, error) {
+	if !path.IsAbs(target) {
+		return nil, refuse("a job may not mount at %q", target)
+	}
+	b, sub, err := p.bindOf(src)
 	if err != nil {
 		return nil, err
 	}
+	switch {
+	case !readOnly && !b.Writable:
+		return nil, refuse("a job may mount %s only read-only", src)
+	case b.Volume == "":
+		return nil, refuse("a job may not mount %s: the machine has made no volume of %s", src, b.Path)
+	case sub != "" && !how.subpaths:
+		return nil, refuse("a job may mount what is below %s only with Docker 26 or later", b.Path)
+	}
+	if err := how.volume(b); err != nil {
+		return nil, err
+	}
+	options := object{}
+	options.set("NoCopy", true)
+	if sub != "" {
+		options.set("Subpath", sub)
+		how.subpath = true
+	}
+	m := object{}
+	m.set("Type", "volume")
+	m.set("Source", b.Volume)
+	m.set("Target", target)
+	m.set("ReadOnly", readOnly)
+	m.set("VolumeOptions", options)
+	return m, nil
+}
+
+// bindOptions checks the options of a bind mount.
+func bindOptions(raw json.RawMessage) error {
+	bo, err := fields("a mount's BindOptions", raw, "Propagation", "NonRecursive", "ReadOnlyForceRecursive")
+	if err != nil {
+		return err
+	}
 	prop, err := bo.str("Propagation")
 	if err != nil || !slices.Contains([]string{"", "private", "rprivate"}, prop) {
-		return nil, refuse("a job may not mount with propagation %q", prop)
-	}
-	out := object{}
-	if prop != "" {
-		out.set("Propagation", prop)
+		return refuse("a job may not mount with propagation %q", prop)
 	}
 	for _, name := range []string{"NonRecursive", "ReadOnlyForceRecursive"} {
-		b, err := bo.boolean(name)
-		if err != nil {
-			return nil, err
-		}
-		if b {
-			out.set(name, true)
+		if _, err := bo.boolean(name); err != nil {
+			return err
 		}
 	}
-	return out, nil
+	return nil
 }
 
 func (p *Policy) devices(h object) error {

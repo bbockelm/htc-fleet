@@ -27,6 +27,9 @@ func (s *Server) forward(c *net.UnixConn, br *bufio.Reader, req *http.Request, f
 	}
 	up := conn.(*net.UnixConn)
 	prefix, _ := splitVersion(req.URL.Path)
+	if f.version != "" {
+		prefix = f.version
+	}
 	out := &http.Request{
 		Method: req.Method, URL: &url.URL{Path: prefix + f.path, RawQuery: f.query.Encode()},
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{}, Host: "docker",
