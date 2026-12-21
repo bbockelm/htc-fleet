@@ -72,10 +72,11 @@ final class ConnectModel: ObservableObject {
         follow()
     }
 
-    /// open from the menu keeps a question that is asked.
+    /// open from the menu keeps a question that is asked, unless an
+    /// enrollment for this user goes on.
     func open(glance: Glance?) {
         if case .confirm = flow.step {
-            open(nil)
+            open { $0.reopen(glance: glance) }
         } else {
             open { $0.open(glance: glance) }
         }
@@ -118,7 +119,7 @@ final class ConnectModel: ObservableObject {
                 guard let self else { return }
                 let result = self.cancelled ? .cancelled : adminResult(status: p.terminationStatus, stderr: text)
                 self.asking = nil
-                self.flow.authorized(result)
+                self.flow.authorized(result, glance: result == .cancelled ? try? self.agent.glance() : nil)
                 self.poll()
                 self.follow()
             }
@@ -126,8 +127,9 @@ final class ConnectModel: ObservableObject {
     }
 
     /// cancelAuthorizing takes the administrator's dialog away. A command
-    /// that was approved already goes on as root, and the window follows
-    /// it when it opens again.
+    /// that was approved already goes on as root: the window follows the
+    /// enrollment that it starts at once if it is there, or when the window
+    /// opens again.
     func cancelAuthorizing() {
         cancelled = true
         asking?.terminate()

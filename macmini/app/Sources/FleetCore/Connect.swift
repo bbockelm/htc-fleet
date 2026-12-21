@@ -106,17 +106,34 @@ public struct ConnectFlow: Equatable {
     /// a Mac that waits for staff, or else asks with the fleet that
     /// htc-zygote is set up for, if there is one.
     public mutating func open(glance: Glance?) {
-        if let glance, !glance.connected {
-            let goesOn = glance.connecting.map { $0.goesOn && ($0.acceptedBy == nil || glance.state == Glance.waiting) } ?? false
-            if goesOn || glance.state == Glance.waiting {
-                step = .following(service: glance.service ?? "")
-                connecting = glance.connecting
-                waitingForStaff = glance.state == Glance.waiting
-                ignored = nil
-                return
-            }
+        if let glance, goesOn(glance) {
+            follow(glance)
+            return
         }
         startOver(glance: glance)
+    }
+
+    /// reopen shows the window again while it asks: it follows an
+    /// enrollment that goes on, which an administrator's approval may have
+    /// started, and else keeps the question.
+    public mutating func reopen(glance: Glance?) {
+        guard case .confirm = step, let glance, goesOn(glance) else { return }
+        follow(glance)
+    }
+
+    /// goesOn reports whether the agent connects this Mac for this user, or
+    /// the Mac waits for staff.
+    private func goesOn(_ glance: Glance) -> Bool {
+        if glance.connected { return false }
+        let connects = glance.connecting.map { $0.goesOn && ($0.acceptedBy == nil || glance.state == Glance.waiting) } ?? false
+        return connects || glance.state == Glance.waiting
+    }
+
+    private mutating func follow(_ glance: Glance) {
+        step = .following(service: glance.service ?? "")
+        connecting = glance.connecting
+        waitingForStaff = glance.state == Glance.waiting
+        ignored = nil
     }
 
     /// startOver asks again, whatever went before.
@@ -128,6 +145,10 @@ public struct ConnectFlow: Equatable {
         connecting = nil
         waitingForStaff = false
         ignored = nil
+        if let glance, let was = glance.enrolledElsewhere {
+            step = .failed("This Mac is connected to \(hostOf(was)), and waits for \(hostOf(glance.service ?? "")) to answer. Try again once it has.")
+            return
+        }
         if let glance, glance.connected, let now = glance.service {
             if service == nil || service == now {
                 step = .connected(service: now)
@@ -155,11 +176,16 @@ public struct ConnectFlow: Equatable {
         case failed(String)
     }
 
-    public mutating func authorized(_ result: AdminResult) {
+    /// authorized takes how the administrator's command ended. After a
+    /// cancel, glance tells whether a command that was approved already
+    /// started an enrollment, which is then followed.
+    public mutating func authorized(_ result: AdminResult, glance: Glance? = nil) {
         guard case .authorizing(let service) = step else { return }
         switch result {
         case .ran: step = .following(service: service)
-        case .cancelled: step = .confirm(service: service)
+        case .cancelled:
+            step = .confirm(service: service)
+            reopen(glance: glance)
         case .failed(let text): step = .failed(text)
         }
     }

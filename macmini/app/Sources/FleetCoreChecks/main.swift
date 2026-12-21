@@ -195,6 +195,41 @@ check(Glance(connected: true, state: Glance.paused).offeredSwitch == .pause, "pa
 check(Glance(connected: false).offeredSwitch == .none, "not connected")
 check((try? Glance.decode(Data("{\"connected\":true,\"state\":\"paused\",\"reason\":\"Paused by an administrator.\",\"paused_by\":\"administrator\"}".utf8)))?.pausedBy == "administrator", "paused_by")
 
+// An administrator's approval may have started an enrollment before Cancel:
+// the window follows it.
+let codeGoesOn = Glance(service: "https://fleet.example.org", connecting: Connecting(code: "BCDF-GHJK"))
+flow = ConnectFlow()
+flow.open(link: link("htc-fleet://connect?service=https://fleet.example.org"), glance: nil)
+_ = flow.confirm(address: "", uid: 501)
+flow.authorized(.cancelled, glance: codeGoesOn)
+check(flow.step == .following(service: "https://fleet.example.org") && flow.connecting?.code == "BCDF-GHJK", "cancelled after approval: \(flow)")
+flow = ConnectFlow()
+flow.open(link: link("htc-fleet://connect?service=https://fleet.example.org"), glance: nil)
+_ = flow.confirm(address: "", uid: 501)
+flow.authorized(.cancelled, glance: Glance(service: "https://fleet.example.org"))
+check(flow.step == .confirm(service: "https://fleet.example.org"), "cancelled: \(flow.step)")
+flow.reopen(glance: Glance(service: "https://fleet.example.org"))
+check(flow.step == .confirm(service: "https://fleet.example.org"), "reopened without an enrollment: \(flow.step)")
+flow.reopen(glance: codeGoesOn)
+check(flow.step == .following(service: "https://fleet.example.org"), "reopened: \(flow.step)")
+flow = ConnectFlow()
+flow.reopen(glance: codeGoesOn)
+check(flow.step == .idle, "reopen asks nothing: \(flow.step)")
+
+// A Mac between two services of its settings offers no Connect, and says why.
+let between = Glance(service: "https://new.example.org", reason: "Checking that the fleet knows this machine.",
+                     enrolledElsewhere: "https://old.example.org")
+check(!between.offersConnect, "offers Connect between services")
+check(Glance().offersConnect && !Glance(connected: true).offersConnect && !Glance(state: Glance.waiting).offersConnect, "offersConnect")
+flow = ConnectFlow()
+flow.open(glance: between)
+if case .failed(let text) = flow.step {
+    check(text.contains("old.example.org") && text.contains("new.example.org"), text)
+} else {
+    check(false, "between: \(flow.step)")
+}
+check((try? Glance.decode(Data("{\"connected\":false,\"state\":\"not-connected\",\"reason\":\"\",\"enrolled_elsewhere\":\"https://a.org\"}".utf8)))?.enrolledElsewhere == "https://a.org", "enrolled_elsewhere")
+
 // What the agent says.
 let json = """
 {"service":"https://fleet.example.org","connected":false,"state":"not-connected","reason":"This machine is not connected to a fleet.",

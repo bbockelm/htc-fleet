@@ -101,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let note = g.note { line(note) }
         }
         menu.addItem(.separator())
-        if !connected, glance?.state != Glance.waiting { action("Connect This Mac…", #selector(openConnect)) }
+        if glance?.offersConnect ?? true { action("Connect This Mac…", #selector(openConnect)) }
         switch glance?.offeredSwitch ?? .none {
         case .pause: action("Pause Lending", #selector(pause))
         case .resume: action("Resume Lending", #selector(resume))

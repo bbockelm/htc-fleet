@@ -582,8 +582,9 @@ says who paused.
 
 `htc-zygote connect -service URL -for UID`, as root, changes nothing if the
 Mac is connected to another fleet, by the agent's word or, if it does not
-answer, by its state; if an administrator's settings name another fleet; or if
-the service does not answer as a fleet. Otherwise it runs `install` with the
+answer, by its state; if an administrator's settings name another fleet; if
+the Mac waits for the service of its settings to answer; or if the service does
+not answer as a fleet. Otherwise it runs `install` with the
 package's release keys unless the agent is set up for that service, starts an
 enrollment that goes on by itself, and returns once the enrollment has begun,
 or after 20 seconds. `console.sock` shows its code to user `UID` alone.
@@ -625,7 +626,8 @@ unless the Mac is connected or a file of an administrator's names its fleet
 opens it only to restart a copy that ran before. The menu shows the fleet,
 whether the Mac lends, is paused or does not work and why, and offers
 Connect, Pause Lending, Resume Lending, Open Machine Page and Open at Login.
-Resume Lending is not offered for a pause that an administrator made.
+Resume Lending is not offered for a pause that an administrator made, nor
+Connect while the Mac waits for the fleet of its settings to answer.
 Quitting the app leaves the Mac lending. Pause and resume need no
 administrator. `remove` turns Open at Login off, and clears the app's
 settings, for the user at the screen; other accounts keep theirs.

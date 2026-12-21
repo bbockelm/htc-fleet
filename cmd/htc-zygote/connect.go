@@ -154,6 +154,9 @@ func (c *connector) connected(ctx context.Context, service string, setUp bool) (
 	switch {
 	case o.Enrolled && !o.Revoked && o.Service != service:
 		return false, connectedElsewhere(o.Service)
+	case o.EnrolledElsewhere != "" && o.Service == service:
+		return false, fmt.Errorf("this machine waits for %s to answer, and stays connected to %s until it does; try again later",
+			service, o.EnrolledElsewhere)
 	case o.EnrolledElsewhere != "" && o.EnrolledElsewhere != service:
 		// The settings name another service, which has yet to say that it
 		// knows this machine.

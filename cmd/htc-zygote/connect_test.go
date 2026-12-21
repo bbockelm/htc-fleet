@@ -138,7 +138,7 @@ func TestConnect(t *testing.T) {
 			"https://fleet.test", 0, false, "", "connected to https://old.test"},
 		{"enrolled elsewhere, the settings' service yet to answer, the same", fakeMachine{service: "https://new.test", running: "https://new.test",
 			state: "https://old.test", elsewhere: "https://old.test", enrolled: true},
-			"https://new.test", 0, false, "", "connected to https://old.test"},
+			"https://new.test", 0, false, "", "waits for https://new.test to answer, and stays connected to https://old.test"},
 		{"enrolled with a fleet that cannot be told", fakeMachine{state: "", enrolled: true},
 			"https://fleet.test", 0, false, "", "connected to a fleet"},
 		{"the administrator's", fakeMachine{service: "https://admin.test", from: "/etc/htc-zygote/config.d/50-site.conf:2", running: "https://admin.test"},

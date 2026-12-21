@@ -12,9 +12,13 @@ public struct Glance: Decodable, Equatable {
     /// Who made the owner's pause, if there is one: pausedByYou,
     /// pausedByOther or pausedByAdministrator.
     public var pausedBy: String?
+    /// The fleet that this Mac is connected to while the one that its
+    /// settings name has yet to say that it knows the Mac.
+    public var enrolledElsewhere: String?
 
     public init(service: String? = nil, connected: Bool = false, state: String = Glance.notConnected, reason: String = "",
-                note: String? = nil, machinePage: String? = nil, connecting: Connecting? = nil, pausedBy: String? = nil) {
+                note: String? = nil, machinePage: String? = nil, connecting: Connecting? = nil, pausedBy: String? = nil,
+                enrolledElsewhere: String? = nil) {
         self.service = service
         self.connected = connected
         self.state = state
@@ -23,12 +27,14 @@ public struct Glance: Decodable, Equatable {
         self.machinePage = machinePage
         self.connecting = connecting
         self.pausedBy = pausedBy
+        self.enrolledElsewhere = enrolledElsewhere
     }
 
     enum CodingKeys: String, CodingKey {
         case service, connected, state, reason, note, connecting
         case machinePage = "machine_page"
         case pausedBy = "paused_by"
+        case enrolledElsewhere = "enrolled_elsewhere"
     }
 
     public static let pausedByYou = "you"
@@ -39,6 +45,10 @@ public struct Glance: Decodable, Equatable {
     public enum Switch: Equatable {
         case pause, resume, none
     }
+
+    /// Whether the menu offers Connect: not on a Mac that is connected, that
+    /// waits for staff, or that waits for the fleet in its settings to answer.
+    public var offersConnect: Bool { !connected && state != Glance.waiting && enrolledElsewhere == nil }
 
     /// The switch that the menu offers: none on a Mac that is not connected,
     /// or that an administrator paused.
