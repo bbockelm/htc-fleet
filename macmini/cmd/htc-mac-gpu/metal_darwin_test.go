@@ -23,11 +23,12 @@ func TestThisMac(t *testing.T) {
 			t.Errorf("%+v", d)
 		}
 		s, err := readGPU(d.RegistryID)
-		if errors.Is(err, errNoStatistics) {
+		switch {
+		case errors.Is(err, errNoStatistics):
 			t.Logf("%s: %v", d.Name, err)
-		} else if err != nil {
+		case err != nil:
 			t.Errorf("%s: %v", d.Name, err)
-		} else if s.BusyPercent < 0 || s.BusyPercent > 100 || s.MemoryBytes < 0 {
+		case s.BusyPercent < 0 || s.BusyPercent > 100 || s.MemoryBytes < 0:
 			t.Errorf("%s: %+v", d.Name, s)
 		}
 	}

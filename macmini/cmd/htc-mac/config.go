@@ -368,7 +368,7 @@ func tellSettings(c *config) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("UserListed = %s\nMEMORY = %d\nNETWORK_HOSTNAME = %s\n%s = %t\n", listed, c.MemoryMB, poolName(macName()), knobGPU.Name(), c.GPU)
+	fmt.Printf("UserListed = %s\nMEMORY = %d\n%s = %t\nNETWORK_HOSTNAME = %s\n", listed, c.MemoryMB, knobGPU.Name(), c.GPU, poolName(macName()))
 	if name := privateNetwork(); name != "" {
 		fmt.Printf("PRIVATE_NETWORK_NAME = %s\n", name)
 	}
