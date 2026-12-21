@@ -290,9 +290,10 @@ func TestWhatHTCondorIsTold(t *testing.T) {
 	b := newBench(t, config{})
 	site := filepath.Join(b.dir, "etc", siteDir, siteConf)
 	for text, want := range map[string]string{
-		"":                                       "UserListed = False\nMEMORY = 0\n",
-		"MEMORY = 5\nHTC_MAC_ALLOWED_USERS = *":  "UserListed = True\nMEMORY = 5\n",
-		"HTC_MAC_ALLOWED_USERS = a@x.edu b@y":    "UserListed = stringListIMember(TARGET.User, \"a@x.edu, b@y\")\nMEMORY = 0\n",
+		"":                                       "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\n",
+		"MEMORY = 5\nHTC_MAC_ALLOWED_USERS = *":  "UserListed = True\nMEMORY = 5\nHTC_MAC_GPU = false\n",
+		"HTC_MAC_ALLOWED_USERS = a@x.edu b@y":    "UserListed = stringListIMember(TARGET.User, \"a@x.edu, b@y\")\nMEMORY = 0\nHTC_MAC_GPU = false\n",
+		"HTC_MAC_GPU = True":                     "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = true\n",
 		"HTC_MAC_ALLOWED_USERS = *, a@x.edu":     "", // 50-mac.conf has UserListed = False for when the command fails.
 		"HTC_MAC_ALLOWED_USERS = a@x\nSTART = 1": "",
 	} {

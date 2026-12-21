@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the package's programs, htc-mac and htc-zygote for arm64, into DIR,
-# which must not exist.
+# Builds the package's programs, htc-mac, htc-mac-gpu and htc-zygote for
+# arm64, into DIR, which must not exist.
 #
 #   package/binaries VERSION DIR
 #
@@ -27,6 +27,7 @@ build() { # DIR CGO OUTPUT PACKAGE [FLAGS...]
         GOOS=darwin GOARCH=arm64 CGO_ENABLED="$cgo" go build -buildvcs=false -trimpath "$@" -o "$output" "$package")
 }
 build "$here/.." 1 "$out/htc-mac" ./cmd/htc-mac -ldflags=-s -tags="${HTC_MAC_TAGS:-}"
+build "$here/.." 1 "$out/htc-mac-gpu" ./cmd/htc-mac-gpu -ldflags=-s
 module=github.com/bbockelm/htc-fleet
 build "$repo" 0 "$out/htc-zygote" ./cmd/htc-zygote \
     -ldflags="-s -w -X $module/version.Version=$version -X $module/version.Commit=${COMMIT:-}"

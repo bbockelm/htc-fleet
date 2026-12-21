@@ -3,7 +3,6 @@
 //
 //	htc-mac guard     watch the owner and the job; a LaunchDaemon
 //	htc-mac owner     tell HTCondor about the owner; a startd cron job
-//	htc-mac gpus      describe the GPU to HTCondor
 //	htc-mac settings  print HTCondor's share of the settings as its configuration
 //	htc-mac report    say what the Mac does, for htc-zygote
 //	htc-mac profile   print the sandbox that jobs run in
@@ -34,7 +33,7 @@ func main() {
 		command = "prepare"
 	default:
 		if len(args) != 1 {
-			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|gpus|settings|report|profile")
+			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|settings|report|profile")
 			os.Exit(2)
 		}
 		command = args[0]
@@ -56,8 +55,6 @@ func main() {
 			err = tellOwner(c)
 		case "prepare":
 			prepare(c)
-		case "gpus":
-			describeGPU(c)
 		case "settings":
 			err = tellSettings(c)
 		case "profile":

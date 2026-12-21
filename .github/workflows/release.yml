@@ -366,7 +366,7 @@ jobs:
         run: |
           {
             echo "digests<<EOF"
-            (cd mac-binaries && shasum -a 256 htc-mac htc-zygote)
+            (cd mac-binaries && shasum -a 256 htc-mac htc-mac-gpu htc-zygote)
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
       - id: upload
@@ -539,7 +539,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/mac-binaries"
-          [ "$(ls)" = "$(printf 'htc-mac\nhtc-zygote')" ]
+          [ "$(ls)" = "$(printf 'htc-mac\nhtc-mac-gpu\nhtc-zygote')" ]
           printf '%s\n' "$DIGESTS" | shasum -a 256 -c -
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

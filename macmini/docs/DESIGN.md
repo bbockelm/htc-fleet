@@ -17,7 +17,7 @@ Only programs built for macOS on arm64 can run. Linux, Apptainer and CUDA jobs c
 
 "Owner" below means whoever uses the Mac in person or over the network.
 
-`htc-mac` is one Go program. Under other names it is also HTCondor's job wrapper (`job-wrapper`) and its `PREPARE_JOB` hook (`prepare-job`). With other arguments it is the startd cron job that reports the owner (`owner`), the script that describes the GPU (`gpus`), the command from which HTCondor reads the settings (`settings`), and the report that says what the Mac does (`report`).
+`htc-mac` is one Go program. Under other names it is also HTCondor's job wrapper (`job-wrapper`) and its `PREPARE_JOB` hook (`prepare-job`). With other arguments it is the startd cron job that reports the owner (`owner`), the command from which HTCondor reads the settings (`settings`), and the report that says what the Mac does (`report`). `htc-mac-gpu`, a second program, describes the GPU and reports its use.
 
 ## What a lab decides
 
@@ -84,9 +84,23 @@ The supported alternatives are these:
 
 ## The GPU
 
-Metal works from inside the sandbox at native speed. `condor_gpu_discovery` finds no Apple GPU, so `MACHINE_RESOURCE_INVENTORY_GPUs` runs `htc-mac gpus` instead. The slot advertises one GPU with `DeviceName`, `GlobalMemoryMb` and `MetalFamily`.
+Metal works from inside the sandbox at native speed. `condor_gpu_discovery` finds no Apple GPU, so `MACHINE_RESOURCE_INVENTORY_GPUs` runs `htc-mac-gpu` instead. It takes `condor_gpu_discovery`'s options and prints the same form, from Metal and the IORegistry. With `HTC_MAC_GPU = False` the slot has no GPU.
+
+The slot advertises one GPU, `GPU-apple0`, with these properties:
+
+| Property | Value |
+|---|---|
+| `GPUs_DeviceName` | Metal's name for it, such as `"Apple M2 Pro"` |
+| `GPUs_GlobalMemoryMb` | what Metal recommends one process uses, at most the slot's `Memory` |
+| `GPUs_UnifiedMemory`, `GPUs_Integrated` | `true` |
+| `GPUs_MetalFamily` | N of the highest `MTLGPUFamilyAppleN`, such as 8 for an M2 |
+| `GPUs_MetalVersion` | N of the highest `MTLGPUFamilyMetalN`, 3 or 4 |
+| `GPUs_ComputeUnits` | the GPU's cores |
+| `GPUs_AppleDriverVersion` | the version of the GPU's kernel driver, such as `"363.5.5"` |
 
 The GPU has no memory of its own. `GPUs_GlobalMemoryMb` is the memory lent to the job, and it is the same memory as the slot's `Memory`.
+
+`htc-mac-gpu -monitor` is the startd cron job `GPUs_MONITOR`, in the form of `condor_gpu_utilization`. Each second it reads `Device Utilization %` and `In use system memory` from the GPU's `PerformanceStatistics` in the IORegistry, which every user may read, and every ten seconds it reports the busy seconds and the peak memory. From these the startd computes `DeviceGPUsAverageUsage` and `DeviceGPUsMemoryPeakUsage` for the slot, and `GPUsUsage` and `GPUsMemoryUsage` for the job. Both numbers cover the whole Mac, not only the job.
 
 ## Limits
 
