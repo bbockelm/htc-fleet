@@ -90,6 +90,20 @@ func (h *agentHost) zygote(args ...string) (string, error) {
 	return tryDocker(h.t, append([]string{"exec", h.ctl, "/htc-zygote", args[0], "-config", h.dir + "/etc/config.json"}, args[1:]...)...)
 }
 
+// pausedHere says whether the agent answers, at its control socket, that the
+// owner paused it.
+func (h *agentHost) pausedHere() bool {
+	out, err := h.zygote("status", "-json")
+	at := strings.Index(out, "{") // after any warnings
+	if err != nil || at < 0 {
+		return false
+	}
+	var o struct {
+		Status api.Status `json:"status"`
+	}
+	return json.Unmarshal([]byte(out[at:]), &o) == nil && o.Status.OwnerPaused
+}
+
 func (h *agentHost) container() string {
 	h.t.Helper()
 	return docker(h.t, "ps", "-q", "--no-trunc", "--filter", "name=^"+h.app+"$")
@@ -356,6 +370,9 @@ func (h *agentHost) checkPause(t *testing.T) {
 	eventually(t, "pause", h.empty(j))
 	docker(t, "kill", h.ctl)
 	docker(t, "start", h.ctl)
+	// The service may still have the report from before the restart: the
+	// agent itself must answer that it is paused.
+	eventually(t, "the restarted agent paused", h.pausedHere)
 	eventually(t, "report of the pause", func() bool { return h.status().OwnerPaused })
 	if h.container() != "" {
 		t.Error("the pause did not survive")
