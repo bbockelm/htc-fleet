@@ -25,8 +25,9 @@ const (
 // fails and returns all that did. The program must be built without cgo.
 func Confine() error {
 	var errs []error
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		errs = append(errs, fmt.Errorf("no new privileges: %w", err))
+	// prctl changes the thread that calls it only.
+	if _, _, e := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); e != 0 {
+		errs = append(errs, fmt.Errorf("no new privileges: %w", e))
 	}
 	if err := setCaps(func(c *[2]unix.CapUserData) {
 		keep := c[0].Permitted & netAdminBit
