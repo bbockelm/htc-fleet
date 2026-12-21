@@ -3,9 +3,12 @@ package agent
 import (
 	"cmp"
 	"crypto/mldsa"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -62,6 +65,12 @@ type Config struct {
 	platform string // GOOS/GOARCH, set by tests
 
 	keys []*mldsa.PublicKey // ReleaseKeys
+	// The file of AUTH_SSL_CLIENT_CAFILE, what it holds, and the roots for
+	// the service's certificate: the system's and those. roots is nil
+	// without a file.
+	caFile string
+	caPEM  []byte
+	roots  *x509.CertPool
 	// Tests set these to directories of their own.
 	stateDir, runDir, containerPrefix string
 	wslDir                            string // where htc-wsl-link writes; empty on any other machine
@@ -185,6 +194,17 @@ func (c *Config) complete() error {
 		return err
 	}
 	return nil
+}
+
+// transport reaches the service, trusting the certificate authorities of
+// AUTH_SSL_CLIENT_CAFILE besides the system's. It is nil without them.
+func (c *Config) transport() http.RoundTripper {
+	if c.roots == nil {
+		return nil
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // it is one
+	t.TLSClientConfig = &tls.Config{RootCAs: c.roots, MinVersion: tls.VersionTLS12}
+	return t
 }
 
 // checkLogBuffer checks the size of the log buffer.

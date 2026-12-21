@@ -41,8 +41,8 @@ type Options struct {
 	// TLSCertFile and TLSKeyFile, if set, make the service https, as hosts
 	// need it; PublicURL then defaults to https.
 	TLSCertFile, TLSKeyFile string
-	ReadyFile string // gets a Ready, in JSON, once everything is up
-	ZygoteDir string
+	ReadyFile               string // gets a Ready, in JSON, once everything is up
+	ZygoteDir               string
 	// ReleaseKeys are files of other release keys to trust, such as the
 	// one that signed the update beside the builds.
 	ReleaseKeys []string

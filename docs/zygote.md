@@ -110,6 +110,7 @@ ZYGOTE_SEND_LOGS = False
 |---|---|---|
 | `FLEETD_URL` | none | The service, `https` |
 | `FLEET_RELEASE_KEYS` | none | Keys that may sign a release: each entry a key, `ml-dsa-87:...`, or the absolute path of a file with a key on each line |
+| `AUTH_SSL_CLIENT_CAFILE` | none | The absolute path of a file of certificate authorities, in PEM, trusted for the service besides the system's; root's alone, like the configuration |
 | `ZYGOTE_ALLOWED_IMAGES` | `ghcr.io/bbockelm/htc-ep`, `ghcr.io/bbockelm/chtc-spark` | Repositories; an entry that ends in `/` allows every repository below it |
 | `ZYGOTE_ALLOW_DOCKER_SOCKET` | `True` | Control of Docker |
 | `ZYGOTE_ALLOW_HOST_PID` | `True` | Seeing the machine's processes |

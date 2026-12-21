@@ -2,6 +2,7 @@ package agent
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	_ "embed" // for the defaults
 	"encoding/hex"
 	"errors"
@@ -49,6 +50,7 @@ const defaultsName = "(built in)"
 const (
 	knobURL            = "FLEETD_URL"
 	knobReleaseKeys    = "FLEET_RELEASE_KEYS"
+	knobCAFile         = "AUTH_SSL_CLIENT_CAFILE"
 	knobImages         = "ZYGOTE_ALLOWED_IMAGES"
 	knobDockerSocket   = "ZYGOTE_ALLOW_DOCKER_SOCKET"
 	knobHostPID        = "ZYGOTE_ALLOW_HOST_PID"
@@ -75,7 +77,7 @@ const (
 )
 
 // Knobs are the settings, in the order that status lists them.
-var Knobs = []string{knobURL, knobReleaseKeys, knobImages, knobDockerSocket, knobHostPID, knobHostNetwork, knobGPUs,
+var Knobs = []string{knobURL, knobReleaseKeys, knobCAFile, knobImages, knobDockerSocket, knobHostPID, knobHostNetwork, knobGPUs,
 	knobCgroups, knobProfiles, knobCapabilities, knobDevices, knobBinds, knobWritableBinds, knobNetworkDrivers,
 	knobIsolation, knobOpenNets, knobPrograms, knobConfigDirs, knobEnvironment, knobUsers, knobCondorSettings, knobCondorExprs,
 	knobSelfUpdate, knobSendLogs, knobLogBuffer}
@@ -235,6 +237,9 @@ func (c *Config) fromConf(cc *condorconfig.Config) error {
 		errs = append(errs, fmt.Errorf("%s: %w", knobReleaseKeys, err))
 	}
 	c.ReleaseKeys = keys
+	if err := c.readCAFile(get(knobCAFile)); err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", knobCAFile, err))
+	}
 	p, err := policyFrom(get)
 	if err != nil {
 		errs = append(errs, err)
@@ -457,6 +462,35 @@ func readKeys(entries []string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// readCAFile reads the certificate authorities in path, if it names a file,
+// which the service's certificate may chain to besides those the system
+// trusts.
+func (c *Config) readCAFile(path string) error {
+	c.caFile, c.caPEM, c.roots = path, nil, nil
+	if path == "" {
+		return nil
+	}
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("%q is not the absolute path of a file", path)
+	}
+	if err := checkRootFile(path); err != nil {
+		return fmt.Errorf("refusing the certificates in %s: %w", path, err)
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // checked above
+	if err != nil {
+		return err
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return err
+	}
+	if !roots.AppendCertsFromPEM(data) {
+		return fmt.Errorf("%s has no certificate in PEM", path)
+	}
+	c.caPEM, c.roots = data, roots
+	return nil
 }
 
 // defaultPolicy is the policy of defaults.conf.

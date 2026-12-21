@@ -15,11 +15,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha1" //nolint:gosec // how security names a certificate
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -42,9 +40,11 @@ import (
 )
 
 const (
-	zygote     = "/usr/local/bin/htc-zygote"
-	condorConf = "/opt/htc-mac/etc/condor_config"
-	condorLog  = "/private/var/htc-mac/log"
+	zygote        = "/usr/local/bin/htc-zygote"
+	zygoteConfDir = "/private/etc/htc-zygote/config.d"
+	zygoteCA      = "/private/etc/htc-zygote/e2e-ca.pem"
+	condorConf    = "/opt/htc-mac/etc/condor_config"
+	condorLog     = "/private/var/htc-mac/log"
 	// The output of a process component.
 	componentLogs = "/private/var/run/htc-zygote/logs/edu.wisc.chtc.htc-fleet."
 	// What HTCondor needs to run here, and how long condor_master must stay up.
@@ -59,9 +59,8 @@ func TestMacPackage(t *testing.T) {
 	dir := t.TempDir()
 	releaseDir, components := chtcMac(t, dir)
 
-	// The service, with https that this Mac trusts.
+	// The service, with https from a certificate authority of the test.
 	ca, certFile, keyFile := certificates(t, dir)
-	trust(t, ca)
 	state := filepath.Join(dir, "demo")
 	if err := os.Mkdir(state, 0o700); err != nil {
 		t.Fatal(err)
@@ -97,6 +96,7 @@ func TestMacPackage(t *testing.T) {
 
 	// The package, and the agent connected to the service.
 	sudo(t, 10*time.Minute, "installer", "-pkg", pkg, "-target", "/")
+	trust(t, ca)
 	sudo(t, 2*time.Minute, zygote, "install", "-service", r.URL, "-release-keys", r.ReleaseKey)
 	id := enroll(t, olive)
 	machine := "/machines/" + id
@@ -237,21 +237,21 @@ func certificates(t *testing.T, dir string) (ca *x509.Certificate, certFile, key
 	return ca, certFile, keyFile
 }
 
-// trust makes the CA one that the system trusts, as htc-zygote needs, until
-// the test ends.
+// trust names the CA in AUTH_SSL_CLIENT_CAFILE, for htc-zygote.
 func trust(t *testing.T, ca *x509.Certificate) {
 	t.Helper()
-	file := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw}), 0o644); err != nil { //nolint:gosec // for root to read
-		t.Fatal(err)
+	dir := t.TempDir()
+	files := map[string]string{
+		zygoteCA:                       string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})),
+		zygoteConfDir + "/50-e2e.conf": "AUTH_SSL_CLIENT_CAFILE = " + zygoteCA + "\n",
 	}
-	const keychain = "/Library/Keychains/System.keychain"
-	sudo(t, time.Minute, "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", keychain, file)
-	sum := sha1.Sum(ca.Raw) //nolint:gosec // how security names a certificate
-	t.Cleanup(func() {
-		_, _ = sudoTry(t, time.Minute, "security", "remove-trusted-cert", "-d", file)
-		_, _ = sudoTry(t, time.Minute, "security", "delete-certificate", "-Z", strings.ToUpper(hex.EncodeToString(sum[:])), keychain)
-	})
+	for to, text := range files {
+		from := filepath.Join(dir, filepath.Base(to))
+		if err := os.WriteFile(from, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sudo(t, time.Minute, "install", "-m", "644", "-o", "root", "-g", "wheel", from, to)
+	}
 }
 
 // enroll connects the agent to the service, as the owner would, and returns

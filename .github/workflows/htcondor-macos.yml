@@ -112,10 +112,8 @@ jobs:
           condor=$RUNNER_TEMP/expanded/Payload/opt/htc-mac/condor
           macmini/package/check-htcondor "$condor"
           env -i "$condor/bin/condor_version"
-      - name: Let the test trust its own certificate authority without asking
-        run: |
-          sudo security authorizationdb write com.apple.trust-settings.admin allow
-          csrutil status
+      - name: Show whether System Integrity Protection is on, which the guard needs
+        run: csrutil status
       - name: Install the package, enroll it with a test htc-fleetd, and run chtc-mac
         env:
           E2E_MAC_PKG: ${{ github.workspace }}/dist/htc-mac.pkg
