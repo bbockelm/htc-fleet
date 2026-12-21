@@ -37,7 +37,9 @@ account _htcondor "HTCondor daemons"
 account _htcjob1 "HTCondor job"
 uid=$(dscl . -read /Users/_htcondor UniqueID | awk '{ print $2 }')
 
-install -d -o root -g wheel -m 755 "$var" "$var/execute"
+install -d -o root -g wheel -m 755 "$var"
+# The jobs' volume is mounted here, and start-condor makes it HTCondor's.
+[ -d "$var/execute" ] || install -d -o root -g wheel -m 755 "$var/execute"
 install -d -o _htcondor -g _htcondor -m 700 "$var/log" "$var/spool" "$var/lock"
 install -d -o root -g wheel -m 700 "$var/passwords.d"
 install -d -o root -g wheel -m 755 "$var/run"

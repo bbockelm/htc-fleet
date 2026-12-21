@@ -39,6 +39,7 @@ func newMac(t *testing.T) *mac {
 	}
 	m.write(opt+"/etc/volume", "5F0E2D1C-0000-4000-8000-000000000000\n", 0o644)
 	m.write(opt+"/etc/condor_config", "", 0o644)
+	m.write(opt+"/etc/installed.conf", "CONDOR_IDS = 401.402\n", 0o644)
 	for _, name := range []string{"start-condor", "reload-condor", "check-pool"} {
 		m.write(opt+"/libexec/"+name, m.script(name), 0o755)
 	}
@@ -46,7 +47,10 @@ func newMac(t *testing.T) *mac {
 	m.write(opt+"/condor/sbin/condor_master", m.recorder("condor_master", `"CONDOR_CONFIG=$CONDOR_CONFIG"`), 0o755)
 	m.write(opt+"/condor/bin/condor_who", "#!/bin/sh\nexit 0\n", 0o755)
 	// The jobs' volume is mounted as start-condor mounts it.
-	m.write(m.stubs+"/mount", "#!/bin/sh\necho \"/dev/disk3s7 on "+v+"/execute (apfs, local, nodev, nosuid, journaled, noowners, nobrowse)\"\n", 0o755)
+	m.write(m.stubs+"/mount", "#!/bin/sh\necho \"/dev/disk3s7 on "+v+"/execute (apfs, local, nodev, nosuid, journaled, nobrowse, protect)\"\n", 0o755)
+	// The owner and mode of the jobs' directory, as stat -f '%u %Lp' prints them.
+	m.write(m.stubs+"/stat", "#!/bin/sh\ncat "+root+"/execute-stat\n", 0o755)
+	m.execute("401 755")
 	for _, name := range []string{"diskutil", "chown", "sleep", "pkill"} {
 		m.write(m.stubs+"/"+name, m.recorder(name), 0o755)
 	}
@@ -93,6 +97,9 @@ func (m *mac) recorder(name string, more ...string) string {
 	return "#!/bin/sh\necho " + name + ` "$@" ` + strings.Join(more, " ") + " >> " + m.root + "/ran\n"
 }
 
+// execute is what stat says of the jobs' directory: its owner and mode.
+func (m *mac) execute(text string) { m.write(m.root+"/execute-stat", text+"\n", 0o644) }
+
 func (m *mac) pool(text string) { m.write(m.root+"/private/var/htc-mac/pool.d/pool.conf", text, 0o644) }
 
 // guard listens where the guard does.
@@ -124,6 +131,49 @@ func TestStartCondor(t *testing.T) {
 	want := "condor_master -f CONDOR_CONFIG=" + m.root + "/opt/htc-mac/etc/condor_config\n"
 	if !ok || !strings.HasSuffix(ran, want) {
 		t.Fatalf("start-condor did not run HTCondor's condor_master:\n%s\nthe stubs ran:\n%s", out, ran)
+	}
+	// HTCondor's account, by the numbers that HTCondor is given, owns the jobs' directory.
+	if !strings.Contains(ran, "chown 401:402 "+m.root+"/private/var/htc-mac/execute\n") {
+		t.Errorf("start-condor did not give the jobs' directory to HTCondor's account; the stubs ran:\n%s", ran)
+	}
+}
+
+// When the jobs' directory is not HTCondor's after start-condor gave it to
+// HTCondor, HTCondor would take no jobs, so it does not start, and says why.
+func TestStartCondorChecksTheJobsDirectory(t *testing.T) {
+	for _, seen := range []string{"0 755", "99 755", "401 777", "4010 755", "401 7550", ""} {
+		m := newMac(t)
+		m.guard()
+		m.execute(seen)
+		out, ok, ran := m.run("start-condor")
+		if ok || strings.Contains(ran, "condor_master") || strings.Count(out, "\n") != 1 ||
+			!strings.Contains(out, "the jobs' directory "+m.root+"/private/var/htc-mac/execute belongs to user ") ||
+			!strings.Contains(out, "HTCondor needs user 401 and mode 755") {
+			t.Errorf("with the jobs' directory %q: succeeded %t\n%s\nthe stubs ran:\n%s", seen, ok, out, ran)
+		}
+	}
+	m := newMac(t)
+	m.guard()
+	m.write(m.root+"/opt/htc-mac/etc/installed.conf", "CONDOR_IDS = \n", 0o644)
+	if out, ok, ran := m.run("start-condor"); ok || strings.Contains(ran, "chown") || strings.Contains(ran, "condor_master") {
+		t.Errorf("without HTCondor's account: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+}
+
+// An upgrade does not take the jobs' directory from HTCondor while the jobs'
+// volume is mounted there: postinstall makes it only when it is missing.
+func TestPostinstallLeavesTheJobsDirectory(t *testing.T) {
+	data, err := os.ReadFile("scripts/postinstall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(data)) {
+		if strings.Contains(line, `"$var/execute"`) && !strings.HasPrefix(line, `[ -d "$var/execute" ] || `) {
+			t.Errorf("postinstall changes the jobs' directory whether or not it is there:\n%s", line)
+		}
+	}
+	if !strings.Contains(string(data), "\n"+`[ -d "$var/execute" ] || install -d -o root -g wheel -m 755 "$var/execute"`+"\n") {
+		t.Error("postinstall does not make the jobs' directory where it is missing")
 	}
 }
 
