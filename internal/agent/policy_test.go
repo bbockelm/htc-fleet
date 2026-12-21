@@ -278,7 +278,7 @@ func TestAllowLacks(t *testing.T) {
 		want := ""
 		if allow == &old {
 			want = "allow in " + w.path + " lacks these entries of the built-in policy: capabilities NET_ADMIN; " +
-				"binds /run/htc-ep (writable), /var/lib/htc-ep (writable). Releases that need them are refused."
+				"binds /run/htc-ep (writable), /run/htc-ep-cache (writable), /var/lib/htc-ep (writable). Releases that need them are refused."
 		}
 		if got := c.AllowLacks(); got != want {
 			t.Errorf("got  %q\nwant %q", got, want)

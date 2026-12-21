@@ -186,7 +186,7 @@ XRootD: it needs no root, no capability and no registration, and the federation
 does not learn of it. `pelican.env` names the Pelican release.
 
 ```
- HTCondor's plugin (ep) ─┐   /run/htc-ep/cache/pelican.sock      cache (network htc-ep, or chtc-vpn)
+ HTCondor's plugin (ep) ─┐   /run/htc-ep-cache/pelican.sock      cache (network htc-ep, or chtc-vpn)
  a job's own client ─────┴──▶ door ──▶ pelican-server ──▶ OSDF director, caches, origins
                                          │
                                          └─ volume htc-ep-pelican
@@ -239,7 +239,7 @@ it, or the free space comes within 2 GB of `RESERVED_DISK`, it deletes
 everything and starts again. Turning the cache off deletes everything too, and
 uninstalling removes the volume.
 
-`/run/htc-ep/cache/status` has its size and use. A list of the cached objects in
+`/run/htc-ep-cache/status` has its size and use. A list of the cached objects in
 the machine's ad would come from there, and protected namespaces would need the
 door to pass tokens and the owner not to be able to read the volume.
 

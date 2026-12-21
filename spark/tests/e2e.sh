@@ -640,7 +640,7 @@ offered() { on_cm condor_status -constraint PartitionableSlot -af 'int(TotalDisk
 before=$(offered)
 render -set HTC_EP_PELICAN_CACHE_SIZE=4096 "$work/release"
 agent stop "$rendered" ep; agent stop "$rendered" cache; up
-wait_for "the cache" 120 docker exec spark-cache grep -qx 'Ready = True' /run/htc-ep/cache/status
+wait_for "the cache" 120 docker exec spark-cache grep -qx 'Ready = True' /run/htc-ep-cache/status
 wait_for "the slot in the pool" 120 slots 'PartitionableSlot && JobsMayStart'
 less=$((before - $(offered)))
 if ((less < 3500 || less > 6000)); then die "the machine offers $less MB less than without the cache of 4096 MB"; fi
@@ -671,7 +671,7 @@ for out in cached cachedocker cachedsif; do
 done
 said cached "from the socket: hello"
 # Only HTCondor's plugin downloads this one: the jobs' own client asks for /public/hello.
-docker exec spark-cache curl -sf -o /dev/null -H 'Cache-Control: only-if-cached' --unix-socket /run/htc-ep/cache/pelican.sock \
+docker exec spark-cache curl -sf -o /dev/null -H 'Cache-Control: only-if-cached' --unix-socket /run/htc-ep-cache/pelican.sock \
     http://x/public/model/weights || die "the cache does not have what HTCondor's plugin downloaded"
 ok "HTCondor's plugin downloaded through the cache"
 docker kill spark-cache >/dev/null

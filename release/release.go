@@ -524,6 +524,17 @@ func (c *Component) validateDockerJobs(r *Release) (errs []error) {
 			bad("%w", err)
 		}
 	}
+	// Docker mounts a bind's path as it finds it each time a job mounts it
+	// after none did, so no component may be able to replace it.
+	for _, b := range j.Binds {
+		for _, o := range r.Components {
+			for _, m := range o.Mounts {
+				if m.Type == "bind" && !m.ReadOnly && strings.HasPrefix(b.Path, strings.TrimSuffix(m.Source, "/")+"/") {
+					bad("bind %s is below %s, which component %s may change: it must be such a mount itself, or below none", b.Path, m.Source, o.Name)
+				}
+			}
+		}
+	}
 	return append(errs, c.validateJobsHost()...)
 }
 
@@ -541,14 +552,6 @@ func (c *Component) validateJobsHost() (errs []error) {
 			return m.Type == "bind" && under && (!b.Writable || !m.ReadOnly)
 		}) {
 			bad("bind %s is not below a bind mount of the component that allows it", b.Path)
-		}
-		// Docker mounts the path itself as the component sees it when the
-		// first job mounts it, so the component may not be able to change
-		// what it is.
-		if i := slices.IndexFunc(c.Mounts, func(m Mount) bool {
-			return m.Type == "bind" && !m.ReadOnly && strings.HasPrefix(b.Path, strings.TrimSuffix(m.Source, "/")+"/")
-		}); i >= 0 {
-			bad("bind %s is below %s, which the component may change: it must be a bind mount of the component, or below a read-only one", b.Path, c.Mounts[i].Source)
 		}
 	}
 	for _, d := range j.Devices {

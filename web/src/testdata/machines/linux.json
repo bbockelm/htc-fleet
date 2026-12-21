@@ -400,7 +400,7 @@
         "mounts": [
           "htc-ep-pelican at /var/lib/htc-ep-pelican",
           "/run/htc-ep/firewall at /run/htc-ep/firewall, read-only",
-          "/run/htc-ep/cache at /run/htc-ep/cache"
+          "/run/htc-ep-cache at /run/htc-ep-cache"
         ],
         "powers": [],
         "files": [
@@ -421,6 +421,7 @@
         "mounts": [
           "/var/lib/htc-ep/execute at /var/lib/htc-ep/execute",
           "/run/htc-ep at /run/htc-ep, read-only",
+          "/run/htc-ep-cache at /run/htc-ep-cache, read-only",
           "/sys/fs/cgroup/htc.slice at /host/cgroup",
           "/etc/hostname at /host/hostname, read-only"
         ],

@@ -151,7 +151,7 @@ await_cache() {
     local size left=60
     size=$(condor_config_val HTC_EP_PELICAN_CACHE_SIZE 2>/dev/null)
     [[ ${size:-0} =~ ^[1-9] ]] || return 0
-    until grep -qE '^SizeMb = [1-9]' /run/htc-ep/cache/status 2>/dev/null || ((left-- <= 0)); do
+    until grep -qE '^SizeMb = [1-9]' /run/htc-ep-cache/status 2>/dev/null || ((left-- <= 0)); do
         [[ -z $stopping ]] || return 0
         sleep 1 & wait $!
     done

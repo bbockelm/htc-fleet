@@ -89,9 +89,10 @@ class Release(unittest.TestCase):
             self.assertIn(f'ANNOTATED = "{jobs["images"][1]}"', wrapper)
             sources = {m["source"]: m.get("read_only", False) for m in ep["mounts"] if m["type"] == "bind"}
             self.assertEqual({b["path"]: b.get("writable", False) for b in jobs["binds"]},
-                             {"/var/lib/htc-ep/execute": True, "/run/htc-ep/cache": False})
+                             {"/var/lib/htc-ep/execute": True, "/run/htc-ep-cache": False})
             self.assertFalse(sources["/var/lib/htc-ep/execute"])
             self.assertIn("/run/htc-ep", sources)
+            self.assertTrue(sources["/run/htc-ep-cache"])
             self.assertEqual(jobs["devices"], ["/dev/fuse"])
             self.assertTrue(jobs["apparmor"])
             self.assertEqual(jobs["seccomp"], "@seccomp.json")
@@ -179,7 +180,7 @@ class Release(unittest.TestCase):
                 self.assertNotIn("dns", cache)
             self.assertEqual([n for n, c in parts.items() if "dns" in c], ["cache"] if "--vpn" in flags else [])
             self.assertEqual(set(cache) & {"cap_add", "devices", "host_pid", "gpus", "docker_socket", "docker_jobs", "token_file"}, set())
-            self.assertEqual([m["source"] for m in cache["mounts"] if m["type"] == "bind" and not m.get("read_only")], ["/run/htc-ep/cache"])
+            self.assertEqual([m["source"] for m in cache["mounts"] if m["type"] == "bind" and not m.get("read_only")], ["/run/htc-ep-cache"])
             self.assertEqual([m["source"] for m in cache["mounts"] if m.get("read_only")], ["/run/htc-ep/firewall"], "only the guard's report")
             for part in parts.values():
                 targets = [m["target"] for m in part.get("mounts", [])]

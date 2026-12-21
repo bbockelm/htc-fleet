@@ -137,7 +137,7 @@ through a CCB cannot use the machine.
 | `/run/htc-ep` | What `guard` and `watch` report to `ep` |
 | `/var/lib/htc-ep/execute` | Jobs' sandboxes |
 | `/run/htc-ep/firewall` | A copy of the guard's report, for `cache` |
-| `/run/htc-ep/cache` | The Pelican cache's socket, for jobs, and its size and use |
+| `/run/htc-ep-cache` | The Pelican cache's socket, for jobs, and its size and use; only `cache` writes above it |
 | Docker volume `htc-ep-pelican` | The objects that the Pelican cache has. Uninstalling htc-zygote removes it. |
 | Docker networks `htc-ep` and `chtc-jobs` (`chtc-vpn` with the VPN) | Bridges `htc-ep0` and `chtc-jobs0` |
 | nftables table `inet htc_ep` | The firewall. It stays when `guard` stops. Jobs reach only what is behind one of the machine's gateways, other than those through a point-to-point interface, so a network or VPN the machine joins is out of their reach at once. |

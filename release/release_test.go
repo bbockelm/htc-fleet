@@ -280,4 +280,22 @@ func TestDockerJobs(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	// Another component's mounts count too: none may change what is above
+	// a path that jobs bind.
+	for _, c := range []struct {
+		mount Mount
+		ok    bool
+	}{
+		{Mount{Type: "bind", Source: "/run/ep", Target: "/run/ep"}, false},
+		{Mount{Type: "bind", Source: "/run", Target: "/run"}, false},
+		{Mount{Type: "bind", Source: "/run/ep", Target: "/run/ep", ReadOnly: true}, true},
+		{Mount{Type: "bind", Source: "/run/ep/cache", Target: "/cache"}, true},
+		{Mount{Type: "bind", Source: "/run/epx", Target: "/run/epx"}, true},
+	} {
+		r := jobsSample()
+		r.Components[0].Mounts = append(r.Components[0].Mounts, c.mount)
+		if err := r.Validate(); (err == nil) != c.ok {
+			t.Errorf("%s of %s: %v", c.mount.Source, r.Components[0].Name, err)
+		}
+	}
 }

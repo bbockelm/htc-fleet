@@ -138,8 +138,8 @@
         },
         {
           "type": "bind",
-          "source": "/run/htc-ep/cache",
-          "target": "/run/htc-ep/cache",
+          "source": "/run/htc-ep-cache",
+          "target": "/run/htc-ep-cache",
           "create": true
         }
       ],
@@ -188,7 +188,7 @@
             "writable": true
           },
           {
-            "path": "/run/htc-ep/cache"
+            "path": "/run/htc-ep-cache"
           }
         ],
         "devices": [
@@ -213,6 +213,13 @@
           "type": "bind",
           "source": "/run/htc-ep",
           "target": "/run/htc-ep",
+          "read_only": true,
+          "create": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-ep-cache",
+          "target": "/run/htc-ep-cache",
           "read_only": true,
           "create": true
         },

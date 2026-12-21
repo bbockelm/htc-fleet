@@ -29,6 +29,7 @@
     {"path": "/run/docker/plugins", "writable": true},
     {"path": "/run/htc-ccb", "writable": true},
     {"path": "/run/htc-ep", "writable": true},
+    {"path": "/run/htc-ep-cache", "writable": true},
     {"path": "/run/htc-zygote/host"},
     {"path": "/run/systemd/resolve"},
     {"path": "/run/systemd/sessions"},
