@@ -852,6 +852,10 @@ func TestNoPlaceToMeasure(t *testing.T) {
 		if got := w.sentLogs("ep"); !slices.Equal(got, []string{"hello"}) {
 			t.Errorf("logs %q", got)
 		}
+		// The service is told why.
+		if !slices.ContainsFunc(w.sentLogs(agentSource), func(l string) bool { return strings.Contains(l, "what the machine does is not measured") }) {
+			t.Errorf("the agent's log has no word of it: %q", w.sentLogs(agentSource))
+		}
 		w.end()
 		w.allSent()
 	})

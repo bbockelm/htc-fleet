@@ -199,7 +199,7 @@ func (a *Agent) build(opts Options) error {
 	}
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.stateDir, "apparmor"))
 	a.engine.publish = a.publish
-	a.measure(quiet)
+	a.measure(a.log)
 	a.engine.iso.uptime = opts.Clock
 	switch {
 	case opts.isolationLaunch != nil:
