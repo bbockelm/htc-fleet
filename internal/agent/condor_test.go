@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -525,5 +526,33 @@ func TestAuditNamesKnobs(t *testing.T) {
 	if got := slices.Sorted(slices.Values(changedNames(before, c.digests()))); !slices.Equal(got,
 		[]string{knobImages, knobHostPID, knobLogBuffer}) {
 		t.Errorf("changed %v", got)
+	}
+}
+
+// ZYGOTE_SELF_UPDATE is True, False or Auto; Auto, the default, is no choice
+// here.
+func TestConfSelfUpdate(t *testing.T) {
+	for text, want := range map[string]string{
+		"":                           "auto",
+		"ZYGOTE_SELF_UPDATE = Auto":  "auto",
+		"ZYGOTE_SELF_UPDATE = AUTO":  "auto",
+		"ZYGOTE_SELF_UPDATE = True":  "true",
+		"ZYGOTE_SELF_UPDATE = false": "false",
+		"ZYGOTE_SELF_UPDATE = yes":   "error",
+	} {
+		w := newConfWorld(t)
+		w.site(text + "\n")
+		c, err := w.load()
+		got := "error"
+		switch {
+		case err != nil:
+		case c.SelfUpdate == nil:
+			got = "auto"
+		default:
+			got = strconv.FormatBool(*c.SelfUpdate)
+		}
+		if got != want {
+			t.Errorf("%q: got %s (%v), want %s", text, got, err, want)
+		}
 	}
 }

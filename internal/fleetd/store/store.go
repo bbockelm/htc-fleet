@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS hosts (
 	owner_name  TEXT NOT NULL,
 	profile     TEXT NOT NULL,
 	suspended   INTEGER NOT NULL DEFAULT 0,
+	auto_update INTEGER NOT NULL DEFAULT 0,
 	machine     TEXT NOT NULL DEFAULT '{}',
 	status      TEXT NOT NULL DEFAULT '',
 	status_at   INTEGER NOT NULL DEFAULT 0,
@@ -436,6 +437,8 @@ var addedColumns = []struct{ table, column string }{
 	{"host_desired", "commit_id TEXT NOT NULL DEFAULT ''"},
 	// Nobody chose the public leaderboard before there was one.
 	{"leaderboard_names", "public INTEGER NOT NULL DEFAULT 0"},
+	// Nor to let a Mac update itself.
+	{"hosts", "auto_update INTEGER NOT NULL DEFAULT 0"},
 }
 
 // wipeHook, when set, runs before each step of wiping the sessions of an

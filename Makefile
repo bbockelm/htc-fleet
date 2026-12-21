@@ -142,7 +142,8 @@ zygote-packages:
 	done
 
 # htc-fleetd offers the packages of htc-zygote in $(ZYGOTE_DIR)/packages to
-# machines. Run it after "make zygote-packages".
+# machines, and the Mac package of $(VERSION) if it is in $(PKG_DIR). Run it
+# after "make zygote-packages".
 stage-packages:
 	rm -rf $(ZYGOTE_DIR)/packages && mkdir -p $(ZYGOTE_DIR)/packages
 	set -e; for arch in $(ZYGOTE_ARCHES); do \
@@ -152,6 +153,7 @@ stage-packages:
 			cp "$$f" $(ZYGOTE_DIR)/packages/; \
 		done; \
 	done
+	if [ -f $(PKG_DIR)/htc-mac-$(VERSION).pkg ]; then cp $(PKG_DIR)/htc-mac-$(VERSION).pkg $(ZYGOTE_DIR)/packages/; fi
 
 # The installer package for arm64 Macs, unsigned unless the settings that
 # macmini/package/make-pkg names are set. HTCONDOR is a release directory of

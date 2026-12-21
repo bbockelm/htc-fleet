@@ -117,6 +117,11 @@ func TestPackageListValidate(t *testing.T) {
 	if err := ok().Validate(); err != nil {
 		t.Fatal(err)
 	}
+	mac := ok()
+	mac.Packages[MacPackage("v1.2.0")] = strings.Repeat("f", 64)
+	if err := mac.Validate(); err != nil || MacPackage("v1.2.0") != "htc-mac-v1.2.0.pkg" {
+		t.Errorf("the Mac package: %v", err)
+	}
 	for name, change := range map[string]func(*PackageList){
 		"format":      func(l *PackageList) { l.Format = 2 },
 		"update":      func(l *PackageList) { l.Update = "sha256:abc" },

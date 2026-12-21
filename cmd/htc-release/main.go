@@ -34,7 +34,8 @@ const usage = `Usage:
                                                       print the signed update for the
                                                       htc-zygote-OS-ARCH builds in DIR, and
                                                       the sums of the htc-zygote packages
-                                                      of VERSION in PKGDIR
+                                                      and the Mac package of VERSION in
+                                                      PKGDIR
   htc-release verify-update -pub PUBFILE FILE         check a signed update and print it
 
 A KEYFILE of "-" is read from standard input.
@@ -261,8 +262,8 @@ func readJSON(path string, v any) error {
 }
 
 // packageSums returns the SHA-256 of each package of htc-zygote in dir, which
-// must all be of the version that packaging/version.sh makes of version.
-// Other files are left out.
+// must all be of the version that packaging/version.sh makes of version, and
+// of the Mac package of version if it is there. Other files are left out.
 func packageSums(dir, version string) (map[string]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -270,13 +271,17 @@ func packageSums(dir, version string) (map[string]string, error) {
 	}
 	want := builds.PackageVersion(version)
 	sums := map[string]string{}
+	linux := 0
 	for _, e := range entries {
 		p := builds.ParsePackageName(e.Name())
-		if p == nil {
+		switch {
+		case e.Name() == release.MacPackage(version):
+		case p == nil:
 			continue
-		}
-		if p.Version != want {
+		case p.Version != want:
 			return nil, fmt.Errorf("%s is not of version %s (%s)", e.Name(), want, version)
+		default:
+			linux++
 		}
 		if !e.Type().IsRegular() {
 			return nil, fmt.Errorf("%s is not a regular file", e.Name())
@@ -287,7 +292,7 @@ func packageSums(dir, version string) (map[string]string, error) {
 		}
 		sums[e.Name()] = fmt.Sprintf("%x", sha256.Sum256(data))
 	}
-	if len(sums) == 0 {
+	if linux == 0 {
 		return nil, fmt.Errorf("there is no package of htc-zygote in %s", dir)
 	}
 	return sums, nil

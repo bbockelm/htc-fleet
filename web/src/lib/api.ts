@@ -126,9 +126,12 @@ export interface Agent {
   current: boolean | null;
   // offered is the version that the service has, if the machine runs another.
   offered?: string;
-  updates: 'on' | 'package' | 'off' | '';
+  // package-on is a Mac that installs newer packages itself.
+  updates: 'on' | 'package' | 'package-on' | 'off' | '';
   text: string;
   error?: string;
+  // last is the last update that a Mac installed itself.
+  last?: { version: string; time: string };
 }
 
 export interface MachineSummary {
@@ -333,6 +336,9 @@ export interface Machine extends MachineSummary {
   held?: string;
   profiles?: string[];
   staff: boolean;
+  // auto_update is set for a Mac: whether it installs new versions itself, as
+  // chosen here, and whether its own settings forbid that or turn it on.
+  auto_update?: { on: boolean; blocked: boolean; local: boolean };
 }
 
 /** What a machine said about its own settings. */
@@ -924,6 +930,7 @@ export const api = {
   testSetting: (m: string, name: string, value: string) => call<TestResult>('POST', `/machines/${id(m)}/test`, { name, value }),
   revoke: (m: string) => call('POST', `/machines/${id(m)}/revoke`),
   suspend: (m: string, suspended: boolean) => call('POST', `/machines/${id(m)}/suspended`, { suspended }),
+  setAutoUpdate: (m: string, on: boolean) => call('POST', `/machines/${id(m)}/auto-update`, { on }),
   previewProfile: (m: string, profile: string) => call<ProfileChange>('GET', `/machines/${id(m)}/profile?profile=${id(profile)}`),
   setProfile: (m: string, profile: string, remove: string[]) => call('POST', `/machines/${id(m)}/profile`, { profile, remove }),
   enrollment: (code: string) => call<Enrollment>('GET', `/enrollments/${id(code)}`),

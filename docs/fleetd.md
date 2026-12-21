@@ -944,7 +944,7 @@ computes when it starts and again when a file changes.
 `/release-keys` lists the release keys of `FLEET_RELEASE_KEYS`, one per line.
 
 The container holds the packages of its release in
-`/usr/share/htc-fleet/zygote/packages`. The `htc-fleetd` packages and the
+`/usr/share/htc-fleet/zygote/packages`, the signed Mac package among them. The `htc-fleetd` packages and the
 single-file build hold none; to offer them, put them in
 `FLEETD_ZYGOTE_DIR/packages`.
 
@@ -1006,6 +1006,17 @@ commands that upgrade it to the version that the service has: for a Mac, those
 that download and install the package; for Linux, those of apt and of dnf for
 its processor, as the Add a machine page has them without the connecting
 steps. Without a package of that version for the machine, it says so.
+
+A Mac's page has a switch, off by default, that has the Mac install the
+package of each update itself. The owner and staff change it; each change is
+in the audit log as `fleet.machine.auto_update_on` or
+`fleet.machine.auto_update_off`. The service then sends the Mac the signed
+list of the update's packages with the update, and serves the Mac package at
+`/download/packages/htc-mac-VERSION.pkg` if it is in
+`FLEETD_ZYGOTE_DIR/packages` with the SHA-256 that the list gives. The page
+shows the last update that the Mac installed itself, and says when the Mac's
+own settings forbid it. A Mac that installs updates itself counts in the
+rollout as one that updates itself.
 
 A machine is offered only profiles whose release runs on its platform; a
 release without `platform` runs on Linux. A new Mac gets
