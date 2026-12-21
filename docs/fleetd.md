@@ -416,7 +416,7 @@ version has used, so nobody can sign in to it.
 | `FLEETD_MACHINE_LOGS_KEEP` | `336h` | Machines' logs |
 | `FLEETD_MACHINE_LOGS_MACHINE_MB` | `50` | Logs of one machine |
 | `FLEETD_MACHINE_LOGS_TOTAL_MB` | `20000` | Logs of all machines |
-| `FLEETD_ACTIVITY_KEEP` | `2160h` | What machines did, by the minute and by the hour. Totals by the day are kept for good |
+| `FLEETD_ACTIVITY_KEEP` | `2160h` | What machines did, by the minute and by the hour, and the jobs that ran. Totals by the day are kept for good |
 | `FLEETD_ACTIVITY_MACHINE_MB` | `10` | What one machine did by the minute |
 
 A code that a machine shows is good for 15 minutes. One network may make 20
@@ -606,9 +606,11 @@ next line says how many were left out.
 
 ## Activity
 
-Machines send what they did: when they were in which state, and by the hour
-the processor core-hours and GPU-hours of jobs, the jobs that finished or had
-to stop, and the data that jobs moved. The states are `working` (jobs run),
+Machines send what they did: when they were in which state; by the hour the
+processor core-hours and GPU-hours of jobs, how many jobs finished or had to
+stop, and the data that jobs moved; and the jobs that ended, each with its
+access point, job ID and project, when it started and ended, and whether it
+finished or had to stop. The states are `working` (jobs run),
 `paused` (by the owner or by staff), `problem`, `updating`, `owner` (jobs are
 kept off for the owner) and `ready`. A time that no machine's record covers is
 `off`.
@@ -626,15 +628,21 @@ ended more than five days ago are not taken. An hour adds up to no more than
 the machine says it can do: an hour of states, 3600 core-seconds for each
 processor core it reports (at most 512, or 8 if it reports none), 3600
 GPU-seconds for each GPU (at most 64), 100,000 jobs and 100 Gbit/s each way.
+Jobs come with an hour's record, at most 100 in one, and are taken when the
+hour is; each run of a job is kept once. A job without an ID of the form
+`cluster.proc`, that ended before the machine joined or in the future, is
+left out.
 
 The service keeps the states and the hours for `FLEETD_ACTIVITY_KEEP`, and
 totals by the day for good, also once a machine is removed. A day's totals
 name the machine's owner until the service forgets the person. The intervals
 of a machine past `FLEETD_ACTIVITY_MACHINE_MB` are removed oldest first; its
-hours stay. Records from before `FLEETD_ACTIVITY_KEEP` are dropped.
+hours stay. Records from before `FLEETD_ACTIVITY_KEEP` are dropped. Of a
+machine's jobs, the last 1000 are kept, for `FLEETD_ACTIVITY_KEEP`.
 
 A machine's owner and staff read its activity for the last 24 hours or 7 days,
-with the updates, rollbacks, drains and pauses from its audit trail, and
+with the updates, rollbacks, drains and pauses from its audit trail, the jobs
+that ended, and
 compared with the 24 hours or 7 days before when the machine reported in
 the first day of those. Owners see the data that jobs
 moved only by whole days (UTC) that are over: the totals say which days they

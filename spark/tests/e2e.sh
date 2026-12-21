@@ -778,6 +778,7 @@ docker_image = $cm:5000/alpine:3.22
 $probe")
 finish "$h" Docker; contained outbound alpine; private
 ep_report | grep -q '^JobsDone = [1-9]' || die "the report does not count the job: $(ep_report)"
+ep_report | has -F "\"id\":\"$h.0\"" || die "the report does not list the job: $(ep_report)"
 on_cm condor_off -fast -daemon CCB >/dev/null
 logged ep '^ccb: .*upstream registration dropped'
 exit_broker

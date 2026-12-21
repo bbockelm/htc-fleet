@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 // ErrActivityBatch is wrapped by the errors of TakeActivity about a batch
@@ -66,6 +67,9 @@ const (
 	// stops at the record that goes past it, and the host sends the rest
 	// again.
 	batchWork = 50_000
+	// MaxHostJobs is how many of the jobs that ended on a machine are kept:
+	// the last.
+	MaxHostJobs = 1000
 )
 
 // The columns of activity_hourly and activity_daily that add up: the states
@@ -123,6 +127,10 @@ func CheckActivity(records []api.ActivityRecord, now time.Time) error {
 		switch {
 		case (r.Interval == nil) == (r.Hour == nil):
 			return bad(i, "holds neither an interval nor an hour, or both")
+		case len(r.Jobs) > 0 && r.Hour == nil:
+			return bad(i, "has jobs without an hour")
+		case len(r.Jobs) > api.MaxActivityJobs:
+			return bad(i, "has more than %d jobs", api.MaxActivityJobs)
 		case r.Interval != nil:
 			iv := r.Interval
 			if stateColumns[iv.State] == "" {
@@ -218,7 +226,7 @@ func (s *Store) takeActivity(ctx context.Context, id, stream string, first int64
 		if lim.Late > 0 {
 			firstHour = maxTime(firstHour, now.Truncate(24*time.Hour).Add(-lim.Late))
 		}
-		var added int64
+		var added, jobs int64
 		done := skip
 		for _, r := range records[skip:] {
 			if a.work >= batchWork {
@@ -236,6 +244,11 @@ func (s *Store) takeActivity(ctx context.Context, id, stream string, first int64
 				if err := a.hour(ctx, r.Hour, clean(r.Hour.Source, maxSource)); err != nil {
 					return err
 				}
+				n, err := a.jobs(ctx, r.Jobs, millis(oldest), to, clean)
+				if err != nil {
+					return err
+				}
+				jobs += n
 			}
 			done++
 		}
@@ -248,6 +261,11 @@ func (s *Store) takeActivity(ctx context.Context, id, stream string, first int64
 		}
 		if err := a.q.exec(ctx, sqlDropStreams, id, stream, maxStreams); err != nil {
 			return err
+		}
+		if jobs > 0 {
+			if err := a.q.exec(ctx, sqlDropJobs, id, MaxHostJobs-1); err != nil {
+				return err
+			}
 		}
 		return a.limit(ctx, added, lim.PerHost/intervalBytes)
 	})
@@ -384,6 +402,34 @@ func (a *adder) interval(ctx context.Context, iv api.ActivityInterval, from, to 
 			added++
 		}
 		a.spread(p[0], p[1], stateIndex[iv.State])
+	}
+	return added, nil
+}
+
+// jobs keeps the jobs that ended from from to to and that can be true, each
+// run once, and returns how many it added.
+func (a *adder) jobs(ctx context.Context, list []release.Job, from, to int64, clean func(string, int) string) (int64, error) {
+	var added int64
+	for _, j := range list {
+		j, ok := j.Plain()
+		if !ok || millis(j.End) < from || millis(j.End) > to {
+			continue
+		}
+		var start int64
+		if !j.Start.IsZero() {
+			start = max(millis(j.Start), 0)
+		}
+		a.work++
+		res, err := a.q.stmt(ctx, sqlAddJob).ExecContext(ctx, a.host, millis(j.End), clean(j.AP, release.MaxJobText), j.ID, start,
+			clean(j.Project, release.MaxJobText), j.Ended)
+		if err != nil {
+			return 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		added += n
 	}
 	return added, nil
 }
@@ -620,7 +666,7 @@ func (a *adder) limit(ctx context.Context, added, most int64) error {
 	return a.q.exec(ctx, sqlCover, gone, upTo.Int64, a.host)
 }
 
-// pruneActivity removes intervals and hours from before a moment. The days
+// pruneActivity removes intervals, hours and jobs from before a moment. The days
 // stay.
 func pruneActivity(ctx context.Context, t *sql.Tx, before time.Time) error {
 	at := millis(before)
@@ -633,6 +679,7 @@ func pruneActivity(ctx context.Context, t *sql.Tx, before time.Time) error {
 		// within what is kept, and so never one pruned.
 		`DELETE FROM activity_hourly WHERE hour_ms < ?2`,
 		`DELETE FROM activity_sources WHERE hour_ms < ?2`,
+		`DELETE FROM activity_jobs WHERE end_ms < ?1`,
 		`DELETE FROM activity_streams WHERE used_at < ?1`,
 	} {
 		if _, err := t.ExecContext(ctx, q, at, millis(before.Truncate(time.Hour))); err != nil {
@@ -777,6 +824,30 @@ func (s *Store) ActivityNow(ctx context.Context, since time.Time) (map[string]Ac
 		}
 		iv.Start, iv.End = fromMillis(start), fromMillis(end)
 		out[iv.Host] = iv
+	}
+	return out, errors.Join(rows.Err(), rows.Close())
+}
+
+// Jobs returns the jobs that ended on a host from from to to, the newest
+// first, at most most of them.
+func (s *Store) Jobs(ctx context.Context, id string, from, to time.Time, most int) ([]release.Job, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT ap, job_id, project, start_ms, end_ms, ended FROM activity_jobs
+		WHERE host_id = ? AND end_ms >= ? AND end_ms < ? ORDER BY end_ms DESC, ap, job_id LIMIT ?`, id, millis(from), millis(to), most)
+	if err != nil {
+		return nil, err
+	}
+	var out []release.Job
+	for rows.Next() {
+		var j release.Job
+		var start, end int64
+		if err := rows.Scan(&j.AP, &j.ID, &j.Project, &start, &end, &j.Ended); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		if start > 0 {
+			j.Start = fromMillis(start).UTC()
+		}
+		j.End = fromMillis(end).UTC()
+		out = append(out, j)
 	}
 	return out, errors.Join(rows.Err(), rows.Close())
 }

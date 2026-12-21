@@ -38,6 +38,14 @@ const (
 	maxReady = 1000
 	// maxKnown is how many containers' counters are remembered.
 	maxKnown = 64
+	// maxSeen is how many jobs are remembered as sent: many more than the
+	// reports of a few containers list.
+	maxSeen = 512
+	// maxWaitingJobs is how many jobs wait for the record of an hour at
+	// most, and recordJobBytes about how many bytes of them one record
+	// holds: the spool cuts longer lines.
+	maxWaitingJobs = 100
+	recordJobBytes = maxLogText / 2
 
 	// The most that the service takes of one machine for an hour.
 	mostCores       = 512
@@ -47,8 +55,9 @@ const (
 )
 
 // sampler measures what the machine does, and puts it into a spool for the
-// service: the times in each state, and by the hour what jobs used and how
-// many ended. It names no job and nobody.
+// service: the times in each state, by the hour what jobs used and how many
+// ended, and the jobs that ended. It names jobs as the reports do, and
+// nobody.
 //
 // What it has measured is on disk after each sample, and so is what it has
 // counted of each container, so that a crash loses no more than the time since
@@ -70,7 +79,8 @@ type sampler struct {
 	losses tally
 
 	heardMu sync.Mutex
-	heard   map[string]heard // reports since the last sample, by container
+	heard   map[string]heard         // reports since the last sample, by container
+	jobs    map[string][]release.Job // the jobs that they list
 
 	mu       sync.Mutex // held by a sample
 	finished bool
@@ -134,6 +144,9 @@ type measured struct {
 	Known map[string]known `json:"known,omitempty"`
 	// Ready are records that the spool has yet to take.
 	Ready []api.ActivityRecord `json:"ready,omitempty"`
+	// Seen are the keys of the last maxSeen jobs taken from reports, the
+	// newest last.
+	Seen []string `json:"seen,omitempty"`
 }
 
 // span is a time in one state. What came before Start is spooled already.
@@ -153,6 +166,8 @@ type hour struct {
 	counters
 	// Spooled is the last record of it, if there is one.
 	Spooled *api.ActivityHour `json:"spooled,omitempty"`
+	// Jobs ended and wait for its next record, at most maxWaitingJobs.
+	Jobs []release.Job `json:"jobs,omitempty"`
 }
 
 type known struct {
@@ -170,7 +185,7 @@ func newSampler(cfg *Config, t *trail, log *slog.Logger, now func() (doing, bool
 			at := time.Now()
 			return at, at.Sub(began)
 		},
-		awake: make(chan struct{}, 1), heard: map[string]heard{},
+		awake: make(chan struct{}, 1), heard: map[string]heard{}, jobs: map[string][]release.Job{},
 		losses: tally{list: map[string]*loss{}, event: auditActivityLost, unit: "Records"},
 	}
 	var err error
@@ -235,6 +250,9 @@ func (s *sampler) listen(b *box, r *release.Report) {
 	s.heardMu.Lock()
 	defer s.heardMu.Unlock()
 	s.heard[b.ID] = heard{b.StartedAt, counters{r.JobsDone, r.JobsCut, r.BytesIn, r.BytesOut}}
+	if len(r.Jobs) > 0 {
+		s.jobs[b.ID] = r.Jobs
+	}
 }
 
 // sample adds what the machine did since the last one. With end, nothing is
@@ -250,7 +268,7 @@ func (s *sampler) sample(end bool) {
 	wall = wall.UTC().Truncate(time.Millisecond) // and without Go's own clock
 	now, ok := s.now()
 	s.heardMu.Lock()
-	reports := maps.Clone(s.heard)
+	reports, jobs := maps.Clone(s.heard), maps.Clone(s.jobs)
 	s.heardMu.Unlock()
 
 	k := s.kept.copy()
@@ -259,6 +277,9 @@ func (s *sampler) sample(end bool) {
 	}
 	for _, id := range slices.Sorted(maps.Keys(reports)) {
 		k.count(id, reports[id], wall)
+	}
+	for _, id := range slices.Sorted(maps.Keys(jobs)) {
+		k.ended(jobs[id], wall)
 	}
 	k.hourAt(wall.Truncate(time.Hour))
 	if k.Open != nil && (!ok || k.Open.State != now.state || k.Open.Why != now.why) {
@@ -283,6 +304,11 @@ func (s *sampler) sample(end bool) {
 	for id, h := range reports {
 		if s.heard[id] == h {
 			delete(s.heard, id)
+		}
+	}
+	for id, list := range jobs {
+		if slices.Equal(s.jobs[id], list) {
+			delete(s.jobs, id)
 		}
 	}
 	s.heardMu.Unlock()
@@ -334,8 +360,9 @@ func (m *measured) copy() measured {
 	}
 	if m.Hour != nil {
 		k.Hour = new(*m.Hour)
+		k.Hour.Jobs = slices.Clone(m.Hour.Jobs)
 	}
-	k.Known, k.Ready = maps.Clone(m.Known), slices.Clone(m.Ready)
+	k.Known, k.Ready, k.Seen = maps.Clone(m.Known), slices.Clone(m.Ready), slices.Clone(m.Seen)
 	return k
 }
 
@@ -411,11 +438,31 @@ func (m *measured) spoolHour() {
 		JobsDone: min(h.Done, mostJobsPerHour), JobsCut: min(h.Cut, mostJobsPerHour),
 		BytesIn: min(h.In, mostBytes), BytesOut: min(h.Out, mostBytes),
 	}
-	if r == (api.ActivityHour{Start: h.Start, Source: m.Source}) || h.Spooled != nil && r == *h.Spooled {
+	if len(h.Jobs) == 0 && (r == (api.ActivityHour{Start: h.Start, Source: m.Source}) || h.Spooled != nil && r == *h.Spooled) {
 		return
 	}
-	m.Ready = append(m.Ready, api.ActivityRecord{Hour: &r})
-	h.Spooled = &r
+	// More jobs than a record holds go in more records of the hour.
+	jobs := h.Jobs
+	for first := true; first || len(jobs) > 0; first = false {
+		n := fitJobs(jobs)
+		rec := r
+		m.Ready = append(m.Ready, api.ActivityRecord{Hour: &rec, Jobs: jobs[:n:n]})
+		jobs = jobs[n:]
+	}
+	h.Spooled, h.Jobs = &r, nil
+}
+
+// fitJobs returns how many of the first jobs go in one record: at least one,
+// if there is one.
+func fitJobs(jobs []release.Job) int {
+	size := 0
+	for i := range jobs {
+		text, _ := json.Marshal(&jobs[i])
+		if size += len(text) + 1; i > 0 && (size > recordJobBytes || i == api.MaxActivityJobs) {
+			return i
+		}
+	}
+	return len(jobs)
 }
 
 // hourAt returns the totals of the hour that begins at start. If that is
@@ -456,6 +503,27 @@ func (m *measured) count(id string, r heard, wall time.Time) {
 		delete(m.Known, slices.MinFunc(ids, func(a, b string) int {
 			return cmp.Or(m.Known[a].At.Compare(m.Known[b].At), cmp.Compare(a, b))
 		}))
+	}
+}
+
+// ended takes the jobs that a report lists, newest first, and keeps those
+// not taken before for the record of the hour.
+func (m *measured) ended(list []release.Job, wall time.Time) {
+	for i := range slices.Backward(list) {
+		j := &list[i]
+		key := j.Key()
+		if slices.Contains(m.Seen, key) {
+			continue
+		}
+		m.Seen = append(m.Seen, key)
+		if over := len(m.Seen) - maxSeen; over > 0 {
+			m.Seen = slices.Delete(m.Seen, 0, over)
+		}
+		h := m.hourAt(wall.Truncate(time.Hour))
+		h.Jobs = append(h.Jobs, *j)
+		if over := len(h.Jobs) - maxWaitingJobs; over > 0 {
+			h.Jobs = slices.Delete(h.Jobs, 0, over)
+		}
 	}
 }
 

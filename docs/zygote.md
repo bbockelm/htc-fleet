@@ -282,8 +282,13 @@ line, each with the hash of the one before. Older files are compressed.
   container started), `JobsBlockedBy` (why no job may start: any of `owner`,
   `memory`, `disk`, `load`, `draining`, `starting`, `fault`, `unseen`,
   `selftest` and `vpn`, and `other` stands for any other; empty when jobs may
-  start) and `JobsReason` (the same for people; control characters are removed
-  and it is cut at 300 bytes). Other names are ignored. Standard output and
+  start), `JobsReason` (the same for people; control characters are removed
+  and it is cut at 300 bytes) and `Jobs` (the last jobs that ended, newest
+  first: a JSON array of objects with `ap`, the access point's name, `id`, the
+  job's `cluster.proc`, `project`, `start` and `end`, in seconds since 1970,
+  and `ended`, `done` or `cut`; at most 20 are read, a job without `id`, `end`
+  or `ended` is left out, and so is an `ap` or `project` of over 128 bytes or
+  with control characters). Other names are ignored. Standard output and
   standard error are read together; a report that writes 4096 bytes or more
   fails, and htc-zygote stops reading it. A report that runs for over 20
   seconds is shown as hanging, and the next starts only once it ends; a
@@ -291,6 +296,8 @@ line, each with the hash of the one before. Older files are compressed.
   updates of htc-zygote nor stopping. The state of the machine takes its reason from
   the report whose category decides it. `status` shows what the reports say.
   It runs once more after `idle` succeeds, before the container stops.
+  htc-zygote sends each job of `Jobs` to the service once. Hosts from before
+  `Jobs` ignore it.
   Hosts from before `report` refuse a release that has it. The service sends
   such a release only to a host that reports the release features it knows,
   which versions up to v0.1.0-rc.13 do not.

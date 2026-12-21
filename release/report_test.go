@@ -1,9 +1,11 @@
 package release
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -65,5 +67,43 @@ func TestParseReportBounds(t *testing.T) {
 	got, err = ParseReport("JobsReason = " + long)
 	if err != nil || len(got.JobsReason) > MaxReason || !utf8.ValidString(got.JobsReason) || !strings.HasSuffix(got.JobsReason, "é...") {
 		t.Errorf("%d bytes: %q, %v", len(got.JobsReason), got.JobsReason, err)
+	}
+}
+
+// The jobs of a report are those that can be true, each once.
+func TestParseReportJobs(t *testing.T) {
+	got, err := ParseReport(`JobsDone = 2
+Jobs = [{"ap":"ap1.example.org","id":"12.0","project":"BioLab","start":1766156400,"end":1766160000,"ended":"done"},` +
+		`{"ap":"ap1.example.org","id":"13.4","end":1766160100,"ended":"cut"},` +
+		`{"id":"14.0","start":1766170000,"end":1766160200,"ended":"done","owner":"alice"},` +
+		`{"ap":"ap1.example.org","id":"12.0","project":"BioLab","start":1766156400,"end":1766160000,"ended":"done"},` +
+		`{"ap":"a\u202eb","id":"15.0","project":"` + strings.Repeat("p", MaxJobText+1) + `","end":1766160300,"ended":"cut"},` +
+		`{"id":"16","end":1766160000,"ended":"done"},{"id":"17.0","ended":"done"},{"id":"18.0","end":1766160000,"ended":"gone"},` +
+		`{"id":19.0,"end":1766160000,"ended":"done"},{"id":"20.0","end":1.5,"ended":"done"},"strange"]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(s int64) time.Time { return time.Unix(s, 0).UTC() }
+	want := []Job{
+		{AP: "ap1.example.org", ID: "12.0", Project: "BioLab", Start: at(1766156400), End: at(1766160000), Ended: JobDone},
+		{AP: "ap1.example.org", ID: "13.4", End: at(1766160100), Ended: JobCut}, // no project: none is shown
+		{ID: "14.0", End: at(1766160200), Ended: JobDone},                       // it cannot start after it ended
+		{ID: "15.0", End: at(1766160300), Ended: JobCut},                        // names that people may not read
+	}
+	if got.JobsDone != 2 || !reflect.DeepEqual(got.Jobs, want) {
+		t.Errorf("got %d, %+v", got.JobsDone, got.Jobs)
+	}
+	for _, bad := range []string{"Jobs = what", `Jobs = {"id":"1.0"}`, "Jobs = []", "Jobs = "} {
+		if got, err := ParseReport("CpusBusy = 1\n" + bad); err != nil || got.Jobs != nil || got.CpusBusy != 1 {
+			t.Errorf("%q: %+v, %v", bad, got, err)
+		}
+	}
+	var many []string
+	for i := range MaxJobs + 5 {
+		many = append(many, fmt.Sprintf(`{"id":"%d.0","end":1766160000,"ended":"done"}`, i))
+	}
+	if got, err := ParseReport("Jobs = [" + strings.Join(many, ",") + "]"); err != nil || len(got.Jobs) != MaxJobs || got.Jobs[0].ID != "0.0" {
+		t.Errorf("many: %d jobs, %v", len(got.Jobs), err)
 	}
 }

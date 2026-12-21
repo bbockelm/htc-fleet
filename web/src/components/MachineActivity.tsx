@@ -2,7 +2,7 @@
 
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { byDay, bytes, changed, day, hours, markGlyphs, markNames, markText, moved, offered, percent, stateNames, states, when, whole } from '@/lib/activity';
-import { api, type ActivityBucket, type ActivityMark, type ActivityPeriod, type Machine, type MachineActivity as Activity } from '@/lib/api';
+import { api, type ActivityBucket, type ActivityJob, type ActivityMark, type ActivityPeriod, type Machine, type MachineActivity as Activity } from '@/lib/api';
 import { count, number } from '@/lib/format';
 import type { Column } from '@/lib/table';
 import { useView } from '@/lib/useView';
@@ -47,6 +47,7 @@ function Cards({ machine: m, a, period, onPeriod }: { machine: Machine; a: Activ
   // A machine is only off before it first sends what it does.
   const any = a.spans.some((s) => s.state !== 'off');
   const name = m.label || 'this machine';
+  const jobs = a.jobs ?? [];
   return (
     <>
       <section aria-label="Status" className="rounded-lg border border-line bg-card p-4 sm:p-5">
@@ -71,7 +72,7 @@ function Cards({ machine: m, a, period, onPeriod }: { machine: Machine; a: Activ
             </HowTo>
             <p className="text-[0.8125rem] text-muted">
               {m.staff
-                ? "Its owner sees the same timeline. Which jobs ran here is in the access points' history, not here."
+                ? 'Its owner sees the same timeline and the same jobs.'
                 : 'Staff can see this timeline too, including when you were using the machine.'}
             </p>
           </div>
@@ -84,9 +85,12 @@ function Cards({ machine: m, a, period, onPeriod }: { machine: Machine; a: Activ
           <Done machine={m} a={a} period={period} />
         </Section>
       )}
-      {a.markers.length > 0 && (
+      {(a.markers.length > 0 || jobs.length > 0) && (
         <Section title="What happened">
-          <Happened marks={a.markers} />
+          <div className="space-y-6">
+            {a.markers.length > 0 && <Happened marks={a.markers} />}
+            {jobs.length > 0 && <Jobs jobs={jobs} />}
+          </div>
         </Section>
       )}
     </>
@@ -206,5 +210,43 @@ function Happened({ marks }: { marks: ActivityMark[] }) {
       placeholder="Event"
       sort="-when"
     />
+  );
+}
+
+export const jobEnds: Record<ActivityJob['ended'], string> = { done: 'Finished', cut: 'Stopped early' };
+
+const jobColumns: Column<ActivityJob>[] = [
+  { key: 'end', head: 'Ended', kind: 'time', down: true, sort: (j) => j.end, cell: (j) => <span className="md:whitespace-nowrap">{when(j.end)}</span> },
+  { key: 'start', head: 'Started', kind: 'time', down: true, sort: (j) => j.start, cell: (j) => j.start && <span className="md:whitespace-nowrap">{when(j.start)}</span> },
+  { key: 'ap', head: 'Access point', sort: (j) => j.ap, cell: (j) => <span className="break-all">{j.ap}</span> },
+  { key: 'id', head: 'Job ID', kind: 'version', sort: (j) => j.id, cell: (j) => j.id },
+  { key: 'project', head: 'Project', sort: (j) => j.project, cell: (j) => <span className="break-words">{j.project}</span> },
+  { key: 'ended', head: 'How it ended', sort: (j) => jobEnds[j.ended], cell: (j) => jobEnds[j.ended] },
+];
+
+function Jobs({ jobs }: { jobs: ActivityJob[] }) {
+  const view = useView('job');
+  return (
+    <div className="space-y-2">
+      <h3 className="font-semibold text-strong">Jobs that ran here</h3>
+      <DataTable
+        label="Jobs that ran here"
+        noun="jobs"
+        small={3}
+        wide
+        rows={jobs}
+        rowKey={(j) => `${j.ap ?? ''} ${j.id} ${j.end}`}
+        view={view}
+        columns={jobColumns}
+        filters={[
+          { key: 'ap', head: 'Access point', values: (j) => j.ap ?? [] },
+          { key: 'project', head: 'Project', values: (j) => j.project ?? [] },
+          { key: 'ended', head: 'How it ended', values: (j) => j.ended, name: (k) => jobEnds[k as ActivityJob['ended']] ?? k },
+        ]}
+        words={(j) => [j.ap ?? '', j.id, j.project ?? '']}
+        placeholder="Access point, job ID or project"
+        sort="-end"
+      />
+    </div>
   );
 }

@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -118,6 +119,8 @@ type rig struct {
 	zone          *time.Location
 	does          doing
 	began         time.Time
+	// sent are the records that the keeper was sent.
+	sent []api.ActivityRecord
 }
 
 func inRig(t *testing.T, f func(*testing.T, *rig)) {
@@ -179,7 +182,9 @@ func (r *rig) send(answered bool) {
 		if b == nil {
 			return
 		}
-		next := r.take(b.StreamID, b.First, decoded(r.t, b.Lines))
+		records := decoded(r.t, b.Lines)
+		r.sent = append(r.sent, records...)
+		next := r.take(b.StreamID, b.First, records)
 		if !answered {
 			return
 		}
@@ -628,7 +633,7 @@ func TestContribution(t *testing.T) {
 			t.Errorf("%v in use by the owner", h)
 		}
 		for _, r := range w.fleet.Received().Activity {
-			if text, _ := json.Marshal(r); strings.Contains(string(text), "alice") || strings.Contains(string(text), "12.0") {
+			if text, _ := json.Marshal(r); strings.Contains(string(text), "alice") || strings.Contains(string(text), "12.0") || len(r.Jobs) > 0 {
 				t.Errorf("sent %s", text)
 			}
 		}
@@ -639,6 +644,47 @@ func TestContribution(t *testing.T) {
 			t.Error(st.SendProblem)
 		}
 		w.notRecorded("activity.lost")
+	})
+}
+
+// The jobs that a report lists go to the service once each, and only what
+// the report may say of them.
+func TestContributionJobs(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.reportOut("JobsDone = 0\n")
+		joined := time.Now()
+		g := w.want(reporting())
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		end := time.Now().Add(-time.Minute).Unix()
+		job := func(id, more string) string {
+			return fmt.Sprintf(`{"ap":"ap1.example.org","id":%q,%s"start":%d,"end":%d,"ended":"done"}`, id, more, end-600, end)
+		}
+		w.reportOut("JobsDone = 1\nJobs = [" + job("12.0", `"project":"BioLab","owner":"alice","cmd":"/home/alice/run",`) + "]\n")
+		time.Sleep(10 * time.Minute)
+		w.kill()
+		w.start(0)
+		w.reportOut("JobsDone = 1\nJobsCut = 1\nJobs = [" + strings.Replace(job("13.0", ""), "done", "cut", 1) + "," + job("12.0", `"project":"BioLab",`) + "]\n")
+		time.Sleep(10 * time.Minute)
+		var sent []release.Job
+		for _, r := range w.fleet.Received().Activity {
+			sent = append(sent, r.Jobs...)
+			if text, _ := json.Marshal(r); strings.Contains(string(text), "alice") {
+				t.Errorf("sent %s", text)
+			}
+		}
+		at := func(s int64) time.Time { return time.Unix(s, 0).UTC() }
+		want := []release.Job{
+			{AP: "ap1.example.org", ID: "12.0", Project: "BioLab", Start: at(end - 600), End: at(end), Ended: release.JobDone},
+			{AP: "ap1.example.org", ID: "13.0", Start: at(end - 600), End: at(end), Ended: release.JobCut},
+		}
+		if !reflect.DeepEqual(sent, want) {
+			t.Errorf("sent %+v", sent)
+		}
+		k := w.activityKept(joined)
+		if got, err := k.Jobs(t.Context(), k.id, joined, time.Now(), 10); err != nil || len(got) != 2 {
+			t.Errorf("kept %+v, %v", got, err)
+		}
 	})
 }
 
@@ -893,10 +939,93 @@ func TestLastReportOfADrain(t *testing.T) {
 }
 
 func TestMeasuredCopies(t *testing.T) {
-	m := measured{Open: &span{State: "a"}, Hour: &hour{CPUms: 1}, Known: map[string]known{"a": {}}, Ready: []api.ActivityRecord{{}}}
+	m := measured{Open: &span{State: "a"}, Hour: &hour{CPUms: 1, Jobs: []release.Job{{ID: "1.0"}}}, Known: map[string]known{"a": {}},
+		Ready: []api.ActivityRecord{{}}, Seen: []string{"a"}}
 	k := m.copy()
 	k.Open.State, k.Hour.CPUms, k.Known["b"], k.Ready[0].Hour = "b", 2, known{}, &api.ActivityHour{}
-	if m.Open.State != "a" || m.Hour.CPUms != 1 || !maps.Equal(m.Known, map[string]known{"a": {}}) || m.Ready[0].Hour != nil {
+	k.Hour.Jobs[0].ID, k.Seen[0] = "2.0", "b"
+	if m.Open.State != "a" || m.Hour.CPUms != 1 || !maps.Equal(m.Known, map[string]known{"a": {}}) || m.Ready[0].Hour != nil ||
+		m.Hour.Jobs[0].ID != "1.0" || m.Seen[0] != "a" {
 		t.Errorf("the original changed: %+v", m)
 	}
+}
+
+// ran is a job that ended at the start of the minute at.
+func ran(id string, at time.Time, how string) release.Job {
+	end := at.Truncate(time.Minute).UTC()
+	return release.Job{AP: "ap1.example.org", ID: id, Project: "BioLab", Start: end.Add(-time.Hour), End: end, Ended: how}
+}
+
+// The jobs that reports list go to the service each once, with the hour in
+// which they were seen, through restarts and crashes.
+func TestSampleJobs(t *testing.T) {
+	inRig(t, func(t *testing.T, r *rig) {
+		lists := func(id string, jobs ...release.Job) {
+			r.s.listen(&box{Container: docker.Container{ID: id, StartedAt: r.began}}, &release.Report{Jobs: jobs})
+		}
+		a := ran("1.0", time.Now(), release.JobDone)
+		b := ran("2.0", time.Now().Add(time.Minute), release.JobCut) // evicted
+		b.Project = ""                                               // and of no project
+		lists("c1", a)
+		r.do(rests, reportEvery)
+		lists("c1", b, a) // the newest first
+		r.do(rests, progressEvery)
+		r.send(true)
+		c := ran("3.0", time.Now(), release.JobDone)
+		lists("c1", c, b, a)
+		lists("c2", c) // another container lists it too
+		r.do(rests, reportEvery)
+		r.crash()
+		lists("c1", c, b, a)
+		time.Sleep(time.Until(time.Now().Truncate(time.Hour).Add(time.Hour))) // into the next hour
+		d := ran("3.0", time.Now(), release.JobDone)                          // the same job, run again
+		lists("c1", d, c, b)
+		r.do(rests, reportEvery)
+		r.s.finish()
+		r.send(true)
+		var sent []release.Job
+		for _, rec := range r.sent {
+			if len(rec.Jobs) > 0 && rec.Hour == nil {
+				t.Errorf("jobs without an hour: %+v", rec)
+			}
+			sent = append(sent, rec.Jobs...)
+		}
+		if want := []release.Job{a, b, c, d}; !slices.EqualFunc(sent, want, func(x, y release.Job) bool { return x.Key() == y.Key() }) {
+			t.Errorf("sent %+v, want %+v", sent, want)
+		}
+		got, err := r.Jobs(t.Context(), r.id, r.joined, time.Now().Add(time.Hour), 100)
+		if want := []release.Job{d, c, b, a}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("kept %+v, %v", got, err)
+		}
+	})
+}
+
+// Of very many jobs, the last of an hour go, in records that the spool keeps
+// whole.
+func TestSampleManyJobs(t *testing.T) {
+	inRig(t, func(t *testing.T, r *rig) {
+		var all []release.Job
+		for i := range api.MaxActivityJobs + 30 {
+			j := ran(fmt.Sprint(i, ".0"), r.began.Add(-time.Duration(i)*time.Minute), release.JobDone)
+			j.AP, j.Project = strings.Repeat("a", release.MaxJobText), strings.Repeat("é", release.MaxJobText/2)
+			all = append(all, j)
+			r.s.listen(&box{Container: docker.Container{ID: "c"}}, &release.Report{Jobs: all[max(0, i-9) : i+1]})
+			r.s.sample(false)
+		}
+		r.s.finish()
+		r.send(true)
+		n := 0
+		for _, rec := range r.sent {
+			n += len(rec.Jobs)
+			if text, _ := json.Marshal(rec); len(text) >= maxLogText || len(rec.Jobs) > api.MaxActivityJobs {
+				t.Errorf("a record of %d bytes, %d jobs", len(text), len(rec.Jobs))
+			}
+		}
+		if n < api.MaxActivityJobs || n > api.MaxActivityJobs+30 {
+			t.Errorf("%d jobs sent", n)
+		}
+		if len(r.s.kept.Seen) > maxSeen {
+			t.Errorf("%d seen", len(r.s.kept.Seen))
+		}
+	})
 }

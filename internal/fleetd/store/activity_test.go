@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 func keep(s string, _ int) string { return s }
@@ -664,5 +666,83 @@ func TestActivityGPUs(t *testing.T) {
 		if got := x.sumsOf([]string{id}, t0, x.at, false); got.GPUSeconds != want {
 			t.Errorf("%s: %d, want %d", machine, got.GPUSeconds, want)
 		}
+	}
+}
+
+func jobRec(at time.Time, jobs ...release.Job) api.ActivityRecord {
+	return api.ActivityRecord{Hour: &api.ActivityHour{Start: at.Truncate(time.Hour), Source: "a"}, Jobs: jobs}
+}
+
+func (x *timed) jobs(id string, from, to time.Time) []release.Job {
+	x.t.Helper()
+	got, err := x.Jobs(x.t.Context(), id, from, to, MaxHostJobs)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	return got
+}
+
+// Each run of a job is kept once, whatever sends it again, and only jobs
+// that can be true.
+func TestActivityJobs(t *testing.T) {
+	x := openTimed(t)
+	id, other := x.host("a"), x.host("b")
+	t0 := x.at
+	x.at = t0.Add(3 * time.Hour)
+	done := release.Job{AP: "ap1.example.org", ID: "12.0", Project: "BioLab", Start: t0.Add(time.Hour), End: t0.Add(2 * time.Hour), Ended: release.JobDone}
+	cut := release.Job{AP: "ap1.example.org", ID: "13.0", End: t0.Add(150 * time.Minute), Ended: release.JobCut}
+	again := done // the same job ran once more
+	again.Start, again.End = t0.Add(2*time.Hour), t0.Add(170*time.Minute)
+	x.take(id, "s", 1, jobRec(t0.Add(2*time.Hour), done, cut))
+	x.take(id, "s", 2, jobRec(t0.Add(2*time.Hour), done, again), jobRec(t0.Add(2*time.Hour), cut))
+	x.take(id, "t", 1, jobRec(t0.Add(2*time.Hour), done, cut, again)) // another stream
+	x.take(id, "s", 4, jobRec(t0.Add(2*time.Hour),
+		release.Job{ID: "nonsense", End: t0, Ended: release.JobDone}, release.Job{ID: "1.0", End: t0, Ended: "lost"},
+		release.Job{ID: "2.0", Ended: release.JobDone}, release.Job{ID: "3.0", End: x.at.Add(time.Hour), Ended: release.JobDone},
+		release.Job{ID: "4.0", End: t0.Add(-time.Hour), Ended: release.JobDone}, // before the machine joined
+		release.Job{AP: "a\x1bb", ID: "5.0", Project: strings.Repeat("p", release.MaxJobText+1), Start: x.at, End: t0, Ended: release.JobDone}))
+	want := []release.Job{again, cut, done, {ID: "5.0", End: t0, Ended: release.JobDone}}
+	if got := x.jobs(id, t0, x.at); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	if got := x.jobs(id, t0.Add(140*time.Minute), t0.Add(160*time.Minute)); !reflect.DeepEqual(got, []release.Job{cut}) {
+		t.Errorf("in a time: %+v", got)
+	}
+	if got := x.jobs(other, t0, x.at); len(got) != 0 {
+		t.Errorf("another machine's: %+v", got)
+	}
+	for name, r := range map[string]api.ActivityRecord{
+		"without an hour": {Interval: span(t0, 1, "ready", "").Interval, Jobs: []release.Job{done}},
+		"too many":        jobRec(t0, make([]release.Job, api.MaxActivityJobs+1)...),
+	} {
+		if _, err := x.TakeActivity(t.Context(), id, "s", 1, []api.ActivityRecord{r}, lim, keep); !errors.Is(err, ErrActivityBatch) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A machine keeps its last MaxHostJobs jobs, and those within what is kept.
+func TestActivityJobsKept(t *testing.T) {
+	x := openTimed(t)
+	id := x.host("a")
+	t0 := x.at
+	x.at = t0.Add(48 * time.Hour)
+	var all []api.ActivityRecord
+	for i := range MaxHostJobs + 50 {
+		end := t0.Add(time.Duration(i) * time.Minute)
+		all = append(all, jobRec(end, release.Job{AP: "ap", ID: fmt.Sprintf("%d.0", i), End: end, Ended: release.JobDone}))
+	}
+	x.take(id, "s", 1, all...)
+	got := x.jobs(id, t0, x.at)
+	if len(got) != MaxHostJobs || got[0].ID != fmt.Sprint(MaxHostJobs+49, ".0") || got[len(got)-1].ID != "50.0" {
+		t.Errorf("%d kept, from %+v to %+v", len(got), got[0], got[len(got)-1])
+	}
+	x.at = t0.Add(lim.Keep + 10*time.Hour)
+	if err := x.Prune(t.Context(), Lifetimes{Activity: lim.Keep, SessionIdle: time.Hour, Session: time.Hour, Approval: time.Hour,
+		RoutineAudit: time.Hour, Trail: time.Hour, People: time.Hour, Login: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if got := x.jobs(id, t0, x.at); len(got) != MaxHostJobs+50-600 {
+		t.Errorf("%d left after pruning", len(got))
 	}
 }

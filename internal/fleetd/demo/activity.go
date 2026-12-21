@@ -10,6 +10,7 @@ import (
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/bbockelm/htc-fleet/release"
 	"github.com/htcondor/golang-htcondor/audit"
 )
 
@@ -33,12 +34,19 @@ func roll(seed string, at time.Time, salt string) float64 {
 	return float64(h.Sum64()%1_000_000) / 1_000_000
 }
 
+// The access points and projects of pretend jobs; a job of "" has none.
+var (
+	pretendAPs      = []string{"ap1.example.edu", "ap2.example.edu"}
+	pretendProjects = []string{"Genomics_Lab", "Climate_Models", ""}
+)
+
 // pretendActivity makes up what a machine did from from to to, the same way
 // every time: its owner by day, jobs now and then, an update on some days.
 // Its hours are counted by source.
 func pretendActivity(h *store.Host, from, to time.Time, source string) []api.ActivityRecord {
 	var out []api.ActivityRecord
 	var hours []*api.ActivityHour
+	jobs := map[*api.ActivityHour][]release.Job{}
 	paused, failed := false, false
 	if h.Status != nil {
 		paused = h.Status.OwnerPaused
@@ -79,7 +87,14 @@ func pretendActivity(h *store.Host, from, to time.Time, source string) []api.Act
 			}
 			hr := hours[len(hours)-1]
 			hr.CPUCoreSeconds += cores * seconds
-			hr.JobsDone += int64(roll(h.ID, at, "done") * 3)
+			done := int64(roll(h.ID, at, "done") * 3)
+			hr.JobsDone += done
+			for i := range done {
+				pick := func(list []string, salt string) string { return list[int(roll(h.ID, at, salt)*float64(len(list)))] }
+				jobs[hr] = append(jobs[hr], release.Job{AP: pick(pretendAPs, "ap"), ID: fmt.Sprintf("%d.%d", 1000+int(roll(h.ID, at, "cluster")*90000), i),
+					Project: pick(pretendProjects, "project"), Start: start.Add(-time.Duration(roll(h.ID, at, "took")*4) * time.Hour), End: end,
+					Ended: release.JobDone})
+			}
 			hr.BytesIn += int64(roll(h.ID, at, "in") * 2e9)
 			hr.BytesOut += int64(roll(h.ID, at, "out") * 2e8)
 			if gpu {
@@ -88,7 +103,7 @@ func pretendActivity(h *store.Host, from, to time.Time, source string) []api.Act
 		}
 	}
 	for _, hr := range hours {
-		out = append(out, api.ActivityRecord{Hour: hr})
+		out = append(out, api.ActivityRecord{Hour: hr, Jobs: jobs[hr][:min(len(jobs[hr]), api.MaxActivityJobs)]})
 	}
 	return out
 }

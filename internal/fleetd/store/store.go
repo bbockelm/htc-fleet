@@ -369,6 +369,19 @@ CREATE TABLE IF NOT EXISTS activity_hourly (
 	PRIMARY KEY (host_id, hour_ms)
 );
 CREATE INDEX IF NOT EXISTS activity_hourly_at ON activity_hourly(hour_ms);
+-- The jobs that ended on each machine, each run once. start_ms is 0 where it
+-- is not known.
+CREATE TABLE IF NOT EXISTS activity_jobs (
+	host_id  TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	end_ms   INTEGER NOT NULL,
+	ap       TEXT NOT NULL,
+	job_id   TEXT NOT NULL,
+	start_ms INTEGER NOT NULL,
+	project  TEXT NOT NULL,
+	ended    TEXT NOT NULL,
+	PRIMARY KEY (host_id, end_ms, ap, job_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS activity_jobs_end ON activity_jobs(end_ms);
 -- Kept for good, also once the machine is gone. owner is emptied when the
 -- person is forgotten.
 CREATE TABLE IF NOT EXISTS activity_daily (

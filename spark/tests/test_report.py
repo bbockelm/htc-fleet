@@ -48,12 +48,12 @@ class Report(unittest.TestCase):
     def report(self, slots=None, daemon=(), detected=READY, waiting=""):
         with mock.patch.object(cs, "read", side_effect=files(detected)), mock.patch.object(cs, "vpn_waiting", return_value=waiting), \
                 mock.patch.object(subprocess, "run", side_effect=run_with(slots, daemon if isinstance(daemon, str) else list(daemon))), \
-                mock.patch.object(report, "history", return_value=(3, 1)):
+                mock.patch.object(report, "history", return_value=(3, 1, [])):
             return report.report()
 
     def test_what_jobs_have(self):
         got = self.report(SLOTS, [{"TotalTransferInputMB": 1.5, "TotalTransferOutputMB": 0.25}])
-        self.assertEqual(got, {"JobsDone": 3, "JobsCut": 1, "CpusBusy": 6, "GpusBusy": 1, "BytesIn": 1572864, "BytesOut": 262144,
+        self.assertEqual(got, {"JobsDone": 3, "JobsCut": 1, "Jobs": [], "CpusBusy": 6, "GpusBusy": 1, "BytesIn": 1572864, "BytesOut": 262144,
                                "JobsBlockedBy": "", "JobsReason": ""})
 
     def test_why_no_job_starts(self):
@@ -100,7 +100,7 @@ class Report(unittest.TestCase):
     def test_before_the_startd(self):
         self.assertEqual(self.report(detected="")["JobsBlockedBy"], "selftest")
         got = self.report(detected=None, waiting="the VPN's broker or its Docker driver is not running")
-        self.assertEqual(got, {"JobsDone": 3, "JobsCut": 1, "BytesIn": 0, "BytesOut": 0, "JobsBlockedBy": "vpn",
+        self.assertEqual(got, {"JobsDone": 3, "JobsCut": 1, "Jobs": [], "BytesIn": 0, "BytesOut": 0, "JobsBlockedBy": "vpn",
                                "JobsReason": "waiting for the VPN: the VPN's broker or its Docker driver is not running"})
 
     def test_in_time(self):
@@ -123,13 +123,29 @@ class Report(unittest.TestCase):
             report.main()
         self.assertEqual([c.args[0] for c in said.call_args_list], ["CpusBusy = 2", 'JobsBlockedBy = "owner"', "JobsReason = \"a 'b' c\""])
 
+    def test_jobs_printed(self):
+        job = {"ap": "ap1.example.org", "id": "12.0", "project": "Bio \"Lab\"", "start": 1766156400, "end": 1766160000, "ended": "done"}
+        got = report.lines({"JobsDone": 1, "Jobs": [job], "JobsReason": "x"})
+        self.assertEqual(got, ["JobsDone = 1", 'JobsReason = "x"',
+                               'Jobs = [{"ap":"ap1.example.org","id":"12.0","project":"Bio \\"Lab\\"","start":1766156400,"end":1766160000,"ended":"done"}]'])
+        self.assertEqual(report.lines({"JobsDone": 0, "Jobs": []}), ["JobsDone = 0"])
+        # The report stays short enough for htc-zygote: the oldest jobs are left out.
+        many = [dict(job, id=f"{i}.0", ap="a" * 128, project="p" * 128) for i in range(report.LIST)]
+        got = report.lines({"JobsReason": "r" * 1000, "Jobs": many})
+        listed = json.loads(got[-1].removeprefix("Jobs = "))
+        self.assertLessEqual(len("".join(line + "\n" for line in got)), report.ROOM)
+        self.assertTrue(0 < len(listed) < report.LIST)
+        self.assertEqual(listed, many[:len(listed)])
+
 
 
 def ad(cluster, **attrs):
     """A job's ad as the startd writes it to its history, here one that ran and ended on its own."""
     attrs = {"BadputCausedByDraining": "false", "BadputCausedByPreemption": "false", "ClusterId": cluster,
-             "ExitBySignal": "false", "ExitCode": 0, "JobDuration": 61.5, "JobPid": 4242, "JobStatus": 4,
-             "Owner": '"alice"', "ProcId": 0, "StarterExitStatus": 0, **attrs}
+             "CompletionDate": 1766160000 + cluster, "Cmd": '"/home/alice/run.sh"', "Arguments": '"--secret x"',
+             "ExitBySignal": "false", "ExitCode": 0, "GlobalJobId": f'"ap1.example.org#{cluster}.0#1766150000"',
+             "Iwd": '"/home/alice/work"', "JobDuration": 61.5, "JobPid": 4242, "JobStatus": 4, "Owner": '"alice"', "ProcId": 0,
+             "ProjectName": '"BioLab"', "RemoteWallClockTime": 3600, "StarterExitStatus": 0, "User": '"alice@example.org"', **attrs}
     lines = "".join(f"{name} = {value}\n" for name, value in sorted(attrs.items(), key=lambda a: len(a[0])) if value is not None)
     return f'{lines}*** Offset = 0 ClusterId = {cluster} ProcId = 0 Owner = "alice" CompletionDate = 1766160000 CurrentTime = 1766160000\n'
 
@@ -150,13 +166,17 @@ class History(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.path = os.path.join(self.dir.name, "startd_history")
         self.counted = os.path.join(self.dir.name, "counted.json")
+        self.ended = os.path.join(self.dir.name, "ended.json")
 
     def write(self, text, name="startd_history", mode="a"):
         with open(os.path.join(self.dir.name, name), mode) as f:
             f.write(text)
 
     def counts(self):
-        return report.history(self.path, self.counted)
+        return report.history(self.path, self.counted, self.ended)[:2]
+
+    def jobs(self):
+        return report.history(self.path, self.counted, self.ended)[2]
 
     def test_done_or_cut(self):
         self.assertEqual(self.counts(), (0, 0))
@@ -201,7 +221,36 @@ class History(unittest.TestCase):
             with open(self.counted, "w") as f:
                 f.write(bad)
             self.assertEqual(self.counts(), (1, 0), bad)
-        self.assertEqual(report.history(self.path, os.path.join(self.dir.name, "missing", "counted.json")), (1, 0))
+        self.assertEqual(report.history(self.path, os.path.join(self.dir.name, "missing", "counted.json"), self.ended)[:2], (1, 0))
+
+    def test_jobs_listed(self):
+        self.write(DONE + PREEMPTED + NEVER_RAN + ad(9, ProjectName=None, GlobalJobId=None, RemoteWallClockTime=None))
+        jobs = self.jobs()
+        self.assertEqual(jobs, [
+            {"id": "9.0", "end": 1766160009, "ended": "done"},  # what is missing is left out
+            {"ap": "ap1.example.org", "id": "4.0", "project": "BioLab", "start": 1766156404, "end": 1766160004, "ended": "cut"},
+            {"ap": "ap1.example.org", "id": "1.0", "project": "BioLab", "start": 1766156401, "end": 1766160001, "ended": "done"},
+        ])
+        # Nothing of who ran the job, or what
+        said = json.dumps(jobs)
+        for what in ("alice", "run.sh", "secret", "work", "Owner"):
+            self.assertNotIn(what, said)
+        # A job is listed once, and only the last ones are
+        self.assertEqual(self.jobs(), jobs)
+        os.unlink(self.counted)  # read again from the start
+        self.assertEqual(self.jobs(), jobs)
+        self.write("".join(ad(100 + i) for i in range(report.LIST)))
+        self.assertEqual([j["id"] for j in self.jobs()], [f"{100 + i}.0" for i in reversed(range(report.LIST))])
+
+    def test_job_values_that_cannot_be(self):
+        self.write(ad(1, ProjectName='"tab\there"', GlobalJobId='"no-hashes"', RemoteWallClockTime=9e99)
+                   + ad(2, ProjectName='"' + "p" * 129 + '"', GlobalJobId='"' + "a" * 129 + '#2.0#1"', RemoteWallClockTime=-5)
+                   + ad(3, ProjectName='"say \\"hi\\""', CompletionDate=None) + ad(4, ProjectName="42", ClusterId='"x"'))
+        self.assertEqual(self.jobs(), [{"id": "2.0", "end": 1766160002, "ended": "done"}, {"id": "1.0", "end": 1766160001, "ended": "done"}])
+        with open(self.ended, "w") as f:
+            f.write('[{"id": 5}]')
+        self.write(ad(5, ProjectName='"say \\"hi\\""'))
+        self.assertEqual(self.jobs()[0]["project"], 'say "hi"')
 
 
 if __name__ == "__main__":
