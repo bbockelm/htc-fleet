@@ -87,6 +87,12 @@ export function macInstall(mac: MacPackage): Step[] {
   ];
 }
 
+// macConnectLink opens the HTC Fleet app on a Mac, which asks the person
+// whether to connect the Mac to the service.
+export function macConnectLink(service: string): string {
+  return `htc-fleet://connect?service=${encodeURIComponent(service)}`;
+}
+
 // macSteps download the Mac package, install it and connect it.
 export function macSteps(service: string, mac: MacPackage): Step[] {
   return [...macInstall(mac), ...connectSteps(service, macProgram, macProgram)];

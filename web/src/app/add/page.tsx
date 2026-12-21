@@ -6,7 +6,7 @@ import { CopyLine, Steps } from '@/components/CopyLine';
 import { Card, Notice, Page, SignedElsewhere, StaffOnly } from '@/components/ui';
 import type { MacPackage, Session, WindowsPackage, ZygotePackage } from '@/lib/api';
 import { useSession } from '@/lib/hooks';
-import { archNames, macSteps, ownPlatform, packageSteps, quote, repositorySteps } from '@/lib/install';
+import { archNames, macConnectLink, macSteps, ownPlatform, packageSteps, quote, repositorySteps } from '@/lib/install';
 
 const arches: Record<string, string> = { amd64: 'Intel or AMD', arm64: 'ARM' };
 
@@ -129,7 +129,26 @@ function Mac({ service, mac }: { service: string; mac: MacPackage }) {
         </Notice>
       )}
       <p className="text-sm text-muted">htc-zygote {mac.version}, with HTCondor, for Apple silicon. Requires macOS 26 or later.</p>
-      <Steps steps={macSteps(service, mac)} />
+      <div className="flex flex-wrap items-center gap-2">
+        <a className="btn btn-primary" href={mac.url} download>
+          Download for Mac
+        </a>
+        <a className="btn" href={macConnectLink(service)}>
+          Add this Mac
+        </a>
+      </div>
+      <ol className="list-decimal space-y-1 pl-5">
+        <li>Open the downloaded package, and follow the installer.</li>
+        <li>The HTC Fleet app opens. Check the fleet&rsquo;s address, click Connect, and let an administrator approve.</li>
+        <li>Click Open in Browser, sign in, and check that the page shows the code that the app shows.</li>
+      </ol>
+      <p className="text-sm text-muted">Is HTC Fleet installed already? Add this Mac opens it with this fleet&rsquo;s address.</p>
+      <details>
+        <summary className="cursor-pointer text-sm font-medium">Use Terminal instead</summary>
+        <div className="mt-3">
+          <Steps steps={macSteps(service, mac)} />
+        </div>
+      </details>
     </div>
   );
 }
@@ -169,11 +188,13 @@ function Install({ session }: { session: Session }) {
       if (m.id === 'windows' && !session.windows?.signed) return { ...m, label: 'Windows 11 (unsigned)' };
       return m;
     });
-  // Start on the visitor's own system, when it is offered, until they choose.
-  // Hydration renders with serverPlatform, so it matches the exported page.
+  // Start on the visitor's own system, when it is offered, until they choose;
+  // never on an unsigned Mac package. Hydration renders with serverPlatform,
+  // so it matches the exported page.
   const platform = useSyncExternalStore(noChange, ownPlatform, serverPlatform);
+  const own = platform === 'mac' && !session.mac?.signed ? null : platform;
   const [picked, setPicked] = useState<Method | null>(null);
-  const want = picked ?? platform ?? 'script';
+  const want = picked ?? own ?? 'script';
   const method = offered.find((m) => m.id === want) ?? offered.find((m) => m.id === 'script') ?? offered[0];
   if (!method) return unavailable;
   const repoFile = method.id === 'deb' || method.id === 'rpm' ? session.repository?.[method.id] : undefined;
