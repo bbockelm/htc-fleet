@@ -123,9 +123,13 @@ func readGPU(registryID uint64) (sample, error) {
 	case 1:
 		return sample{}, errors.New("the GPU is not in the IORegistry")
 	default:
-		return sample{}, errors.New("the GPU has no PerformanceStatistics")
+		return sample{}, errNoStatistics
 	}
 }
+
+// errNoStatistics is readGPU's answer for a GPU that keeps no statistics, such
+// as the paravirtual GPU of a virtual Mac.
+var errNoStatistics = errors.New("the GPU has no PerformanceStatistics")
 
 func monitor(o *options, devices []device) error {
 	t := time.NewTicker(sampleInterval)

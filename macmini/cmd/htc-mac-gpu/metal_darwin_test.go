@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,7 +23,9 @@ func TestThisMac(t *testing.T) {
 			t.Errorf("%+v", d)
 		}
 		s, err := readGPU(d.RegistryID)
-		if err != nil {
+		if errors.Is(err, errNoStatistics) {
+			t.Logf("%s: %v", d.Name, err)
+		} else if err != nil {
 			t.Errorf("%s: %v", d.Name, err)
 		} else if s.BusyPercent < 0 || s.BusyPercent > 100 || s.MemoryBytes < 0 {
 			t.Errorf("%s: %+v", d.Name, s)
