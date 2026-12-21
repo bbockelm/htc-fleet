@@ -38,8 +38,11 @@ type Options struct {
 	// PublicURL is where browsers and hosts reach the service. It defaults to
 	// localhost at the port of Listen, and may be http.
 	PublicURL string
-	ReadyFile string // gets a Ready, in JSON, once everything is up
-	ZygoteDir string
+	// TLSCertFile and TLSKeyFile, if set, make the service https, as hosts
+	// need it; PublicURL then defaults to https.
+	TLSCertFile, TLSKeyFile string
+	ReadyFile               string // gets a Ready, in JSON, once everything is up
+	ZygoteDir               string
 	// ReleaseKeys are files of other release keys to trust, such as the
 	// one that signed the update beside the builds.
 	ReleaseKeys []string
@@ -95,6 +98,9 @@ func Run(ctx context.Context, o Options) error {
 	defer func() { _ = idpLn.Close() }()
 	if o.PublicURL == "" {
 		o.PublicURL = "http://localhost:" + port(ln)
+		if o.TLSCertFile != "" {
+			o.PublicURL = "https://localhost:" + port(ln)
+		}
 	}
 	keyFile := filepath.Join(dir, "release-signing-key.pem")
 	key, err := signingKey(keyFile)
@@ -120,7 +126,8 @@ func Run(ctx context.Context, o Options) error {
 	}
 	issuer := "http://localhost:" + port(idpLn)
 	cfg := &config.Config{
-		PublicURL: o.PublicURL, Listen: o.Listen, DataDir: filepath.Join(dir, "data"), AllowPlainHTTP: true,
+		PublicURL: o.PublicURL, Listen: o.Listen, TLSCertFile: o.TLSCertFile, TLSKeyFile: o.TLSKeyFile,
+		DataDir: filepath.Join(dir, "data"), AllowPlainHTTP: true,
 		OIDC: config.OIDC{Issuer: issuer, ClientID: "htc-fleetd-demo", ClientSecretFile: secretFile,
 			StaffGroups: []string{"fleet-staff"}, EnrollGroups: []string{"fleet-members"}},
 		Git:               config.Git{Repository: repo},

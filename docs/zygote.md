@@ -110,6 +110,7 @@ ZYGOTE_SEND_LOGS = False
 |---|---|---|
 | `FLEETD_URL` | none | The service, `https` |
 | `FLEET_RELEASE_KEYS` | none | Keys that may sign a release: each entry a key, `ml-dsa-87:...`, or the absolute path of a file with a key on each line |
+| `AUTH_SSL_CLIENT_CAFILE` | none | The absolute path of a file of certificate authorities, in PEM, trusted for the service besides the system's; root's alone, like the configuration |
 | `ZYGOTE_ALLOWED_IMAGES` | `ghcr.io/bbockelm/htc-ep`, `ghcr.io/bbockelm/chtc-spark` | Repositories; an entry that ends in `/` allows every repository below it |
 | `ZYGOTE_ALLOW_DOCKER_SOCKET` | `True` | Control of Docker |
 | `ZYGOTE_ALLOW_HOST_PID` | `True` | Seeing the machine's processes |
@@ -571,4 +572,10 @@ go test -race ./...                              # any machine
 go test -tags e2e -timeout 60m -v ./e2e          # needs Docker
 CGO_ENABLED=0 go test -c -tags kernel -o agent.test ./internal/agent
 sudo ./agent.test -test.run Kernel               # the isolation process, as root
+E2E_MAC_PKG=dist/htc-mac.pkg go test -tags e2e -count=1 -v ./e2e/mac
 ```
+
+The last installs the package on the Mac for good, so it is for a machine made
+for the test, such as a CI runner; the workflow `HTCondor for macOS` runs it.
+`go test ./macmini/package` runs `start-condor` and `reload-condor` below a
+temporary directory.

@@ -38,9 +38,26 @@ func checkWrapper(program string) error {
 		"DYLD_LIBRARY_PATH=/nonexistent"}
 	out, err := cmd.CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "pruned" {
-		return fmt.Errorf("a job's DYLD_ variables reach %s, so it could run code outside the sandbox; "+
-			"it needs the hardened runtime, and macOS must enforce it (System Integrity Protection on): %v: %s",
-			program, err, strings.TrimSpace(string(out)))
+		return refused(program, csrStatus(), fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out))))
 	}
 	return nil
+}
+
+// csrStatus is what csrutil says of System Integrity Protection, or nothing.
+func csrStatus() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(ctx, "/usr/bin/csrutil", "status").Output()
+	return strings.TrimSpace(string(out))
+}
+
+// refused says, on one line and first, why the wrapper cannot keep a job's
+// DYLD_ variables out; what dyld said follows.
+func refused(program, sip, detail string) error {
+	detail = strings.Join(strings.Fields(detail), " ")
+	if strings.Contains(sip, "status: disabled") {
+		return fmt.Errorf("this Mac takes no jobs while System Integrity Protection is off (%s)", detail)
+	}
+	return fmt.Errorf("a job's DYLD_ variables reach %s, so it could run code outside the sandbox; "+
+		"it needs the hardened runtime, and macOS must enforce it (System Integrity Protection on) (%s)", program, detail)
 }

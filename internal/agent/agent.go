@@ -145,7 +145,11 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 		cfg: cfg, log: opts.Log, secrets: hidden, settings: cfg.Report(),
 		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), problems: make(chan struct{}, 1), updated: make(chan struct{}),
 	}
-	a.fleet = newFleet(cfg.Service, opts.Transport, key, hidden, func() bool { return a.store.get().HostID != "" })
+	transport := opts.Transport
+	if transport == nil {
+		transport = cfg.transport()
+	}
+	a.fleet = newFleet(cfg.Service, transport, key, hidden, func() bool { return a.store.get().HostID != "" })
 	if a.store, err = openStore(cfg.stateDir); err != nil {
 		return nil, err
 	}

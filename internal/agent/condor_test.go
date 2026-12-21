@@ -1,7 +1,11 @@
 package agent
 
 import (
+	"encoding/pem"
+	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -183,11 +187,18 @@ func TestConfRefusals(t *testing.T) {
 			}
 			w.site("FLEET_RELEASE_KEYS = " + fifo + "\n")
 		}, "not a regular file"},
-		"a bad network":   {"ZYGOTE_ALLOWED_OPEN_NETWORKS = 10.1.2.3/24\n", nil, "not an IPv4 or IPv6 network"},
-		"a relative bind": {"ZYGOTE_ALLOWED_BINDS = srv\n", nil, "not a clean absolute path"},
-		"a relative key":  {"FLEET_RELEASE_KEYS = keys/a.pub\n", nil, "neither a key nor"},
-		"no keys":         {"FLEET_RELEASE_KEYS =\n", nil, "no release keys"},
-		"plain http":      {"FLEETD_URL = http://fleet.test\n", nil, "not an https address"},
+		"a CA file others can write": {"", func(w *confWorld) {
+			w.site("AUTH_SSL_CLIENT_CAFILE = " + w.caFile(t, testCA(), 0o666) + "\n")
+		}, "refusing the certificates"},
+		"a CA file of no certificate": {"", func(w *confWorld) {
+			w.site("AUTH_SSL_CLIENT_CAFILE = " + w.caFile(t, []byte("no certificate\n"), 0o644) + "\n")
+		}, "has no certificate"},
+		"a relative CA file": {"AUTH_SSL_CLIENT_CAFILE = ca.pem\n", nil, "not the absolute path"},
+		"a bad network":      {"ZYGOTE_ALLOWED_OPEN_NETWORKS = 10.1.2.3/24\n", nil, "not an IPv4 or IPv6 network"},
+		"a relative bind":    {"ZYGOTE_ALLOWED_BINDS = srv\n", nil, "not a clean absolute path"},
+		"a relative key":     {"FLEET_RELEASE_KEYS = keys/a.pub\n", nil, "neither a key nor"},
+		"no keys":            {"FLEET_RELEASE_KEYS =\n", nil, "no release keys"},
+		"plain http":         {"FLEETD_URL = http://fleet.test\n", nil, "not an https address"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newConfWorld(t)
@@ -199,6 +210,70 @@ func TestConfRefusals(t *testing.T) {
 				t.Fatalf("err = %v, want one with %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// testCA is a certificate authority in PEM.
+func testCA() []byte {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	srv.Close()
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+}
+
+// caFile writes certificates beside the configuration.
+func (w *confWorld) caFile(t *testing.T, data []byte, mode os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(w.p.conf), "ca.pem")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// The service is reached with the certificate authorities of
+// AUTH_SSL_CLIENT_CAFILE as well as the system's.
+func TestConfCAFile(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	defer srv.Close()
+	get := func(rt http.RoundTripper) error {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := (&http.Client{Transport: rt}).Do(req)
+		if err != nil {
+			return err
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			return fmt.Errorf("status %d", resp.StatusCode)
+		}
+		return nil
+	}
+	w := newConfWorld(t)
+	c, err := w.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.transport() != nil || c.Origins()[knobCAFile] != FromDefault {
+		t.Errorf("without a CA file: %v, %s", c.transport(), c.Origins()[knobCAFile])
+	}
+	if err := get(&http.Transport{}); err == nil {
+		t.Fatal("the system trusts the test's server")
+	}
+	ca := w.caFile(t, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o644)
+	site := w.site("AUTH_SSL_CLIENT_CAFILE = " + ca + "\n")
+	if c, err = w.load(); err != nil {
+		t.Fatal(err)
+	}
+	if o := c.Origins()[knobCAFile]; o != site+":1" {
+		t.Errorf("origin %s", o)
+	}
+	if err := get(c.transport()); err != nil {
+		t.Errorf("with %s: %v", ca, err)
 	}
 }
 
@@ -438,7 +513,7 @@ func TestAuditNamesKnobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	on := true
-	c := &Config{Service: "https://fleet.example.org", Allow: p, SelfUpdate: &on, SendLogs: &on, LogBufferMB: 64}
+	c := &Config{Service: "https://fleet.example.org", Allow: p, SelfUpdate: &on, SendLogs: &on, LogBufferMB: 64, caFile: "/etc/ca.pem"}
 	before := c.digests()
 	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, slices.Sorted(slices.Values(Knobs))) {
 		t.Errorf("names %v", got)

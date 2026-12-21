@@ -189,6 +189,9 @@ func (c *Config) digests() map[string]string {
 	add := func(name string, v any) { out[name] = hash(v)[:16] }
 	add(knobURL, c.Service)
 	add(knobReleaseKeys, c.ReleaseKeys)
+	if c.caFile != "" { // a machine without one notes no change
+		add(knobCAFile, []string{c.caFile, string(c.caPEM)})
+	}
 	if c.Allow != nil {
 		for _, kv := range policyConf(c.Allow) {
 			add(kv[0], kv[1])

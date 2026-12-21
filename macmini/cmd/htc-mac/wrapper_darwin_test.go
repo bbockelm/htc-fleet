@@ -43,7 +43,7 @@ __attribute__((constructor)) static void f(void) { open(getenv("TRACE"), O_CREAT
 		defer cancel()
 		g := exec.CommandContext(ctx, program, "guard") //nolint:gosec // the test's own build
 		g.Env = bare()
-		if out, err := g.CombinedOutput(); err == nil || !strings.Contains(string(out), "DYLD_") {
+		if out, err := g.CombinedOutput(); err == nil || !refusal(string(out)) {
 			t.Errorf("the guard did not refuse to start: %v: %s", err, out)
 		}
 	} else {
@@ -56,12 +56,34 @@ __attribute__((constructor)) static void f(void) { open(getenv("TRACE"), O_CREAT
 	}
 	// Without the hardened runtime it does, so the checks above mean something.
 	command(t, "codesign", "-f", "-s", "-", program)
-	if checkWrapper(program) == nil {
+	if err := checkWrapper(program); err == nil {
 		t.Error("the guard's check passes a wrapper without the hardened runtime")
+	} else if strings.Contains(sipStatus(t), "enabled") && strings.Contains(err.Error(), "is off") {
+		t.Errorf("with System Integrity Protection on, the guard says: %v", err)
 	}
 	_, _ = b.run(env, b.probe)
 	if _, err := os.Stat(trace); err != nil {
 		t.Error("the library never ran, so this test proves nothing")
+	}
+}
+
+// The guard's refusal says first, on one line, why: the agent sends the
+// service the last line of a component's output, cut at 200 characters.
+func TestRefusalSaysWhy(t *testing.T) {
+	const program = "/opt/htc-mac/bin/htc-mac"
+	dyld := "exit status 1: dyld[6596]: tried: '/nonexistent/htc-mac-check.dylib' (no such file),\n" +
+		"'/System/Volumes/Preboot/Cryptexes/OS/nonexistent/htc-mac-check.dylib' (no such file)"
+	for sip, want := range map[string]string{
+		"System Integrity Protection status: disabled.": "this Mac takes no jobs while System Integrity Protection is off",
+		"System Integrity Protection status: enabled.":  "a job's DYLD_ variables reach " + program,
+		"": "a job's DYLD_ variables reach " + program,
+	} {
+		line := "htc-mac: " + refused(program, sip, dyld).Error()
+		reason, _, _ := strings.Cut(line, " (exit status 1")
+		if !strings.HasPrefix(line, "htc-mac: "+want) || strings.Contains(line, "\n") || len(reason) > 200 ||
+			!strings.Contains(line, "/nonexistent/htc-mac-check.dylib") {
+			t.Errorf("csrutil says %q; the guard says %q", sip, line)
+		}
 	}
 }
 
@@ -190,7 +212,7 @@ func TestGuardEndsWhatTheJobLeaves(t *testing.T) {
 	if err := os.Rename(plain, program); err != nil {
 		t.Fatal(err)
 	}
-	if err := ask(filepath.Join(short, "s"), "clean "+b.job); err == nil || !strings.Contains(err.Error(), "DYLD_") {
+	if err := ask(filepath.Join(short, "s"), "clean "+b.job); err == nil || !refusal(err.Error()) {
 		t.Error("the guard prepared a job for a wrapper without the hardened runtime:", err)
 	}
 }
@@ -229,4 +251,10 @@ func TestOnlyTheProxyCanBeReached(t *testing.T) {
 	if err != nil || !strings.Contains(out, "hello") || !strings.Contains(out, "http://localhost:"+open) {
 		t.Error("the job cannot talk to itself on its own port:", err, out)
 	}
+}
+
+// refusal reports whether msg is the guard's refusal of a wrapper that a
+// job's DYLD_ variables reach, with System Integrity Protection on or off.
+func refusal(msg string) bool {
+	return strings.Contains(msg, "DYLD_") || strings.Contains(msg, "System Integrity Protection is off")
 }

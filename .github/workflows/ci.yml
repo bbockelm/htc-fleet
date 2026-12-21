@@ -269,7 +269,9 @@ jobs:
         run: go test -race -count=1 ./internal/acl/... ./internal/agent/... ./internal/setup/... ./cmd/htc-zygote/... ./release/... ./policy/... ./macmini/...
       # Without macmini, whose findings on macOS predate this job.
       - name: Lint for macOS
-        run: go list -f '{{.Dir}}' ./... | grep -v /macmini/ | xargs golangci-lint run
+        run: |
+          go list -f '{{.Dir}}' ./... | grep -v /macmini/ | xargs golangci-lint run
+          golangci-lint run --build-tags e2e ./e2e/mac
       - name: Build the unsigned package around a stand-in for HTCondor
         run: |
           condor=$RUNNER_TEMP/condor
@@ -278,7 +280,8 @@ jobs:
           make mac-pkg HTCONDOR="$condor" MAC_PKG=dist/htc-mac.pkg
           pkgutil --payload-files dist/htc-mac.pkg > "$RUNNER_TEMP/payload"
           for f in opt/htc-zygote/htc-zygote usr/local/bin/htc-zygote Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist \
-            opt/htc-zygote/release-keys opt/htc-mac/bin/htc-mac opt/htc-mac/etc/htc-mac.conf opt/htc-mac/condor/sbin/condor_master; do
+            opt/htc-zygote/release-keys opt/htc-mac/bin/htc-mac opt/htc-mac/etc/htc-mac.conf opt/htc-mac/condor/sbin/condor_master \
+            opt/htc-mac/libexec/start-condor opt/htc-mac/libexec/reload-condor opt/htc-mac/libexec/check-pool; do
             grep -qx "./$f" "$RUNNER_TEMP/payload" || { echo "::error::the package lacks /$f"; exit 1; }
           done
           if grep -E '^\./opt/htc-mac/etc/config\.d' "$RUNNER_TEMP/payload"; then

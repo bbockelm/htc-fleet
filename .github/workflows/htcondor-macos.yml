@@ -4,6 +4,12 @@ name: HTCondor for macOS
 # it from the cache. Release calls it. On main it fills the cache, which the
 # workflows of tags and pull requests can read, and twice a week keeps it from
 # expiring. See docs/releasing.md.
+#
+# On main and on pull requests that touch the Mac's side, it also installs the
+# package with this HTCondor on the runner, connects it to a test htc-fleetd,
+# and assigns it the chtc-mac release (e2e/mac). The runners have System
+# Integrity Protection off, so the test requires that the guard refuses and
+# that the service hears why.
 
 on:
   workflow_call:
@@ -13,13 +19,20 @@ on:
         value: ${{ jobs.build.outputs.sha256 }}
   push:
     branches: [main]
-    paths: &paths
-      - macmini/htcondor.env
-      - macmini/package/**
+  pull_request:
+    paths:
+      - macmini/**
+      - spark/release/mac*
+      - spark/tools/release
+      - release/**
+      - cmd/htc-release/**
+      - cmd/htc-zygote/**
+      - internal/agent/**
+      - internal/setup/**
+      - internal/fleetd/demo/**
+      - e2e/mac/**
       - .github/scripts/unpack-htcondor-macos.sh
       - .github/workflows/htcondor-macos.yml
-  pull_request:
-    paths: *paths
   schedule:
     - cron: '17 9 * * 1,4'
 
@@ -70,13 +83,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # A release does this in mac-stage.
+  # A release builds the package in mac-stage.
   package:
-    name: Build the unsigned package
+    name: Build the unsigned package and run chtc-mac with it
     if: contains(fromJSON('["push", "pull_request"]'), github.event_name)
     needs: build
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,3 +114,9 @@ jobs:
           condor=$RUNNER_TEMP/expanded/Payload/opt/htc-mac/condor
           macmini/package/check-htcondor "$condor"
           env -i "$condor/bin/condor_version"
+      - name: Show whether System Integrity Protection is on, which the guard needs
+        run: csrutil status
+      - name: Install the package, enroll it with a test htc-fleetd, and run chtc-mac
+        env:
+          E2E_MAC_PKG: ${{ github.workspace }}/dist/htc-mac.pkg
+        run: .github/scripts/no-skips.sh go test -tags e2e -count=1 -timeout 30m -v ./e2e/mac
