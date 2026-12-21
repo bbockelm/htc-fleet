@@ -132,6 +132,7 @@ func settings(a *assignment, own map[string]store.Value, who people, q *request)
 type webRendered struct {
 	Name     string            `json:"name"`
 	Image    string            `json:"image"`
+	Program  string            `json:"program,omitempty"` // of a process
 	Command  []string          `json:"command"`
 	Network  string            `json:"network"`
 	Env      map[string]string `json:"env"`
@@ -157,7 +158,7 @@ func rendered(a *assignment) ([]webRendered, *webIsolation, error) {
 	}
 	out := []webRendered{}
 	for _, c := range r.Components {
-		v := webRendered{Name: c.Name, Image: c.Image, Command: c.Command, Network: c.Network, Env: c.Env,
+		v := webRendered{Name: c.Name, Image: c.Image, Program: c.Program, Command: c.Command, Network: c.Network, Env: c.Env,
 			Mounts: []string{}, Powers: powers(&c), Files: []webFile{}, TokenDir: c.TokenFile}
 		for _, m := range c.Mounts {
 			text := m.Source + " at " + m.Target

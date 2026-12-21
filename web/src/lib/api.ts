@@ -211,9 +211,21 @@ export interface TestResult {
   steps: { ok: boolean; text: string }[];
 }
 
+// ComponentStatus is how a component runs on the machine: a container, with
+// its image, or a process, with its program.
+export interface ComponentStatus {
+  name: string;
+  image?: string;
+  program?: string;
+  state: string;
+  since: string;
+  error?: string;
+}
+
 export interface RenderedComponent {
   name: string;
   image: string;
+  program?: string;
   command: string[] | null;
   network: string;
   env: Record<string, string> | null;
@@ -291,7 +303,7 @@ export interface Machine extends MachineSummary {
   suspended: boolean;
   revoked_at: string | null;
   machine: MachineFacts;
-  components: { name: string; image: string; state: string; since: string; error?: string }[];
+  components: ComponentStatus[];
   reported_at: string | null;
   clock_off: number;
   profile_description: string;
