@@ -385,7 +385,7 @@ const MaxActivityInterval = 24 * time.Hour
 // its totals goes on with the same source; one that lost them takes a new
 // one. The service keeps at most MaxActivitySources sources for an hour and
 // leaves out the records of more, and of hours before the host joined or of
-// days that ended more than two days ago.
+// days that ended more than five days ago.
 type ActivityHour struct {
 	Start          time.Time `json:"start"`  // a whole hour
 	Source         string    `json:"source"` // at most 64 bytes

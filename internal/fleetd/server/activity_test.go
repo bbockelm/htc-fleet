@@ -215,6 +215,33 @@ func testActivityBytesByDay(t *testing.T) {
 	}
 }
 
+// A machine out of touch over a long weekend sends its hours late, and they
+// count; those of days over more than five days are not taken.
+func TestActivityLateHours(t *testing.T) { synctest.Test(t, testActivityLateHours) }
+
+func testActivityLateHours(t *testing.T) {
+	f := newFleet(t)
+	h := f.joined(f.owner(), "one")
+	time.Sleep(8 * 24 * time.Hour)
+	if err := h.Login(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	today := time.Now().Truncate(24 * time.Hour)
+	b := api.ActivityBatch{StreamID: "s", First: 1, Records: []api.ActivityRecord{
+		{Hour: &api.ActivityHour{Start: today.Add(-5*24*time.Hour - time.Hour), Source: "a", CPUCoreSeconds: 1}},
+		{Hour: &api.ActivityHour{Start: today.Add(-5 * 24 * time.Hour), Source: "a", CPUCoreSeconds: 10}},
+		{Hour: &api.ActivityHour{Start: today.Add(-3 * 24 * time.Hour), Source: "a", CPUCoreSeconds: 100}},
+	}}
+	if _, err := h.SendActivity(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	var m machineActivity
+	f.staff().expect(http.StatusOK, "GET", "/machines/"+h.Token.HostID+"/activity?period=7d", nil, &m)
+	if m.Totals.CPUCoreSeconds != 110 {
+		t.Errorf("core-seconds %d, want those of the last five days, 110", m.Totals.CPUCoreSeconds)
+	}
+}
+
 // A batch is charged by its records, which compress to almost nothing.
 func TestActivityCharged(t *testing.T) { synctest.Test(t, testActivityCharged) }
 

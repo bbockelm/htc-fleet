@@ -21,8 +21,8 @@ const (
 	// of the bytes of the body, which compress well: the work is by record.
 	activityRecordCost = 256
 	// activityLate is how long before today the hours a machine sends may
-	// be of: what owners read of a day changes only for two days.
-	activityLate = 48 * time.Hour
+	// be of: what owners read of a day changes only for five days.
+	activityLate = 5 * 24 * time.Hour
 
 	// stateOff is the state of a time that no record of the machine covers.
 	stateOff = "off"
