@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/bbockelm/htc-fleet/internal/fleetd/notify"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
@@ -219,6 +220,10 @@ func (s *Server) webCreateTeam(w http.ResponseWriter, r *http.Request, q *reques
 		return
 	}
 	s.log.Info("a team was created", "team", t.ID, "by", q.session.Principal)
+	if !q.staff {
+		s.notify.Notify(notify.Notice{Kind: notify.TeamWaiting, Name: t.Title, Link: s.page("/teams/" + t.ID),
+			Detail: "created by " + display(q.session.Name, q.session.Principal)})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"team": webTeam{ID: t.ID, Title: t.Title, Member: true, Lead: true}})
 }
 

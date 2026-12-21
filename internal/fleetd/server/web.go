@@ -570,6 +570,7 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 	state := "joined"
 	if h.State == store.StateAwaiting {
 		state = "awaiting"
+		s.notifyWaiting(h)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"state": state, "machine_id": h.ID})
 }
@@ -753,7 +754,7 @@ func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *req
 	out := map[string]any{
 		"repository": s.repositoryName(), "branch": s.cfg.Git.Branch, "checked_at": timeOrNil(info.Checked),
 		"check_error": info.Failed, "refused_commit": info.BadCommit, "refused_reason": info.BadReason,
-		"keys": keys, "default_profile": s.defaultProfile(s.snapshot()),
+		"keys": keys, "default_profile": s.defaultProfile(s.snapshot()), "notifications": s.notifications(),
 	}
 	if snap := s.snapshot(); snap != nil {
 		releases, profiles := webSnapshot(snap, hosts, s.defaultProfile(snap))

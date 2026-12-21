@@ -525,6 +525,15 @@ export interface Configuration {
   profiles?: Profile[];
   held?: Impact[];
   refusals?: Refusal[];
+  notifications: Notifications;
+}
+
+/** Whether staff are told in Slack when something needs them. */
+export interface Notifications {
+  on: boolean;
+  sent_at: string | null;
+  failed_at: string | null;
+  problem?: string;
 }
 
 /** A machine that refused its configuration, with the commit that gave it. */

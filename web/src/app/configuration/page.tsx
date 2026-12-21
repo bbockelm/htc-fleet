@@ -7,6 +7,7 @@ import { CommitLog } from '@/components/AuditLog';
 import { DataTable } from '@/components/DataTable';
 import { Impacts } from '@/components/Impacts';
 import { Refusals } from '@/components/Refusals';
+import { SlackNotifications } from '@/components/SlackNotifications';
 import { UpdateStatus } from '@/components/UpdateStatus';
 import { Ago, Badge, Card, ErrorText, Facts, Loaded, Notice, Page, SignedElsewhere } from '@/components/ui';
 import { api, type Configuration, type Profile, type Release } from '@/lib/api';
@@ -69,6 +70,7 @@ function InForce({ configuration: c }: { configuration: Configuration }) {
         </button>
         <ErrorText error={check.error} />
       </Card>
+      <SlackNotifications n={c.notifications} />
       {!!c.refusals?.length && (
         <Card title="Machines that refused their configuration">
           <Refusals list={c.refusals} live={c.commit} />

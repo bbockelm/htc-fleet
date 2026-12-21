@@ -135,6 +135,9 @@ var (
 
 	knobPublicLeaderboard = condorconfig.DefineBool("FLEETD_PUBLIC_LEADERBOARD", false, condorconfig.Startup,
 		"Serve the public leaderboard, which anybody may read without signing in.")
+
+	knobSlackWebhookFile = condorconfig.DefineString("FLEETD_SLACK_WEBHOOK_FILE", "", condorconfig.Startup,
+		"File with the address of a Slack incoming webhook, to tell staff what needs them. Off if empty.")
 )
 
 // knob is what every typed knob has.
@@ -159,4 +162,5 @@ var knobs = []knob{
 	knobLogsKeep, knobLogsMachineMB, knobLogsTotalMB,
 	knobActivityKeep, knobActivityMachineMB,
 	knobPublicLeaderboard,
+	knobSlackWebhookFile,
 }
