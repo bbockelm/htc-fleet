@@ -41,6 +41,8 @@ public struct AgentClient {
 
     public func pause() throws { _ = try request("POST", "/pause") }
     public func resume() throws { _ = try request("POST", "/resume") }
+    /// stopConnecting ends the enrollment that this user follows, if there is one.
+    public func stopConnecting() throws { _ = try request("POST", "/stop-connecting") }
 
     /// request sends one HTTP/1.0 request, after which the agent closes the
     /// connection.

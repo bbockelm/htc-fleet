@@ -9,9 +9,12 @@ public struct Glance: Decodable, Equatable {
     public var note: String?
     public var machinePage: String?
     public var connecting: Connecting?
+    /// Who made the owner's pause, if there is one: pausedByYou,
+    /// pausedByOther or pausedByAdministrator.
+    public var pausedBy: String?
 
     public init(service: String? = nil, connected: Bool = false, state: String = Glance.notConnected, reason: String = "",
-                note: String? = nil, machinePage: String? = nil, connecting: Connecting? = nil) {
+                note: String? = nil, machinePage: String? = nil, connecting: Connecting? = nil, pausedBy: String? = nil) {
         self.service = service
         self.connected = connected
         self.state = state
@@ -19,11 +22,33 @@ public struct Glance: Decodable, Equatable {
         self.note = note
         self.machinePage = machinePage
         self.connecting = connecting
+        self.pausedBy = pausedBy
     }
 
     enum CodingKeys: String, CodingKey {
         case service, connected, state, reason, note, connecting
         case machinePage = "machine_page"
+        case pausedBy = "paused_by"
+    }
+
+    public static let pausedByYou = "you"
+    public static let pausedByOther = "another-user"
+    public static let pausedByAdministrator = "administrator"
+
+    /// What the person at the screen may do with the switch.
+    public enum Switch: Equatable {
+        case pause, resume, none
+    }
+
+    /// The switch that the menu offers: none on a Mac that is not connected,
+    /// or that an administrator paused.
+    public var offeredSwitch: Switch {
+        guard connected else { return .none }
+        switch pausedBy {
+        case nil: return .pause
+        case Glance.pausedByAdministrator: return .none
+        default: return .resume
+        }
     }
 
     public static let lending = "lending"
@@ -73,6 +98,9 @@ public struct Connecting: Decodable, Equatable {
         case code, link, expires, note, failed, done
         case acceptedBy = "accepted_by"
     }
+
+    /// Whether it goes on: it has neither failed nor ended in a connection.
+    public var goesOn: Bool { failed == nil && done != true }
 
     /// When the code expires, if it does.
     public var expiry: Date? {

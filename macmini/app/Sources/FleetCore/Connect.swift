@@ -3,6 +3,9 @@ import Foundation
 /// The program that connects this Mac, which root runs.
 public let zygoteProgram = "/opt/htc-zygote/htc-zygote"
 
+/// The program that runs the AppleScript that asks for an administrator.
+public let osascriptProgram = "/usr/bin/osascript"
+
 /// What an administrator approves: htc-zygote connect, as root, for a fleet,
 /// with the user who follows the enrollment in this app.
 public struct AdminCommand: Equatable {
@@ -30,6 +33,9 @@ public struct AdminCommand: Equatable {
     public var appleScript: String {
         "do shell script \(appleScriptString(shell)) with prompt \(appleScriptString(prompt)) with administrator privileges"
     }
+
+    /// The arguments of osascriptProgram that run appleScript.
+    public var osascriptArguments: [String] { ["-e", appleScript] }
 }
 
 /// shellQuote makes a word safe for a POSIX shell.
@@ -40,6 +46,15 @@ public func shellQuote(_ word: String) -> String {
 /// appleScriptString makes text an AppleScript string literal.
 public func appleScriptString(_ text: String) -> String {
     "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+}
+
+/// adminResult reads how osascriptProgram ended: its exit status and what
+/// it wrote to standard error.
+public func adminResult(status: Int32, stderr: String) -> ConnectFlow.AdminResult {
+    if status == 0 { return .ran }
+    // AppleScript's error -128 is the administrator's Cancel.
+    if stderr.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("(-128)") { return .cancelled }
+    return .failed(adminFailure(stderr))
 }
 
 /// The steps of connecting this Mac.
@@ -63,25 +78,56 @@ public struct ConnectFlow: Equatable {
     public private(set) var step: ConnectStep = .idle
     /// What the agent last said, while following.
     public private(set) var connecting: Connecting?
+    /// Whether the Mac waits for staff, while following.
+    public private(set) var waitingForStaff = false
+    /// The address of a link that was left aside, because the person is
+    /// asked about another fleet.
+    public private(set) var ignored: String?
 
     public init() {}
 
-    /// open starts from a link of a fleet's Add a machine page.
+    /// open starts from a link of a fleet's Add a machine page. While the
+    /// person is asked about one fleet, a link to another is left aside.
     public mutating func open(link: URL, glance: Glance?) {
         switch connectLink(link) {
-        case .failure(let e): step = .failed(e.message)
-        case .success(let service): ask(service, glance: glance)
+        case .failure(let e):
+            if case .confirm = step { return }
+            step = .failed(e.message)
+        case .success(let service):
+            if case .confirm(let shown?) = step {
+                if shown != service { ignored = service }
+                return
+            }
+            ask(service, glance: glance)
         }
     }
 
-    /// open starts from the menu: with the fleet that htc-zygote is set up
-    /// for, if there is one.
+    /// open starts from the menu: it follows an enrollment that goes on, or
+    /// a Mac that waits for staff, or else asks with the fleet that
+    /// htc-zygote is set up for, if there is one.
     public mutating func open(glance: Glance?) {
+        if let glance, !glance.connected {
+            let goesOn = glance.connecting.map { $0.goesOn && ($0.acceptedBy == nil || glance.state == Glance.waiting) } ?? false
+            if goesOn || glance.state == Glance.waiting {
+                step = .following(service: glance.service ?? "")
+                connecting = glance.connecting
+                waitingForStaff = glance.state == Glance.waiting
+                ignored = nil
+                return
+            }
+        }
+        startOver(glance: glance)
+    }
+
+    /// startOver asks again, whatever went before.
+    public mutating func startOver(glance: Glance?) {
         ask(glance?.service.flatMap(fleetAddress), glance: glance)
     }
 
     private mutating func ask(_ service: String?, glance: Glance?) {
         connecting = nil
+        waitingForStaff = false
+        ignored = nil
         if let glance, glance.connected, let now = glance.service {
             if service == nil || service == now {
                 step = .connected(service: now)
@@ -118,27 +164,43 @@ public struct ConnectFlow: Equatable {
         }
     }
 
-    /// update follows the agent while it connects.
+    /// update follows the agent while it connects. It ends when the agent
+    /// no longer connects: once the Mac is connected, the enrollment failed,
+    /// staff's wait ended, or the agent started again and lost it.
     public mutating func update(_ glance: Glance) {
         guard case .following(let service) = step else { return }
+        let waited = waitingForStaff || connecting?.acceptedBy != nil
         connecting = glance.connecting
+        waitingForStaff = glance.state == Glance.waiting
         if glance.connected || glance.connecting?.done == true {
             step = .connected(service: glance.service ?? service)
         } else if let failed = glance.connecting?.failed {
             step = .failed(failed)
+        } else if waitingForStaff {
+            return
+        } else if waited || glance.connecting?.acceptedBy != nil {
+            step = .failed(glance.reason.isEmpty ? "Staff did not approve this Mac." : glance.reason)
+        } else if glance.connecting == nil {
+            step = .failed("Connecting stopped before this Mac was connected.")
         }
     }
 
     public mutating func cancel() {
         step = .idle
         connecting = nil
+        waitingForStaff = false
+        ignored = nil
     }
 }
 
 /// adminFailure makes the error text of a command that ran as root fit to
-/// show.
+/// show. osascript writes it as "0:123: execution error: TEXT (1)".
 public func adminFailure(_ text: String) -> String {
     var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let range = s.range(of: "execution error: ") { s = String(s[range.upperBound...]) }
+    if s.hasSuffix(")"), let open = s.lastIndex(of: "("), s[s.index(after: open)..<s.index(before: s.endIndex)].allSatisfy({ $0 == "-" || $0.isNumber }) {
+        s = String(s[..<open]).trimmingCharacters(in: .whitespaces)
+    }
     if let line = s.split(separator: "\n").last { s = String(line) }
     if s.hasPrefix("htc-zygote: ") { s.removeFirst("htc-zygote: ".count) }
     return s.isEmpty ? "Connecting did not work." : sentence(s)

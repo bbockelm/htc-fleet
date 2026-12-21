@@ -101,13 +101,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let note = g.note { line(note) }
         }
         menu.addItem(.separator())
-        if !connected { action("Connect This Mac…", #selector(openConnect)) }
-        if let g = glance, g.connected {
-            if g.state == Glance.paused {
-                action("Resume Lending", #selector(resume))
-            } else {
-                action("Pause Lending", #selector(pause))
-            }
+        if !connected, glance?.state != Glance.waiting { action("Connect This Mac…", #selector(openConnect)) }
+        switch glance?.offeredSwitch ?? .none {
+        case .pause: action("Pause Lending", #selector(pause))
+        case .resume: action("Resume Lending", #selector(resume))
+        case .none: break
         }
         if browsable(glance?.machinePage) != nil { action("Open Machine Page", #selector(openMachinePage)) }
         menu.addItem(.separator())

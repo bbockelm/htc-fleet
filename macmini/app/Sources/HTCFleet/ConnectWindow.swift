@@ -18,7 +18,7 @@ final class ConnectWindow {
     }
 
     func show(glance: Glance?) {
-        model.open { $0.open(glance: glance) }
+        model.open(glance: glance)
         present()
     }
 
@@ -30,6 +30,9 @@ final class ConnectWindow {
             w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(rootView: ConnectView(model: model, close: { [weak w] in w?.close() }))
             w.center()
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+                self?.model.hidden()
+            }
             window = w
         }
         NSApp.activate()
@@ -44,16 +47,43 @@ final class ConnectModel: ObservableObject {
     @Published var typed = ""
     private let agent: AgentClient
     private var timer: Timer?
+    private var shown = false
+    /// The process that asks for an administrator, and whether the person
+    /// cancelled it.
+    private var asking: Process?
+    private var cancelled = false
 
     init(agent: AgentClient) {
         self.agent = agent
     }
 
-    func open(_ f: (inout ConnectFlow) -> Void) {
-        if case .authorizing = flow.step { return } // the dialog is up
-        if case .following = flow.step { return }
-        f(&flow)
-        typed = ""
+    /// open shows the window again: it goes on with what it does, or
+    /// starts with f.
+    func open(_ f: ((inout ConnectFlow) -> Void)?) {
+        shown = true
+        switch flow.step {
+        case .authorizing: break // the dialog is up
+        case .following: poll()
+        default:
+            let before = flow.step
+            f?(&flow)
+            if flow.step != before { typed = "" }
+        }
+        follow()
+    }
+
+    /// open from the menu keeps a question that is asked.
+    func open(glance: Glance?) {
+        if case .confirm = flow.step {
+            open(nil)
+        } else {
+            open { $0.open(glance: glance) }
+        }
+    }
+
+    /// hidden is the window's closing: nothing is followed while it is closed.
+    func hidden() {
+        shown = false
         follow()
     }
 
@@ -67,31 +97,48 @@ final class ConnectModel: ObservableObject {
     /// the password.
     func confirm() {
         guard let command = flow.confirm(address: typed, uid: getuid()) else { return }
-        let source = command.appleScript
-        Thread.detachNewThread { [weak self] in
-            var error: NSDictionary?
-            NSAppleScript(source: source)?.executeAndReturnError(&error)
-            let result: ConnectFlow.AdminResult
-            if let error {
-                if (error[NSAppleScript.errorNumber] as? Int) == -128 {
-                    result = .cancelled
-                } else {
-                    result = .failed(adminFailure(error[NSAppleScript.errorMessage] as? String ?? ""))
-                }
-            } else {
-                result = .ran
-            }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: osascriptProgram)
+        p.arguments = command.osascriptArguments
+        let errors = Pipe()
+        p.standardError = errors
+        p.standardOutput = FileHandle.nullDevice
+        do {
+            try p.run()
+        } catch {
+            flow.authorized(.failed(error.localizedDescription))
+            return
+        }
+        asking = p
+        cancelled = false
+        DispatchQueue.global().async { [weak self] in
+            let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            p.waitUntilExit()
             DispatchQueue.main.async {
-                self?.flow.authorized(result)
-                self?.poll()
-                self?.follow()
+                guard let self else { return }
+                let result = self.cancelled ? .cancelled : adminResult(status: p.terminationStatus, stderr: text)
+                self.asking = nil
+                self.flow.authorized(result)
+                self.poll()
+                self.follow()
             }
         }
     }
 
+    /// cancelAuthorizing takes the administrator's dialog away. A command
+    /// that was approved already goes on as root, and the window follows
+    /// it when it opens again.
+    func cancelAuthorizing() {
+        cancelled = true
+        asking?.terminate()
+    }
+
     func tryAgain() {
         flow.cancel()
-        open { $0.open(glance: try? agent.glance()) }
+        let glance = try? agent.glance()
+        flow.startOver(glance: glance)
+        typed = ""
+        follow()
     }
 
     func cancel() {
@@ -100,10 +147,18 @@ final class ConnectModel: ObservableObject {
         follow()
     }
 
-    /// follow asks the agent every two seconds while it connects.
+    /// stop ends the enrollment that this window follows.
+    func stop() {
+        try? agent.stopConnecting()
+        flow.cancel()
+        follow()
+    }
+
+    /// follow asks the agent every two seconds while it connects and the
+    /// window is open.
     private func follow() {
         let following: Bool
-        if case .following = flow.step { following = true } else { following = false }
+        if case .following = flow.step { following = shown } else { following = false }
         if following, timer == nil {
             timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
         } else if !following {
@@ -145,8 +200,12 @@ struct ConnectView: View {
                     .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.12)))
             } else {
-                Text("Enter the address of the fleet, as its Add a machine page shows it.")
+                Text("Enter the address of the fleet, or click Add this Mac on the fleet's Add a machine page.")
                 TextField("https://fleet.example.org", text: $model.typed).textFieldStyle(.roundedBorder)
+            }
+            if let other = model.flow.ignored {
+                Text("A link to another fleet, \(hostOf(other)), was left aside. To connect to that fleet instead, click Cancel and open its link again.")
+                    .font(.callout).foregroundStyle(.orange)
             }
             Text("Connect only to a fleet that you know. Jobs from that fleet run on this Mac while nobody uses it. You can pause it at any time from the menu bar.")
                 .font(.callout).foregroundStyle(.secondary)
@@ -162,6 +221,7 @@ struct ConnectView: View {
                 ProgressView().controlSize(.small)
                 Text("Waiting for an administrator to approve, and for the fleet…")
             }
+            buttons { Button("Cancel") { model.cancelAuthorizing() }.keyboardShortcut(.cancelAction) }
         case .following(let service):
             following(service)
         case .connected(let service):
@@ -180,9 +240,9 @@ struct ConnectView: View {
 
     @ViewBuilder private func following(_ service: String) -> some View {
         let c = model.flow.connecting
-        if let owner = c?.acceptedBy {
+        if c?.acceptedBy != nil || model.flow.waitingForStaff {
             Text("Waiting for staff").font(.title2.bold())
-            Text("Accepted by \(owner). Staff of \(hostOf(service)) have to approve this Mac too. It connects by itself once they do; you may close this window.")
+            Text("\(c?.acceptedBy.map { "Accepted by \($0). " } ?? "")Staff of \(hostOf(service)) have to approve this Mac. It connects by itself once they do; you may close this window.")
             buttons { Button("Close", action: close).keyboardShortcut(.defaultAction) }
         } else if let code = c?.code {
             Text("Sign in to approve this Mac").font(.title2.bold())
@@ -194,7 +254,9 @@ struct ConnectView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             if let note = c?.note { Text(note).font(.callout) }
-            buttons {
+            HStack {
+                Button("Cancel") { model.stop(); close() }
+                Spacer()
                 Button("Copy Code") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(code, forType: .string)
@@ -203,12 +265,14 @@ struct ConnectView: View {
                     if let url = browsable(c?.link) { NSWorkspace.shared.open(url) }
                 }.keyboardShortcut(.defaultAction).disabled(browsable(c?.link) == nil)
             }
+            .padding(.top, 6)
         } else {
             Text("Connecting to \(hostOf(service))").font(.title2.bold())
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text(c?.note ?? "Getting a code from the fleet…")
             }
+            buttons { Button("Cancel") { model.stop(); close() }.keyboardShortcut(.cancelAction) }
         }
     }
 
