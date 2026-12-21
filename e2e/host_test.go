@@ -227,6 +227,11 @@ func TestHost(t *testing.T) {
 		t.Errorf("in the component: %v\n%s", err, out)
 	}
 	eventually(t, "release in effect", func() bool { return status().Generation != "" })
+	// Of /proc/sys and /sys, the agent may write AppArmor's files alone.
+	if out, err := m.try(`nsenter -t "$(systemctl show -p MainPID --value htc-zygote)" -m sh -c ` +
+		`'! test -w /proc/sys/vm/swappiness && ! test -w /sys/kernel/mm && { ! test -d /sys/kernel/security || test -w /sys/kernel/security; }'`); err != nil {
+		t.Errorf("what the agent may write: %v\n%s", err, out)
+	}
 	if st := status(); st.SelfUpdate != api.SelfUpdateOn || st.Machine.Zygote != "v1" || st.UpdateError != "" {
 		t.Errorf("status %+v", st)
 	}
