@@ -33,7 +33,8 @@ type webContributor struct {
 // webBoardSelf is how the person who reads the leaderboard appears on it.
 type webBoardSelf struct {
 	Shown    bool   `json:"shown"`
-	Name     string `json:"name"` // what they chose, or else their own
+	Name     string `json:"name"`   // what they chose, or else their own
+	Public   bool   `json:"public"` // whether the public leaderboard shows it too
 	Hidden   bool   `json:"hidden"`
 	Machines int    `json:"machines"` // that they have in the fleet
 }
@@ -88,7 +89,8 @@ func (s *Server) webBoard(w http.ResponseWriter, r *http.Request, q *request) {
 		return ranked{e.webContribution, e.Name + "\x00" + e.principal, e.Hidden, &e.Rank}
 	})
 	mine := names[me]
-	self := webBoardSelf{Shown: mine.Shown, Name: cmp.Or(mine.Name, boardNameOf(q.session.Name)), Hidden: mine.Hidden, Machines: has[me].listed().Machines}
+	self := webBoardSelf{Shown: mine.Shown, Name: cmp.Or(mine.Name, boardNameOf(q.session.Name)), Public: mine.Public, Hidden: mine.Hidden,
+		Machines: has[me].listed().Machines}
 	writeJSON(w, http.StatusOK, map[string]any{"period": period, "by": by, "entries": entries, "you": self})
 }
 
@@ -132,8 +134,9 @@ func boardNameOf(name string) string {
 // webSetBoardName sets how the person appears on the leaderboard.
 func (s *Server) webSetBoardName(w http.ResponseWriter, r *http.Request, q *request) {
 	var ask struct {
-		Shown bool   `json:"shown"`
-		Name  string `json:"name"`
+		Shown  bool   `json:"shown"`
+		Name   string `json:"name"`
+		Public bool   `json:"public"` // only with shown
 	}
 	if !readJSON(w, r, 4096, &ask) {
 		return
@@ -144,11 +147,15 @@ func (s *Server) webSetBoardName(w http.ResponseWriter, r *http.Request, q *requ
 			"The name must have 1 to %d characters, at least one a letter or a digit, and no line breaks, control characters or blank characters.", store.MaxBoardName))
 		return
 	}
-	if err := s.store.SetBoardName(r.Context(), q.actor(), ask.Name, ask.Shown); err != nil {
+	err := s.store.SetBoardName(r.Context(), q.actor(), ask.Name, ask.Shown, ask.Public)
+	switch {
+	case errors.Is(err, store.ErrPublicUnshown):
+		webError(w, http.StatusUnprocessableEntity, "not_shown", "The public leaderboard shows your name only if the leaderboard shows it.")
+	case err != nil:
 		s.webFail(w, r, err)
-		return
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
 // webHideOnBoard takes a person off the leaderboard, or puts them back.

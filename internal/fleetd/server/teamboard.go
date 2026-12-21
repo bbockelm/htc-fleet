@@ -131,7 +131,7 @@ func (s *Server) webTeamBoard(w http.ResponseWriter, r *http.Request, q *request
 	if !ok {
 		return
 	}
-	entries, err := s.teamEntries(ctx, q, unit == "institutions", period)
+	entries, err := s.teamEntries(ctx, q.session.Principal, q.staff, unit == "institutions", period)
 	if err != nil {
 		s.webFail(w, r, err)
 		return
@@ -142,17 +142,18 @@ func (s *Server) webTeamBoard(w http.ResponseWriter, r *http.Request, q *request
 	writeJSON(w, http.StatusOK, map[string]any{"unit": unit, "period": period, "by": by, "entries": entries})
 }
 
-// teamEntries are the entries of the teams, or the institutions, that q may
-// see, without ranks.
-func (s *Server) teamEntries(ctx context.Context, q *request, byInstitution bool, period string) ([]webBoardEntry, error) {
+// teamEntries are the entries of the teams, or the institutions, that a
+// reader may see, without ranks. Staff also see the teams that are not
+// visible. Mine is of the teams of reader, if there is one.
+func (s *Server) teamEntries(ctx context.Context, reader string, staff, byInstitution bool, period string) ([]webBoardEntry, error) {
 	teams, err := s.store.Teams(ctx)
 	var insts map[string]*store.Institution
-	var mine map[string]bool
+	mine := map[string]bool{}
 	if err == nil {
 		insts, err = s.institutionsByID(ctx)
 	}
-	if err == nil {
-		mine, err = s.store.Memberships(ctx, q.session.Principal)
+	if err == nil && reader != "" {
+		mine, err = s.store.Memberships(ctx, reader)
 	}
 	if err != nil {
 		return nil, err
@@ -160,7 +161,7 @@ func (s *Server) teamEntries(ctx context.Context, q *request, byInstitution bool
 	// Only its visible teams count toward an institution.
 	shown, instOf := map[string]bool{}, map[string]string{}
 	for _, t := range teams {
-		shown[t.ID] = t.Visible || q.staff && !byInstitution
+		shown[t.ID] = t.Visible || staff && !byInstitution
 		instOf[t.ID] = t.InstitutionID
 	}
 	has, err := s.lentBy(ctx, func(m store.Lender) string {

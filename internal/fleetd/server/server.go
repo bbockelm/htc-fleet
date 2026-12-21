@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -60,6 +61,9 @@ type Options struct {
 	// was built with, in tests.
 	mac     *builds.MacPackage
 	windows *builds.WindowsPackage
+	// pages replace the web interface that the program was built with, in
+	// tests.
+	pages fs.FS
 }
 
 // These are fixed.
@@ -148,7 +152,7 @@ type Server struct {
 	// knownLimit instead.
 	enrollLimit, registerLimit, networkLimit, failLimit *limiter
 	webhookLimit, loginLimit, codeLimit, downloadLimit  *limiter
-	distressLimit                                       *limiter
+	distressLimit, publicLimit                          *limiter
 	knownLimit                                          *limiter // by host and network
 	testLimit                                           *limiter // by person
 	probe                                               *prober
@@ -164,6 +168,8 @@ type Server struct {
 	activityIntake          *intake
 	reading                 chan struct{} // holds one for each reader of logs
 	exporting               chan struct{} // holds one for each export of the audit log
+
+	public publicAnswers // of the public leaderboard
 
 	refusalLimit, allRefusals *limiter // of entries in the audit log
 	revokedLimit              *limiter
@@ -227,6 +233,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		poolLimit:     newLimiter(1, 10),
 		downloadLimit: newLimiter(300, 300),
 		distressLimit: newLimiter(30, 30),
+		publicLimit:   newLimiter(publicPerMinute, publicPerMinute),
 		testLimit:     newLimiter(testsPerMinute, testsBurst),
 		probe:         newProber(),
 
@@ -274,6 +281,9 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		}
 	}
 	files, err := webui.Export()
+	if opts.pages != nil {
+		files = opts.pages
+	}
 	if err == nil {
 		s.pages, err = webui.New(files)
 	}

@@ -67,6 +67,9 @@ type Config struct {
 	ZygoteDir string `json:"zygote_dir"`
 	// Advertise is set only by the HTCondor form.
 	Advertise Advertise `json:"-"`
+	// PublicLeaderboard serves the leaderboard to anybody, without signing
+	// in. Set only by the HTCondor form.
+	PublicLeaderboard bool `json:"-"`
 
 	// AllowPlainHTTP permits an http public URL that is not loopback. Only
 	// the demo sets it.

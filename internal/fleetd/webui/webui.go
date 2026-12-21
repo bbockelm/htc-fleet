@@ -105,6 +105,20 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	h.notFound(w, r, name)
+}
+
+// NotFound answers r as h answers for a page or a file that it does not have.
+func NotFound(h http.Handler, w http.ResponseWriter, r *http.Request) {
+	p, ok := h.(*handler)
+	if !ok {
+		h.ServeHTTP(w, r) // without an export, nothing is found
+		return
+	}
+	p.notFound(w, r, strings.TrimPrefix(r.URL.Path, "/"))
+}
+
+func (h *handler) notFound(w http.ResponseWriter, r *http.Request, name string) {
 	if strings.HasPrefix(name, "_next/") || path.Ext(name) != "" {
 		http.Error(w, "not found", http.StatusNotFound)
 		return

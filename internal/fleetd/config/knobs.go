@@ -132,6 +132,9 @@ var (
 		"How long what machines did is kept by the minute and by the hour. Totals by the day are kept for good.")
 	knobActivityMachineMB = condorconfig.DefineInt("FLEETD_ACTIVITY_MACHINE_MB", 10, condorconfig.Startup,
 		"What one machine did by the minute, in MB.")
+
+	knobPublicLeaderboard = condorconfig.DefineBool("FLEETD_PUBLIC_LEADERBOARD", false, condorconfig.Startup,
+		"Serve the public leaderboard, which anybody may read without signing in.")
 )
 
 // knob is what every typed knob has.
@@ -155,4 +158,5 @@ var knobs = []knob{
 	knobAdvertise, knobCollectorHost, knobUpdateInterval, knobTokenDirectory,
 	knobLogsKeep, knobLogsMachineMB, knobLogsTotalMB,
 	knobActivityKeep, knobActivityMachineMB,
+	knobPublicLeaderboard,
 }

@@ -76,6 +76,18 @@ describe('AppShell', () => {
     expect(link).toHaveAttribute('href', '/info');
     expect(link).toHaveAttribute('aria-current', 'page');
   });
+  it('shows a public page to anybody, without the menu or a sign-in', async () => {
+    show(out, '/public/leaderboard');
+    expect(await screen.findByText('the page')).toBeInTheDocument();
+    expect(screen.queryByRole('navigation')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull();
+    expect(api.session).not.toHaveBeenCalled();
+  });
+  it('asks a visitor to sign in for a page that only begins like a public one', async () => {
+    show(out, '/publicity');
+    expect(await screen.findByRole('link', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.queryByText('the page')).toBeNull();
+  });
   it('shows staff how many machines wait', async () => {
     show({ ...out, signed_in: true, staff: true, awaiting: 2 }, '/fleet');
     expect(await screen.findByText('the page')).toBeInTheDocument();

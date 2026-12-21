@@ -113,6 +113,7 @@ var rules = map[string]access{
 	"POST /web/v1/leaderboard/people":         staffOnly,
 	"POST /web/v1/me/leaderboard":             signedIn,
 	"GET /web/v1/leaderboard/teams":           signedIn,
+	"GET /web/v1/public/leaderboard":          anyone,
 	"GET /web/v1/lists":                       staffOnly,
 	"POST /web/v1/lists":                      staffOnly,
 	"POST /web/v1/lists/check":                staffOnly,
@@ -128,6 +129,7 @@ var rules = map[string]access{
 	"GET /web/v1/audit":                       staffOnly,
 	"GET /web/v1/audit/export":                staffOnly,
 	" /web/":                                  anyone,
+	" /public/":                               anyone,
 	" /":                                      anyone,
 }
 

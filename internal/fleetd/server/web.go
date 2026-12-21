@@ -83,12 +83,17 @@ func (s *Server) webNotFound(w http.ResponseWriter, _ *http.Request, _ *request)
 }
 
 func (s *Server) webPages(w http.ResponseWriter, r *http.Request, _ *request) {
+	s.servePages(w, r, s.pages.ServeHTTP)
+}
+
+// servePages lets serve answer a request to read a page.
+func (s *Server) servePages(w http.ResponseWriter, r *http.Request, serve http.HandlerFunc) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.pages.ServeHTTP(w, r)
+	serve(w, r)
 }
 
 type webSessionInfo struct {
@@ -120,6 +125,8 @@ type webSessionInfo struct {
 	// whose MSI is not signed.
 	Windows  *webWindows `json:"windows,omitempty"`
 	Awaiting int         `json:"awaiting,omitempty"` // for staff
+	// PublicBoard says that the public leaderboard is on.
+	PublicBoard bool `json:"public_board,omitempty"`
 }
 
 // webMacPackage is htc-zygote, htc-mac and HTCondor in one package for Macs.
@@ -152,7 +159,7 @@ type webPackage struct {
 }
 
 func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) {
-	out := webSessionInfo{Version: version.Version, Service: s.cfg.PublicURL, ReleaseKeys: []string{}}
+	out := webSessionInfo{Version: version.Version, Service: s.cfg.PublicURL, ReleaseKeys: []string{}, PublicBoard: s.cfg.PublicLeaderboard}
 	for _, k := range s.cfg.Keys() {
 		out.ReleaseKeys = append(out.ReleaseKeys, release.FormatPublicKey(k))
 	}

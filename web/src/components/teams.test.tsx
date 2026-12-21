@@ -123,7 +123,7 @@ describe('Leaderboard', () => {
   const people: PeopleBoard = {
     period: '7d',
     by: 'gpu',
-    you: { shown: false, name: 'Olive Ortiz', hidden: false, machines: 1 },
+    you: { shown: false, name: 'Olive Ortiz', public: false, hidden: false, machines: 1 },
     entries: [
       { rank: 1, you: false, name: 'Chen Lab GPU crew', gpu_hours: 40, core_hours: 400, hours: 90, ...lent, jobs: 12345 },
       { rank: 2, you: true, gpu_hours: 0, core_hours: 300, hours: 80, ...lent, gpus: false, products: ['Workstation'] },
@@ -155,7 +155,43 @@ describe('Leaderboard', () => {
     fireEvent.click(screen.getByLabelText('Show my name on the leaderboard'));
     fireEvent.change(name, { target: { value: ' Olive O. ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(set).toHaveBeenCalledWith(true, 'Olive O.'));
+    await waitFor(() => expect(set).toHaveBeenCalledWith(true, 'Olive O.', false));
+    // Without a public leaderboard, there is no choice of one.
+    expect(screen.queryByLabelText('Also show it on the public leaderboard')).toBeNull();
+  });
+  it('shows the name on the public leaderboard only if it is shown', async () => {
+    vi.spyOn(api, 'session').mockResolvedValue({ signed_in: true, name: 'Olive', staff: false, may_enroll: true, provider: 'idp', version: 'v1', public_board: true });
+    vi.spyOn(api, 'peopleBoard').mockResolvedValue(people);
+    const set = vi.spyOn(api, 'setBoardName').mockResolvedValue({});
+    show(<Leaderboard />);
+    const publicToo = await screen.findByLabelText('Also show it on the public leaderboard');
+    expect(publicToo).toBeDisabled();
+    expect(publicToo).not.toBeChecked();
+    fireEvent.click(screen.getByLabelText('Show my name on the leaderboard'));
+    expect(publicToo).toBeEnabled();
+    fireEvent.click(publicToo);
+    fireEvent.change(screen.getByLabelText('Name to show'), { target: { value: 'Olive O.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(set).toHaveBeenLastCalledWith(true, 'Olive O.', true));
+    // Not shown, the name is not public either, whatever the box said.
+    fireEvent.click(screen.getByLabelText('Show my name on the leaderboard'));
+    expect(publicToo).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(set).toHaveBeenLastCalledWith(false, 'Olive O.', false));
+    // Only staff are pointed to it.
+    expect(screen.queryByRole('link', { name: 'Public leaderboard' })).toBeNull();
+  });
+  it('points staff to the public leaderboard when it is on', async () => {
+    const s = { signed_in: true, name: 'Stan', staff: true, may_enroll: true, provider: 'idp', version: 'v1' };
+    const session = vi.spyOn(api, 'session').mockResolvedValue(s);
+    vi.spyOn(api, 'peopleBoard').mockResolvedValue(people);
+    const { unmount } = show(<Leaderboard />);
+    await screen.findByText('Chen Lab GPU crew');
+    expect(screen.queryByRole('link', { name: 'Public leaderboard' })).toBeNull();
+    unmount();
+    session.mockResolvedValue({ ...s, public_board: true });
+    show(<Leaderboard />);
+    expect(await screen.findByRole('link', { name: 'Public leaderboard' })).toHaveAttribute('href', '/public/leaderboard');
   });
   it('lets staff hide a person', async () => {
     session(true);
