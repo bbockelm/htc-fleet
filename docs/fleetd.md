@@ -622,7 +622,7 @@ meet become one; a time shorter than 10 seconds that meets none of its state
 is left out. A machine counts an hour by source, such as one run of its
 sampler, and sends each source's totals for the hour so far; the service keeps
 the largest of each, so a record sent twice counts once. Hours of days that
-ended more than two days ago are not taken. An hour adds up to no more than
+ended more than five days ago are not taken. An hour adds up to no more than
 the machine says it can do: an hour of states, 3600 core-seconds for each
 processor core it reports (at most 512, or 8 if it reports none), 3600
 GPU-seconds for each GPU (at most 64), 100,000 jobs and 100 Gbit/s each way.
