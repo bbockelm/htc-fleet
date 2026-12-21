@@ -2,6 +2,8 @@
 
 // Package mac installs the htc-mac package on this Mac, connects it to a
 // fleet service, and runs the chtc-mac release on it, as a lab's Mac does.
+// Without System Integrity Protection, as on GitHub's runners, it requires
+// instead that the guard refuses to start and that the service hears why.
 // It changes the Mac for good: run it only on a machine made for the test,
 // such as a CI runner.
 //
@@ -56,6 +58,7 @@ func TestMacPackage(t *testing.T) {
 	if pkg == "" {
 		t.Skip("E2E_MAC_PKG is not set. The test installs that package on this Mac, for good.")
 	}
+	protected := sipOn(t)
 	dir := t.TempDir()
 	releaseDir, components := chtcMac(t, dir)
 
@@ -106,8 +109,13 @@ func TestMacPackage(t *testing.T) {
 		}
 	})
 
-	// Every component runs, as the service hears it.
 	var m machineInfo
+	if !protected {
+		refusesWithoutSIP(t, stan, machine)
+		return
+	}
+
+	// Every component runs, as the service hears it.
 	eventually(t, "every component of chtc-mac running", 10*time.Minute, func() (bool, string) {
 		stan.get(machine, &m)
 		return m.running(components), m.describe()
@@ -270,13 +278,17 @@ func enroll(t *testing.T, owner *person) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var said bytes.Buffer
-	cmd.Stderr = &said
+	// The goroutine writes said until scanned is closed; enroll's errors go
+	// to stderr.
+	var said, stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	codes := make(chan string, 1)
+	codes, scanned := make(chan string, 1), make(chan struct{})
 	go func() {
+		defer close(scanned)
+		defer close(codes)
 		lines, asked := bufio.NewScanner(stdout), false
 		for lines.Scan() {
 			line := strings.TrimSpace(lines.Text())
@@ -289,20 +301,21 @@ func enroll(t *testing.T, owner *person) string {
 				asked = false
 			}
 		}
-		close(codes)
 	}()
 	code, ok := <-codes
 	if !ok {
-		_ = cmd.Wait()
-		t.Fatalf("htc-zygote enroll showed no code:\n%s", said.String())
+		<-scanned
+		err := cmd.Wait()
+		t.Fatalf("htc-zygote enroll showed no code: %v\n%s%s", err, said.String(), stderr.String())
 	}
 	var answer struct {
 		State     string `json:"state"`
 		MachineID string `json:"machine_id"`
 	}
 	owner.post("/enrollments/"+url.PathEscape(code), map[string]any{"accept": true, "label": "CI Mac"}, &answer)
+	<-scanned // all of stdout is read before Wait closes it
 	if err := cmd.Wait(); err != nil || !strings.Contains(said.String(), "This machine is enrolled.") || answer.MachineID == "" {
-		t.Fatalf("htc-zygote enroll: %v, %+v\n%s", err, answer, said.String())
+		t.Fatalf("htc-zygote enroll: %v, %+v\n%s%s", err, answer, said.String(), stderr.String())
 	}
 	return answer.MachineID
 }
@@ -421,6 +434,43 @@ func (p *person) post(path string, body, out any) {
 	}
 }
 
+// sipOn says whether System Integrity Protection is on, as csrutil says. On
+// GitHub's runners it is off, and cannot be turned on.
+func sipOn(t *testing.T) bool {
+	out, err := exec.CommandContext(t.Context(), "csrutil", "status").CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	t.Log(text)
+	switch {
+	case err == nil && strings.Contains(text, "status: enabled."):
+		return true
+	case err == nil && strings.Contains(text, "status: disabled."):
+		return false
+	}
+	t.Fatalf("csrutil status: %v: %s", err, text)
+	return false
+}
+
+// refusesWithoutSIP checks a Mac without System Integrity Protection: the
+// machine has chtc-mac and a pool token, the guard refuses to start and the
+// service hears why, and HTCondor does not start.
+func refusesWithoutSIP(t *testing.T, stan *person, machine string) {
+	t.Helper()
+	const why = "this Mac takes no jobs while System Integrity Protection is off"
+	var m machineInfo
+	eventually(t, "the guard's refusal, as the service hears it", 5*time.Minute, func() (bool, string) {
+		stan.get(machine, &m)
+		return m.failed("guard", why), m.describe()
+	})
+	if !strings.HasPrefix(m.Release, "chtc-mac ") || len(m.PoolTokens) == 0 {
+		t.Errorf("the machine has %q and %d pool tokens: %s", m.Release, len(m.PoolTokens), m.describe())
+	}
+	for _, program := range []string{"condor_master", "condor_startd"} {
+		if p := pid(t, program); p != 0 {
+			t.Errorf("%s runs (%d) without the guard", program, p)
+		}
+	}
+}
+
 // machineInfo is what the service says of the machine.
 type machineInfo struct {
 	State struct {
@@ -434,6 +484,19 @@ type machineInfo struct {
 		State   string `json:"state"`
 		Error   string `json:"error"`
 	} `json:"components"`
+	PoolTokens []struct {
+		ID string `json:"id"`
+	} `json:"pool_tokens"`
+}
+
+// failed says whether the component failed with an error that has why in it.
+func (m *machineInfo) failed(name, why string) bool {
+	for _, c := range m.Components {
+		if c.Name == name {
+			return c.State == "failed" && strings.Contains(c.Error, why)
+		}
+	}
+	return false
 }
 
 // running says whether the machine runs the components, each of them.

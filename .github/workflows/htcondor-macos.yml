@@ -7,7 +7,9 @@ name: HTCondor for macOS
 #
 # On main and on pull requests that touch the Mac's side, it also installs the
 # package with this HTCondor on the runner, connects it to a test htc-fleetd,
-# and runs the chtc-mac release until HTCondor is up (e2e/mac).
+# and assigns it the chtc-mac release (e2e/mac). The runners have System
+# Integrity Protection off, so the test requires that the guard refuses and
+# that the service hears why.
 
 on:
   workflow_call:
