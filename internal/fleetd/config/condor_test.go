@@ -121,6 +121,7 @@ func TestKnobDefaults(t *testing.T) {
 		"FLEETD_MACHINE_LOGS_TOTAL_MB":   c.Logs.TotalMB == 20_000,
 		"FLEETD_ZYGOTE_DIR":              c.ZygoteDir == "",
 		"FLEETD_ADVERTISE_HOSTS":         reflect.ValueOf(c.Advertise).IsZero(),
+		"FLEETD_PUBLIC_LEADERBOARD":      !c.PublicLeaderboard,
 		"warnings":                       len(c.Warnings()) == 0,
 	} {
 		if !ok {
@@ -178,6 +179,7 @@ func TestKnobs(t *testing.T) {
 		{"FLEETD_DATA_DIR =\nSPOOL = /var/lib/x", func(c *Config) bool { return c.DataDir == "/var/lib/x" }},
 		{"FLEETD_DATA_DIR = /var/lib/y\nSPOOL = /var/lib/x", func(c *Config) bool { return c.DataDir == "/var/lib/y" }},
 		{"FLEETD_ZYGOTE_DIR = /z", func(c *Config) bool { return c.ZygoteDir == "/z" }},
+		{"FLEETD_PUBLIC_LEADERBOARD = true", func(c *Config) bool { return c.PublicLeaderboard }},
 		{"FLEETD_OAUTH2_CLIENT_SECRET_FILE = secret", func(c *Config) bool { return c.OIDC.ClientSecretFile == "secret" }},
 		{"FLEETD_OAUTH2_SCOPES = openid email\n", func(c *Config) bool { return slices.Equal(c.OIDC.Scopes, []string{"openid", "email"}) }},
 		{"FLEETD_OAUTH2_IDENTITY_CLAIM = eppn\nFLEETD_OAUTH2_GROUPS_CLAIM = isMemberOf", func(c *Config) bool {

@@ -394,11 +394,13 @@ CREATE INDEX IF NOT EXISTS activity_daily_owner ON activity_daily(owner, day_ms)
 -- Holds all that the leaderboard sums.
 DROP INDEX IF EXISTS activity_daily_sums;
 CREATE INDEX IF NOT EXISTS activity_daily_board ON activity_daily(host_id, day_ms, working_ms, ready_ms, cpu_core_s, gpu_s, jobs_done);
--- How people appear on the leaderboard of people. hidden is set by staff.
+-- How people appear on the leaderboard of people. hidden is set by staff;
+-- public, only with shown, puts the name on the public leaderboard too.
 CREATE TABLE IF NOT EXISTS leaderboard_names (
 	principal    TEXT PRIMARY KEY,
 	display_name TEXT NOT NULL,
 	shown        INTEGER NOT NULL DEFAULT 0,
+	public       INTEGER NOT NULL DEFAULT 0,
 	hidden       INTEGER NOT NULL DEFAULT 0,
 	updated_at   INTEGER NOT NULL
 );
@@ -419,6 +421,8 @@ var addedColumns = []struct{ table, column string }{
 	// The commit that assigned what a host was told is not known for what
 	// it was told before.
 	{"host_desired", "commit_id TEXT NOT NULL DEFAULT ''"},
+	// Nobody chose the public leaderboard before there was one.
+	{"leaderboard_names", "public INTEGER NOT NULL DEFAULT 0"},
 }
 
 // wipeHook, when set, runs before each step of wiping the sessions of an

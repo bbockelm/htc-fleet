@@ -13,6 +13,9 @@ type BoardName struct {
 	// Name is the one they chose, and Shown whether others see it.
 	Name  string
 	Shown bool
+	// Public says that the public leaderboard shows the name too. It is
+	// set only with Shown.
+	Public bool
 	// Hidden says that staff took the person off the board.
 	Hidden bool
 }
@@ -29,7 +32,7 @@ func BoardNameOK(name string) bool {
 // BoardNames returns how people appear on the leaderboard, by principal. Who
 // is not there chose nothing.
 func (s *Store) BoardNames(ctx context.Context) (map[string]BoardName, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT principal, display_name, shown, hidden FROM leaderboard_names`)
+	rows, err := s.read.QueryContext(ctx, `SELECT principal, display_name, shown, public, hidden FROM leaderboard_names`)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +41,7 @@ func (s *Store) BoardNames(ctx context.Context) (map[string]BoardName, error) {
 	for rows.Next() {
 		var p string
 		var n BoardName
-		if err := rows.Scan(&p, &n.Name, &n.Shown, &n.Hidden); err != nil {
+		if err := rows.Scan(&p, &n.Name, &n.Shown, &n.Public, &n.Hidden); err != nil {
 			return nil, err
 		}
 		out[p] = n
@@ -47,7 +50,7 @@ func (s *Store) BoardNames(ctx context.Context) (map[string]BoardName, error) {
 }
 
 func boardName(ctx context.Context, t *sql.Tx, principal string) (n BoardName, err error) {
-	err = t.QueryRowContext(ctx, `SELECT display_name, shown, hidden FROM leaderboard_names WHERE principal = ?`, principal).Scan(&n.Name, &n.Shown, &n.Hidden)
+	err = t.QueryRowContext(ctx, `SELECT display_name, shown, public, hidden FROM leaderboard_names WHERE principal = ?`, principal).Scan(&n.Name, &n.Shown, &n.Public, &n.Hidden)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -55,31 +58,43 @@ func boardName(ctx context.Context, t *sql.Tx, principal string) (n BoardName, e
 }
 
 func (s *Store) setBoardName(ctx context.Context, t *sql.Tx, principal string, n BoardName) error {
-	_, err := t.ExecContext(ctx, `INSERT INTO leaderboard_names (principal, display_name, shown, hidden, updated_at) VALUES (?,?,?,?,?)
-		ON CONFLICT (principal) DO UPDATE SET display_name = excluded.display_name, shown = excluded.shown, hidden = excluded.hidden,
-		updated_at = excluded.updated_at`, principal, n.Name, n.Shown, n.Hidden, millis(s.now()))
+	_, err := t.ExecContext(ctx, `INSERT INTO leaderboard_names (principal, display_name, shown, public, hidden, updated_at) VALUES (?,?,?,?,?,?)
+		ON CONFLICT (principal) DO UPDATE SET display_name = excluded.display_name, shown = excluded.shown, public = excluded.public,
+		hidden = excluded.hidden, updated_at = excluded.updated_at`, principal, n.Name, n.Shown, n.Public, n.Hidden, millis(s.now()))
 	return err
 }
 
-// SetBoardName sets the name that a person chose for the leaderboard, and
-// whether others see it.
-func (s *Store) SetBoardName(ctx context.Context, a Actor, name string, shown bool) error {
+// SetBoardName sets the name that a person chose for the leaderboard,
+// whether others see it, and whether the public leaderboard shows it too.
+// It returns ErrPublicUnshown for a name that is public but not shown.
+func (s *Store) SetBoardName(ctx context.Context, a Actor, name string, shown, public bool) error {
+	if public && !shown {
+		return ErrPublicUnshown
+	}
 	return s.tx(ctx, func(t *sql.Tx) error {
 		was, err := boardName(ctx, t, a.Principal)
-		if err != nil || was.Name == name && was.Shown == shown {
+		if err != nil || was.Name == name && was.Shown == shown && was.Public == public {
 			return err
 		}
-		n := BoardName{Name: name, Shown: shown, Hidden: was.Hidden}
+		n := BoardName{Name: name, Shown: shown, Public: public, Hidden: was.Hidden}
 		if err := s.setBoardName(ctx, t, a.Principal, n); err != nil {
 			return err
 		}
 		text := "Appears without a name."
-		if shown {
+		switch {
+		case public:
+			text = fmt.Sprintf("Appears as %s, also on the public leaderboard.", quote(name))
+		case shown:
 			text = fmt.Sprintf("Appears as %s.", quote(name))
 		}
-		return s.audit(ctx, t, a, BoardNamed, "", text, Fields{"Name": name, "Shown": shown, "Previous": was.Name, "PreviouslyShown": was.Shown})
+		return s.audit(ctx, t, a, BoardNamed, "", text, Fields{"Name": name, "Shown": shown, "Public": public,
+			"Previous": was.Name, "PreviouslyShown": was.Shown, "PreviouslyPublic": was.Public})
 	})
 }
+
+// ErrPublicUnshown is the error of a name for the public leaderboard that
+// others do not see.
+var ErrPublicUnshown = errors.New("a name is on the public leaderboard only if it is shown")
 
 // HideOnBoard takes a person off the leaderboard of people, or puts them back.
 // It returns ErrNotFound if nobody with that principal signed in or has a

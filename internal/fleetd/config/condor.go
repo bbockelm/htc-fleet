@@ -203,7 +203,8 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 			Keep:         r.duration(knobActivityKeep),
 			PerMachineMB: r.mb(knobActivityMachineMB),
 		},
-		condor: cc,
+		PublicLeaderboard: knobPublicLeaderboard.Get(cc),
+		condor:            cc,
 	}
 	r.poolTokens(c)
 	r.advertise(c)

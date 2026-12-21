@@ -27,6 +27,8 @@ export interface Session {
   // that is not signed.
   windows?: WindowsPackage;
   awaiting?: number;
+  // public_board says that the public leaderboard is on.
+  public_board?: boolean;
 }
 
 // MacPackage is htc-zygote, htc-mac and HTCondor in one package for Macs.
@@ -697,6 +699,8 @@ export interface Contributor extends Lent, Contribution {
 export interface BoardSelf {
   shown: boolean;
   name: string;
+  // public says that the public leaderboard shows the name too.
+  public: boolean;
   hidden: boolean;
   machines: number;
 }
@@ -706,6 +710,36 @@ export interface PeopleBoard {
   by: BoardBy;
   entries: Contributor[];
   you: BoardSelf;
+}
+
+// The public leaderboard is for anybody, without signing in. A person there
+// has a name only if they chose to show it there too.
+export interface PublicContributor extends Lent, Contribution {
+  rank: number | null;
+  name?: string;
+}
+
+// PublicGroup is a team, with the title of its institution, or an
+// institution, with the number of its teams.
+export interface PublicGroup extends Lent, Contribution {
+  rank: number | null;
+  title: string;
+  institution?: string;
+  teams?: number;
+}
+
+// PublicTotals add up the people on the public leaderboard in the period, and
+// the machines they lend now.
+export interface PublicTotals extends Contribution {
+  machines: number;
+}
+
+export interface PublicBoard<E> {
+  unit: 'people' | BoardUnit;
+  period: BoardPeriod;
+  by: BoardBy;
+  totals: PublicTotals;
+  entries: E[];
 }
 
 export type ActivityState = 'working' | 'ready' | 'owner' | 'paused' | 'updating' | 'problem' | 'off';
@@ -918,7 +952,10 @@ export const api = {
   fleetDays: (hosts: string[]) =>
     call<{ days: Record<string, ActivityBucket[]> }>('POST', '/fleet/activity/days', { hosts, offset: clockOffset() }).then((r) => r.days),
   peopleBoard: (period: BoardPeriod, by: BoardBy) => call<PeopleBoard>('GET', `/leaderboard?period=${period}&by=${by}`),
-  setBoardName: (shown: boolean, name: string) => call('POST', '/me/leaderboard', { shown, name }),
+  setBoardName: (shown: boolean, name: string, publicToo: boolean) => call('POST', '/me/leaderboard', { shown, name, public: publicToo }),
   hideOnBoard: (person: string, hidden: boolean) => call('POST', '/leaderboard/people', { person, hidden }),
   board: (unit: BoardUnit, period: BoardPeriod, by: BoardBy) => call<Board>('GET', `/leaderboard/teams?unit=${unit}&period=${period}&by=${by}`),
+  publicPeople: (period: BoardPeriod, by: BoardBy) => call<PublicBoard<PublicContributor>>('GET', `/public/leaderboard?unit=people&period=${period}&by=${by}`),
+  publicGroups: (unit: BoardUnit, period: BoardPeriod, by: BoardBy) =>
+    call<PublicBoard<PublicGroup>>('GET', `/public/leaderboard?unit=${unit}&period=${period}&by=${by}`),
 };

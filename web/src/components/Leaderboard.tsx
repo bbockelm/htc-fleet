@@ -13,23 +13,23 @@ import { HowTo, Segmented } from './charts';
 import { DataTable } from './DataTable';
 import { Badge, Card, ErrorText, Loaded, Page } from './ui';
 
-type Unit = 'people' | BoardUnit;
+export type Unit = 'people' | BoardUnit;
 
-const units: [Unit, string][] = [
+export const units: [Unit, string][] = [
   ['people', 'People'],
   ['teams', 'Teams'],
   ['institutions', 'Institutions'],
 ];
-const periods: [BoardPeriod, string][] = [
+export const periods: [BoardPeriod, string][] = [
   ['7d', '7 day'],
   ['all', 'All time'],
 ];
-const bys: [BoardBy, string][] = [
+export const bys: [BoardBy, string][] = [
   ['gpu', 'GPU-hours'],
   ['cpu', 'CPU core-hours'],
 ];
 
-const pick = <T extends string>(list: [T, string][], v: string): T => list.find(([k]) => k === v)?.[0] ?? list[0][0];
+export const pick = <T extends string>(list: [T, string][], v: string): T => list.find(([k]) => k === v)?.[0] ?? list[0][0];
 
 const intro: Record<Unit, string> = {
   people: 'Everyone who lends machines to the pool, by the computing their machines gave to research. Only time spent running jobs counts toward the rank.',
@@ -38,7 +38,7 @@ const intro: Record<Unit, string> = {
 };
 
 // What every entry has.
-interface Row {
+export interface Row {
   rank: number | null;
   machines: number;
   products: string[];
@@ -64,7 +64,7 @@ function gpuCell(r: Row) {
 
 const kinds = (r: Row) => (r.products.length > 0 ? r.products.join(', ') : 'unknown');
 
-function figures<T extends Row>(): Column<T>[] {
+export function figures<T extends Row>(): Column<T>[] {
   return [
     { key: 'machines', head: 'Machines', kind: 'number', down: true, sort: (r) => r.machines, cell: (r) => (r.machines > 0 ? `${r.machines} · ${kinds(r)}` : '0') },
     { key: 'gpu', head: 'GPU-hours', kind: 'number', figures: true, down: true, sort: (r) => r.gpu_hours, cell: gpuCell },
@@ -83,7 +83,7 @@ function figures<T extends Row>(): Column<T>[] {
   ];
 }
 
-const rank = <T extends Row>(): Column<T> => ({
+export const rank = <T extends Row>(): Column<T> => ({
   key: 'rank',
   head: 'Rank',
   kind: 'number',
@@ -92,7 +92,7 @@ const rank = <T extends Row>(): Column<T> => ({
   cell: (r) => r.rank ?? <span className="text-muted">—</span>,
 });
 
-const machineFilter = <T extends Row>(): Filter<T> => ({ key: 'machines', head: 'Machines', values: (r) => (r.machines > 0 ? kinds(r) : 'None') });
+export const machineFilter = <T extends Row>(): Filter<T> => ({ key: 'machines', head: 'Machines', values: (r) => (r.machines > 0 ? kinds(r) : 'None') });
 
 // Leaderboard ranks people, teams or institutions by what their machines did.
 export function Leaderboard() {
@@ -100,7 +100,8 @@ export function Leaderboard() {
   const unit = pick(units, view.get('unit'));
   const period = pick(periods, view.get('period'));
   const by = pick(bys, view.get('by'));
-  const staff = useSession().data?.staff ?? false;
+  const session = useSession().data;
+  const staff = session?.staff ?? false;
   // Another unit has other columns and filters.
   const switchTo = (u: Unit) => view.set({ unit: u === 'people' ? '' : u, sort: '', q: '', institution: '', machines: '' });
   const choices = (
@@ -112,8 +113,16 @@ export function Leaderboard() {
   return (
     <Page title="Leaderboard" actions={<Segmented label="Show" value={unit} options={units} onChange={switchTo} />}>
       <p className="text-sm text-muted">{intro[unit]}</p>
+      {staff && session?.public_board && (
+        <p className="text-[0.8125rem] text-muted">
+          <Link href="/public/leaderboard" prefetch={false} className="link">
+            Public leaderboard
+          </Link>
+          : anybody can read it, without signing in. It names only the people who chose to show their name there.
+        </p>
+      )}
       {unit === 'people' ? (
-        <People period={period} by={by} staff={staff} choices={choices} />
+        <People period={period} by={by} staff={staff} publicBoard={session?.public_board ?? false} choices={choices} />
       ) : (
         <Groups unit={unit} period={period} by={by} staff={staff} choices={choices} />
       )}
@@ -121,7 +130,19 @@ export function Leaderboard() {
   );
 }
 
-function People({ period, by, staff, choices }: { period: BoardPeriod; by: BoardBy; staff: boolean; choices: React.ReactNode }) {
+function People({
+  period,
+  by,
+  staff,
+  publicBoard,
+  choices,
+}: {
+  period: BoardPeriod;
+  by: BoardBy;
+  staff: boolean;
+  publicBoard: boolean;
+  choices: React.ReactNode;
+}) {
   const view = useView();
   const board = useQuery({ queryKey: ['board', 'people', period, by], queryFn: () => api.peopleBoard(period, by), refetchInterval: 60_000 });
   return (
@@ -161,7 +182,9 @@ function People({ period, by, staff, choices }: { period: BoardPeriod; by: Board
               the person see it.
             </p>
           )}
-          {(b.you.machines > 0 || b.entries.some((e) => e.you)) && <Appear key={`${b.you.shown} ${b.you.name}`} you={b.you} />}
+          {(b.you.machines > 0 || b.entries.some((e) => e.you)) && (
+            <Appear key={`${b.you.shown} ${b.you.public} ${b.you.name}`} you={b.you} publicBoard={publicBoard} />
+          )}
         </>
       )}
     </Loaded>
@@ -199,20 +222,22 @@ function HideButton({ entry: e }: { entry: Contributor }) {
   );
 }
 
-// Appear is how the person appears to others.
-function Appear({ you }: { you: BoardSelf }) {
+// Appear is how the person appears to others, and, if there is a public
+// leaderboard, to anybody there. Only a shown name may be public.
+function Appear({ you, publicBoard }: { you: BoardSelf; publicBoard: boolean }) {
   const [shown, setShown] = useState(you.shown);
   const [name, setName] = useState(you.name);
+  const [publicToo, setPublicToo] = useState(you.public);
   const [saved, setSaved] = useState(false);
-  const save = useChange((v: { shown: boolean; name: string }) => api.setBoardName(v.shown, v.name), () => setSaved(true));
-  const same = shown === you.shown && name.trim() === you.name;
+  const save = useChange((v: { shown: boolean; name: string; publicToo: boolean }) => api.setBoardName(v.shown, v.name, v.publicToo), () => setSaved(true));
+  const same = shown === you.shown && name.trim() === you.name && (shown && publicToo) === you.public;
   return (
     <Card title="How you appear">
       <form
         className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate({ shown, name: name.trim() });
+          save.mutate({ shown, name: name.trim(), publicToo: shown && publicToo });
         }}
       >
         {you.hidden && <p className="rounded-sm bg-busy-bg p-2 text-sm text-busy">Staff have taken you off the leaderboard. Others do not see you on it.</p>}
@@ -228,6 +253,24 @@ function Appear({ you }: { you: BoardSelf }) {
           />
           Show my name on the leaderboard
         </label>
+        {publicBoard && (
+          <div className="ms-6">
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="size-4"
+                checked={shown && publicToo}
+                disabled={!shown}
+                onChange={(e) => {
+                  setPublicToo(e.target.checked);
+                  setSaved(false);
+                }}
+              />
+              Also show it on the public leaderboard
+            </label>
+            <p className="text-xs text-muted">Anybody can read the public leaderboard, without signing in. There, you are otherwise “A contributor”.</p>
+          </div>
+        )}
         <div className="max-w-sm">
           <label htmlFor="board-name" className="mb-1 block text-sm font-medium">
             Name to show
@@ -340,7 +383,7 @@ export function rankText(entries: Contributor[], by: BoardBy): string {
   return `You are ${nth(mine.rank)} of ${ranked} by ${by === 'gpu' ? 'GPU-hours' : 'CPU core-hours'}, 7 day`;
 }
 
-function Pick<T extends string>({ id, label, value, options, onChange }: { id: string; label: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
+export function Pick<T extends string>({ id, label, value, options, onChange }: { id: string; label: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
   return (
     <div className="min-w-0 grow basis-32 sm:max-w-48">
       <label htmlFor={id} className="mb-1 block text-sm font-medium">

@@ -151,6 +151,7 @@ func (s *Server) routes() []route {
 		{"POST", webPrefix + "/leaderboard/people", staffOnly, s.webHideOnBoard},
 		{"POST", webPrefix + "/me/leaderboard", signedIn, s.webSetBoardName},
 		{"GET", webPrefix + "/leaderboard/teams", signedIn, s.webTeamBoard},
+		{"GET", webPrefix + "/public/leaderboard", anyone, s.webPublicBoard},
 		{"GET", webPrefix + "/lists", staffOnly, s.webLists},
 		{"POST", webPrefix + "/lists", staffOnly, s.webApproveList},
 		{"POST", webPrefix + "/lists/check", staffOnly, s.webCheckList},
@@ -168,6 +169,7 @@ func (s *Server) routes() []route {
 		{"GET", webPrefix + "/audit/export", staffOnly, s.webAuditExport},
 		{"", "/web/", anyone, s.webNotFound},
 
+		{"", "/public/", anyone, s.pagesOfPublicBoard},
 		{"", "/", anyone, s.webPages},
 	}
 }

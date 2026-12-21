@@ -30,9 +30,24 @@ function safeReturn(path: string | null): string {
   return path && /^\/(?![/\\])/.test(path) ? path : '/';
 }
 
+// isPublic says that a page is for anybody, signed in or not.
+export const isPublic = (path: string) => path.startsWith('/public/');
+
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const session = useSession();
   const path = usePathname() ?? '/';
+  // Without the menu, and without asking who this is.
+  if (isPublic(path)) {
+    return (
+      <main id="main" className="min-h-screen">
+        {children}
+      </main>
+    );
+  }
+  return <Shell path={path}>{children}</Shell>;
+}
+
+function Shell({ path, children }: { path: string; children: React.ReactNode }) {
+  const session = useSession();
   const search = useSearchParams();
   return (
     <Loaded query={session}>

@@ -123,10 +123,11 @@ func Run(ctx context.Context, o Options) error {
 		PublicURL: o.PublicURL, Listen: o.Listen, DataDir: filepath.Join(dir, "data"), AllowPlainHTTP: true,
 		OIDC: config.OIDC{Issuer: issuer, ClientID: "htc-fleetd-demo", ClientSecretFile: secretFile,
 			StaffGroups: []string{"fleet-staff"}, EnrollGroups: []string{"fleet-members"}},
-		Git:         config.Git{Repository: repo},
-		ReleaseKeys: append([]string{pub}, o.ReleaseKeys...),
-		PoolTokens:  config.PoolTokens{Enabled: true, SigningKeyFile: poolKey, TrustDomain: "fleet-demo.test"},
-		ZygoteDir:   o.ZygoteDir,
+		Git:               config.Git{Repository: repo},
+		ReleaseKeys:       append([]string{pub}, o.ReleaseKeys...),
+		PoolTokens:        config.PoolTokens{Enabled: true, SigningKeyFile: poolKey, TrustDomain: "fleet-demo.test"},
+		PublicLeaderboard: true,
+		ZygoteDir:         o.ZygoteDir,
 	}
 	if err := cfg.Finish(); err != nil {
 		return err

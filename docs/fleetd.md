@@ -661,6 +661,21 @@ person off the board: others then do not see the entry, and it has no rank.
 The audit log records `fleet.leaderboard.named`, `fleet.leaderboard.hidden`
 and `fleet.leaderboard.shown`.
 
+### Public leaderboard
+
+| Setting | Default | |
+|---|---|---|
+| `FLEETD_PUBLIC_LEADERBOARD` | `False` | Serve the leaderboard to anybody, without signing in, at `/public/leaderboard` |
+
+The public leaderboard has the same rankings, periods and units, and the
+fleet's totals for the period. Its people are "A contributor" unless they show
+a name on the leaderboard and also choose, on the Leaderboard page, to show it
+on the public one; nobody has chosen that until they do. It leaves out the
+people whom staff took off the board, also from the totals, and the teams that
+are not visible. It never shows who a person is, their machines' names, or a
+team's members. An answer is kept for a minute. Off, its page and its API
+answer 404. `fleet.leaderboard.named` records the choice.
+
 ## Reading from the command line
 
 A person can read what they see on the pages from a command line, with

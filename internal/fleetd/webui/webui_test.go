@@ -82,3 +82,26 @@ func TestExport(t *testing.T) {
 		t.Error("an incomplete export was accepted")
 	}
 }
+
+// NotFound answers a page or a file that exists as one that does not.
+func TestNotFound(t *testing.T) {
+	file := func(s string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(s)} }
+	h, err := New(fstest.MapFS{"index.html": file("home"), "404.html": file("nothing"), "board.html": file("board"), "board.txt": file("data")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	none, err := New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		h          http.Handler
+		path, body string
+	}{{h, "/board", "nothing"}, {h, "/board.txt", "not found"}, {none, "/board", "not included"}} {
+		w := httptest.NewRecorder()
+		NotFound(c.h, w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, c.path, nil))
+		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), c.body) {
+			t.Errorf("%s: %d %s", c.path, w.Code, w.Body)
+		}
+	}
+}
