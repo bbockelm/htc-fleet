@@ -13,6 +13,7 @@ export function AutoUpdate({ machine: m }: { machine: Machine }) {
   if (!a) return null;
   let about = 'Off. Install each new version by hand.';
   if (a.blocked) about = 'This Mac’s own settings keep it from updating itself, whatever is chosen here.';
+  else if (a.local) about = 'This Mac’s own settings have it install each new version itself, whatever is chosen here.';
   else if (a.on) about = 'The Mac installs each new version itself.';
   return (
     <div className="mt-4 space-y-2 border-t border-line pt-4 text-sm">

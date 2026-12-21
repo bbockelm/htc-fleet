@@ -14,8 +14,8 @@ import (
 	"github.com/bbockelm/htc-fleet/internal/agent"
 )
 
-// On a Mac ZYGOTE_SELF_UPDATE may only forbid updates: unset or true, the
-// owner's choice in the service decides.
+// On a Mac ZYGOTE_SELF_UPDATE = Auto (unset) leaves it to the owner's choice
+// in the service; True and False decide here.
 func TestMacSelfUpdate(t *testing.T) {
 	yes, no := true, false
 	for name, c := range map[string]struct {
@@ -23,7 +23,7 @@ func TestMacSelfUpdate(t *testing.T) {
 		want string
 	}{
 		"unset": {nil, api.SelfUpdatePackage},
-		"true":  {&yes, api.SelfUpdatePackage},
+		"true":  {&yes, api.SelfUpdatePackageLocal},
 		"false": {&no, api.SelfUpdateOff},
 	} {
 		if got := macSelfUpdate(&agent.Config{SelfUpdate: c.set}); got != c.want {

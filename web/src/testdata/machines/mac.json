@@ -161,7 +161,8 @@
     "staff": true,
     "auto_update": {
       "on": false,
-      "blocked": false
+      "blocked": false,
+      "local": false
     }
   },
   "/machines/mac/activity": {

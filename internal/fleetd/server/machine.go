@@ -315,8 +315,10 @@ type webMachineInfo struct {
 // webAutoUpdate is whether a Mac installs the packages of updates itself.
 type webAutoUpdate struct {
 	On bool `json:"on"` // as its owner or staff chose here
-	// Blocked says that the Mac's own settings forbid it.
+	// Blocked says that the Mac's own settings forbid it, and Local that they
+	// turn it on.
 	Blocked bool `json:"blocked"`
+	Local   bool `json:"local"`
 }
 
 const historyLength = 50
@@ -352,7 +354,8 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 		Suspended: h.Suspended, RevokedAt: timeOrNil(h.RevokedAt), Machine: h.Machine, Components: []api.ComponentStatus{},
 		Settings: []webSetting{}, Rendered: []webRendered{}, PoolTokens: []webPoolToken{}, Events: []webEvent{}, Distress: []webDistress{}, Staff: q.staff}
 	if isMac(h) && h.State != store.StateRevoked {
-		out.AutoUpdate = &webAutoUpdate{On: h.AutoUpdate, Blocked: h.Status != nil && h.Status.SelfUpdate == api.SelfUpdateOff}
+		out.AutoUpdate = &webAutoUpdate{On: h.AutoUpdate, Blocked: h.Status != nil && h.Status.SelfUpdate == api.SelfUpdateOff,
+			Local: h.Status != nil && h.Status.SelfUpdate == api.SelfUpdatePackageLocal}
 	}
 	if h.Status != nil {
 		out.Components = append(out.Components, h.Status.Components...)

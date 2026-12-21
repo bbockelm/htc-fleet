@@ -205,7 +205,7 @@ func due(now, last time.Time, spread time.Duration, total int) (int, time.Time) 
 // updatesItself reports whether a host installs the updates that it is
 // offered.
 func updatesItself(st *api.Status) bool {
-	return st != nil && (st.SelfUpdate == api.SelfUpdateOn || st.SelfUpdate == api.SelfUpdatePackageOn)
+	return st != nil && (st.SelfUpdate == api.SelfUpdateOn || api.InstallsPackages(st.SelfUpdate))
 }
 
 // isMac reports whether a host is a Mac.
@@ -221,11 +221,13 @@ func (u hostUpdate) fill(d *api.Desired) {
 	d.Update, d.Packages, d.AutoUpdate = u.update, u.packages, u.auto
 }
 
-// updateFor is the update for a host, and, for a Mac whose owner lets it
-// install the update's package, the signed list of packages.
+// updateFor is the update for a host, and, for a Mac that installs the
+// update's package because its owner lets it here or its own settings say
+// so, the signed list of packages.
 func (s *Server) updateFor(h *store.Host) hostUpdate {
 	u := hostUpdate{update: s.offer(h), auto: h.AutoUpdate}
-	if st := s.update.Load(); u.auto && u.update != nil {
+	local := h.Status != nil && h.Status.SelfUpdate == api.SelfUpdatePackageLocal
+	if st := s.update.Load(); (u.auto || local) && u.update != nil {
 		u.packages = st.update.PackageList
 	}
 	return u
@@ -287,7 +289,7 @@ func (s *Server) agent(h *store.Host) webAgent {
 		if isMac(h) && h.AutoUpdate {
 			out.Text = "Updates turned on here, but this Mac's own settings keep it from updating itself."
 		}
-	case api.SelfUpdateOn, api.SelfUpdatePackageOn:
+	case api.SelfUpdateOn, api.SelfUpdatePackageOn, api.SelfUpdatePackageLocal:
 		out.Text = "Updates automatically."
 		if out.Current == nil || *out.Current {
 			break

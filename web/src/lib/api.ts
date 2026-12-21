@@ -337,8 +337,8 @@ export interface Machine extends MachineSummary {
   profiles?: string[];
   staff: boolean;
   // auto_update is set for a Mac: whether it installs new versions itself, as
-  // chosen here, and whether its own settings forbid that.
-  auto_update?: { on: boolean; blocked: boolean };
+  // chosen here, and whether its own settings forbid that or turn it on.
+  auto_update?: { on: boolean; blocked: boolean; local: boolean };
 }
 
 /** What a machine said about its own settings. */

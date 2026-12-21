@@ -189,7 +189,7 @@ The pool knows the Mac as its host name, or its local host name if it has no hos
 
 The package's `postinstall` allows exactly these programs and directories, and the settings `COLLECTOR_HOST` and `AllowedJobs`, which must be one expression, in `pool.conf`, in `/etc/htc-zygote/config.d/10-mac.conf`. `docs/zygote.md` describes how htc-zygote runs them.
 
-Updates are new versions of the package. Jamf, or a person, installs them; or, once the Mac's owner turns on automatic updates on its page in the fleet service, htc-zygote installs the signed package of each update itself. `ZYGOTE_SELF_UPDATE = False` in `/etc/htc-zygote/config.d` forbids that whatever the page says. See [docs/zygote.md](../../docs/zygote.md#updates-of-htc-zygote).
+Updates are new versions of the package. Jamf, or a person, installs them; or, once the Mac's owner turns on automatic updates on its page in the fleet service, htc-zygote installs the signed package of each update itself. `ZYGOTE_SELF_UPDATE` in `/etc/htc-zygote/config.d` decides instead of the page when it is `False` (never) or `True` (always); `Auto`, the default, leaves it to the page. See [docs/zygote.md](../../docs/zygote.md#updates-of-htc-zygote).
 
 ### Enrolling a lab
 

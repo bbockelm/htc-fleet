@@ -245,10 +245,9 @@ func (c *Config) fromConf(cc *condorconfig.Config) error {
 		errs = append(errs, err)
 	}
 	c.Allow = p
-	b, err := knobBool(knobSelfUpdate, get(knobSelfUpdate))
+	c.SelfUpdate, err = knobAuto(knobSelfUpdate, get(knobSelfUpdate))
 	errs = append(errs, err)
-	c.SelfUpdate = &b
-	b, err = knobBool(knobSendLogs, get(knobSendLogs))
+	b, err := knobBool(knobSendLogs, get(knobSendLogs))
 	errs = append(errs, err)
 	c.SendLogs = &b
 	n, err := condorconfig.ParseInteger(get(knobLogBuffer))
@@ -330,6 +329,18 @@ func unknownKnobs(cc *condorconfig.Config) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// knobAuto reads True, False or Auto, in any case; Auto is nil.
+func knobAuto(name, v string) (*bool, error) {
+	if strings.EqualFold(v, "auto") {
+		return nil, nil
+	}
+	b, err := knobBool(name, v)
+	if err != nil {
+		return nil, fmt.Errorf("%s = %s: want True, False or Auto", name, v)
+	}
+	return &b, nil
 }
 
 // knobBool reads a boolean: True or False, in any case.
@@ -525,7 +536,11 @@ func (c *Config) JSONAsConf() string {
 	}
 	tf := map[bool]string{true: "True", false: "False"}
 	if set(knobSelfUpdate) {
-		line(knobSelfUpdate, tf[c.SelfUpdate == nil || *c.SelfUpdate])
+		v := "Auto"
+		if c.SelfUpdate != nil {
+			v = tf[*c.SelfUpdate]
+		}
+		line(knobSelfUpdate, v)
 	}
 	if set(knobSendLogs) {
 		line(knobSendLogs, tf[c.sendsLogs()])

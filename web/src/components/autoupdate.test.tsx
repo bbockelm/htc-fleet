@@ -18,7 +18,7 @@ describe('AutoUpdate', () => {
 
   it('turns automatic updates on for a Mac', async () => {
     const set = vi.spyOn(api, 'setAutoUpdate').mockResolvedValue(undefined);
-    show(machine({ auto_update: { on: false, blocked: false } }));
+    show(machine({ auto_update: { on: false, blocked: false, local: false } }));
     const box = screen.getByRole('checkbox', { name: 'Update automatically' });
     expect(box).not.toBeChecked();
     expect(screen.getByText('Off. Install each new version by hand.')).toBeInTheDocument();
@@ -30,7 +30,7 @@ describe('AutoUpdate', () => {
     const set = vi.spyOn(api, 'setAutoUpdate').mockResolvedValue(undefined);
     show(
       machine({
-        auto_update: { on: true, blocked: false },
+        auto_update: { on: true, blocked: false, local: false },
         agent: { ...agent, updates: 'package-on', last: { version: 'v1.2.2', time: '2026-12-20T10:00:00Z' } },
       }),
     );
@@ -41,14 +41,19 @@ describe('AutoUpdate', () => {
   });
 
   it('says when the Mac’s own settings forbid it', () => {
-    show(machine({ auto_update: { on: true, blocked: true } }));
+    show(machine({ auto_update: { on: true, blocked: true, local: false } }));
     expect(screen.getByRole('checkbox', { name: 'Update automatically' })).toBeChecked();
     expect(screen.getByText('This Mac’s own settings keep it from updating itself, whatever is chosen here.')).toBeInTheDocument();
   });
 
+  it('says when the Mac’s own settings turn it on', () => {
+    show(machine({ auto_update: { on: false, blocked: false, local: true } }));
+    expect(screen.getByText('This Mac’s own settings have it install each new version itself, whatever is chosen here.')).toBeInTheDocument();
+  });
+
   it('shows the refusal from the service', async () => {
     vi.spyOn(api, 'setAutoUpdate').mockRejectedValue(new Error('Only a Mac can be set to update itself here.'));
-    show(machine({ auto_update: { on: false, blocked: false } }));
+    show(machine({ auto_update: { on: false, blocked: false, local: false } }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Update automatically' }));
     expect(await screen.findByText(/Only a Mac can be set to update itself here/)).toBeInTheDocument();
   });

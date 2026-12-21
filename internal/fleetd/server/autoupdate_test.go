@@ -153,6 +153,32 @@ func TestAutoUpdateBlockedOnTheMac(t *testing.T) {
 	}
 }
 
+// A Mac whose own settings turn updates on is told so on its page, counts as
+// updating itself, and gets the package list with the switch off.
+func TestAutoUpdateOnTheMac(t *testing.T) {
+	f := newFleet(t, withMacUpdate)
+	olive := f.owner()
+	mac := f.aMac(olive, "studio", api.SelfUpdatePackageLocal)
+	if err := f.srv.advanceUpdate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.report(mac, api.SelfUpdatePackageLocal, "v1", "")
+	m := olive.machine(mac.Token.HostID)
+	if m.AutoUpdate == nil || m.AutoUpdate.On || !m.AutoUpdate.Local || m.AutoUpdate.Blocked || m.Agent.Text == "" || strings.Contains(m.Agent.Text, "own settings") {
+		t.Errorf("got %+v, %q", m.AutoUpdate, m.Agent.Text)
+	}
+	if d := f.desired(mac); d.Update == nil || d.Packages == nil || d.AutoUpdate {
+		t.Errorf("no package list: %+v", d)
+	}
+	f.report(mac, api.SelfUpdatePackage, "v1", "")
+	if m := olive.machine(mac.Token.HostID); m.AutoUpdate.Local {
+		t.Errorf("got %+v", m.AutoUpdate)
+	}
+	if d := f.desired(mac); d.Packages != nil {
+		t.Errorf("the list without the owner's leave: %+v", d)
+	}
+}
+
 // A Mac whose owner lets it is offered the update with its package list, and
 // can download the package; others get no list.
 func TestAutoUpdateOffer(t *testing.T) {

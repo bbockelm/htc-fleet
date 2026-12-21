@@ -90,7 +90,7 @@ func cleanStatus(s *api.Status) {
 	}
 	s.AuditWaiting, s.LogsWaiting = max(s.AuditWaiting, 0), max(s.LogsWaiting, 0)
 	switch s.SelfUpdate {
-	case api.SelfUpdateOn, api.SelfUpdatePackage, api.SelfUpdatePackageOn, api.SelfUpdateOff:
+	case api.SelfUpdateOn, api.SelfUpdatePackage, api.SelfUpdatePackageOn, api.SelfUpdatePackageLocal, api.SelfUpdateOff:
 	default:
 		s.SelfUpdate = ""
 	}

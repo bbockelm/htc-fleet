@@ -93,7 +93,10 @@ func choosePackage(u *release.Update, l *release.PackageList, running string, ha
 // owner lets it, it installs packages itself.
 func (e *engine) selfUpdate(s *State) string {
 	p := e.program
-	if p.Installer != nil && p.mode == api.SelfUpdatePackage && s.Desired != nil && s.Desired.AutoUpdate {
+	switch {
+	case p.Installer == nil && p.mode == api.SelfUpdatePackageLocal:
+		return api.SelfUpdatePackage
+	case p.Installer != nil && p.mode == api.SelfUpdatePackage && s.Desired != nil && s.Desired.AutoUpdate:
 		return api.SelfUpdatePackageOn
 	}
 	return p.mode
@@ -109,7 +112,7 @@ func (e *engine) keepPackage(ctx context.Context, d *decision, s *State, v *view
 		}
 		return why
 	}
-	if e.selfUpdate(s) != api.SelfUpdatePackageOn || s.Desired.Update == nil || s.Revoked || e.stopping {
+	if !api.InstallsPackages(e.selfUpdate(s)) || s.Desired == nil || s.Desired.Update == nil || s.Revoked || e.stopping {
 		return ""
 	}
 	digest := s.Desired.Update.Digest()
@@ -214,7 +217,7 @@ func (in *Installer) install(ctx context.Context, f *fleet, name string, r *inst
 	if err := in.Check(ctx, pkg); err != nil {
 		return errBadProgram{err}
 	}
-	if mode := allowed(ctx); mode != api.SelfUpdatePackageOn {
+	if mode := allowed(ctx); !api.InstallsPackages(mode) {
 		return modeError(mode)
 	}
 	r.Started = time.Now()

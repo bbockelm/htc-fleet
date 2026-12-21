@@ -101,6 +101,25 @@ func (w *world) restartAs(version string, f *fakeInstaller) {
 	w.startAgain(0)
 }
 
+// A Mac whose own settings turn updates on installs the package with the
+// switch in the service off.
+func TestMacUpdateOnTheMac(t *testing.T) {
+	inWorld(t, func(_ *testing.T, w *world) {
+		f := &fakeInstaller{}
+		w.macProgram("v1", api.SelfUpdatePackageLocal, f)
+		running(w)
+		w.offerMac("v2", "package v2")
+		d := w.macUpdate("v2", 3, "package v2")
+		d.AutoUpdate = false
+		w.fleet.Want(d)
+		w.until("the installer", 5*time.Minute, func() bool { return len(f.installs()) == 1 })
+		w.until("a report", time.Minute, func() bool {
+			st := w.fleet.Status()
+			return st.SelfUpdate == api.SelfUpdatePackageLocal && st.UpdateError == ""
+		})
+	})
+}
+
 func TestMacUpdate(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		f := &fakeInstaller{}
@@ -274,6 +293,9 @@ func TestMacSelfUpdatePrecedence(t *testing.T) {
 		"nothing desired":        {api.SelfUpdatePackage, in, nil, api.SelfUpdatePackage},
 		"on in the service":      {api.SelfUpdatePackage, in, &api.Desired{AutoUpdate: true}, api.SelfUpdatePackageOn},
 		"forbidden here":         {api.SelfUpdateOff, in, &api.Desired{AutoUpdate: true}, api.SelfUpdateOff},
+		"on here":                {api.SelfUpdatePackageLocal, in, &api.Desired{}, api.SelfUpdatePackageLocal},
+		"on here and there":      {api.SelfUpdatePackageLocal, in, &api.Desired{AutoUpdate: true}, api.SelfUpdatePackageLocal},
+		"on here, no installer":  {api.SelfUpdatePackageLocal, nil, &api.Desired{}, api.SelfUpdatePackage},
 		"forbidden, off":         {api.SelfUpdateOff, in, &api.Desired{}, api.SelfUpdateOff},
 		"Linux package":          {api.SelfUpdatePackage, nil, &api.Desired{AutoUpdate: true}, api.SelfUpdatePackage},
 		"Linux, updates itself":  {api.SelfUpdateOn, nil, &api.Desired{AutoUpdate: true}, api.SelfUpdateOn},

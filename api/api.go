@@ -221,7 +221,7 @@ type Status struct {
 	Refused       string            `json:"refused,omitempty"`        // why the desired state was not applied
 	RolledBack    bool              `json:"rolled_back,omitempty"`    // running the previous release because the desired one failed
 	OwnerPaused   bool              `json:"owner_paused"`
-	SelfUpdate    string            `json:"self_update"`             // SelfUpdateOn, SelfUpdatePackage, SelfUpdatePackageOn or SelfUpdateOff
+	SelfUpdate    string            `json:"self_update"`             // SelfUpdateOn, SelfUpdatePackage, SelfUpdatePackageOn, SelfUpdatePackageLocal or SelfUpdateOff
 	UpdateError   string            `json:"update_error,omitempty"`  // why the offered update is not installed
 	UpdateDigest  string            `json:"update_digest,omitempty"` // of the update that UpdateError is about
 	SendsLogs     bool              `json:"sends_logs"`              // false if the owner turned it off
@@ -293,7 +293,17 @@ const (
 	// SelfUpdatePackageOn is a package that owns the binary, and that the host
 	// replaces with a newer one itself, as its owner chose. Only a Mac does.
 	SelfUpdatePackageOn = "package-on"
+	// SelfUpdatePackageLocal is a package that the host replaces with a newer
+	// one itself because its own settings say so, whatever the service says.
+	// Only a Mac does.
+	SelfUpdatePackageLocal = "package-local"
 )
+
+// InstallsPackages reports whether a host with this SelfUpdate installs the
+// packages of updates itself.
+func InstallsPackages(selfUpdate string) bool {
+	return selfUpdate == SelfUpdatePackageOn || selfUpdate == SelfUpdatePackageLocal
+}
 
 // Updated is an update that a host installed.
 type Updated struct {
