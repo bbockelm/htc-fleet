@@ -827,6 +827,7 @@ Settings for the whole fleet:
 |---|---|---|
 | `FLEET_DEFAULT_PROFILE` | none | The profile of a new machine; a profile of the same commit. Without it, a new machine has no profile until staff choose one |
 | `FLEET_DEFAULT_PROFILE_WSL` | `FLEET_DEFAULT_PROFILE` | The profile of a new Windows PC |
+| `FLEET_DEFAULT_PROFILE_MAC` | `FLEET_DEFAULT_PROFILE` | The profile of a new Mac |
 | `FLEET_UPDATE_OFFER` | `true` | Offer machines newer builds of `htc-zygote` |
 | `FLEET_UPDATE_PROFILES` | every profile | Offer them only to machines with these profiles. An empty value is refused |
 | `FLEET_UPDATE_SPREAD` | `24h` | Offer an update to machines in turn over this time, between `1h` and `720h` |
@@ -962,6 +963,10 @@ version that the service has, and connect the machine; without a repository,
 the commands that download a package, check it against its sum, and install
 it. For Macs it links to the package attached to the service's GitHub release;
 an unsigned one only staff see. See [macOS](zygote.md#macos).
+
+A machine is offered only profiles whose release runs on its platform; a
+release without `platform` runs on Linux. A new Mac gets
+`FLEET_DEFAULT_PROFILE_MAC`, and no profile if that release is not for Macs.
 
 ### Windows PCs
 

@@ -93,7 +93,7 @@ const profileColumns: Column<Profile>[] = [
     cell: (p) => (
       <>
         <strong className="mr-2">{p.name}</strong>
-        {p.default && <Badge tone="idle">for new machines</Badge>} {p.default_wsl && <Badge tone="idle">for new Windows PCs</Badge>}
+        {p.default && <Badge tone="idle">for new machines</Badge>} {p.default_wsl && <Badge tone="idle">for new Windows PCs</Badge>} {p.default_mac && <Badge tone="idle">for new Macs</Badge>}
         {p.description && <p>{p.description}</p>}
         {p.file && <p className="font-mono text-xs text-muted">{p.file}</p>}
       </>

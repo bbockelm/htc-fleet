@@ -51,11 +51,15 @@ func (s *Server) defaultProfile(snap *fleetrepo.Snapshot) string {
 }
 
 // profileOfNew is the profile of a new machine: defaultProfile, or that for
-// Windows PCs, and none if its release is for another kind of machine.
+// Windows PCs or Macs, and none if its release is for another kind of machine.
 func (s *Server) profileOfNew(snap *fleetrepo.Snapshot, m *api.Machine) string {
 	name := s.defaultProfile(snap)
-	if snap != nil && m.Host == release.HostWSL && snap.Fleet.DefaultProfileWSL != "" {
+	switch {
+	case snap == nil:
+	case m.Host == release.HostWSL && snap.Fleet.DefaultProfileWSL != "":
 		name = snap.Fleet.DefaultProfileWSL
+	case strings.HasPrefix(m.Platform, "darwin/") && snap.Fleet.DefaultProfileMac != "":
+		name = snap.Fleet.DefaultProfileMac
 	}
 	if name == "" || otherKind(snap.Releases[snap.Profiles[name].Release].Release, m) != "" {
 		return ""

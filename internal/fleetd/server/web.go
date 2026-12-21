@@ -695,6 +695,7 @@ type webProfile struct {
 	Machines    int               `json:"machines"`
 	Default     bool              `json:"default"`
 	DefaultWSL  bool              `json:"default_wsl"` // of new Windows PCs
+	DefaultMac  bool              `json:"default_mac"` // of new Macs
 	Host        string            `json:"host"`        // release.HostWSL if its release is for Windows PCs
 	File        string            `json:"file"`
 }
@@ -726,7 +727,7 @@ func webSnapshot(snap *fleetrepo.Snapshot, hosts []*store.Host, defaultProfile s
 	for _, n := range snap.ProfileNames() {
 		p := snap.Profiles[n]
 		profiles = append(profiles, webProfile{n, p.Description, p.Release, p.Values, p.OwnerMaySet, perProfile[n], n == defaultProfile,
-			n == snap.Fleet.DefaultProfileWSL, snap.Releases[p.Release].Host, p.File})
+			n == snap.Fleet.DefaultProfileWSL, n == snap.Fleet.DefaultProfileMac, snap.Releases[p.Release].Host, p.File})
 	}
 	return releases, profiles
 }

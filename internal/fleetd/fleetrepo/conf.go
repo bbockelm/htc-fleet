@@ -37,6 +37,8 @@ var (
 		"The profile of a new machine.")
 	knobDefaultProfileWSL = condorconfig.DefineString("FLEET_DEFAULT_PROFILE_WSL", "", condorconfig.Startup,
 		"The profile of a new Windows PC.")
+	knobDefaultProfileMac = condorconfig.DefineString("FLEET_DEFAULT_PROFILE_MAC", "", condorconfig.Startup,
+		"The profile of a new Mac.")
 	knobUpdateOffer = condorconfig.DefineBool("FLEET_UPDATE_OFFER", true, condorconfig.Startup,
 		"Offer machines newer builds of htc-zygote.")
 	knobUpdateProfiles = condorconfig.DefineList("FLEET_UPDATE_PROFILES", nil, condorconfig.Startup,
@@ -47,7 +49,7 @@ var (
 		"How many machines may fail to install an update before it is no longer offered.")
 )
 
-var fleetKnobs = []condorconfig.Knob{knobDefaultProfile.Knob, knobDefaultProfileWSL.Knob, knobUpdateOffer.Knob, knobUpdateProfiles.Knob,
+var fleetKnobs = []condorconfig.Knob{knobDefaultProfile.Knob, knobDefaultProfileWSL.Knob, knobDefaultProfileMac.Knob, knobUpdateOffer.Knob, knobUpdateProfiles.Knob,
 	knobUpdateSpread.Knob, knobUpdateStopAfter.Knob}
 
 // assignment is one line of a file.
@@ -359,6 +361,7 @@ func parseConfFleet(data []byte) (Fleet, error) {
 		errs = append(errs, fmt.Errorf("%s = %s: %w", k.Name(), raw, err))
 	})
 	f.DefaultProfile, f.DefaultProfileWSL = knobDefaultProfile.Get(cc), knobDefaultProfileWSL.Get(cc)
+	f.DefaultProfileMac = knobDefaultProfileMac.Get(cc)
 	f.Updates.Offer = knobUpdateOffer.Get(cc)
 	if v, ok := knobUpdateProfiles.Lookup(cc); ok {
 		f.Updates.OnlyProfiles = v

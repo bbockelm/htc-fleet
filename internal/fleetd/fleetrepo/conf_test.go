@@ -208,6 +208,42 @@ func TestFleetConfWindows(t *testing.T) {
 	}
 }
 
+func TestFleetConfMac(t *testing.T) {
+	pub, key := newKey(t)
+	m := &release.Release{
+		Format: release.Format, Name: "sample", Version: "m", Platform: "darwin/arm64",
+		Variables:  map[string]release.Variable{"site": {Type: "string"}},
+		Components: []release.Component{{Name: "main", Kind: release.KindProcess, Program: "/opt/x/bin/x", Env: map[string]string{"SITE": "{{site}}"}}},
+	}
+	e, err := release.Sign(m, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedM, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]string{
+		"m":    "",
+		"p":    `FLEET_DEFAULT_PROFILE_MAC names "p", whose release sample/1 is not for Macs`,
+		"nope": `FLEET_DEFAULT_PROFILE_MAC names "nope"`,
+	} {
+		s, err := Parse("c", map[string][]byte{"releases/a.json": signed(t, key, "1"), "releases/m.json": signedM,
+			"profiles/p.json": []byte(goodProfile), "profiles/m.conf": []byte("FLEET_RELEASE = sample/m\nsite = a\n"),
+			"fleet.conf": []byte("FLEET_DEFAULT_PROFILE = p\nFLEET_DEFAULT_PROFILE_MAC = " + value + "\n")}, []*mldsa.PublicKey{pub})
+		switch {
+		case want != "":
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: err = %v, want one with %q", value, err, want)
+			}
+		case err != nil:
+			t.Errorf("%s: %v", value, err)
+		case s.Fleet.DefaultProfileMac != value || s.Fleet.DefaultProfile != "p":
+			t.Errorf("%s: %+v", value, s.Fleet)
+		}
+	}
+}
+
 // git hands .conf files under profiles/ and fleet.conf to Parse, and no
 // other .conf files.
 func TestReadsConfFiles(t *testing.T) {

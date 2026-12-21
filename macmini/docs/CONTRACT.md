@@ -4,7 +4,6 @@ htc-zygote runs a release's process components as launchd jobs, and its policy n
 
 ## The fleet service
 
-- It does not offer a host a release that does not run on its `Machine.Platform`, and refuses to assign a profile with such a release. An empty platform is Linux. Until then a Mac refuses a release for Linux itself, and reports why.
 - Its pages show a process component's `program` where they show a container's image.
 - It serves the package, and "Add a machine" has a choice for macOS.
 
