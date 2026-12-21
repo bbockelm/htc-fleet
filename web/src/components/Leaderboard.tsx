@@ -325,7 +325,7 @@ function Groups({ unit, period, by, staff, choices }: { unit: BoardUnit; period:
             view={view}
             extra={choices}
             columns={columns}
-            filters={teams ? [{ key: 'institution', head: 'Institution', values: (e) => e.institution?.title ?? 'None' }, machineFilter<BoardEntry>()] : []}
+            filters={teams ? [{ key: 'institution', head: 'Institution', values: (e) => e.institution?.title ?? [] }, machineFilter<BoardEntry>()] : []}
             words={(e) => [e.title, e.institution?.title ?? '']}
             placeholder={teams ? 'Team or institution' : 'Institution'}
             sort="rank"
@@ -345,9 +345,9 @@ function Groups({ unit, period, by, staff, choices }: { unit: BoardUnit; period:
 const byUnit: Record<BoardBy, string> = { gpu: 'GPU-hours', cpu: 'CPU core-hours' };
 
 // What the parts of a chart by team, or by institution, are called.
-const groupWords: Record<BoardUnit, { one: string; many: string; Many: string; a: string; other: string; none: string }> = {
-  teams: { one: 'team', many: 'teams', Many: 'Teams', a: 'a team', other: 'Other teams', none: 'No team' },
-  institutions: { one: 'institution', many: 'institutions', Many: 'Institutions', a: 'an institution', other: 'Other institutions', none: 'No institution' },
+const groupWords: Record<BoardUnit, { one: string; many: string; Many: string; a: string; other: string }> = {
+  teams: { one: 'team', many: 'teams', Many: 'Teams', a: 'a team', other: 'Other teams' },
+  institutions: { one: 'institution', many: 'institutions', Many: 'Institutions', a: 'an institution', other: 'Other institutions' },
 };
 
 // seriesOf names the parts of the leaderboard's chart.
@@ -356,8 +356,8 @@ export function seriesOf(chart: BoardChart): Series[] {
   let named = 0;
   return chart.series.map((s, i) => {
     const key = `${s.kind} ${i}`;
-    if (s.kind === 'team' || s.kind === 'institution') return { key, name: s.title ?? words.one, tone: named++, total: s.total, values: s.values };
-    return { key, name: s.kind === 'other' ? words.other : words.none, tone: s.kind, total: s.total, values: s.values };
+    if (s.kind === 'other') return { key, name: words.other, tone: 'other', total: s.total, values: s.values };
+    return { key, name: s.title ?? words.one, tone: named++, total: s.total, values: s.values };
   });
 }
 
@@ -397,7 +397,7 @@ export function BoardHours({ by, unit = 'teams', anybody = false }: { by: BoardB
               <SeriesToggles label={`${words.Many}: choose which to show`} series={series} hidden={hidden} unit={measure} onChange={setHidden} />
               <HowTo>
                 each bar is one hour, oldest on the left. Its height is the {measure} that jobs used in that hour; its colours are the {words.many} the machines
-                counted toward. The 5 {words.many} that gave the most in these 7 days have their own colour. Point at a bar, or move to the chart with Tab and
+                counted toward. The 5 {words.many} that gave the most in these 7 days have their own colour; “{words.other}” is all else, also machines in no {words.one}. Point at a bar, or move to the chart with Tab and
                 along it with the arrow keys, for that hour. Choose {words.a} in the legend to show or hide it.
               </HowTo>
             </div>

@@ -719,8 +719,8 @@ export interface PeopleBoard {
 }
 
 // PublicGroup is a team, with the title of its institution, or an
-// institution, with the number of its teams. other is all the teams, or
-// institutions, that the public leaderboard does not name, summed.
+// institution, with the number of its teams. other is all else, summed: its
+// products are empty and gpus false, as they are not told.
 export interface PublicGroup extends Lent, Contribution {
   rank: number | null;
   title: string;
@@ -729,8 +729,8 @@ export interface PublicGroup extends Lent, Contribution {
   teams?: number;
 }
 
-// PublicTotals add up what the fleet's machines gave in the period, and
-// count those lent now.
+// PublicTotals add up the entries, other too: what the fleet's machines gave
+// in the period, and those lent now.
 export interface PublicTotals extends Contribution {
   machines: number;
 }
@@ -740,17 +740,14 @@ export interface PublicBoard<E> {
   period: BoardPeriod;
   by: BoardBy;
   totals: PublicTotals;
-  // min_machines is how many machines must have run jobs for a team or an
-  // institution in the period for the board to name it.
-  min_machines: number;
   entries: E[];
 }
 
 // BoardSeries is a part of the leaderboard's chart: a visible team or an
-// institution, all others, or the machines in none. values are hours, one for
-// each of the chart's hours, and total adds them up.
+// institution, or all else. values are hours, one for each of the chart's
+// hours, and total adds them up.
 export interface BoardSeries {
-  kind: 'team' | 'institution' | 'other' | 'none';
+  kind: 'team' | 'institution' | 'other';
   title?: string;
   total: number;
   values: number[];

@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { hours } from '@/lib/activity';
 import { api, type BoardBy, type BoardPeriod, type BoardUnit, type PublicBoard, type PublicGroup } from '@/lib/api';
 import { number } from '@/lib/format';
-import type { Column, View } from '@/lib/table';
+import type { Column, Filter, View } from '@/lib/table';
 import { useView } from '@/lib/useView';
 import { HowTo, Segmented, Tile, Tiles } from './charts';
 import { DataTable } from './DataTable';
@@ -17,7 +17,7 @@ export const publicUnits: [BoardUnit, string][] = [
 ];
 
 const how =
-  'the rank follows “Rank by” and “Period”; sorting by another column changes the order, not the rank. GPU-hours: hours a job had a GPU. CPU core-hours: processor cores in use by jobs, times hours. Offered: hours the machines were ready for jobs, with or without one running; it is shown, not ranked. Each machine counts toward one team, chosen by its owner, and a team toward one institution. Hours stay with the team a machine counted toward at the time.';
+  'the rank follows “Rank by” and “Period”; sorting by another column changes the order, not the rank. GPU-hours: hours a job had a GPU. CPU core-hours: processor cores in use by jobs, times hours. Offered: hours the machines were ready for jobs, with or without one running; it is shown, not ranked. Each machine counts toward one team, chosen by its owner, and a team toward one institution. Hours stay with the team a machine counted toward at the time. “Other” adds up all else, also machines in no team; it has no rank, and comes last.';
 
 // PublicLeaderboard is the leaderboard of teams and institutions for anybody,
 // without signing in. It shows no person.
@@ -52,27 +52,14 @@ export function PublicStats({ view }: { view: View }) {
       <Pick id="board-by" label="Rank by" value={by} options={bys} onChange={(v) => view.set({ by: v === 'gpu' ? '' : v })} />
     </>
   );
+  // The totals and the chart first, then the table.
   return (
     <>
-      <Loaded query={board}>
-        {(b) => (
-          <>
-            <Totals board={b} />
-            <p className="text-[0.8125rem] text-muted">{counted(b.min_machines)}</p>
-          </>
-        )}
-      </Loaded>
+      <Loaded query={board}>{(b) => <Totals board={b} />}</Loaded>
       <BoardHours by={by} unit={unit} anybody />
       <Loaded query={board}>{(b) => <Groups board={b} view={view} choices={choices} />}</Loaded>
     </>
   );
-}
-
-// counted says in a line what the public leaderboard counts.
-export function counted(least: number): string {
-  const what = 'GPU-hours and CPU core-hours that jobs used on lent machines, by team and by institution.';
-  if (least <= 1) return what;
-  return `${what} Teams and institutions with fewer than ${least} machines that ran jobs in the period are added up as “Other”.`;
 }
 
 function Totals({ board: b }: { board: PublicBoard<PublicGroup> }) {
@@ -98,13 +85,19 @@ function Totals({ board: b }: { board: PublicBoard<PublicGroup> }) {
 
 const others: Record<BoardUnit, string> = { teams: 'Other teams', institutions: 'Other institutions' };
 
+// Of Other, the table shows how many machines, and not what they are.
+function otherToo(columns: Column<PublicGroup>[]): Column<PublicGroup>[] {
+  const own: Record<string, (e: PublicGroup) => React.ReactNode> = { machines: (e) => number(e.machines), gpu: (e) => hours(e.gpu_hours * 3600) };
+  return columns.map((c) => (own[c.key] ? { ...c, cell: (e) => (e.other ? own[c.key](e) : c.cell(e)) } : c));
+}
+
 function Groups({ board: b, view, choices }: { board: PublicBoard<PublicGroup>; view: View; choices: React.ReactNode }) {
   const teams = b.unit === 'teams';
   const titleOf = (e: PublicGroup) => (e.other ? others[b.unit] : e.title);
   const title: Column<PublicGroup> = {
     key: 'title',
     head: teams ? 'Team' : 'Institution',
-    sort: (e) => (e.other ? '~' : e.title),
+    sort: (e) => e.title,
     cell: (e) => (e.other ? <span className="text-muted">{titleOf(e)}</span> : <span className="font-semibold wrap-anywhere">{e.title}</span>),
   };
   const columns: Column<PublicGroup>[] = teams
@@ -117,14 +110,16 @@ function Groups({ board: b, view, choices }: { board: PublicBoard<PublicGroup>; 
           sort: (e) => e.institution,
           cell: (e) => (e.institution ? <span className="wrap-anywhere">{e.institution}</span> : <span className="text-muted">—</span>),
         },
-        ...figures<PublicGroup>(),
+        ...otherToo(figures<PublicGroup>()),
       ]
     : [
         rank(),
         title,
         { key: 'teams', head: 'Teams', kind: 'number', figures: true, down: true, sort: (e) => e.teams ?? 0, cell: (e) => (e.other ? '—' : (e.teams ?? 0)) },
-        ...figures<PublicGroup>(),
+        ...otherToo(figures<PublicGroup>()),
       ];
+  const machines = machineFilter<PublicGroup>();
+  const kinds: Filter<PublicGroup> = { ...machines, values: (e) => (e.other ? [] : machines.values(e)) };
   return (
     <>
       <DataTable
@@ -137,11 +132,12 @@ function Groups({ board: b, view, choices }: { board: PublicBoard<PublicGroup>; 
         view={view}
         extra={choices}
         columns={columns}
-        filters={teams ? [{ key: 'institution', head: 'Institution', values: (e) => e.institution ?? 'None' }, machineFilter<PublicGroup>()] : [machineFilter<PublicGroup>()]}
+        filters={teams ? [{ key: 'institution', head: 'Institution', values: (e) => e.institution ?? [] }, kinds] : [kinds]}
         words={(e) => [titleOf(e), e.institution ?? '']}
         placeholder={teams ? 'Team or institution' : 'Institution'}
         sort="rank"
-        empty={teams ? 'No team’s machines have run jobs in this period yet.' : 'No institution’s machines have run jobs in this period yet.'}
+        last={(e) => !!e.other}
+        empty={teams ? 'No team is on the leaderboard yet.' : 'No institution is on the leaderboard yet.'}
       />
       <HowTo>{how}</HowTo>
     </>

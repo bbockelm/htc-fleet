@@ -40,7 +40,6 @@ const chart = (by: BoardChart['by'] = 'gpu'): BoardChart => ({
     { kind: 'team', title: 'Chen Lab', total: 3, values: last(3) },
     { kind: 'team', title: 'Biostat ML', total: 1.5, values: last(1.5) },
     { kind: 'other', total: 2, values: last(2) },
-    { kind: 'none', total: 0.5, values: last(0.5) },
   ],
 });
 const people: PeopleBoard = { period: '7d', by: 'gpu', you: { shown: false, name: 'Olive', public: false, hidden: false, machines: 0 }, entries: [] };
@@ -51,7 +50,6 @@ describe('seriesOf', () => {
       ['Chen Lab', 0],
       ['Biostat ML', 1],
       ['Other teams', 'other'],
-      ['No team', 'none'],
     ]);
   });
   it('names the institutions, and the rest', () => {
@@ -61,7 +59,6 @@ describe('seriesOf', () => {
     expect(seriesOf(c).map((s) => [s.name, s.tone])).toEqual([
       ['UW–Madison', 0],
       ['Other institutions', 'other'],
-      ['No institution', 'none'],
     ]);
   });
 });
@@ -71,7 +68,7 @@ describe('BoardHours', () => {
     vi.spyOn(api, 'boardHours').mockResolvedValue(chart());
     show(<BoardHours by="gpu" />);
     const bars = await screen.findByRole('slider', { name: 'GPU-hours that jobs used in each hour of the last 7 days, by team' });
-    expect(bars).toHaveAttribute('aria-valuetext', expect.stringMatching(/: Chen Lab 3 GPU-hours; Biostat ML 1\.5 GPU-hours; Other teams 2 GPU-hours; No team 0\.5 GPU-hours$/));
+    expect(bars).toHaveAttribute('aria-valuetext', expect.stringMatching(/: Chen Lab 3 GPU-hours; Biostat ML 1\.5 GPU-hours; Other teams 2 GPU-hours$/));
     fireEvent.keyDown(bars, { key: 'Home' });
     expect(bars).toHaveAttribute('aria-valuetext', expect.stringMatching(/: nothing$/));
     fireEvent.keyDown(bars, { key: 'End' });
@@ -114,7 +111,6 @@ describe('the leaderboards', () => {
       unit,
       period: '7d',
       by: 'gpu',
-      min_machines: 3,
       totals: { machines: 0, gpu_hours: 0, core_hours: 0, hours: 0, offered_hours: 0, jobs: 0 },
       entries: [],
     }));

@@ -54,6 +54,14 @@ describe('choose', () => {
     expect(got).toMatchObject({ matching: 120, page: 3, pages: 3 });
     expect(got.rows.map((r) => r.size)).toEqual(Array.from({ length: 20 }, (_, i) => 19 - i));
   });
+  it('keeps the rows that come last after the others, however they are sorted', () => {
+    const last: Rules<Row> = { ...rules, last: (r) => r.size % 50 === 7 };
+    for (const sort of ['name', '-name', 'size', '-size', 'plain']) {
+      const got = choose(rows, last, view({ sort }), 200).rows.map((r) => r.size);
+      expect(got.slice(-3).sort((a, b) => a - b), sort).toEqual([7, 57, 107]);
+      expect(got).toHaveLength(120);
+    }
+  });
   it('makes do with an address that makes no sense', () => {
     expect(choose(rows, rules, view({ sort: 'plain', page: '-4' }), 50).rows[0].name).toBe('m0');
     expect(choose(rows, rules, view({ sort: '-nothing', page: 'x' }), 50).page).toBe(1);
