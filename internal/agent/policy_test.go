@@ -457,6 +457,21 @@ func TestDefaultPolicyAllowsSparkBinds(t *testing.T) {
 		}
 		binds := 0
 		for _, c := range r.Components {
+			if j := c.DockerJobs; j != nil {
+				if !p.DockerJobs {
+					t.Errorf("%s: %s has docker_jobs, which the default policy does not allow", file, c.Name)
+				}
+				for _, b := range j.Binds {
+					if !p.AllowsBind(release.Mount{Type: "bind", Source: b.Path, ReadOnly: !b.Writable}) {
+						t.Errorf("%s: %s lets jobs bind %s (writable %t), which the default policy does not allow", file, c.Name, b.Path, b.Writable)
+					}
+				}
+				for _, d := range j.Devices {
+					if !slices.Contains(p.Devices, d) {
+						t.Errorf("%s: %s lets jobs have %s, which the default policy does not allow", file, c.Name, d)
+					}
+				}
+			}
 			for _, m := range c.Mounts {
 				if m.Type != "bind" {
 					continue

@@ -1,0 +1,393 @@
+package dockerproxy
+
+import (
+	"archive/tar"
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeDaemon is a Docker daemon over a unix socket that answers what the
+// proxy passes on, and notes each request.
+type fakeDaemon struct {
+	t      *testing.T
+	socket string
+	srv    *http.Server
+
+	mu         sync.Mutex
+	seen       []seenRequest
+	containers map[string]*fakeBox
+	images     []fakeImage
+	execs      map[string]string // exec ID: container ID
+	loaded     []string          // names in archives that were loaded
+	waits      chan struct{}     // closed to end every wait
+}
+
+type seenRequest struct {
+	Method, Path, Query string
+	Body                []byte
+}
+
+type fakeBox struct {
+	ID, Name   string
+	Labels     map[string]string
+	HostConfig map[string]any
+	Mounts     []map[string]any
+}
+
+type fakeImage struct {
+	ID                    string
+	RepoTags, RepoDigests []string
+}
+
+// shortDir is a directory whose name leaves room for a socket's.
+func shortDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "dp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func newFakeDaemon(t *testing.T) *fakeDaemon {
+	t.Helper()
+	f := &fakeDaemon{t: t, socket: filepath.Join(shortDir(t), "d.sock"), containers: map[string]*fakeBox{},
+		execs: map[string]string{}, waits: make(chan struct{})}
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", f.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv = &http.Server{Handler: http.HandlerFunc(f.serve), ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = f.srv.Serve(ln) }()
+	t.Cleanup(func() {
+		f.mu.Lock()
+		select {
+		case <-f.waits:
+		default:
+			close(f.waits)
+		}
+		f.mu.Unlock()
+		_ = f.srv.Close()
+	})
+	return f
+}
+
+func newID() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// add makes a container; job says whether it has the job's label.
+func (f *fakeDaemon) add(name string, job bool) *fakeBox {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.addLocked(name, job, nil)
+}
+
+func (f *fakeDaemon) addLocked(name string, job bool, host map[string]any) *fakeBox {
+	b := &fakeBox{ID: newID(), Name: name, Labels: map[string]string{}, HostConfig: host}
+	if job {
+		b.Labels["test.job"] = "true"
+	}
+	if b.HostConfig == nil {
+		b.HostConfig = map[string]any{"NetworkMode": "jobs"}
+	}
+	f.containers[b.ID] = b
+	return b
+}
+
+func (f *fakeDaemon) requests() []seenRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]seenRequest(nil), f.seen...)
+}
+
+// find resolves a reference as Docker does: a full ID, a name, or the start
+// of one ID.
+func (f *fakeDaemon) find(ref string) (*fakeBox, int) {
+	if b := f.containers[ref]; b != nil {
+		return b, 0
+	}
+	for _, b := range f.containers {
+		if b.Name == strings.TrimPrefix(ref, "/") {
+			return b, 0
+		}
+	}
+	var found *fakeBox
+	for id, b := range f.containers {
+		if strings.HasPrefix(id, ref) {
+			if found != nil {
+				return nil, http.StatusBadRequest
+			}
+			found = b
+		}
+	}
+	if found == nil {
+		return nil, http.StatusNotFound
+	}
+	return found, 0
+}
+
+var fakeVersion = regexp.MustCompile(`^/v[0-9.]+(/.*)$`)
+
+func jsonAnswer(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func notFoundAnswer(w http.ResponseWriter, what string) {
+	jsonAnswer(w, http.StatusNotFound, map[string]string{"message": "No such " + what})
+}
+
+func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Path
+	if m := fakeVersion.FindStringSubmatch(p); m != nil {
+		p = m[1]
+	}
+	var body []byte
+	if r.URL.Path != "/images/load" && !strings.HasSuffix(r.URL.Path, "/images/load") {
+		body, _ = io.ReadAll(r.Body)
+	}
+	f.mu.Lock()
+	f.seen = append(f.seen, seenRequest{r.Method, r.URL.Path, r.URL.RawQuery, body})
+	f.mu.Unlock()
+	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	switch {
+	case p == "/_ping":
+		w.Header().Set("Api-Version", "1.47")
+		_, _ = io.WriteString(w, "OK")
+	case p == "/version":
+		jsonAnswer(w, 200, map[string]string{"Version": "27.0.0", "ApiVersion": "1.47"})
+	case p == "/info":
+		jsonAnswer(w, 200, map[string]any{"CgroupDriver": "systemd", "HttpProxy": "http://owner:secret@proxy", "Name": "host",
+			"Swarm": map[string]any{"ControlAvailable": false}})
+	case p == "/events":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		_, _ = io.WriteString(w, `{"Type":"container","Action":"start"}`+"\n")
+	case p == "/containers/json":
+		f.mu.Lock()
+		var out []map[string]any
+		for _, b := range f.containers {
+			if b.Labels["test.job"] == "true" || !strings.Contains(r.URL.Query().Get("filters"), "test.job=true") {
+				out = append(out, map[string]any{"Id": b.ID, "Names": []string{"/" + b.Name}, "Labels": b.Labels})
+			}
+		}
+		f.mu.Unlock()
+		jsonAnswer(w, 200, out)
+	case p == "/containers/prune":
+		jsonAnswer(w, 200, map[string]any{"ContainersDeleted": []string{}})
+	case p == "/containers/create":
+		var cfg struct {
+			Labels     map[string]string
+			HostConfig map[string]any
+		}
+		_ = json.Unmarshal(body, &cfg)
+		f.mu.Lock()
+		b := f.addLocked(r.URL.Query().Get("name"), false, cfg.HostConfig)
+		b.Labels = cfg.Labels
+		f.mu.Unlock()
+		jsonAnswer(w, http.StatusCreated, map[string]any{"Id": b.ID})
+	case parts[0] == "containers" && len(parts) >= 2:
+		f.containerAction(w, r, parts[1], parts[2:], body)
+	case parts[0] == "exec" && len(parts) == 3:
+		f.execAction(w, r, parts[1], parts[2])
+	default:
+		f.serveObjects(w, r, p, parts)
+	}
+}
+
+// serveObjects answers about images and networks.
+func (f *fakeDaemon) serveObjects(w http.ResponseWriter, r *http.Request, p string, parts []string) {
+	switch {
+	case p == "/images/json":
+		f.mu.Lock()
+		var out []map[string]any
+		for _, img := range f.images {
+			out = append(out, map[string]any{"Id": img.ID, "RepoTags": img.RepoTags, "RepoDigests": img.RepoDigests})
+		}
+		f.mu.Unlock()
+		jsonAnswer(w, 200, out)
+	case p == "/images/load":
+		f.load(w, r)
+	case parts[0] == "images" && r.Method == http.MethodGet && strings.HasSuffix(p, "/json"):
+		ref := strings.TrimSuffix(strings.TrimPrefix(p, "/images/"), "/json")
+		if img := f.image(ref); img != nil {
+			jsonAnswer(w, 200, map[string]any{"Id": img.ID, "RepoTags": img.RepoTags, "RepoDigests": img.RepoDigests, "Architecture": "amd64"})
+			return
+		}
+		notFoundAnswer(w, "image")
+	case parts[0] == "images" && r.Method == http.MethodPost && strings.HasSuffix(p, "/tag"):
+		w.WriteHeader(http.StatusCreated)
+	case parts[0] == "images" && r.Method == http.MethodDelete:
+		jsonAnswer(w, 200, []map[string]string{{"Untagged": strings.TrimPrefix(p, "/images/")}})
+	case p == "/networks":
+		jsonAnswer(w, 200, []map[string]string{{"Name": "jobs", "Id": "n1"}, {"Name": "owners", "Id": "n2"}, {"Name": "none", "Id": "n3"}})
+	case parts[0] == "networks" && len(parts) == 2:
+		for _, n := range [][2]string{{"jobs", "n1"}, {"owners", "n2"}, {"none", "n3"}} {
+			if parts[1] == n[0] || parts[1] == n[1] {
+				jsonAnswer(w, 200, map[string]string{"Name": n[0], "Id": n[1], "Driver": "bridge"})
+				return
+			}
+		}
+		notFoundAnswer(w, "network")
+	default:
+		jsonAnswer(w, http.StatusNotImplemented, map[string]string{"message": "the fake does not do " + p})
+	}
+}
+
+func (f *fakeDaemon) image(ref string) *fakeImage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.images {
+		img := &f.images[i]
+		if img.ID == ref || strings.HasPrefix(strings.TrimPrefix(img.ID, "sha256:"), ref) ||
+			strings.Contains(strings.Join(append(img.RepoTags, img.RepoDigests...), "\n")+"\n", ref+"\n") {
+			return img
+		}
+	}
+	return nil
+}
+
+func (f *fakeDaemon) containerAction(w http.ResponseWriter, r *http.Request, ref string, rest []string, body []byte) {
+	f.mu.Lock()
+	b, status := f.find(ref)
+	f.mu.Unlock()
+	if b == nil {
+		if status == http.StatusBadRequest {
+			jsonAnswer(w, status, map[string]string{"message": "multiple IDs found with provided prefix"})
+			return
+		}
+		notFoundAnswer(w, "container: "+ref)
+		return
+	}
+	action := ""
+	if len(rest) > 0 {
+		action = rest[0]
+	}
+	switch {
+	case action == "" && r.Method == http.MethodDelete:
+		f.mu.Lock()
+		delete(f.containers, b.ID)
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	case action == "json":
+		jsonAnswer(w, 200, map[string]any{"Id": b.ID, "Name": "/" + b.Name, "Config": map[string]any{"Labels": b.Labels},
+			"HostConfig": b.HostConfig, "Mounts": b.Mounts, "State": map[string]any{"Running": false, "ExitCode": 0}})
+	case action == "attach":
+		hijack(w, r, "attached:")
+	case action == "logs":
+		w.Header().Set("Content-Type", "application/vnd.docker.multiplexed-stream")
+		w.WriteHeader(200)
+		for i := range 3 {
+			_, _ = fmt.Fprintf(w, "line %d\n", i)
+			w.(http.Flusher).Flush()
+		}
+	case action == "wait":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		<-f.waits
+		_, _ = io.WriteString(w, `{"StatusCode":7}`)
+	case action == "exec":
+		id := newID()
+		f.mu.Lock()
+		f.execs[id] = b.ID
+		f.mu.Unlock()
+		jsonAnswer(w, http.StatusCreated, map[string]string{"Id": id})
+	case action == "stats":
+		jsonAnswer(w, 200, map[string]any{"memory_stats": map[string]int{"usage": 1}})
+	case action == "archive":
+		w.Header().Set("X-Docker-Container-Path-Stat", "e30=")
+		w.WriteHeader(200)
+	default:
+		_ = body
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (f *fakeDaemon) execAction(w http.ResponseWriter, r *http.Request, id, action string) {
+	f.mu.Lock()
+	c, ok := f.execs[id]
+	f.mu.Unlock()
+	if !ok {
+		notFoundAnswer(w, "exec instance")
+		return
+	}
+	switch action {
+	case "json":
+		jsonAnswer(w, 200, map[string]any{"ID": id, "ContainerID": c, "ExitCode": 0})
+	case "start":
+		hijack(w, r, "exec:")
+	default:
+		w.WriteHeader(200)
+	}
+}
+
+// hijack takes over the connection as Docker does for attach, and echoes
+// what comes, each piece after prefix, until the client stops sending.
+func hijack(w http.ResponseWriter, r *http.Request, prefix string) {
+	conn, rw, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	if r.Header.Get("Upgrade") == "tcp" {
+		_, _ = io.WriteString(rw, "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+	} else {
+		_, _ = io.WriteString(rw, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\n\r\n")
+	}
+	_ = rw.Flush()
+	sc := bufio.NewScanner(rw)
+	for sc.Scan() {
+		_, _ = io.WriteString(rw, prefix+sc.Text()+"\n")
+		_ = rw.Flush()
+	}
+	_, _ = io.WriteString(rw, "bye\n")
+	_ = rw.Flush()
+}
+
+func (f *fakeDaemon) load(w http.ResponseWriter, r *http.Request) {
+	tr := tar.NewReader(r.Body)
+	var names []string
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			jsonAnswer(w, 500, map[string]string{"message": "broken archive"})
+			return
+		}
+		if h.Name == "manifest.json" {
+			var m []struct{ RepoTags []string }
+			data, _ := io.ReadAll(tr)
+			_ = json.Unmarshal(data, &m)
+			for _, i := range m {
+				names = append(names, i.RepoTags...)
+			}
+		}
+	}
+	f.mu.Lock()
+	f.loaded = append(f.loaded, names...)
+	f.mu.Unlock()
+	jsonAnswer(w, 200, map[string]string{"stream": "Loaded image"})
+}

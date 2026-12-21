@@ -425,7 +425,7 @@
           "/etc/hostname at /host/hostname, read-only"
         ],
         "powers": [
-          "controls Docker (root access to the machine)",
+          "starts containers for its jobs, with only what jobs need",
           "uses the GPUs",
           "has the capability CHOWN",
           "has the capability DAC_OVERRIDE",

@@ -1,0 +1,834 @@
+package dockerproxy
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// SocketName is the socket's name in the directory that Serve returns.
+const SocketName = "docker.sock"
+
+const (
+	headerLimit   = time.Minute      // to send the head of a request
+	dialLimit     = 10 * time.Second // to reach Docker
+	lookupLimit   = 30 * time.Second // for what the proxy asks Docker itself
+	maxBody       = 4 << 20          // of a request whose body is checked
+	maxAnswer     = 64 << 20         // of an answer that is changed
+	refusalPeriod = time.Minute      // between log lines for the same refusal
+)
+
+// Refusal is a request that the proxy did not pass on.
+type Refusal struct {
+	Component string
+	Request   string // such as "POST /containers/create"
+	Reason    string
+	// Repeats counts the refusals for the same reason that were not
+	// reported since the last.
+	Repeats int
+}
+
+// Manager serves the sockets of components. It keeps their listeners, and
+// the streams that pass through them, across a restart of the agent: see
+// HandOff and Inherit.
+type Manager struct {
+	upstream string // Docker's socket
+	dir      string // RUN/docker: a directory for each component
+	log      *slog.Logger
+	report   func(Refusal)
+	client   *http.Client
+
+	mu        sync.Mutex
+	servers   map[string]*Server
+	inherited map[string]*net.UnixListener
+	splices   map[*splice]bool
+	closed    bool
+	handlers  sync.WaitGroup
+	limiter   limiter
+
+	// stored, if set, keeps a listener with the service manager, so that
+	// it outlasts a crash of the agent; unstored forgets it.
+	stored   func(name string, f *os.File) error
+	unstored func(name string)
+}
+
+// New returns a manager that puts sockets below dir and forwards to Docker at
+// upstream. report is told of refusals, no more than once a minute for
+// each reason of each component.
+func New(upstream, dir string, log *slog.Logger, report func(Refusal)) *Manager {
+	var d net.Dialer
+	return &Manager{
+		upstream: upstream, dir: dir, log: log, report: report,
+		client: &http.Client{Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return d.DialContext(ctx, "unix", upstream)
+			},
+			MaxIdleConns: 4, IdleConnTimeout: time.Minute,
+		}},
+		servers: map[string]*Server{}, inherited: map[string]*net.UnixListener{}, splices: map[*splice]bool{},
+		limiter: limiter{seen: map[string]*limited{}},
+	}
+}
+
+// Server is one component's socket.
+type Server struct {
+	m         *Manager
+	component string
+	dir       string
+	ln        *net.UnixListener
+	policy    atomic.Pointer[Policy]
+	stop      chan struct{}
+}
+
+// Dir is the directory of a component's socket.
+func (m *Manager) Dir(component string) string { return filepath.Join(m.dir, component) }
+
+// Served reports whether the component's socket is open.
+func (m *Manager) Served(component string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.servers[component] != nil
+}
+
+// Serve opens the component's socket, or keeps the one open, with the policy
+// p from now on. It returns the directory that holds the socket, for the
+// component's container to mount.
+func (m *Manager) Serve(component string, p *Policy) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return "", errors.New("the Docker sockets of components are closed")
+	}
+	if s := m.servers[component]; s != nil {
+		s.policy.Store(p)
+		return s.dir, nil
+	}
+	dir := m.Dir(component)
+	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", dir)
+	}
+	ln := m.inherited[component]
+	delete(m.inherited, component)
+	if ln == nil {
+		sock := filepath.Join(dir, SocketName)
+		if err := os.Remove(sock); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		var err error
+		if ln, err = net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"}); err != nil {
+			return "", err
+		}
+		// Who may connect is up to the directory, which the component may
+		// give to a group of its own.
+		if err := os.Chmod(sock, 0o666); err != nil { //nolint:gosec // see above
+			_ = ln.Close()
+			return "", err
+		}
+		m.store(component, ln)
+	}
+	s := &Server{m: m, component: component, dir: dir, ln: ln, stop: make(chan struct{})}
+	s.policy.Store(p)
+	m.servers[component] = s
+	go s.accept()
+	return dir, nil
+}
+
+// store keeps a copy of a new listener with the service manager.
+func (m *Manager) store(component string, ln *net.UnixListener) {
+	if m.stored == nil {
+		return
+	}
+	f, err := ln.File()
+	if err != nil {
+		m.log.Warn("could not keep a socket with the service manager", "component", component, "error", err)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	if err := m.stored(listenerName(component), f); err != nil {
+		m.log.Warn("could not keep a socket with the service manager", "component", component, "error", err)
+	}
+}
+
+// Keep closes the sockets of all components but those named. Streams that
+// pass through them go on.
+func (m *Manager) Keep(components map[string]bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for name, s := range m.servers {
+		if !components[name] {
+			s.close(true)
+			delete(m.servers, name)
+		}
+	}
+	for name, ln := range m.inherited {
+		if !components[name] {
+			ln.SetUnlinkOnClose(true)
+			_ = ln.Close()
+			if m.unstored != nil {
+				m.unstored(listenerName(name))
+			}
+			_ = os.RemoveAll(m.Dir(name))
+			delete(m.inherited, name)
+		}
+	}
+}
+
+// close stops the server. With remove set, the socket goes as well.
+func (s *Server) close(remove bool) {
+	close(s.stop)
+	s.ln.SetUnlinkOnClose(remove)
+	_ = s.ln.Close()
+	if remove {
+		if s.m.unstored != nil {
+			s.m.unstored(listenerName(s.component))
+		}
+		_ = os.RemoveAll(s.dir)
+	}
+}
+
+// Close closes every socket and stream.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	m.closed = true
+	for name, s := range m.servers {
+		s.close(true)
+		delete(m.servers, name)
+	}
+	for name, ln := range m.inherited {
+		_ = ln.Close()
+		delete(m.inherited, name)
+	}
+	splices := slices.Collect(func(yield func(*splice) bool) {
+		for sp := range m.splices {
+			if !yield(sp) {
+				return
+			}
+		}
+	})
+	m.mu.Unlock()
+	for _, sp := range splices {
+		sp.closeAll()
+	}
+}
+
+func (s *Server) accept() {
+	var delay time.Duration
+	for {
+		c, err := s.ln.AcceptUnix()
+		if err != nil {
+			select {
+			case <-s.stop:
+				return
+			default:
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			delay = min(max(2*delay, 10*time.Millisecond), time.Second)
+			time.Sleep(delay)
+			continue
+		}
+		delay = 0
+		s.m.handlers.Add(1)
+		go func() {
+			defer s.m.handlers.Done()
+			s.handle(c)
+		}()
+	}
+}
+
+// versionRE is the API version that may start a path.
+var versionRE = regexp.MustCompile(`^(/v[0-9]{1,3}\.[0-9]{1,3})(/.*)$`)
+
+// handle answers the one request of a connection.
+func (s *Server) handle(c *net.UnixConn) {
+	spliced := false
+	defer func() {
+		if !spliced {
+			_ = c.Close()
+		}
+	}()
+	br := bufio.NewReader(c)
+	_ = c.SetReadDeadline(time.Now().Add(headerLimit))
+	req, err := http.ReadRequest(br)
+	if err != nil {
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	p := s.policy.Load()
+	ctx, cancel := context.WithTimeout(context.Background(), lookupLimit)
+	f, err := s.route(ctx, req, p)
+	cancel()
+	if err != nil {
+		s.answerRefusal(c, req, err)
+		return
+	}
+	spliced = s.forward(c, br, req, f)
+}
+
+// answerRefusal tells the client why its request did not go on.
+func (s *Server) answerRefusal(c net.Conn, req *http.Request, err error) {
+	var nf *notFound
+	switch {
+	case errors.As(err, &nf):
+		writeError(c, http.StatusNotFound, nf.Error())
+	default:
+		why, ok := isRefusal(err)
+		if !ok {
+			writeError(c, http.StatusBadGateway, "htc-zygote: "+err.Error())
+			return
+		}
+		s.m.refuse(Refusal{Component: s.component, Request: req.Method + " " + req.URL.Path, Reason: why})
+		writeError(c, http.StatusForbidden, "htc-zygote: "+why)
+	}
+}
+
+// notFound is an object that a job may not see, as Docker says of one that
+// does not exist.
+type notFound struct{ what, ref string }
+
+func (n *notFound) Error() string { return fmt.Sprintf("No such %s: %s", n.what, n.ref) }
+
+func writeError(w io.Writer, status int, msg string) {
+	body, _ := json.Marshal(map[string]string{"message": msg})
+	_, _ = fmt.Fprintf(w, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		status, http.StatusText(status), len(body), body)
+}
+
+// mode is how an answer goes back.
+type mode int
+
+const (
+	plain    mode = iota // as Docker sends it
+	duplex               // as a stream both ways, once its head is sent
+	filtered             // its JSON changed by filter
+)
+
+// forwarding is a request as it goes on to Docker.
+type forwarding struct {
+	path   string // without the version
+	query  url.Values
+	body   io.Reader // nil to send none
+	mode   mode
+	filter func([]byte) ([]byte, error)
+}
+
+// route decides what becomes of a request.
+func (s *Server) route(ctx context.Context, req *http.Request, p *Policy) (*forwarding, error) {
+	if p == nil {
+		return nil, refuse("this socket has no policy yet")
+	}
+	_, rest := splitVersion(req.URL.Path)
+	parts := strings.Split(strings.TrimPrefix(rest, "/"), "/")
+	q := req.URL.Query()
+	f := &forwarding{path: rest, query: q}
+	m := req.Method
+	switch {
+	case parts[0] == "_ping" && len(parts) == 1 && (m == http.MethodGet || m == http.MethodHead):
+		return f, nil
+	case rest == "/version" && m == http.MethodGet:
+		return f, nil
+	case rest == "/info" && m == http.MethodGet:
+		f.mode, f.filter = filtered, redactInfo
+		return f, nil
+	case rest == "/events" && m == http.MethodGet:
+		return f, p.forceLabel(q)
+	case parts[0] == "containers":
+		return s.routeContainers(ctx, req, p, parts[1:], f)
+	case parts[0] == "exec" && len(parts) == 3:
+		return s.routeExec(ctx, req, p, parts[1], parts[2], f)
+	case parts[0] == "images":
+		return s.routeImages(ctx, req, p, rest, f)
+	case parts[0] == "networks" && len(parts) == 1 && m == http.MethodGet:
+		f.mode, f.filter = filtered, p.filterNetworks
+		return f, nil
+	case parts[0] == "networks" && len(parts) == 2 && m == http.MethodGet:
+		id, err := s.jobNetwork(ctx, p, parts[1])
+		f.path = "/networks/" + id
+		return f, err
+	case parts[0] == "volumes" && len(parts) == 2 && m == http.MethodGet:
+		return nil, &notFound{"volume", parts[1]}
+	case parts[0] == "plugins" && len(parts) == 3 && parts[2] == "json" && m == http.MethodGet:
+		return nil, &notFound{"plugin", parts[1]}
+	}
+	return nil, refuse("jobs have no use for %s %s", m, rest)
+}
+
+func splitVersion(p string) (string, string) {
+	if m := versionRE.FindStringSubmatch(p); m != nil {
+		return m[1], m[2]
+	}
+	return "", p
+}
+
+func (s *Server) routeContainers(ctx context.Context, req *http.Request, p *Policy, parts []string, f *forwarding) (*forwarding, error) {
+	m, q := req.Method, f.query
+	switch {
+	case len(parts) == 1 && parts[0] == "json" && m == http.MethodGet:
+		return f, p.forceLabel(q)
+	case len(parts) == 1 && parts[0] == "prune" && m == http.MethodPost:
+		return f, p.forceLabel(q)
+	case len(parts) == 1 && parts[0] == "create" && m == http.MethodPost:
+		return withBody(req, f, p.create)
+	case len(parts) == 0 || parts[0] == "":
+		return nil, refuse("jobs have no use for %s /containers", m)
+	}
+	c, err := s.jobContainer(ctx, p, parts[0])
+	if err != nil {
+		return nil, err
+	}
+	f.path = "/containers/" + c.ID
+	if len(parts) == 1 {
+		if m != http.MethodDelete || q.Get("link") != "" {
+			return nil, refuse("jobs have no use for %s /containers/%s", m, parts[0])
+		}
+		return f, nil
+	}
+	if len(parts) != 2 {
+		return nil, refuse("jobs have no use for %s %s", m, req.URL.Path)
+	}
+	return routeContainer(req, p, c, parts[0], parts[1], f)
+}
+
+// routeContainer decides what becomes of a request about a job's container,
+// which the client called ref.
+func routeContainer(req *http.Request, p *Policy, c *container, ref, action string, f *forwarding) (*forwarding, error) {
+	m := req.Method
+	f.path += "/" + action
+	switch {
+	case m == http.MethodGet && slices.Contains([]string{"json", "logs", "stats"}, action):
+		return f, nil
+	case (m == http.MethodGet || m == http.MethodHead) && action == "archive":
+		return f, nil
+	case m == http.MethodPost && slices.Contains([]string{"stop", "kill", "wait", "pause", "unpause", "resize"}, action):
+		return f, nil
+	case m == http.MethodPost && action == "start":
+		if err := p.startable(c); err != nil {
+			return nil, err
+		}
+		return f, nil
+	case m == http.MethodPost && action == "attach":
+		f.mode = duplex
+		return f, nil
+	case m == http.MethodPost && action == "exec":
+		return withBody(req, f, p.exec)
+	}
+	return nil, refuse("jobs have no use for %s /containers/%s/%s", m, ref, action)
+}
+
+// withBody passes on the request's body as check changes it.
+func withBody(req *http.Request, f *forwarding, check func([]byte) ([]byte, error)) (*forwarding, error) {
+	body, err := readBody(req)
+	if err != nil {
+		return nil, err
+	}
+	out, err := check(body)
+	if err != nil {
+		return nil, err
+	}
+	f.body = strings.NewReader(string(out))
+	return f, nil
+}
+
+func (s *Server) routeExec(ctx context.Context, req *http.Request, p *Policy, id, action string, f *forwarding) (*forwarding, error) {
+	m := req.Method
+	allowed := (m == http.MethodPost && (action == "start" || action == "resize")) || (m == http.MethodGet && action == "json")
+	if !allowed {
+		return nil, refuse("jobs have no use for %s /exec/%s/%s", m, id, action)
+	}
+	var e struct {
+		ID          string
+		ContainerID string
+	}
+	if status, err := s.lookup(ctx, "/exec/"+url.PathEscape(id)+"/json", &e); err != nil {
+		return nil, err
+	} else if status == http.StatusNotFound || e.ID == "" {
+		return nil, &notFound{"exec instance", id}
+	}
+	if _, err := s.jobContainer(ctx, p, e.ContainerID); err != nil {
+		return nil, &notFound{"exec instance", id}
+	}
+	f.path = "/exec/" + e.ID + "/" + action
+	if action == "start" {
+		body, err := readBody(req)
+		if err != nil {
+			return nil, err
+		}
+		f.mode, f.body = duplex, strings.NewReader(string(body))
+	}
+	return f, nil
+}
+
+func (s *Server) routeImages(ctx context.Context, req *http.Request, p *Policy, rest string, f *forwarding) (*forwarding, error) {
+	m, q := req.Method, f.query
+	name := strings.TrimPrefix(rest, "/images/")
+	switch {
+	case rest == "/images/json" && m == http.MethodGet:
+		f.mode, f.filter = filtered, p.filterImages
+		return f, nil
+	case rest == "/images/load" && m == http.MethodPost:
+		pr, pw := io.Pipe()
+		go func() { pw.CloseWithError(p.load(pw, req.Body)) }()
+		f.body = pr
+		return f, nil
+	case m == http.MethodGet && strings.HasSuffix(name, "/json"):
+		ref := strings.TrimSuffix(name, "/json")
+		if !validRef(ref) {
+			return nil, &notFound{"image", ref}
+		}
+		f.path = "/images/" + ref + "/json"
+		f.mode, f.filter = filtered, func(b []byte) ([]byte, error) { return p.filterImage(ref, b) }
+		return f, nil
+	case m == http.MethodPost && strings.HasSuffix(name, "/tag"):
+		ref := strings.TrimSuffix(name, "/tag")
+		if !validRef(ref) {
+			return nil, &notFound{"image", ref}
+		}
+		if err := s.jobImage(ctx, p, ref); err != nil {
+			return nil, err
+		}
+		dst := q.Get("repo")
+		if t := q.Get("tag"); t != "" {
+			dst += ":" + t
+		}
+		if !p.jobImage(dst) {
+			return nil, refuse("a job's image may not be named %q", dst)
+		}
+		f.path = "/images/" + ref + "/tag"
+		return f, nil
+	case m == http.MethodDelete && name != "" && !strings.Contains(name, "/json"):
+		if !p.jobImage(name) {
+			return nil, refuse("a job may not remove image %q", name)
+		}
+		if v := q.Get("force"); v != "" && v != "0" && v != "false" {
+			return nil, refuse("a job may not force the removal of an image")
+		}
+		f.path = "/images/" + name
+		return f, nil
+	}
+	return nil, refuse("jobs have no use for %s %s", m, rest)
+}
+
+// idRE is an image's ID, or the start of one.
+var idRE = regexp.MustCompile(`^(sha256:)?[0-9a-f]{1,64}$`)
+
+// validRef reports whether ref is an image's name or ID, with nothing that
+// could mean more in a URL.
+func validRef(ref string) bool { return imageRE.MatchString(ref) || idRE.MatchString(ref) }
+
+func readBody(req *http.Request) ([]byte, error) {
+	if req.Body == nil {
+		return []byte("{}"), nil
+	}
+	data, err := io.ReadAll(io.LimitReader(req.Body, maxBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxBody {
+		return nil, refuse("the request is too big")
+	}
+	return data, nil
+}
+
+// container is what the proxy needs to know of a container.
+type container struct {
+	ID     string `json:"Id"`
+	Config struct {
+		Labels map[string]string
+	}
+	HostConfig struct {
+		Privileged  bool
+		PidMode     string
+		IpcMode     string
+		UTSMode     string
+		UsernsMode  string
+		NetworkMode string
+		CapAdd      []string
+		Devices     []struct{ PathOnHost string }
+	}
+	Mounts []struct {
+		Type   string
+		Source string
+		RW     bool
+	}
+}
+
+// jobContainer finds the container that ref names, which must be a job's.
+// Docker takes a full ID, a name or the start of an ID; what is done next
+// names the container by the ID found here.
+func (s *Server) jobContainer(ctx context.Context, p *Policy, ref string) (*container, error) {
+	var c container
+	status, err := s.lookup(ctx, "/containers/"+url.PathEscape(ref)+"/json", &c)
+	if err != nil {
+		return nil, err
+	}
+	key, value := p.labelKV()
+	if status == http.StatusNotFound || c.ID == "" || c.Config.Labels[key] != value {
+		return nil, &notFound{"container", ref}
+	}
+	return &c, nil
+}
+
+// startable checks again, before it starts, what a job's container was made
+// with.
+func (p *Policy) startable(c *container) error {
+	h := c.HostConfig
+	switch {
+	case h.Privileged:
+		return refuse("the container is privileged")
+	case h.PidMode != "" || h.UTSMode != "" || h.UsernsMode != "" || !slices.Contains([]string{"", "private", "none"}, h.IpcMode):
+		return refuse("the container shares the machine's namespaces")
+	case !slices.Contains(p.Networks, h.NetworkMode):
+		return refuse("the container is on network %s", h.NetworkMode)
+	}
+	for _, name := range h.CapAdd {
+		if !p.capAllowed(name) {
+			return refuse("the container has capability %s", name)
+		}
+	}
+	for _, d := range h.Devices {
+		if !slices.Contains(p.Devices, d.PathOnHost) {
+			return refuse("the container has device %s", d.PathOnHost)
+		}
+	}
+	for _, mt := range c.Mounts {
+		if mt.Type != "bind" {
+			return refuse("the container has a mount of type %s", mt.Type)
+		}
+		if err := p.source(mt.Source, mt.RW); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// jobNetwork finds the network that ref names, which must be a job's.
+func (s *Server) jobNetwork(ctx context.Context, p *Policy, ref string) (string, error) {
+	var n struct {
+		ID   string `json:"Id"`
+		Name string
+	}
+	status, err := s.lookup(ctx, "/networks/"+url.PathEscape(ref), &n)
+	if err != nil {
+		return "", err
+	}
+	if status == http.StatusNotFound || n.ID == "" || !slices.Contains(p.Networks, n.Name) {
+		return "", &notFound{"network", ref}
+	}
+	return n.ID, nil
+}
+
+// jobImage checks that ref names a job's image, or the component's own.
+func (s *Server) jobImage(ctx context.Context, p *Policy, ref string) error {
+	if p.image(ref) {
+		return nil
+	}
+	var img struct{ RepoTags, RepoDigests []string }
+	status, err := s.lookup(ctx, "/images/"+ref+"/json", &img)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound || !slices.ContainsFunc(slices.Concat(img.RepoTags, img.RepoDigests), p.image) {
+		return &notFound{"image", ref}
+	}
+	return nil
+}
+
+// lookup asks Docker for path, and decodes the answer into out. It returns
+// the status, and an error only if Docker could not answer.
+func (s *Server) lookup(ctx context.Context, path string, out any) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil) //nolint:gosec // Docker's own socket
+	if err != nil {
+		return 0, err
+	}
+	resp, err := s.m.client.Do(req) //nolint:gosec // Docker's own socket
+	if err != nil {
+		return 0, errors.New("Docker cannot be reached") //nolint:staticcheck // a name
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, fmt.Errorf("Docker answered %s", resp.Status) //nolint:staticcheck // a name
+	}
+	return resp.StatusCode, json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(out)
+}
+
+// forceLabel adds the job's label to the filters of a request, which Docker
+// then applies with any others.
+func (p *Policy) forceLabel(q url.Values) error {
+	filters := map[string]map[string]bool{}
+	if raw := q.Get("filters"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &filters); err != nil {
+			var old map[string][]string
+			if json.Unmarshal([]byte(raw), &old) != nil {
+				return refuse("the filters cannot be read")
+			}
+			filters = map[string]map[string]bool{}
+			for k, vs := range old {
+				filters[k] = map[string]bool{}
+				for _, v := range vs {
+					filters[k][v] = true
+				}
+			}
+		}
+	}
+	for k := range filters {
+		if strings.EqualFold(k, "label") && k != "label" {
+			return refuse("the filters cannot be read")
+		}
+	}
+	if filters["label"] == nil {
+		filters["label"] = map[string]bool{}
+	}
+	filters["label"][p.Label] = true
+	data, _ := json.Marshal(filters)
+	q.Set("filters", string(data))
+	return nil
+}
+
+// redactInfo leaves out of Docker's info what jobs have no use for.
+func redactInfo(data []byte) ([]byte, error) {
+	var info map[string]json.RawMessage
+	if err := json.Unmarshal(data, &info); err != nil {
+		return nil, err
+	}
+	for _, k := range []string{"HttpProxy", "HttpsProxy", "NoProxy", "Labels", "RegistryConfig", "Plugins"} {
+		delete(info, k)
+	}
+	return json.Marshal(info)
+}
+
+// names keeps those of the names that a job may use.
+func (p *Policy) names(list []string) []string {
+	out := []string{}
+	for _, n := range list {
+		if p.image(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// filterImages keeps the images that a job may use, with only their names
+// that it may.
+func (p *Policy) filterImages(data []byte) ([]byte, error) {
+	var list []map[string]json.RawMessage
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, err
+	}
+	out := []map[string]json.RawMessage{}
+	for _, img := range list {
+		var tags, digests []string
+		_ = json.Unmarshal(img["RepoTags"], &tags)
+		_ = json.Unmarshal(img["RepoDigests"], &digests)
+		tags, digests = p.names(tags), p.names(digests)
+		if len(tags)+len(digests) == 0 {
+			continue
+		}
+		img["RepoTags"], _ = json.Marshal(tags)
+		img["RepoDigests"], _ = json.Marshal(digests)
+		out = append(out, img)
+	}
+	return json.Marshal(out)
+}
+
+// filterImage answers for an image only if a job may use it.
+func (p *Policy) filterImage(ref string, data []byte) ([]byte, error) {
+	var img map[string]json.RawMessage
+	if err := json.Unmarshal(data, &img); err != nil {
+		return nil, err
+	}
+	var tags, digests []string
+	_ = json.Unmarshal(img["RepoTags"], &tags)
+	_ = json.Unmarshal(img["RepoDigests"], &digests)
+	tags, digests = p.names(tags), p.names(digests)
+	if len(tags)+len(digests) == 0 {
+		return nil, &notFound{"image", ref}
+	}
+	img["RepoTags"], _ = json.Marshal(tags)
+	img["RepoDigests"], _ = json.Marshal(digests)
+	return json.Marshal(img)
+}
+
+// filterNetworks keeps the networks that jobs may be on.
+func (p *Policy) filterNetworks(data []byte) ([]byte, error) {
+	var list []map[string]json.RawMessage
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, err
+	}
+	out := []map[string]json.RawMessage{}
+	for _, n := range list {
+		var name string
+		_ = json.Unmarshal(n["Name"], &name)
+		if slices.Contains(p.Networks, name) {
+			out = append(out, n)
+		}
+	}
+	return json.Marshal(out)
+}
+
+// limiter spaces out the reports of refusals.
+type limiter struct {
+	mu   sync.Mutex
+	seen map[string]*limited
+}
+
+type limited struct {
+	last    time.Time
+	repeats int
+}
+
+// refuse reports a refusal, unless one for the same reason was reported less
+// than refusalPeriod ago.
+func (m *Manager) refuse(r Refusal) {
+	l := &m.limiter
+	l.mu.Lock()
+	key := r.Component + "\x00" + r.Reason
+	now := time.Now()
+	e := l.seen[key]
+	if e != nil && now.Sub(e.last) < refusalPeriod {
+		e.repeats++
+		l.mu.Unlock()
+		return
+	}
+	if e == nil {
+		if len(l.seen) > 1000 {
+			for k, v := range l.seen {
+				if now.Sub(v.last) >= refusalPeriod {
+					delete(l.seen, k)
+				}
+			}
+		}
+		e = &limited{}
+		l.seen[key] = e
+	}
+	r.Repeats, e.repeats, e.last = e.repeats, 0, now
+	l.mu.Unlock()
+	if m.report != nil {
+		m.report(r)
+	}
+}

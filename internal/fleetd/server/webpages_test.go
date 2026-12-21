@@ -55,6 +55,9 @@ func chtcRelease(t *testing.T, args ...string) *release.Release {
 		c := &r.Components[i]
 		inline(&c.AppArmor)
 		inline(&c.Seccomp)
+		if c.DockerJobs != nil {
+			inline(&c.DockerJobs.Seccomp)
+		}
 		for j := range c.Files {
 			inline(&c.Files[j].Template)
 		}

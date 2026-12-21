@@ -1,0 +1,220 @@
+package agent
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
+	"github.com/bbockelm/htc-fleet/release"
+)
+
+// fakeJobSockets stands for the sockets of one run of the agent: a real one
+// would not let the bubble's time pass.
+type fakeJobSockets struct {
+	dir string
+
+	mu     sync.Mutex
+	served map[string]*dockerproxy.Policy
+	log    []string
+}
+
+func newFakeJobSockets(dir string) *fakeJobSockets {
+	return &fakeJobSockets{dir: dir, served: map[string]*dockerproxy.Policy{}}
+}
+
+func (f *fakeJobSockets) Serve(component string, p *dockerproxy.Policy) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.served[component] = p
+	f.log = append(f.log, "serve "+component)
+	dir := filepath.Join(f.dir, component)
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+func (f *fakeJobSockets) Served(component string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.served[component] != nil
+}
+
+func (f *fakeJobSockets) Keep(components map[string]bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for name := range f.served {
+		if !components[name] {
+			delete(f.served, name)
+			f.log = append(f.log, "close "+name)
+		}
+	}
+}
+
+func (f *fakeJobSockets) Close() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.served = map[string]*dockerproxy.Policy{}
+	f.log = append(f.log, "close all")
+}
+
+func (f *fakeJobSockets) HandOff(time.Duration) []dockerproxy.Handed {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log = append(f.log, "hand off")
+	return nil
+}
+
+// ep is the policy of ep's socket, if it has one.
+func (f *fakeJobSockets) ep() *dockerproxy.Policy {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.served["ep"]
+}
+
+func (f *fakeJobSockets) events() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.log)
+}
+
+// withJobs is sample with an execution point that has a socket for its jobs,
+// and src mounted.
+func withJobs(version, src string) *release.Release {
+	r := sample(version)
+	ep := &r.Components[1]
+	ep.DockerSocket = false
+	ep.JobLabel = "job=yes"
+	ep.Mounts = []release.Mount{{Type: "bind", Source: src, Target: "/var/lib/ep"}}
+	ep.DockerJobs = &release.DockerJobs{
+		Images: []string{"reg.test/jobs/"}, Networks: []string{"none", "jobs"},
+		Binds:   []release.JobBind{{Path: src + "/execute", Writable: true}},
+		Devices: []string{"/dev/fuse"}, MinUID: 1000,
+	}
+	return r
+}
+
+// A component with docker_jobs gets its socket, where it looks for it, and
+// none of the host's; the next run serves the socket of the running
+// container as its label says, and one with no use for it loses it.
+func TestSocketForJobs(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.cfg.Allow.DockerJobs = true
+		w.cfg.Allow.Binds[0].Writable = true
+		src := w.cfg.Allow.Binds[0].Path
+		if err := os.MkdirAll(src, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		w.cfg.Allow.Devices = []string{"/dev/fuse"}
+		g := w.want(withJobs("1", src))
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		first := w.jobSockets[0]
+		want := &dockerproxy.Policy{
+			Label: "job=yes", Images: []string{"reg.test/jobs/"}, OwnImage: image("ep-1"),
+			Networks: []string{"none", "jobs"}, Binds: []dockerproxy.Bind{{Path: src + "/execute", Writable: true}},
+			Devices: []string{"/dev/fuse"}, MinUID: 1000,
+		}
+		got := first.ep()
+		if got == nil {
+			t.Fatal("no socket for ep")
+		}
+		want.Systemd = got.Systemd // the fake Docker's cgroup driver is not the point
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("policy\n got %+v\nwant %+v", got, want)
+		}
+		if first.Served("vpn") {
+			t.Error("vpn has a socket")
+		}
+		w.docker.mu.Lock()
+		cfg := w.docker.running("ep").cfg
+		var mounted []string
+		for _, m := range cfg.HostConfig.Mounts {
+			mounted = append(mounted, m.Source+":"+m.Target)
+			if m.Target == "/var/run/docker.sock" {
+				t.Error("the host's socket is mounted")
+			}
+		}
+		if !slices.Contains(mounted, filepath.Join(w.cfg.runDir, "docker", "ep")+":/run/htc-zygote-docker") {
+			t.Errorf("mounts: %v", mounted)
+		}
+		if !slices.Contains(cfg.Env, "DOCKER_HOST=unix://"+release.DockerJobsSocket) {
+			t.Errorf("env: %v", cfg.Env)
+		}
+		label := cfg.Labels[labelJobs]
+		w.docker.mu.Unlock()
+		var labelled dockerproxy.Policy
+		if err := json.Unmarshal([]byte(label), &labelled); err != nil || !reflect.DeepEqual(&labelled, first.ep()) {
+			t.Errorf("label %s: %v", label, err)
+		}
+
+		w.reload()
+		second := w.jobSockets[1]
+		w.until("the socket again", time.Minute, func() bool { return second.Served("ep") })
+		if !reflect.DeepEqual(second.ep(), &labelled) {
+			t.Errorf("served after a reload with %+v", second.ep())
+		}
+		if !slices.Contains(first.events(), "hand off") || slices.Contains(first.events(), "close all") {
+			t.Errorf("the first run: %v", first.events())
+		}
+
+		r := withJobs("2", src)
+		r.Components[1].DockerJobs, r.Components[1].DockerSocket = nil, true
+		g = w.want(r)
+		w.until("version 2", 10*time.Minute, func() bool { return w.runs("ep", "2") && w.settled(g) })
+		if second.Served("ep") || !slices.Contains(second.events(), "close ep") {
+			t.Errorf("ep without docker_jobs: %v", second.events())
+		}
+		w.docker.mu.Lock()
+		if _, ok := w.docker.running("ep").cfg.Labels[labelJobs]; ok {
+			t.Error("the label is left")
+		}
+		w.docker.mu.Unlock()
+
+		g = w.want(withJobs("3", src))
+		w.until("version 3", 10*time.Minute, func() bool { return w.runs("ep", "3") && w.settled(g) })
+		w.end()
+		if ev := second.events(); ev[len(ev)-1] != "close all" {
+			t.Errorf("the end: %v", ev)
+		}
+	})
+}
+
+// A release with docker_jobs is refused where the owner does not allow it.
+func TestSocketForJobsNotAllowed(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.cfg.Allow.DockerJobs = false
+		w.cfg.Allow.Binds[0].Writable = true
+		src := w.cfg.Allow.Binds[0].Path
+		if err := os.MkdirAll(src, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		w.cfg.Allow.Devices = []string{"/dev/fuse"}
+		w.want(withJobs("1", src))
+		w.start(0)
+		w.until("the refusal", 10*time.Minute, func() bool {
+			st := w.fleet.Status()
+			return st != nil && strings.Contains(st.Refused, "containers for jobs")
+		})
+		if len(w.jobSockets[0].events()) != 0 {
+			t.Errorf("sockets: %v", w.jobSockets[0].events())
+		}
+	})
+}
+
+// Refusals are logged and recorded.
+func TestRefusedJobsAreRecorded(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.start(0)
+		w.agent.refusedJob(dockerproxy.Refusal{Component: "ep", Request: "POST /containers/create",
+			Reason: "a privileged container", Repeats: 3})
+		w.recorded("jobs.refused ep a privileged container")
+		if !strings.Contains(w.log(), "refused a request for a job's container") {
+			t.Error("not logged")
+		}
+	})
+}

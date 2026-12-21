@@ -118,13 +118,14 @@ ZYGOTE_SEND_LOGS = False
 | `AUTH_SSL_CLIENT_CAFILE` | none | The absolute path of a file of certificate authorities, in PEM, trusted for the service besides the system's; root's alone, like the configuration. On a Windows PC, a file on Windows that only SYSTEM and the administrators may change ([Windows PCs](windows.md#for-it)) |
 | `ZYGOTE_ALLOWED_IMAGES` | `ghcr.io/bbockelm/htc-ep`, `ghcr.io/bbockelm/chtc-spark` | Repositories; an entry that ends in `/` allows every repository below it |
 | `ZYGOTE_ALLOW_DOCKER_SOCKET` | `True` | Control of Docker |
+| `ZYGOTE_ALLOW_DOCKER_JOBS` | `True` | A Docker socket for a component's jobs, with only what jobs need |
 | `ZYGOTE_ALLOW_HOST_PID` | `True` | Seeing the machine's processes |
 | `ZYGOTE_ALLOW_HOST_NETWORK` | `True` | The machine's own network |
 | `ZYGOTE_ALLOW_GPUS` | `True` | |
 | `ZYGOTE_ALLOW_WRITABLE_CGROUPS` | `False` | |
 | `ZYGOTE_ALLOW_CUSTOM_PROFILES` | `True` | Seccomp and AppArmor profiles other than Docker's |
 | `ZYGOTE_ALLOWED_CAPABILITIES` | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `KILL`, `NET_ADMIN`, `SETGID`, `SETUID` | |
-| `ZYGOTE_ALLOWED_DEVICES` | `/dev/net/tun` | |
+| `ZYGOTE_ALLOWED_DEVICES` | `/dev/fuse`, `/dev/net/tun` | |
 | `ZYGOTE_ALLOWED_BINDS` | see `defaults.conf` | Host paths that containers may read, with everything below them |
 | `ZYGOTE_ALLOWED_WRITABLE_BINDS` | see `defaults.conf` | Host paths that containers may write |
 | `ZYGOTE_ALLOWED_NETWORK_DRIVERS` | none | Network drivers besides `bridge` and those a component provides |
@@ -172,6 +173,10 @@ each with where it was set. When the policy lacks entries of the built-in one,
 - `ZYGOTE_ALLOW_DOCKER_SOCKET` is control of the whole machine. A release that
   has it could go around everything else in the policy, so the signature is
   what protects the machine then.
+- With `ZYGOTE_ALLOW_DOCKER_JOBS`, what a release's `docker_jobs` lets jobs
+  have counts as the component's: its devices, capabilities, binds, the GPUs
+  and its profiles must be allowed too. `ZYGOTE_ALLOW_DOCKER_SOCKET = False`
+  with `ZYGOTE_ALLOW_DOCKER_JOBS = True` allows only the narrower socket.
 - A component that asks for the GPUs gets them where the machine's NVIDIA
   driver lists a GPU in `/proc/driver/nvidia/gpus`, and starts without them
   where it lists none. One that started without them is replaced, drained
@@ -208,7 +213,7 @@ Earlier releases kept the settings in JSON. This release reads them as well:
   configuration, and its `allow` replaces the whole policy: what it leaves out
   is not allowed. `status` prints its settings as HTCondor configuration, every
   setting of the policy included, for a file in `config.d`. The members are
-  `service`, `release_keys`, `allow` (`images`, `docker_socket`, `host_pid`,
+  `service`, `release_keys`, `allow` (`images`, `docker_socket`, `docker_jobs`, `host_pid`,
   `host_network`, `gpus`, `writable_cgroups`, `custom_profiles`,
   `capabilities`, `devices`, `binds` as `{"path", "writable"}`,
   `network_drivers`, `isolation` as `{"required", "open_nets"}`),
@@ -251,6 +256,7 @@ Always: this cannot be turned off. The events are:
 | `jobs.removed` | Containers that jobs left behind |
 | `jobs.stopped` | `htc-zygote stop-jobs` stopped the components that run jobs, after repeated crashes or when run by hand, with why and the components |
 | `jobs.held`, `jobs.resumed` | After repeated crashes, the components that run jobs stay stopped, and later start again |
+| `jobs.refused` | A request on a component's socket for jobs that did not go on to Docker, with why; at most one a minute for each reason, with how many more there were |
 | `token.obtained` | The pool token's ID |
 | `service.unreachable`, `service.reachable` | After 15 minutes of silence |
 | `audit.lost`, `logs.lost`, `activity.lost` | Something was deleted or dropped before the service had it |
@@ -289,7 +295,7 @@ line, each with the hash of the one before. Older files are compressed.
   somebody else made one with that name, the component does not start.
 - All containers are in `htc.slice`. Containers that a component starts through
   the Docker socket are not, unless it starts them with
-  `--cgroup-parent htc.slice`.
+  `--cgroup-parent htc.slice`. Those it starts through its socket for jobs are.
 - `command` replaces the image's command, not its entrypoint.
 - `/run/htc-zygote/host/owner` contains `OwnerPaused = False` or
   `OwnerPaused = True`. Mount the directory, not the file.
@@ -303,7 +309,41 @@ line, each with the hash of the one before. Older files are compressed.
 - `drain` may run more than once. A component that was drained is always
   replaced, even if it is wanted again. `drain_limit_seconds` of 0 does not wait.
 - Containers with the `job_label` are removed whenever the component is not
-  running. It needs `docker_socket`.
+  running. It needs `docker_socket` or `docker_jobs`.
+- `docker_jobs` gives the component a Docker socket of its own at
+  `/run/htc-zygote-docker/docker.sock`, which `DOCKER_HOST` names, instead of
+  Docker's. Mount nothing else there. On it the component may make, run, stop
+  and remove containers for its jobs, run commands in them, copy files in and
+  out, and list, tag, load and remove images. It sees only containers with
+  its `job_label`, `KEY=VALUE` here, which each container it makes gets, and
+  other objects are not found. Docker's events and lists show only those
+  containers; images, only those whose names `images` allows. `job_label` is
+  required. A job's container has:
+  - an image named by `images` (`chtc-job/` allows every name below it), or
+    the component's own; an ID does not count. Images are loaded, not
+    pulled, and a loaded archive may name only such images;
+  - a user, `UID:GID` in numbers, at least `min_uid` and 1;
+  - one of `networks`, which may be `none` or networks of the release, and
+    name servers from `dns` only;
+  - a limit on its processes, no restart policy, and logs `none`, `local` or
+    `json-file`;
+  - no capabilities but those of `cap_add`, `no-new-privileges`, and a cgroup
+    within `htc.slice`;
+  - binds only of paths at or below one of `binds`, read-only unless it is
+    `writable`, with no symbolic link below it, and without propagation;
+  - devices from `devices`; the GPUs, with `gpus`; environment names starting
+    with `NVIDIA_` only as `env` lists them;
+  - Docker's seccomp profile, or `seccomp`, exactly; Docker's AppArmor
+    profile, or the component's own with `apparmor`;
+  - none of the machine's namespaces, privileges, runtimes, sysctls or
+    ulimits.
+  A command run in it is not privileged and runs as its user. A request that
+  is refused is answered with 403 and the reason, and recorded. The socket,
+  and the streams through it, such as a job's output, outlast a reload or an
+  update of the agent; after a crash the socket comes back, its streams do
+  not. Hosts from
+  before `docker_jobs` refuse a release that has it, and the service holds it
+  from them.
 - `report` runs in the container every 30 seconds. It prints lines of
   `Name = Value`: `CpusBusy` and `GpusBusy` (what running jobs have),
   `JobsDone`, `JobsCut`, `BytesIn` and `BytesOut` (whole numbers since the

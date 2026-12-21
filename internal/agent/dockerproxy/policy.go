@@ -1,0 +1,258 @@
+// Package dockerproxy serves a component a Docker socket of its own, on which
+// it may make and manage the containers of its jobs and nothing else. Each
+// request is checked, its body included, before it goes on to Docker.
+package dockerproxy
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/bbockelm/htc-fleet/policy"
+	"github.com/bbockelm/htc-fleet/release"
+)
+
+// Policy is what one component may do through its socket. The agent keeps it
+// in a label of the component's container, so that it outlasts a restart.
+type Policy struct {
+	// Label is the KEY=VALUE label that every container of a job has. Only
+	// containers that have it can be seen or touched.
+	Label string `json:"label"`
+	// Images are the names of jobs' images; one that ends in "/" allows all
+	// below it.
+	Images []string `json:"images"`
+	// OwnImage is the component's own image, by digest, which jobs may use
+	// too.
+	OwnImage string `json:"own_image,omitempty"`
+	// Networks are the networks that a job's container may be on, "none"
+	// included.
+	Networks []string `json:"networks"`
+	// DNS are the name servers that a job's container may be given.
+	DNS []string `json:"dns,omitempty"`
+	// Binds are the host paths that a job's container may mount, with what is
+	// below them.
+	Binds []Bind `json:"binds,omitempty"`
+	// Devices are the host devices that a job's container may have.
+	Devices []string `json:"devices,omitempty"`
+	// GPUs: a job's container may have the GPUs.
+	GPUs bool `json:"gpus,omitempty"`
+	// CapAdd are capabilities that a job's container may get back.
+	CapAdd []string `json:"cap_add,omitempty"`
+	// Seccomp is the SHA-256 of the compacted seccomp profile that a job's
+	// container may have in place of Docker's.
+	Seccomp string `json:"seccomp,omitempty"`
+	// AppArmor is an AppArmor profile that a job's container may run under in
+	// place of Docker's.
+	AppArmor string `json:"apparmor,omitempty"`
+	// Env are the NAME=VALUE entries starting with NVIDIA_ that a job's
+	// container may have; it may have no others that start so.
+	Env []string `json:"env,omitempty"`
+	// MinUID is the lowest user and group number that a job's container
+	// may run as. It is at least 1.
+	MinUID int `json:"min_uid,omitempty"`
+	// Systemd says that Docker's cgroup driver is systemd.
+	Systemd bool `json:"systemd,omitempty"`
+}
+
+// Bind is a host path that jobs' containers may mount.
+type Bind struct {
+	Path     string `json:"path"`
+	Writable bool   `json:"writable,omitempty"`
+}
+
+// ForComponent is the policy of a component with docker_jobs. image is the
+// component's own image by digest; gpus says that the component has the
+// host's GPUs; apparmor is the name of the component's AppArmor profile, if
+// it has one in place; systemd says that Docker's cgroup driver is systemd.
+func ForComponent(c *release.Component, image string, gpus bool, apparmor string, systemd bool) (*Policy, error) {
+	j := c.DockerJobs
+	if j == nil {
+		return nil, errors.New("the component has no docker_jobs")
+	}
+	p := &Policy{
+		Label: c.JobLabel, Images: j.Images, OwnImage: image, Networks: j.Networks, DNS: j.DNS,
+		Devices: j.Devices, GPUs: j.GPUs && gpus, CapAdd: j.CapAdd, Env: j.Env, MinUID: j.MinUID, Systemd: systemd,
+	}
+	for _, b := range j.Binds {
+		p.Binds = append(p.Binds, Bind{Path: b.Path, Writable: b.Writable})
+	}
+	if j.Seccomp != "" {
+		sum, err := SeccompHash(j.Seccomp)
+		if err != nil {
+			return nil, err
+		}
+		p.Seccomp = sum
+	}
+	if j.AppArmor {
+		p.AppArmor = apparmor
+	}
+	return p, nil
+}
+
+// SeccompHash is how Policy.Seccomp names a profile.
+func SeccompHash(profile string) (string, error) {
+	var b bytes.Buffer
+	if err := json.Compact(&b, []byte(profile)); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b.Bytes())
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// labelKV is the label as a key and a value.
+func (p *Policy) labelKV() (string, string) {
+	k, v, _ := strings.Cut(p.Label, "=")
+	return k, v
+}
+
+// refusal is a request that the policy does not allow. Its text is for
+// people, and goes back to the client.
+type refusal struct{ why string }
+
+func (r *refusal) Error() string { return r.why }
+
+func refuse(format string, args ...any) error { return &refusal{fmt.Sprintf(format, args...)} }
+
+// isRefusal reports whether err is a refusal, and its text.
+func isRefusal(err error) (string, bool) {
+	var r *refusal
+	if errors.As(err, &r) {
+		return r.why, true
+	}
+	return "", false
+}
+
+// imageRE is an image reference as Docker reads one, with nothing more.
+var imageRE = regexp.MustCompile(`^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::[0-9]{1,5})?/)?` +
+	`[a-z0-9]+(?:(?:\.|__?|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:\.|__?|-+)[a-z0-9]+)*)*` +
+	`(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(?:@sha256:[0-9a-f]{64})?$`)
+
+// jobImage reports whether ref names a job's image: one below Images. An
+// image ID never does.
+func (p *Policy) jobImage(ref string) bool {
+	if !imageRE.MatchString(ref) || !strings.Contains(ref, "/") {
+		return false
+	}
+	return (&policy.Policy{Images: p.Images}).AllowsImage(policy.Repository(ref))
+}
+
+// image reports whether a job may use the image that ref names.
+func (p *Policy) image(ref string) bool {
+	return (p.OwnImage != "" && ref == p.OwnImage) || p.jobImage(ref)
+}
+
+// source reports whether a job's container may mount the host path, for
+// writing if writable is set. The path and each directory on the way to it
+// must be what they seem: no symbolic link, and nothing that cannot be
+// looked at.
+func (p *Policy) source(src string, writable bool) error {
+	if !path.IsAbs(src) || path.Clean(src) != src {
+		return refuse("a job may not mount %q, which is not a clean absolute path", src)
+	}
+	for _, b := range p.Binds {
+		if src != b.Path && !strings.HasPrefix(src, strings.TrimSuffix(b.Path, "/")+"/") {
+			continue
+		}
+		if writable && !b.Writable {
+			return refuse("a job may mount %s only read-only", src)
+		}
+		return plainPath(b.Path, src)
+	}
+	return refuse("a job may not mount %s", src)
+}
+
+// plainPath checks every directory below root on the way to p, and p. Root is
+// the machine's, and beyond the reach of the component.
+func plainPath(root, p string) error {
+	at := root
+	for _, part := range strings.Split(strings.TrimPrefix(strings.TrimPrefix(p, root), "/"), "/") {
+		if part != "" {
+			at = path.Join(at, part)
+		}
+		fi, err := os.Lstat(at)
+		if at == root {
+			fi, err = os.Stat(at)
+		}
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return refuse("a job may not mount %s, which does not exist", p)
+		case err != nil:
+			return refuse("a job may not mount %s: %s cannot be looked at", p, at)
+		case fi.Mode()&fs.ModeSymlink != 0:
+			return refuse("a job may not mount %s: %s is a symbolic link", p, at)
+		}
+	}
+	return nil
+}
+
+// capability is a capability's name without CAP_, in capitals.
+func capability(name string) string { return strings.TrimPrefix(strings.ToUpper(name), "CAP_") }
+
+func (p *Policy) capAllowed(name string) bool {
+	return slices.ContainsFunc(p.CapAdd, func(a string) bool { return capability(a) == capability(name) })
+}
+
+// slicePattern is a systemd slice below htc.slice, or htc.slice itself.
+var slicePattern = regexp.MustCompile(`^htc(-[A-Za-z0-9_]+)*\.slice$`)
+
+// cgroupParent is what a job's container gets: within htc.slice, as the
+// container of the component is.
+func (p *Policy) cgroupParent(asked string) (string, error) {
+	switch {
+	case asked == "" && p.Systemd:
+		return "htc.slice", nil
+	case asked == "":
+		return "/htc.slice", nil
+	case strings.HasPrefix(asked, "/"):
+		if path.Clean(asked) == asked && (asked == "/htc.slice" || strings.HasPrefix(asked, "/htc.slice/")) {
+			return asked, nil
+		}
+	case slicePattern.MatchString(asked):
+		return asked, nil
+	}
+	return "", refuse("a job's container may not be in cgroup %s, which is outside htc.slice", asked)
+}
+
+// env checks a container's environment.
+func (p *Policy) env(entries []string) error {
+	for _, e := range entries {
+		name, _, _ := strings.Cut(e, "=")
+		if strings.HasPrefix(strings.ToUpper(name), "NVIDIA_") && !slices.Contains(p.Env, e) {
+			return refuse("a job may not set %s", name)
+		}
+	}
+	return nil
+}
+
+// user checks the user that a container runs as: numbers, at least MinUID.
+func (p *Policy) user(u string) error {
+	uid, gid, ok := strings.Cut(u, ":")
+	least := max(p.MinUID, 1)
+	for _, n := range []string{uid, gid} {
+		v, err := atoiStrict(n)
+		if !ok || err != nil || v < least {
+			return refuse("a job's container may not run as user %q: it must be UID:GID, %d or more", u, least)
+		}
+	}
+	return nil
+}
+
+func atoiStrict(s string) (int, error) {
+	if s == "" || len(s) > 10 || strings.TrimLeft(s, "0123456789") != "" {
+		return 0, errors.New("not a number")
+	}
+	n := 0
+	for _, c := range s {
+		n = n*10 + int(c-'0')
+	}
+	return n, nil
+}

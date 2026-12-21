@@ -25,6 +25,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/agent"
+	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
 	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/internal/setup"
@@ -212,7 +213,13 @@ func checkSelf(goos, self string, rootOnly func(string) error) error {
 	return nil
 }
 
+// handOffLimit is how long requests to the Docker sockets of components get
+// to end, or to become streams, before the agent starts again.
+const handOffLimit = 5 * time.Second
+
 func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	// The Docker sockets of components, and their streams, from the run before.
+	handed := dockerproxy.Inherited()
 	// Before the run is noted: a reload while it starts waits, and does not
 	// end it.
 	hup := make(chan os.Signal, 1)
@@ -247,7 +254,7 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	a, unlock, err := agent.New(cfg, agent.Options{Program: &agent.Program{
 		Path: self, Sum: sum, Notice: setup.Stale(), Installer: installer,
 		Mode: func(ctx context.Context) string { return setup.SelfUpdate(ctx, cfg) },
-	}, IsolationCommand: isolate})
+	}, IsolationCommand: isolate, DockerHanded: handed})
 	if err != nil {
 		return err
 	}
@@ -302,14 +309,26 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	a.Run(ctx, leave)
 	if a.Replaced() {
 		slog.Info("a new version is in place; containers keep running")
+		if err := dockerproxy.Store(a.HandOffDocker(handOffLimit)); err != nil {
+			slog.Warn("could not keep the streams of jobs' containers for the next run", "error", err)
+		}
 		return nil // systemd starts it
 	}
 	select {
 	case <-leave:
 		slog.Info("starting again; containers keep running")
 		_ = server.Close()
+		env := os.Environ()
+		if files := a.HandOffDocker(handOffLimit); len(files) > 0 {
+			entry, err := dockerproxy.ForExec(files)
+			if err != nil {
+				slog.Warn("could not keep the Docker sockets of components for the next run", "error", err)
+			} else {
+				env = append(env, entry)
+			}
+		}
 		unlock()
-		return syscall.Exec(self, os.Args, os.Environ()) //nolint:gosec // ourselves
+		return syscall.Exec(self, os.Args, env) //nolint:gosec // ourselves
 	default:
 		return nil
 	}

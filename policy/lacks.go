@@ -29,6 +29,7 @@ func (p *Policy) Lacks(base *Policy) []string {
 		name      string
 	}{
 		{base.DockerSocket, p.DockerSocket, "docker_socket"},
+		{base.DockerJobs, p.DockerJobs, "docker_jobs"},
 		{base.HostPID, p.HostPID, "host_pid"},
 		{base.HostNetwork, p.HostNetwork, "host_network"},
 		{base.GPUs, p.GPUs, "gpus"},

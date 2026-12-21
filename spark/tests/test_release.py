@@ -54,7 +54,8 @@ class Release(unittest.TestCase):
     def test_what_each_component_may_do(self):
         for flags in ([], ["--vpn"]):
             parts = {c["name"]: c for c in self.write("p" + "".join(flags), *flags)[1]["components"]}
-            self.assertEqual([n for n, c in parts.items() if c.get("docker_socket")], ["ep"])
+            self.assertEqual([n for n, c in parts.items() if c.get("docker_socket")], [])
+            self.assertEqual([n for n, c in parts.items() if c.get("docker_jobs")], ["ep"])
             self.assertEqual([n for n, c in parts.items() if c.get("token_file")], ["ep"])
             self.assertEqual([n for n, c in parts.items() if c.get("host_pid")], ["watch"])
             self.assertEqual([n for n, c in parts.items() if "NET_ADMIN" in c.get("cap_add", [])],
@@ -68,6 +69,41 @@ class Release(unittest.TestCase):
         self.assertEqual(release["variables"]["HTC_EP_JOB_NETWORK"]["enum"], ["vpn", "none"])
         self.assertNotIn("default", release["variables"]["CCB_OUTBOUND_NEXT_HOP"])
         self.assertEqual([n["name"] for n in release["networks"]], ["htc-ep", "chtc-vpn"])
+        jobs = next(c for c in release["components"] if c["name"] == "ep")["docker_jobs"]
+        self.assertEqual((jobs["networks"], jobs["dns"]), (["none", "chtc-vpn"], ["10.77.0.1"]))
+
+    def test_what_jobs_containers_may_have(self):
+        """What the docker wrapper asks for, and no more."""
+        with open(os.path.join(TOP, "files", "docker"), encoding="utf-8") as f:
+            wrapper = f.read()
+        with open(os.path.join(TOP, "files", "gpu-args"), encoding="utf-8") as f:
+            gpu_args = f.read().split()
+        for flags in ([], ["--vpn"], ["--wsl"], ["--wsl", "--vpn"]):
+            out, release = self.write("j" + "".join(flags), *flags)
+            ep = next(c for c in release["components"] if c["name"] == "ep")
+            jobs = ep["docker_jobs"]
+            self.assertIn(f'LABEL = "{ep["job_label"]}"', wrapper)
+            self.assertIn(f"FIRST_UID = {jobs['min_uid']}", wrapper)
+            self.assertEqual(jobs["images"], ["chtc-job/", "htcondor.org/"])
+            self.assertIn(f'OURS = "{jobs["images"][0]}"', wrapper)
+            self.assertIn(f'ANNOTATED = "{jobs["images"][1]}"', wrapper)
+            sources = {m["source"]: m.get("read_only", False) for m in ep["mounts"] if m["type"] == "bind"}
+            self.assertEqual({b["path"]: b.get("writable", False) for b in jobs["binds"]},
+                             {"/var/lib/htc-ep/execute": True, "/run/htc-ep/cache": False})
+            self.assertFalse(sources["/var/lib/htc-ep/execute"])
+            self.assertIn("/run/htc-ep", sources)
+            self.assertEqual(jobs["devices"], ["/dev/fuse"])
+            self.assertTrue(jobs["apparmor"])
+            self.assertEqual(jobs["seccomp"], "@seccomp.json")
+            with open(os.path.join(out, "seccomp.json"), encoding="utf-8") as f, \
+                    open(os.path.join(TOP, "files", "seccomp.json"), encoding="utf-8") as g:
+                self.assertEqual(f.read(), g.read(), "the profile that the wrapper names")
+            if "--wsl" in flags:
+                self.assertNotIn("gpus", jobs)
+                self.assertNotIn("env", jobs)
+            else:
+                self.assertTrue(jobs["gpus"] and ep["gpus"])
+                self.assertEqual(jobs["env"], [gpu_args[gpu_args.index("--env") + 1]])
 
     def test_only_the_vpn_releases_guard_reaches_a_broker(self):
         for flags, template in (([], "@guard.network"), (["--vpn"], "@guard.vpn.network")):
@@ -142,7 +178,7 @@ class Release(unittest.TestCase):
                 self.assertEqual((cache["network"], cache["after"]), ("htc-ep", ["guard"]))
                 self.assertNotIn("dns", cache)
             self.assertEqual([n for n, c in parts.items() if "dns" in c], ["cache"] if "--vpn" in flags else [])
-            self.assertEqual(set(cache) & {"cap_add", "devices", "host_pid", "gpus", "docker_socket", "token_file"}, set())
+            self.assertEqual(set(cache) & {"cap_add", "devices", "host_pid", "gpus", "docker_socket", "docker_jobs", "token_file"}, set())
             self.assertEqual([m["source"] for m in cache["mounts"] if m["type"] == "bind" and not m.get("read_only")], ["/run/htc-ep/cache"])
             self.assertEqual([m["source"] for m in cache["mounts"] if m.get("read_only")], ["/run/htc-ep/firewall"], "only the guard's report")
             for part in parts.values():
@@ -252,7 +288,8 @@ class Release(unittest.TestCase):
         with open(new + "/ep.policy.conf", "a", encoding="utf-8") as f:
             f.write("EXTRA = 1\n")
         for component in release["components"]:
-            for holder, key in [(component, "apparmor")] + [(f, "template") for f in component.get("files", [])]:
+            holders = [(component, "apparmor"), (component.get("docker_jobs", {}), "seccomp")]
+            for holder, key in holders + [(f, "template") for f in component.get("files", [])]:
                 if holder.get(key, "").startswith("@"):
                     with open(os.path.join(old, holder[key][1:]), encoding="utf-8") as f:
                         holder[key] = f.read()

@@ -31,11 +31,12 @@ cleanup() {
     if [[ -n $image && -s $rendered ]]; then agent down "$rendered" || true; fi
     if [[ -n $image ]]; then
         host "ip link del spark-cm0 2>/dev/null; ip link del spark-lan0 2>/dev/null; nft delete table inet htc_ep 2>/dev/null
-              rm -rf /host/run/htc-ep /host/run/htc-ccb /host/run/htc-zygote/host/owner /host/run/systemd/sessions/spark-test /host/var/lib/htc-ep
+              rm -rf /host/run/htc-ep /host/run/htc-ccb /host/run/htc-zygote/host/owner /host/run/htc-zygote/docker /host/run/systemd/sessions/spark-test /host/var/lib/htc-ep
               rmdir /host/run/htc-zygote/host /host/run/htc-zygote /host/run/systemd/sessions /host/run/systemd 2>/dev/null
               rmdir /host/sys/fs/cgroup/htc.slice/htc-jobs.slice /host/sys/fs/cgroup/htc.slice 2>/dev/null; true" || true
     fi
-    docker rm -f -v spark-federation spark-cm spark-lan spark-desktop spark-registry spark-images spark-published spark-service >/dev/null 2>&1 || true
+    docker rm -f -v spark-federation spark-cm spark-lan spark-desktop spark-registry spark-images spark-published spark-service \
+        spark-jobsocket-ep >/dev/null 2>&1 || true
     docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(chtc-job/|htcondor\.org/submituser_at_25\.1\.2\.3/|spark-test-|localhost:5099/)' |
         xargs docker rmi -f >/dev/null 2>&1 || true
     if [[ -n $image ]]; then docker rmi "$image" "${with_vpn:-$image}" >/dev/null 2>&1 || true; fi
@@ -141,6 +142,14 @@ render() { # more -set options; the whole configuration of this test
 
 step "Images, a registry and a release"
 (cd "$zygote" && go build -o "$work/htc-release" ./cmd/htc-release)
+# The execution point's socket for its jobs, as htc-zygote serves it, for tests/agent
+case $(docker info -f '{{.Architecture}}') in
+    x86_64|amd64) goarch=amd64 ;;
+    aarch64|arm64) goarch=arm64 ;;
+    *) die "Docker runs on an architecture that this test does not know" ;;
+esac
+(cd "$zygote" && CGO_ENABLED=0 GOOS=linux GOARCH=$goarch go build -o "$work/jobsocket" ./spark/tests/jobsocket)
+export SPARK_JOBSOCKET=$work/jobsocket
 # shellcheck source=/dev/null
 . "$top/pelican.env"
 docker build -q -t spark-test-image --build-arg PELICAN_VERSION="$PELICAN_VERSION" --build-arg PELICAN_SHA256_ARM64="$PELICAN_SHA256_ARM64" \
@@ -342,6 +351,35 @@ finish "$c" container; contained container alpine; said container "reach interne
 finish "$d" .sif; contained sif alpine; said sif "reach internet: yes"
 job_is "$plain" JobStatus 1 || die "a job without is_resumable ran"
 ok "a job that cannot be interrupted stayed idle"
+
+step "Jobs' containers go through the execution point's own socket"
+refusals() { docker logs spark-jobsocket-ep 2>&1 | grep '^refused' || true; }
+if [[ -n $(refusals) ]]; then
+    refusals | sed 's/^/   socket: /' >&2
+    die "requests that HTCondor needs were refused"
+fi
+docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' spark-ep | has -x /var/run/docker.sock &&
+    die "the execution point has the host's Docker socket"
+docker exec spark-ep readlink /var/run/docker.sock | has -x /run/htc-zygote-docker/docker.sock ||
+    die "/var/run/docker.sock is not the socket for jobs"
+docker exec -u condor spark-ep docker info >/dev/null || die "the condor user cannot reach Docker"
+in_ep() { # method, path, [JSON body]: the status of a request on the socket, from inside the execution point
+    docker exec spark-ep curl -s -o /dev/null -w '%{http_code}' --unix-socket /var/run/docker.sock -X "$1" \
+        ${3:+-H 'Content-Type: application/json' -d "$3"} "http://docker$2"
+}
+for body in '{"Image":"chtc-job/x","HostConfig":{"Privileged":true}}' \
+            '{"Image":"chtc-job/x","User":"1900000001:1900000001","HostConfig":{"NetworkMode":"none","Binds":["/:/host"]}}' \
+            '{"Image":"busybox","User":"1900000001:1900000001","HostConfig":{"NetworkMode":"host"}}'; do
+    code=$(in_ep POST /containers/create "$body")
+    [[ $code == 403 ]] || die "containers/create $body: $code, not 403"
+done
+refusals | has 'containers/create' || die "the refusals were not reported"
+[[ $(in_ep POST /containers/spark-guard/kill) == 404 ]] || die "a container that is not a job's can be found"
+[[ $(in_ep GET /containers/spark-guard/json) == 404 ]] || die "a container that is not a job's can be seen"
+docker exec spark-ep curl -s --unix-socket /var/run/docker.sock 'http://docker/containers/json?all=1' | has spark- &&
+    die "containers that are not jobs' are listed"
+docker inspect -f '{{.State.Running}}' spark-guard | has -x true || die "the guard was touched"
+ok "only what jobs need reaches Docker"
 
 step "Jobs that ask for more than they may have"
 hostile=$(submit hostile "universe = docker

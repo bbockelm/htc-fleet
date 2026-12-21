@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/release"
 )
@@ -125,6 +126,7 @@ func reloadHash(c *release.Component) string {
 // side.
 type maker struct {
 	docker      dockerAPI
+	jobs        jobSockets
 	cfg         *Config
 	files       *shared
 	collector   *collector
@@ -139,7 +141,7 @@ type maker struct {
 
 func (e *engine) newMaker(p *part) *maker {
 	m := &maker{
-		docker: e.docker, cfg: e.cfg, files: e.files, collector: e.collector, info: *e.info, store: e.store,
+		docker: e.docker, jobs: e.jobs, cfg: e.cfg, files: e.files, collector: e.collector, info: *e.info, store: e.store,
 		pull: e.pull, loadProfile: e.loadProfile, gpus: e.gpus, part: p,
 	}
 	if p.c.TokenFile != "" && e.tokens.valid() {
@@ -204,10 +206,33 @@ func (m *maker) prepare(ctx context.Context) (*docker.ContainerConfig, error) {
 			return nil, err
 		}
 	}
+	var jobs *dockerproxy.Policy
+	if c.DockerJobs != nil {
+		if jobs, err = m.jobPolicy(profile); err != nil {
+			return nil, err
+		}
+		dir, err := m.jobs.Serve(c.Name, jobs)
+		if err != nil {
+			return nil, fmt.Errorf("the Docker socket for jobs: %w", err)
+		}
+		mounts = append(mounts, docker.Mount{Type: "bind", Source: dir, Target: jobsMount,
+			BindOptions: &docker.BindOptions{Propagation: "rprivate"}})
+	}
 	if err := m.writeFiles(false); err != nil {
 		return nil, err
 	}
-	return m.config(mounts, profile), nil
+	cfg := m.config(mounts, profile)
+	if jobs != nil {
+		data, err := json.Marshal(jobs)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Labels[labelJobs] = string(data)
+		cfg.Env = slices.DeleteFunc(cfg.Env, func(e string) bool { return strings.HasPrefix(e, "DOCKER_HOST=") })
+		cfg.Env = append(cfg.Env, "DOCKER_HOST=unix://"+release.DockerJobsSocket)
+		slices.Sort(cfg.Env)
+	}
+	return cfg, nil
 }
 
 // processConfig is the create request of a process: Cmd is the program and

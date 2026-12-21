@@ -24,6 +24,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
 	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/internal/isolation"
@@ -74,12 +75,17 @@ type Options struct {
 	Log       *slog.Logger
 	// Program allows updates of the running program; nil forbids them.
 	Program *Program
+	// DockerHanded are the Docker sockets of components, and their streams,
+	// that the run before this one handed over.
+	DockerHanded []dockerproxy.Handed
 
 	// IsolationCommand is the program, its name and its arguments, that
 	// keeps the isolation, as htc-zygote isolate; nil: a goroutine of this
 	// process keeps it.
 	IsolationCommand []string
 
+	// jobSockets replaces the Docker sockets of components, for tests.
+	jobSockets jobSockets
 	// isolationLaunch replaces how the isolation is started, for tests.
 	isolationLaunch isolatechild.Launch
 	// hasGPU replaces the look for the host's GPUs, for tests.
@@ -217,6 +223,10 @@ func (a *Agent) build(opts Options) error {
 	a.trail.settings(cfg)
 	a.engine = newEngine(cfg, opts.Docker, a.fleet, a.store, a.offline, a.files, a.log, a.trail)
 	a.engine.collector = logs
+	a.engine.jobs = opts.jobSockets
+	if a.engine.jobs == nil {
+		a.engine.jobs = openJobSockets(cfg, a.log, opts.DockerHanded, a.refusedJob)
+	}
 	if t := a.engine.tokens.current; t != nil {
 		a.secrets.add(t.Token)
 	}
@@ -307,6 +317,8 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	a.trail.record(auditAgentStopped, audit.AppEvent{Subject: "agent", Reason: a.whyStopped(ctx)})
 	a.logs.close()
 	if ctx.Err() != nil && !a.engine.replaced {
+		// The components are gone, and so are their sockets.
+		a.engine.jobs.Close()
 		// Whoever comes next may be long in coming.
 		flush, done := context.WithTimeout(sending, lastSend)
 		if err := a.trail.journal.Flush(flush); err != nil {

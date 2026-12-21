@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/internal/panics"
 	"github.com/bbockelm/htc-fleet/release"
@@ -149,7 +151,9 @@ type engine struct {
 	// collector reads the logs of the components, unless the owner forbids it.
 	collector *collector
 	// iso keeps the isolation of the releases that have it.
-	iso     *isoGuard
+	iso *isoGuard
+	// jobs serves the Docker sockets of components with docker_jobs.
+	jobs    jobSockets
 	program *Program
 	// loadProfile loads an AppArmor profile and returns its name.
 	loadProfile func(ctx context.Context, component, text string) (string, error)
@@ -234,6 +238,7 @@ func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, file
 		troubles: map[string]*trouble{}, since: map[string]api.ComponentStatus{},
 		tokens: openTokens(cfg.stateDir), makePlan: makePlan, keys: openKeyring(cfg, log), learned: map[*api.Desired]bool{},
 	}
+	e.jobs = dockerproxy.New(DockerSocket, filepath.Join(cfg.runDir, "docker"), log, nil)
 	e.iso = newIsoGuard(files, log, e.wake)
 	return e
 }
@@ -576,6 +581,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		return 5 * time.Second, r
 	}
 	look.boxes, look.nets = boxes, nets
+	e.serveJobs(boxes)
 	e.collector.watch(boxes)
 	e.removeOrphans(ctx, &s, look)
 	e.retire(ctx, look)

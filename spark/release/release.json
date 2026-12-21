@@ -173,7 +173,35 @@
         "SETGID",
         "SETUID"
       ],
-      "docker_socket": true,
+      "docker_jobs": {
+        "images": [
+          "chtc-job/",
+          "htcondor.org/"
+        ],
+        "networks": [
+          "none",
+          "chtc-jobs"
+        ],
+        "binds": [
+          {
+            "path": "/var/lib/htc-ep/execute",
+            "writable": true
+          },
+          {
+            "path": "/run/htc-ep/cache"
+          }
+        ],
+        "devices": [
+          "/dev/fuse"
+        ],
+        "gpus": true,
+        "seccomp": "@seccomp.json",
+        "apparmor": true,
+        "env": [
+          "NVIDIA_DRIVER_CAPABILITIES=compute,utility"
+        ],
+        "min_uid": 1900000000
+      },
       "mounts": [
         {
           "type": "bind",

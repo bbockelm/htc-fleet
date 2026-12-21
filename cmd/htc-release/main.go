@@ -1,8 +1,8 @@
 // Command htc-release makes and checks signed releases.
 //
 // A release is written as a directory: release.json, in which a file's
-// "template", "seccomp" or "apparmor" may be "@name" to take its content from
-// that file beside it.
+// "template", a component's "seccomp" or "apparmor", or the "seccomp" of its
+// "docker_jobs", may be "@name" to take its content from that file beside it.
 package main
 
 import (
@@ -491,6 +491,11 @@ func load(dir string) (*release.Release, error) {
 		c := &r.Components[i]
 		if err := errors.Join(include(&c.Seccomp), include(&c.AppArmor)); err != nil {
 			return nil, err
+		}
+		if j := c.DockerJobs; j != nil {
+			if err := include(&j.Seccomp); err != nil {
+				return nil, err
+			}
 		}
 		for j := range c.Files {
 			if err := include(&c.Files[j].Template); err != nil {

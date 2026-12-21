@@ -6,7 +6,7 @@
    nftables rules                 idle time, GPU use, load, free memory
    │ /run/htc-ep/guard             │ /run/htc-ep/owner
    ▼                               ▼
- ep (network htc-ep, Docker socket) ─────────── docker create ──▶ job containers
+ ep (network htc-ep, jobs' socket) ──────────── docker create ──▶ job containers
    startd, starter, hook, docker wrapper, evict                   (network chtc-jobs,
                                                                    none or chtc-vpn;
                                                                    cgroup htc-jobs.slice)
@@ -39,7 +39,12 @@ The rules stay in the kernel when the guard stops.
    image and command from the starter. It refuses options it does not know, and
    any network but the one that is set.
 
-The two do not depend on each other for the network, the mounts or the
+3. htc-zygote's socket for jobs (`docker_jobs` in the release) passes on only
+   what jobs need: containers with the job label, made from `chtc-job/`,
+   `htcondor.org/` or the release's own image, as a slot user, on `none` or the
+   jobs' network, with only the sandbox and the cache's socket mounted.
+
+The three do not depend on each other for the network, the mounts or the
 capabilities.
 
 The job gets no capabilities, `no-new-privileges`, its own process, IPC and
