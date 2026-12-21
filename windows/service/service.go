@@ -32,8 +32,9 @@ type Platform interface {
 	Settings() (*wsl.Settings, error)
 	// Prepare readies the distribution to start under these settings:
 	// htc-fleet, .wslconfig and the registration. It says whether the
-	// virtual machine must restart to take up its settings.
-	Prepare(ctx context.Context, s *wsl.Settings) (vmStale bool, err error)
+	// virtual machine must restart to take up its settings, and passes
+	// step what it is doing while that takes long, for "htc-wsl status".
+	Prepare(ctx context.Context, s *wsl.Settings, step func(string)) (vmStale bool, err error)
 	// Link starts the link. It ends when ctx ends.
 	Link(ctx context.Context) (Conn, error)
 	// Restart stops the distribution, or the whole virtual machine when
@@ -93,6 +94,8 @@ type Service struct {
 	state     linkState
 	vmStale   bool
 	lastErr   string
+	advice    string // what to do about lastErr, if someone must
+	step      string // what the service does while the distribution does not run
 	downSince time.Time
 	heard     time.Time // when a link last said something
 	reason    string    // why the owner counts as here, as last logged
@@ -225,8 +228,13 @@ func (s *Service) Run(ctx context.Context) {
 			if err == nil {
 				err = errors.New("the link ended")
 			}
+			var adv advised
 			s.mu.Lock()
 			s.lastErr = err.Error()
+			s.advice = ""
+			if errors.As(err, &adv) {
+				s.advice = adv.Advice()
+			}
 			if steady {
 				s.downSince = s.heard
 			} else if s.downSince.IsZero() {
@@ -236,6 +244,7 @@ func (s *Service) Run(ctx context.Context) {
 			s.logf("link: %v", err)
 			s.maybeDistress(ctx, err)
 		}
+		s.setStep("trying again at " + time.Now().Add(wait).Format("15:04:05"))
 		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -322,7 +331,7 @@ func (s *Service) load(ctx context.Context) (*wsl.Settings, *wsl.Report, error) 
 	if err != nil {
 		return nil, nil, fmt.Errorf("settings: %w", err)
 	}
-	vmStale, err := s.P.Prepare(ctx, settings)
+	vmStale, err := s.P.Prepare(ctx, settings, s.setStep)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -357,12 +366,24 @@ func (s *Service) silence(ctx context.Context, heard <-chan struct{}) bool {
 	return true
 }
 
+// advised is an error that says what someone must do about it.
+type advised interface{ Advice() string }
+
+// setStep says what the service does while the distribution does not run.
+func (s *Service) setStep(step string) {
+	s.mu.Lock()
+	s.step = step
+	s.mu.Unlock()
+}
+
 // runLink runs the link once, until it ends.
 func (s *Service) runLink(ctx context.Context) (err error) {
+	s.setStep("reading the settings and checking the distribution")
 	settings, files, err := s.load(ctx)
 	if err != nil {
 		return err
 	}
+	s.setStep("starting the distribution")
 	lctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	conn, err := s.P.Link(lctx)

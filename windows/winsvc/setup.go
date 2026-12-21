@@ -55,8 +55,7 @@ func Setup(fleetd, keys string) error {
 	if err != nil {
 		return fmt.Errorf("making htc-fleet: %w", err)
 	}
-	// The distribution's disk is htc-fleet's to write.
-	if err := mkdirACL(p.WSL, sddlSystem+"(A;OICI;FA;;;BA)(A;OICI;FA;;;"+sid.String()+")"); err != nil {
+	if err := mkdirACL(p.WSL, sddlDisk(sid.String())); err != nil {
 		return fmt.Errorf("%s: %w", p.WSL, err)
 	}
 	if _, err := service.ReportingKey(filepath.Join(p.State, "reporting.key")); err != nil {

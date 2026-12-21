@@ -31,22 +31,23 @@ type fake struct {
 	places wsl.Places
 	lp     link.Paths
 
-	mu        sync.Mutex
-	vmStale   bool
-	linkErr   error
-	links     int
-	restarts  []bool
-	stopped   bool // the distribution is stopped, so the next link starts a new boot
-	awake     bool
-	inputs    map[uint32]time.Duration
-	current   *fakeConn
-	ran       [][]string
-	settingsN int
-	noZygote  bool          // htc-zygote is not installed, and cannot be
-	block     chan struct{} // commands wait on it, or on the link ending
-	cancelled []string      // the commands that stopped before block let them go
-	removed   []int         // for each Unregister, how many links had started by then
-	linkUp    bool          // a link runs
+	mu         sync.Mutex
+	vmStale    bool
+	linkErr    error
+	links      int
+	restarts   []bool
+	stopped    bool // the distribution is stopped, so the next link starts a new boot
+	awake      bool
+	inputs     map[uint32]time.Duration
+	current    *fakeConn
+	ran        [][]string
+	settingsN  int
+	noZygote   bool          // htc-zygote is not installed, and cannot be
+	block      chan struct{} // commands wait on it, or on the link ending
+	cancelled  []string      // the commands that stopped before block let them go
+	removed    []int         // for each Unregister, how many links had started by then
+	linkUp     bool          // a link runs
+	prepareErr error         // what Prepare returns
 }
 
 type fakeConn struct {
@@ -95,9 +96,13 @@ func (f *fake) Settings() (*wsl.Settings, error) {
 	return wsl.Load(f.places)
 }
 
-func (f *fake) Prepare(context.Context, *wsl.Settings) (bool, error) {
+func (f *fake) Prepare(_ context.Context, _ *wsl.Settings, step func(string)) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.prepareErr != nil {
+		step("importing the distribution")
+		return false, f.prepareErr
+	}
 	return f.vmStale, nil
 }
 
@@ -541,6 +546,42 @@ func TestServiceStatusProblem(t *testing.T) {
 	if !strings.Contains(logs.String(), problem) {
 		t.Errorf("log:\n%s", logs)
 	}
+}
+
+// When the distribution cannot be readied, status says what the service
+// does, the problem and, for a problem that someone must fix, what to do.
+func TestServiceStatusAdvice(t *testing.T) {
+	f := newFake(t, baseConf)
+	f.prepareErr = &wsl.ImportError{Cause: "WSL is not installed for every account on this PC",
+		Next: "install WSL for every account", WSL: "Error code: Wsl/E_ACCESSDENIED", Err: errors.New("exit status 0xffffffff")}
+	s, _ := start(t, f)
+	c := newClient(t, s, Client{})
+	var lines []string
+	eventually(t, "the advice", func() bool {
+		lines, _ = c.do("status")
+		return slices.Contains(lines, "What to do: install WSL for every account")
+	})
+	if !slices.Contains(lines, "Problem: importing the distribution failed: WSL is not installed for every account on this PC. "+
+		"WSL said: Error code: Wsl/E_ACCESSDENIED") {
+		t.Errorf("status:\n%s", strings.Join(lines, "\n"))
+	}
+	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "Step: ") }) {
+		t.Errorf("status without the step:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// A problem that passes by itself has no advice.
+	f.get(func() { f.prepareErr = errors.New("htc-fleet's registry: busy") })
+	eventually(t, "the advice gone", func() bool {
+		lines, _ = c.do("status")
+		return slices.Contains(lines, "Problem: htc-fleet's registry: busy") &&
+			!slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "What to do: ") })
+	})
+	f.get(func() { f.prepareErr = nil })
+	eventually(t, "the distribution", func() bool {
+		lines, _ = c.do("status")
+		return slices.Contains(lines, "Distribution: running") &&
+			!slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "Step: ") })
+	})
 }
 
 // A command in flight when the link ends is answered.

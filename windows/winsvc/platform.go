@@ -84,7 +84,7 @@ func (w *Platform) logon() (*Session, error) {
 }
 
 // Prepare writes .wslconfig and registers the distribution if it is not.
-func (w *Platform) Prepare(ctx context.Context, s *wsl.Settings) (bool, error) {
+func (w *Platform) Prepare(ctx context.Context, s *wsl.Settings, step func(string)) (bool, error) {
 	w.mu.Lock()
 	w.settings = s
 	w.mu.Unlock()
@@ -110,10 +110,11 @@ func (w *Platform) Prepare(ctx context.Context, s *wsl.Settings) (bool, error) {
 		return false, err
 	}
 	if !registered {
-		w.Log.Printf("importing the distribution from %s", w.P.RootFS)
-		if err := sess.Import(ctx, w.P); err != nil {
+		step("importing the distribution, which takes a few minutes")
+		if err := w.importDistribution(ctx, sess); err != nil {
 			return false, err
 		}
+		step("setting up the distribution")
 		if err := sess.Configure(ctx); err != nil {
 			return false, fmt.Errorf("configuring the distribution: %w", err)
 		}

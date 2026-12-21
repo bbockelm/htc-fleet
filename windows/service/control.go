@@ -180,8 +180,14 @@ func (s *Service) status() []string {
 	var out []string
 	if s.conn == nil {
 		out = append(out, "Distribution: not running")
+		if s.step != "" {
+			out = append(out, "Step: "+s.step)
+		}
 		if s.lastErr != "" {
 			out = append(out, "Problem: "+s.lastErr)
+		}
+		if s.advice != "" {
+			out = append(out, "What to do: "+s.advice)
 		}
 	} else {
 		out = append(out, "Distribution: running")
