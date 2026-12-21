@@ -339,14 +339,20 @@ line, each with the hash of the one before. Older files are compressed.
     cgroup driver is systemd, a path below `/htc.slice` where it is
     cgroupfs;
   - binds only of paths at or below one of `binds`, read-only unless it is
-    `writable`, and without propagation. Each goes to Docker as a mount of
-    a local volume of the `binds` path, `htc-bind-COMPONENT-HASH`, which the
-    agent makes as the component starts and removes once the component and
-    its jobs are gone; what is below the path is a subpath of the volume,
-    which Docker opens with no symbolic link followed. Nothing from the
-    image is copied into it. A path in `binds` must be a bind mount of the
-    component, or below a read-only one. A job may not name these volumes,
-    nor any other;
+    `writable`, and without propagation, each at a target that is an
+    absolute path with no `.`, `..`, doubled slash or slash at its end.
+    Each goes to Docker as a mount of a local volume of the `binds` path,
+    `htc-bind-COMPONENT-HASH`, which the agent makes as the component
+    starts and removes once the component and its jobs are gone; what is
+    below the path is a subpath of the volume, which Docker opens with no
+    symbolic link followed. Nothing from the image is copied into it. A
+    path in `binds` must be a bind mount of the component, or below a
+    read-only one; it may not be below a writable bind mount of any
+    component unless it is that mount's path. The agent does not make the
+    volume of a path that is reached through a symbolic link, or that is
+    not a directory. If a volume of another origin has the name, the
+    component's status names it and says to remove it with
+    `docker volume rm`. A job may not name these volumes, nor any other;
   - devices from `devices`; the GPUs, with `gpus`; environment names starting
     with `NVIDIA_` only as `env` lists them. Without `gpus` it gets
     `NVIDIA_VISIBLE_DEVICES=void`, and it always gets the
@@ -367,7 +373,10 @@ line, each with the hash of the one before. Older files are compressed.
   on to Docker, such as the attach and wait of each job's container. The
   socket needs Docker 26 or later: with an older Docker the component runs
   without it, its status says `Docker jobs need Docker 26 or later`, and it
-  is made again with the socket once Docker is new enough. A request that is
+  is made again with the socket once Docker is new enough, or without it
+  once Docker is older than that, as after a downgrade. Until then, while
+  Docker serves an API older than 1.45, the socket refuses to start a
+  job's container, and to make one with binds. A request that is
   refused is answered with 403 and the reason, and recorded. The socket,
   and the streams through it, such as a job's output, outlast a reload or an
   update of the agent; after a crash the socket comes back, its streams do
