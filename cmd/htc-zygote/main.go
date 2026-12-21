@@ -282,12 +282,12 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	defer func() { _ = server.Close() }()
 	if runtime.GOOS == "darwin" {
 		// The Mac app's: status, pause and resume, for the user at the screen.
-		console, err := agent.ListenConsole(cfg)
-		if err != nil {
-			return err
+		if console, err := agent.ListenConsole(cfg); err != nil {
+			a.Log().Error("the Mac app cannot reach the agent", "error", err)
+		} else {
+			consoleServer := agent.ServeConsole(console, a.Console())
+			defer func() { _ = consoleServer.Close() }()
 		}
-		consoleServer := agent.ServeConsole(console, a.Console())
-		defer func() { _ = consoleServer.Close() }()
 	}
 
 	leave := make(chan struct{})

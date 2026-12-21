@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -59,8 +60,9 @@ type Agent struct {
 	trouble string        // why the service cannot be used
 	updated chan struct{} // closed and replaced when the state changes
 	// connecting is the last enrollment that root started for the person
-	// at the screen.
+	// at the screen. connectMu is held to start or stop one.
 	connecting *connecting
+	connectMu  sync.Mutex
 }
 
 // Options are the parts of an Agent that tests replace.
@@ -155,6 +157,15 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	a.fleet = newFleet(cfg.Service, transport, key, hidden, func() bool { return a.store.get().HostID != "" })
 	if a.store, err = openStore(cfg.stateDir); err != nil {
 		return nil, err
+	}
+	if s := a.store.get(); s.Service != cfg.Service {
+		was := ""
+		if err := a.store.update(func(s *State) { was = s.of(cfg.Service) }); err != nil {
+			a.log.Error("could not save the state", "error", err)
+		}
+		if was != "" {
+			a.log.Warn("the settings name another service; this machine is not enrolled with it", "was", was, "service", cfg.Service)
+		}
 	}
 	if a.offline, err = openOffline(cfg.stateDir, opts.Clock); err != nil {
 		return nil, err
@@ -648,11 +659,11 @@ func (a *Agent) whenUpdated() <-chan struct{} {
 	return a.updated
 }
 
-// setPaused is the owner's switch. Who says who used it.
+// setPaused is the owner's switch, as root uses it. Who says who used it.
 func (a *Agent) setPaused(paused bool, who string) error {
 	a.trail.owner(paused, who)
 	err := a.store.update(func(s *State) {
-		s.Paused = paused
+		s.Paused, s.ScreenPause = paused, 0
 		if !paused {
 			s.Failed = nil // worth another try
 		}
@@ -660,6 +671,38 @@ func (a *Agent) setPaused(paused bool, who string) error {
 	err = errors.Join(err, a.files.setOwner(paused))
 	a.engine.wake()
 	a.log.Info("the owner changed the switch", "paused", paused)
+	return err
+}
+
+// errPausedByRoot answers a resume from the screen of a pause that root made.
+var errPausedByRoot = errors.New("an administrator paused this machine, and only an administrator can resume it")
+
+// pauseFromScreen is the switch of uid, the user at the screen. A pause
+// made by root stays root's. A resume lifts only a pause made at the screen,
+// by whichever user, and leaves a release that was given up on as it is.
+func (a *Agent) pauseFromScreen(paused bool, uid int) error {
+	refused, changed := false, false
+	err := a.store.update(func(s *State) {
+		switch {
+		case paused == s.Paused:
+		case !paused && s.ScreenPause == 0:
+			refused = true
+		case paused:
+			s.Paused, s.ScreenPause, changed = true, uid, true
+		default:
+			s.Paused, s.ScreenPause, changed = false, 0, true
+		}
+	})
+	if refused {
+		return errPausedByRoot
+	}
+	if !changed {
+		return err
+	}
+	a.trail.owner(paused, "uid:"+strconv.Itoa(uid))
+	err = errors.Join(err, a.files.setOwner(paused))
+	a.engine.wake()
+	a.log.Info("the user at the screen changed the switch", "paused", paused, "uid", uid)
 	return err
 }
 
@@ -881,7 +924,7 @@ func PauseStopped(ctx context.Context, cfg *Config, who string) error {
 	if err != nil {
 		return err
 	}
-	if err := st.update(func(s *State) { s.Paused = true }); err != nil {
+	if err := st.update(func(s *State) { s.Paused, s.ScreenPause = true, 0 }); err != nil {
 		return fmt.Errorf("could not save the pause: %w", err)
 	}
 	// Without a trail the owner can still pause.

@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"cmp"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,14 +11,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/fleettest"
 )
 
 // fakeConsoleAgent records what the console socket asks of the agent.
@@ -24,6 +29,7 @@ type fakeConsoleAgent struct {
 	mu       sync.Mutex
 	switched []string
 	glanced  []int
+	stopped  []int
 }
 
 func (f *fakeConsoleAgent) glanceFor(uid int) Glance {
@@ -33,11 +39,17 @@ func (f *fakeConsoleAgent) glanceFor(uid int) Glance {
 	return Glance{State: GlanceLending, Reason: "Ready for jobs.", Connected: true}
 }
 
-func (f *fakeConsoleAgent) setPaused(paused bool, who string) error {
+func (f *fakeConsoleAgent) pauseFromScreen(paused bool, uid int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.switched = append(f.switched, strconv.FormatBool(paused)+" "+who)
+	f.switched = append(f.switched, strconv.FormatBool(paused)+" uid:"+strconv.Itoa(uid))
 	return nil
+}
+
+func (f *fakeConsoleAgent) stopConnectingFor(uid int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopped = append(f.stopped, uid)
 }
 
 func (f *fakeConsoleAgent) calls() ([]string, []int) {
@@ -126,6 +138,14 @@ func TestConsoleSocket(t *testing.T) {
 		if !slices.Equal(glanced, []int{me}) {
 			t.Errorf("status for %v", glanced)
 		}
+		if code, body := askConsole(t, c, http.MethodPost, "/stop-connecting?for=1"); code != http.StatusNoContent {
+			t.Errorf("stop-connecting: %d %s", code, body)
+		}
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		if !slices.Equal(fake.stopped, []int{me}) {
+			t.Errorf("stopped for %v", fake.stopped)
+		}
 	})
 
 	t.Run("nothing else", func(t *testing.T) {
@@ -158,13 +178,22 @@ func TestConsoleSocket(t *testing.T) {
 			t.Run(c2.name, func(t *testing.T) {
 				at(c2.uid, c2.err)
 				before, glancedBefore := fake.calls()
-				for _, r := range [][2]string{{http.MethodGet, "/status"}, {http.MethodPost, "/pause"}, {http.MethodPost, "/resume"}} {
+				fake.mu.Lock()
+				stoppedBefore := len(fake.stopped)
+				fake.mu.Unlock()
+				for _, r := range [][2]string{{http.MethodGet, "/status"}, {http.MethodPost, "/pause"}, {http.MethodPost, "/resume"},
+					{http.MethodPost, "/stop-connecting"}} {
 					if code, body := askConsole(t, c, r[0], r[1]); code != http.StatusForbidden || strings.Contains(body, "state") {
 						t.Errorf("%s %s: %d %s", r[0], r[1], code, body)
 					}
 				}
 				if after, glanced := fake.calls(); !slices.Equal(after, before) || !slices.Equal(glanced, glancedBefore) {
 					t.Errorf("answered anyway: %q %v", after, glanced)
+				}
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				if len(fake.stopped) != stoppedBefore {
+					t.Errorf("stopped for %v", fake.stopped)
 				}
 			})
 		}
@@ -241,7 +270,15 @@ func TestGlance(t *testing.T) {
 		{"turned down", Overview{Awaiting: &Awaiting{Ended: api.HostRefused}}, GlanceNotConnected, "Staff turned this machine down.", false},
 		{"lapsed", Overview{Awaiting: &Awaiting{Ended: api.HostLapsed}}, GlanceNotConnected, "Staff did not approve this machine in time.", false},
 		{"removed", with(func(o *Overview) { o.Revoked = true }), GlanceNotWorking, "The fleet has removed this machine.", false},
-		{"paused", with(func(o *Overview) { o.Status.OwnerPaused = true; o.Activity = act(StateWorking, "") }), GlancePaused, "Paused by you.", true},
+		{"paused", with(func(o *Overview) {
+			o.Status.OwnerPaused = true
+			o.ScreenPause = 501
+			o.Activity = act(StateWorking, "")
+		}),
+			GlancePaused, "Paused by you.", true},
+		{"paused by another user", with(func(o *Overview) { o.Status.OwnerPaused = true; o.ScreenPause = 502 }), GlancePaused,
+			"Paused by another user of this machine.", true},
+		{"paused by root", with(func(o *Overview) { o.Status.OwnerPaused = true }), GlancePaused, "Paused by an administrator.", true},
 		{"nothing assigned", with(func(o *Overview) { o.Idle = "nothing has been assigned to this machine" }), GlanceNotWorking,
 			"Nothing has been assigned to this machine.", true},
 		{"cannot start", with(func(o *Overview) { o.DockerProblem = "launchctl failed" }), GlanceNotWorking,
@@ -255,9 +292,13 @@ func TestGlance(t *testing.T) {
 			"The machine has not passed its self-test.", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			g := glance(&c.o)
+			g := glance(&c.o, 501)
 			if g.State != c.state || g.Reason != c.reason || g.Connected != c.connected {
 				t.Errorf("%+v", g)
+			}
+			wantBy := map[string]string{"paused": PausedByYou, "paused by another user": PausedByOther, "paused by root": PausedByAdministrator}[c.name]
+			if g.PausedBy != wantBy {
+				t.Errorf("paused by %q, want %q", g.PausedBy, wantBy)
 			}
 			if (g.MachinePage == "https://fleet.test/machines/h-abc") != c.connected {
 				t.Errorf("machine page %q", g.MachinePage)
@@ -265,7 +306,7 @@ func TestGlance(t *testing.T) {
 		})
 	}
 	o := with(func(o *Overview) { o.ServiceProblem = "connection refused" })
-	if g := glance(&o); g.Note != "The fleet cannot be reached at the moment." || g.State != GlanceLending {
+	if g := glance(&o, 501); g.Note != "The fleet cannot be reached at the moment." || g.State != GlanceLending {
 		t.Errorf("%+v", g)
 	}
 }
@@ -355,4 +396,313 @@ func (r *lockedRecorder) String() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.body.String()
+}
+
+// A resume from the screen lifts only a pause made there, by whichever user,
+// and leaves a release that was given up on as it is. Root's switch works as
+// it did.
+func TestScreenPause(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.want(sample("1"))
+		w.start(0)
+		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+		h := consoleHandler(w.agent, func() (int, error) { return 501, nil })
+		ask := func(uid int, path string) int {
+			ctx := context.WithValue(t.Context(), peerKey{}, uid)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil))
+			return rec.Code
+		}
+		root := func(path string) {
+			rec := httptest.NewRecorder()
+			w.agent.Control(func() {}).ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, path+"?by=uid:501", nil))
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("root %s: %d", path, rec.Code)
+			}
+		}
+		paused := func() State { return w.agent.store.get() }
+		glanceAs := func(uid int) Glance {
+			w.until("the engine has the switch", 5*time.Minute, func() bool {
+				o := w.agent.overview()
+				return o.Status.OwnerPaused == paused().Paused
+			})
+			return w.agent.glanceFor(uid)
+		}
+
+		root("/pause")
+		if code := ask(501, "/resume"); code != http.StatusForbidden || !paused().Paused {
+			t.Errorf("resumed root's pause from the screen: %d", code)
+		}
+		if g := glanceAs(501); g.Reason != "Paused by an administrator." || g.PausedBy != PausedByAdministrator {
+			t.Errorf("%+v", g)
+		}
+		// A pause at the screen does not make root's its own.
+		if code := ask(501, "/pause"); code != http.StatusNoContent {
+			t.Errorf("pause: %d", code)
+		}
+		if code := ask(501, "/resume"); code != http.StatusForbidden || !paused().Paused {
+			t.Errorf("resumed root's pause after a pause at the screen: %d", code)
+		}
+		root("/resume")
+
+		if code := ask(501, "/pause"); code != http.StatusNoContent || paused().ScreenPause != 501 {
+			t.Fatalf("pause: %d %+v", code, paused())
+		}
+		if g := glanceAs(501); g.Reason != "Paused by you." || g.PausedBy != PausedByYou {
+			t.Errorf("%+v", g)
+		}
+		if g := glanceAs(502); g.Reason != "Paused by another user of this machine." || g.PausedBy != PausedByOther {
+			t.Errorf("%+v", g)
+		}
+		// Another user who logged in at the screen since.
+		if err := w.agent.pauseFromScreen(false, 502); err != nil || paused().Paused {
+			t.Errorf("another user at the screen did not resume: %v", err)
+		}
+
+		// Root takes over a pause made at the screen.
+		ask(501, "/pause")
+		root("/pause")
+		if code := ask(501, "/resume"); code != http.StatusForbidden || !paused().Paused || paused().ScreenPause != 0 {
+			t.Errorf("resumed root's pause: %d %+v", code, paused())
+		}
+		root("/resume")
+
+		failed := &Failed{Key: "k", Reason: "it did not work"}
+		_ = w.agent.store.update(func(s *State) { s.Failed = failed })
+		ask(501, "/pause")
+		ask(501, "/resume")
+		if s := paused(); s.Paused || s.Failed == nil {
+			t.Errorf("after a resume at the screen: %+v", s)
+		}
+		root("/pause")
+		root("/resume")
+		if s := paused(); s.Failed != nil {
+			t.Errorf("root's resume kept %+v", s.Failed)
+		}
+	})
+}
+
+// A state of another service is not an enrollment with the service in the
+// settings; one from before states named their service is of that service.
+func TestStateOfAnotherService(t *testing.T) {
+	for _, c := range []struct {
+		name, was string
+		enrolled  bool
+	}{{"another", "https://old.test", false}, {"unnamed", "", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			inWorld(t, func(t *testing.T, w *world) {
+				running(w)
+				w.kill()
+				path := filepath.Join(w.cfg.stateDir, "state.json")
+				var s State
+				if err := readJSON(path, &s); err != nil {
+					t.Fatal(err)
+				}
+				if s.Service != "https://fleet.test" || s.HostID == "" {
+					t.Fatalf("%+v", s)
+				}
+				s.Service = c.was
+				if err := writeJSON(path, s); err != nil {
+					t.Fatal(err)
+				}
+				if service, enrolled, err := EnrolledWith(w.cfg); err != nil || !enrolled || service != cmp.Or(c.was, w.cfg.Service) {
+					t.Errorf("enrolled with %q %t %v", service, enrolled, err)
+				}
+				if !c.enrolled {
+					// The service in the settings does not know this machine.
+					w.fleet = fleettest.New("https://fleet.test")
+				}
+				w.start(0)
+				w.until("the service in the state", time.Minute, func() bool { return w.agent.store.get().Service == w.cfg.Service })
+				o := w.agent.overview()
+				if o.Enrolled != c.enrolled || (o.HostID == s.HostID) != c.enrolled {
+					t.Errorf("%+v", o)
+				}
+				if g := w.agent.glanceFor(501); g.Connected != c.enrolled {
+					t.Errorf("%+v", g)
+				}
+				if _, enrolled, err := EnrolledWith(w.cfg); err != nil || enrolled != c.enrolled {
+					t.Errorf("enrolled %t %v", enrolled, err)
+				}
+			})
+		})
+	}
+}
+
+func TestEnrolledWith(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &Config{Service: "https://fleet.test", stateDir: dir}
+	for _, c := range []struct {
+		name     string
+		s        State
+		service  string
+		enrolled bool
+	}{
+		{"none", State{}, "", false},
+		{"waiting", State{Awaiting: &Awaiting{HostID: "h"}}, "", false},
+		{"removed", State{Service: "https://old.test", Revoked: true}, "", false},
+		{"here", State{Service: "https://fleet.test", HostID: "h"}, "https://fleet.test", true},
+		{"elsewhere", State{Service: "https://old.test", HostID: "h"}, "https://old.test", true},
+		{"unnamed", State{HostID: "h"}, "https://fleet.test", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := writeJSON(filepath.Join(dir, "state.json"), c.s); err != nil {
+				t.Fatal(err)
+			}
+			if service, enrolled, err := EnrolledWith(cfg); err != nil || service != c.service || enrolled != c.enrolled {
+				t.Errorf("%q %t %v", service, enrolled, err)
+			}
+		})
+	}
+	s := State{Service: "https://old.test", HostID: "h", Paused: true, MaxEpoch: 3, Failed: &Failed{Key: "k"}}
+	if was := s.of("https://fleet.test"); was != "https://old.test" || s.HostID != "" || s.Failed != nil || !s.Paused || s.MaxEpoch != 3 {
+		t.Errorf("%q %+v", was, s)
+	}
+	s = State{HostID: "h"}
+	if was := s.of("https://fleet.test"); was != "" || s.HostID != "h" || s.Service != "https://fleet.test" {
+		t.Errorf("%q %+v", was, s)
+	}
+}
+
+// An enrollment that runs on its own says how it ended.
+func TestConnectingEnds(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		events []EnrollEvent
+		err    error
+		want   string
+	}{
+		{"stopped", nil, context.Canceled, "Stopped."},
+		{"no code", nil, context.DeadlineExceeded, "The fleet gave no code in 30 minutes."},
+		{"no code, trouble", []EnrollEvent{{Note: "cannot reach https://fleet.test: no such host. Trying again."}}, context.DeadlineExceeded,
+			"The fleet gave no code in 30 minutes; it last answered: cannot reach https://fleet.test: no such host."},
+		{"code", []EnrollEvent{{Code: &DeviceCode{UserCode: "BCDF"}}, {Note: "x. Trying again."}}, context.DeadlineExceeded,
+			"The code was not approved in time."},
+		{"waits for staff", []EnrollEvent{{Awaiting: &Approval{Owner: "o"}}}, context.DeadlineExceeded, ""},
+		{"refused", []EnrollEvent{{Fail: "the request was turned down"}}, context.DeadlineExceeded, "The request was turned down."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			k := &connecting{changed: make(chan struct{})}
+			for _, ev := range c.events {
+				k.add(ev)
+			}
+			k.end(c.err)
+			if v := k.view(); v.Failed != c.want {
+				t.Errorf("%q, want %q", v.Failed, c.want)
+			}
+		})
+	}
+}
+
+// Only the user who follows an enrollment ends it from the screen.
+func TestStopConnectingFor(t *testing.T) {
+	newcomer(t, func(t *testing.T, w *world) {
+		w.start(0)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		w.agent.connectFor(ctx, 501, func(EnrollEvent) {})
+		cancel()
+		w.agent.stopConnectingFor(502)
+		if c := w.agent.glanceFor(501).Connecting; c == nil || c.Code == "" || c.Failed != "" {
+			t.Fatalf("another user stopped it: %+v", c)
+		}
+		w.agent.stopConnectingFor(501)
+		if c := w.agent.glanceFor(501).Connecting; c == nil || c.Failed != "Stopped." {
+			t.Errorf("%+v", c)
+		}
+	})
+}
+
+// The console socket takes a few connections at once, and closes those that
+// say nothing.
+func TestConsoleLimits(t *testing.T) {
+	dir, err := os.MkdirTemp("", "console")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	cfg := &Config{runDir: dir}
+	ln, err := ListenConsole(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := consoleHandler(&fakeConsoleAgent{}, func() (int, error) { return os.Getuid(), nil })
+	server := serveConsole(ln, h, 2, 2*time.Second)
+	t.Cleanup(func() { _ = server.Close() })
+	var d net.Dialer
+	quiet := make([]net.Conn, 2)
+	for i := range quiet {
+		if quiet[i], err = d.DialContext(t.Context(), "unix", cfg.ConsoleSocket()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = quiet[i].Close() })
+	}
+	status := func(timeout time.Duration) error {
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://agent/status", nil)
+		resp, err := consoleClient(cfg.ConsoleSocket()).Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	if err := status(300 * time.Millisecond); err == nil {
+		t.Errorf("answered a third connection at once")
+	}
+	// Once the quiet ones are closed, it answers.
+	if err := status(10 * time.Second); err != nil {
+		t.Errorf("%v", err)
+	}
+	for _, c := range quiet {
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := c.Read(make([]byte, 1)); err == nil {
+			t.Errorf("a quiet connection is open")
+		}
+	}
+}
+
+// Probe tells a fleet that takes machines from an address that is not one.
+func TestProbe(t *testing.T) {
+	var meta atomic.Value
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m, _ := meta.Load().(map[string]string)
+		if r.URL.Path != api.MetadataPath || m == nil {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(m)
+	}))
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	cfg := &Config{roots: roots}
+	base := server.URL
+	ok := map[string]string{"issuer": base, "token_endpoint": base + "/token", "device_authorization_endpoint": base + "/device"}
+	meta.Store(ok)
+	if err := Probe(t.Context(), cfg, base); err != nil {
+		t.Errorf("%v", err)
+	}
+	for _, c := range []struct {
+		name string
+		meta map[string]string
+		base string
+		cfg  *Config
+		want string
+	}{
+		{"not a fleet", nil, base, cfg, "Not Found"},
+		{"no device codes", map[string]string{"issuer": base, "token_endpoint": base + "/token"}, base, cfg, "takes no new machines"},
+		{"another issuer", map[string]string{"issuer": "https://elsewhere.test", "token_endpoint": base + "/token"}, base, cfg, "says that it is"},
+		{"unknown certificate", ok, base, nil, "certificate"},
+		{"nobody there", ok, "https://127.0.0.1:1", cfg, "cannot reach"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			meta.Store(c.meta)
+			if c.meta == nil {
+				meta.Store(map[string]string(nil))
+			}
+			if err := Probe(t.Context(), c.cfg, c.base); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("%v, want %q", err, c.want)
+			}
+		})
+	}
 }

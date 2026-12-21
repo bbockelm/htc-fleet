@@ -13,9 +13,15 @@ import (
 // read it after an update was taken back, so fields are only ever added, and
 // keep their meaning.
 type State struct {
+	// Service is the fleet that HostID, Revoked and Awaiting are of. A state
+	// without it is of the service in the settings when it is read.
+	Service string `json:"service,omitempty"`
 	HostID  string `json:"host_id,omitempty"`
 	Revoked bool   `json:"revoked,omitempty"`
 	Paused  bool   `json:"paused,omitempty"`
+	// ScreenPause is the user at the screen who paused, if the pause was
+	// made there; zero if root made it.
+	ScreenPause int `json:"screen_pause,omitempty"`
 
 	// MaxEpoch is the highest epoch of any release that has run here.
 	MaxEpoch int `json:"max_epoch"`
@@ -54,6 +60,36 @@ type Awaiting struct {
 	Until  time.Time `json:"until,omitzero"`  // when staff's time runs out, by this machine's clock
 	// Ended is api.HostRefused or api.HostLapsed if staff did not approve it.
 	Ended string `json:"ended,omitempty"`
+}
+
+// of makes the state that of service. What the machine was to another
+// service is over: it returns that service, or "" if there was none.
+func (s *State) of(service string) string {
+	was := s.Service
+	s.Service = service
+	if was == "" || was == service {
+		return ""
+	}
+	s.HostID, s.Revoked, s.Applied = "", false, ""
+	s.Desired, s.Good, s.Trial, s.Failed, s.Awaiting = nil, nil, nil, nil, nil
+	return was
+}
+
+// EnrolledWith reads the state that cfg names, without the agent, and
+// returns the service that this machine is enrolled with, if it is. That
+// service is empty if the state does not say and cfg names none.
+func EnrolledWith(cfg *Config) (service string, enrolled bool, err error) {
+	var s State
+	if err := readJSON(filepath.Join(cfg.stateDir, "state.json"), &s); err != nil {
+		return "", false, err
+	}
+	if s.HostID == "" || s.Revoked {
+		return "", false, nil
+	}
+	if s.Service == "" {
+		return cfg.Service, true, nil
+	}
+	return s.Service, true, nil
 }
 
 // waiting reports whether the machine waits for staff.

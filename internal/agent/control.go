@@ -29,6 +29,9 @@ type Overview struct {
 	OfflineLimitHours float64 `json:"offline_limit_hours,omitempty"`
 	Enrolled          bool    `json:"enrolled"`
 	Revoked           bool    `json:"revoked"`
+	// ScreenPause is the user at the screen who paused the machine, if the
+	// owner's pause was made there.
+	ScreenPause int `json:"screen_pause,omitempty"`
 	// Awaiting is set while staff have yet to approve the machine, and
 	// afterwards if they did not.
 	Awaiting      *Awaiting `json:"awaiting,omitempty"`
@@ -67,6 +70,9 @@ func (a *Agent) overview() Overview {
 		Settings: a.cfg.Origins(), SettingsFile: a.cfg.File(), AllowLacks: a.settings.AllowLacks,
 	}
 	o.AuditWaiting, o.LogsWaiting, o.SendProblem = a.sender.state()
+	if s.Paused {
+		o.ScreenPause = s.ScreenPause
+	}
 	if !a.contact.IsZero() {
 		o.LastContact = &a.contact
 	}
