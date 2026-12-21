@@ -34,7 +34,8 @@ const (
 	maxHead       = 64 << 10         // of the head of a request
 	maxBody       = 1 << 20          // of a request whose body is checked
 	maxAnswer     = 64 << 20         // of an answer that is changed
-	maxConns      = 64               // open at once on one component's socket, streams included
+	maxConns      = 64               // on one component's socket, whose requests are not yet passed on
+	maxStreams    = 4096             // on one component's socket, whose requests Docker answers
 	maxRequest    = 256              // of a request as reports name it
 	refusalPeriod = time.Minute      // between log lines for the same refusal
 	maxRefusals   = 1024             // reasons of refusals whose reports are spaced out
@@ -68,14 +69,17 @@ type Manager struct {
 	handlers  sync.WaitGroup
 	limiter   limiter
 	// maxConns is the most connections open at once on a component's
-	// socket, and bodyLimit the time to send a body that is checked.
-	maxConns  int32
-	bodyLimit time.Duration
 
 	// What Docker last said of its cgroup driver, and when.
 	driverMu      sync.Mutex
 	driverSystemd bool
 	driverAt      time.Time
+	// socket whose requests are read and checked, maxStreams the most whose
+	// requests went on to Docker, and bodyLimit the time to send a body that
+	// is checked.
+	maxConns   int32
+	maxStreams int32
+	bodyLimit  time.Duration
 
 	// stored, if set, keeps a listener with the service manager, so that
 	// it outlasts a crash of the agent; unstored forgets it.
@@ -97,7 +101,7 @@ func New(upstream, dir string, log *slog.Logger, report func(Refusal)) *Manager 
 			MaxIdleConns: 4, IdleConnTimeout: time.Minute,
 		}},
 		servers: map[string]*Server{}, inherited: map[string]*net.UnixListener{}, splices: map[*splice]bool{},
-		limiter: limiter{seen: map[string]*limited{}}, maxConns: maxConns, bodyLimit: bodyLimit,
+		limiter: limiter{seen: map[string]*limited{}}, maxConns: maxConns, maxStreams: maxStreams, bodyLimit: bodyLimit,
 	}
 }
 
@@ -109,7 +113,43 @@ type Server struct {
 	ln        *net.UnixListener
 	policy    atomic.Pointer[Policy]
 	stop      chan struct{}
-	conns     atomic.Int32 // open, streams included
+	conns     atomic.Int32 // open, whose requests are not yet passed on
+	streams   atomic.Int32 // open, whose requests went on to Docker
+}
+
+// slot is a connection's place in the counts of its server: among those
+// whose requests are read and checked, and then, once its request goes on,
+// among those that Docker answers. Those may stream for as long as a job
+// runs, as docker start -a does, and are many on a machine with many jobs.
+type slot struct {
+	mu sync.Mutex
+	n  *atomic.Int32 // the count that it is in; nil once the connection is closed
+}
+
+// move puts the connection in another count, unless that has most in it.
+func (sl *slot) move(to *atomic.Int32, most int32) bool {
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if sl.n == nil {
+		return false
+	}
+	if to.Add(1) > most {
+		to.Add(-1)
+		return false
+	}
+	sl.n.Add(-1)
+	sl.n = to
+	return true
+}
+
+// release takes the connection out of its count, once it is closed.
+func (sl *slot) release() {
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if sl.n != nil {
+		sl.n.Add(-1)
+		sl.n = nil
+	}
 }
 
 // Dir is the directory of a component's socket.
@@ -296,25 +336,24 @@ func (s *Server) accept() {
 		delay = 0
 		if s.conns.Add(1) > s.m.maxConns {
 			s.conns.Add(-1)
-			s.tooMany(c)
+			s.tooMany(c, refusalOf("the component has %d connections open whose requests are not yet answered", s.m.maxConns), "")
+			_ = c.Close()
 			continue
 		}
-		done := sync.OnceFunc(func() { s.conns.Add(-1) })
+		sl := &slot{n: &s.conns}
 		s.m.handlers.Add(1)
 		go func() {
 			defer s.m.handlers.Done()
-			s.handle(c, done)
+			s.handle(c, sl)
 		}()
 	}
 }
 
 // tooMany answers a connection beyond the most that the socket keeps open.
-func (s *Server) tooMany(c *net.UnixConn) {
-	r := refusalOf("the component has %d connections open", s.m.maxConns)
-	s.m.refuse(Refusal{Component: s.component, Reason: r.why}, r.code)
+func (s *Server) tooMany(c *net.UnixConn, r *refusal, request string) {
+	s.m.refuse(Refusal{Component: s.component, Request: request, Reason: r.why}, r.code)
 	_ = c.SetWriteDeadline(time.Now().Add(time.Second))
 	writeError(c, http.StatusTooManyRequests, "htc-zygote: "+r.why)
-	_ = c.Close()
 }
 
 // versionRE is the API version that may start a path.
@@ -342,14 +381,14 @@ func (h *headReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// handle answers the one request of a connection. done is called once the
-// connection is closed.
-func (s *Server) handle(c *net.UnixConn, done func()) {
+// handle answers the one request of a connection. Its slot is released once
+// the connection is closed.
+func (s *Server) handle(c *net.UnixConn, sl *slot) {
 	spliced := false
 	defer func() {
 		if !spliced {
 			_ = c.Close()
-			done()
+			sl.release()
 		}
 	}()
 	hr := &headReader{r: c, left: maxHead}
@@ -375,7 +414,11 @@ func (s *Server) handle(c *net.UnixConn, done func()) {
 		s.answerRefusal(c, req, err)
 		return
 	}
-	spliced = s.forward(c, br, req, f, done)
+	if !sl.move(&s.streams, s.m.maxStreams) {
+		s.tooMany(c, refusalOf("the component has %d requests open that Docker answers", s.m.maxStreams), clip(req.Method+" "+req.URL.Path, maxRequest))
+		return
+	}
+	spliced = s.forward(c, br, req, f, sl.release)
 }
 
 // refused reports a refusal of req.
