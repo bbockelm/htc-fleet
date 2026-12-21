@@ -17,7 +17,7 @@ Only programs built for macOS on arm64 can run. Linux, Apptainer and CUDA jobs c
 
 "Owner" below means whoever uses the Mac in person or over the network.
 
-`htc-mac` is one Go program. Under other names it is also HTCondor's job wrapper (`job-wrapper`) and its `PREPARE_JOB` hook (`prepare-job`). With other arguments it is the startd cron job that reports the owner (`owner`), the script that describes the GPU (`gpus`), and the command from which HTCondor reads the settings (`settings`).
+`htc-mac` is one Go program. Under other names it is also HTCondor's job wrapper (`job-wrapper`) and its `PREPARE_JOB` hook (`prepare-job`). With other arguments it is the startd cron job that reports the owner (`owner`), the script that describes the GPU (`gpus`), the command from which HTCondor reads the settings (`settings`), and the report that says what the Mac does (`report`).
 
 ## What a lab decides
 
@@ -177,8 +177,15 @@ The guard and HTCondor are the two process components of `chtc-mac`, the release
  "config_dir": "/private/var/htc-mac/pool.d",
  "files": [{"path": "pool.conf", "template": "COLLECTOR_HOST = {{CONDOR_HOST}}\nAllowedJobs = {{AllowedJobs}}\n", "reload": true}],
  "token_file": "/private/var/htc-mac/tokens.d/pool",
- "reload": ["/opt/htc-mac/libexec/reload-condor"]}
+ "reload": ["/opt/htc-mac/libexec/reload-condor"],
+ "report": ["/opt/htc-mac/bin/htc-mac", "report"]}
 ```
+
+`htc-mac report` tells htc-zygote what the Mac does, as `ep report` does on Linux: `CpusBusy` and `GpusBusy` of a running job, and `JobsBlockedBy` and `JobsReason` when no job may start. The categories are `fault` (HTCondor's own reason that it cannot use the Mac, HTCondor not started or not answering, or wrong settings), `unseen` (the guard's report is missing or older than 10 seconds), `owner` (somebody uses the Mac or is logged in, or it has not been unused for `HTC_MAC_IDLE_SECONDS`), `disk` (less than `HTC_MAC_FREE_DISK_MB` free) and `starting`. It asks the startd with HTCondor's `condor_status -direct`, within 12 seconds.
+
+The pool knows the Mac as its host name, or its local host name if it has no host name, up to the first dot and with `-scavenge` after it, as it knows a Linux execution point. `UID_DOMAIN` and `FILESYSTEM_DOMAIN` are HTCondor's defaults, that name. `PRIVATE_NETWORK_NAME` is the boot's session UUID, so that HTCondor's tools reach the startd directly. `htc-mac settings` prints all three.
+
+`start-condor` gives the jobs' volume to the user and group of `CONDOR_IDS`, mode 755, and stops with a line that says what it found if the volume then belongs to anybody else or has another mode. An upgrade does not change the volume's owner.
 
 The package's `postinstall` allows exactly these programs and directories, and the settings `COLLECTOR_HOST` and `AllowedJobs`, which must be one expression, in `pool.conf`, in `/etc/htc-zygote/config.d/10-mac.conf`. `docs/zygote.md` describes how htc-zygote runs them.
 

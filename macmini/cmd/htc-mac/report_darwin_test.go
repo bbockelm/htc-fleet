@@ -1,0 +1,196 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/release"
+)
+
+// The slot of a Mac whose jobs' directory HTCondor refused, as the collector had it.
+func brokenSlot() map[string]any {
+	return map[string]any{"State": "Owner", "Activity": "Idle", "Cpus": 0.0, "GPUs": 1.0,
+		"SlotBrokenReason": "Execute directory /private/var/htc-mac/execute is invalid"}
+}
+
+func idleSlot() map[string]any {
+	return map[string]any{"State": "Unclaimed", "Activity": "Idle", "Cpus": 12.0, "GPUs": 1.0}
+}
+
+func busySlot(activity string) map[string]any {
+	return map[string]any{"State": "Claimed", "Activity": activity, "Cpus": 12.0, "GPUs": 1.0}
+}
+
+func TestReport(t *testing.T) {
+	away := guardSeen{fresh: true, ready: true, idle: 3600}
+	for _, tc := range []struct {
+		name      string
+		ads       []map[string]any
+		err       error
+		seen      guardSeen
+		free      int64
+		whileIn   bool
+		blockedBy []string
+		reason    string
+		cpus      int64
+		gpus      int64
+	}{
+		{name: "ready", ads: []map[string]any{idleSlot()}, seen: away, free: 50000},
+		{name: "a job runs", ads: []map[string]any{busySlot("Busy")}, seen: away, free: 50000, cpus: 12, gpus: 1},
+		{name: "a job leaves", ads: []map[string]any{busySlot("Retiring")}, seen: guardSeen{fresh: true, back: true},
+			blockedBy: []string{"owner"}, reason: "somebody is using this Mac", cpus: 12, gpus: 1},
+		{name: "a claimed slot without a job", ads: []map[string]any{busySlot("Idle")}, seen: away, free: 50000},
+		{name: "broken slot", ads: []map[string]any{brokenSlot()}, seen: guardSeen{fresh: true, back: true, loggedIn: true},
+			blockedBy: []string{"fault"}, reason: "HTCondor cannot use this Mac: Execute directory /private/var/htc-mac/execute is invalid"},
+		{name: "broken slot while away", ads: []map[string]any{idleSlot(), brokenSlot()}, seen: away, free: 50000,
+			blockedBy: []string{"fault"}, reason: "HTCondor cannot use this Mac: Execute directory /private/var/htc-mac/execute is invalid"},
+		{name: "owner back", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, back: true},
+			blockedBy: []string{"owner"}, reason: "somebody is using this Mac"},
+		{name: "logged in", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, back: true, loggedIn: true},
+			blockedBy: []string{"owner"}, reason: "somebody is logged in"},
+		{name: "logged in, allowed", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, back: true, loggedIn: true}, whileIn: true,
+			blockedBy: []string{"owner"}, reason: "somebody is using this Mac"},
+		{name: "not unused for long enough", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, idle: 300}, free: 50000,
+			blockedBy: []string{"owner"}, reason: "jobs start once this Mac has been unused for 15 minutes; it has been for 5 minutes"},
+		{name: "unused for just long enough, little disk", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, idle: 900}, free: 9999,
+			blockedBy: []string{"disk"}, reason: "9999 MB of disk is free for jobs; they need 10000 MB"},
+		{name: "an empty reason", ads: []map[string]any{{"State": "Unclaimed", "Activity": "Idle", "SlotBrokenReason": ""}}, seen: away, free: 50000},
+		{name: "little disk", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, idle: 3600}, free: 9999,
+			blockedBy: []string{"disk"}, reason: "9999 MB of disk is free for jobs; they need 10000 MB"},
+		{name: "not ready otherwise", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, idle: 3600}, free: 10000,
+			blockedBy: []string{"starting"}, reason: "this Mac is getting ready for jobs"},
+		{name: "no guard", ads: []map[string]any{idleSlot()}, seen: guardSeen{back: true},
+			blockedBy: []string{"unseen"}, reason: "whether somebody uses this Mac cannot be seen"},
+		{name: "no startd", err: errNoStartd, seen: away, blockedBy: []string{"fault"}, reason: "HTCondor has not started"},
+		{name: "no answer", err: errors.New("condor_status: exit status 1: timed out"), seen: away,
+			blockedBy: []string{"fault"}, reason: "HTCondor does not answer"},
+		{name: "no slots", ads: []map[string]any{}, seen: away, blockedBy: []string{"fault"}, reason: "HTCondor offers nothing of this Mac"},
+	} {
+		c := &config{IdleSeconds: 900, FreeDiskMB: 10000, WhileLoggedIn: tc.whileIn}
+		text := judgeReport(c, tc.ads, tc.err, tc.seen, tc.free).String()
+		got, err := release.ParseReport(text)
+		if err != nil {
+			t.Errorf("%s: %v\n%s", tc.name, err, text)
+			continue
+		}
+		want := release.Report{JobsBlockedBy: tc.blockedBy, JobsReason: tc.reason, CpusBusy: tc.cpus, GpusBusy: tc.gpus}
+		if !slices.Equal(got.JobsBlockedBy, want.JobsBlockedBy) || got.JobsReason != want.JobsReason ||
+			got.CpusBusy != want.CpusBusy || got.GpusBusy != want.GpusBusy {
+			t.Errorf("%s: %+v, want %+v\n%s", tc.name, got, want, text)
+		}
+	}
+}
+
+// What HTCondor says goes into the report as one line, whatever it holds.
+func TestReportQuotesHTCondor(t *testing.T) {
+	ad := brokenSlot()
+	ad["SlotBrokenReason"] = "a \"quoted\"\nreason"
+	text := judgeReport(&config{}, []map[string]any{ad}, nil, guardSeen{}, 0).String()
+	got, err := release.ParseReport(text)
+	if err != nil || got.JobsReason != "HTCondor cannot use this Mac: a 'quoted' reason" {
+		t.Errorf("%+v %v\n%s", got, err, text)
+	}
+}
+
+func TestReadSeen(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "owner")
+	now := time.Now()
+	if s := readSeen(file, now); s.fresh {
+		t.Errorf("without the guard's report: %+v", s)
+	}
+	writeFile(t, file, "OwnerIdleSeconds = 1200\nOwnerBack = false\nOwnerLoggedIn = true\nMacReady = true\nJobMemoryMb = 0\nGuardTime = 1\n", 0o644)
+	if s := readSeen(file, now); s != (guardSeen{fresh: true, loggedIn: true, ready: true, idle: 1200}) {
+		t.Errorf("away: %+v", s)
+	}
+	writeFile(t, file, "OwnerIdleSeconds = 0\nOwnerBack = true\nOwnerLoggedIn = false\nMacReady = false\n", 0o644)
+	if s := readSeen(file, now); s != (guardSeen{fresh: true, back: true}) {
+		t.Errorf("back: %+v", s)
+	}
+	if s := readSeen(file, time.Now().Add(10*time.Second)); s.fresh {
+		t.Errorf("a report of 10 seconds ago: %+v", s)
+	}
+}
+
+// fakeCondor is a package's directory with tools that stand in for
+// HTCondor's: condor_config_val names the startd's address file, and
+// condor_status records its arguments and prints what is in status.json.
+func fakeCondor(t *testing.T) (dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	bin := filepath.Join(dir, "condor", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil { //nolint:gosec // as the package has it
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(bin, "condor_config_val"), "#!/bin/sh\n[ \"$*\" = STARTD_ADDRESS_FILE ] || exit 1\n"+
+		"[ \"$CONDOR_CONFIG\" = "+dir+"/etc/condor_config ] || exit 1\necho "+dir+"/startd_address\n", 0o755)
+	writeFile(t, filepath.Join(bin, "condor_status"), "#!/bin/sh\necho \"$@\" > "+dir+"/args\ncat "+dir+"/status.json\n", 0o755)
+	return dir
+}
+
+func TestReportAsksTheStartd(t *testing.T) {
+	dir := fakeCondor(t)
+	tools := condorTools{dir: dir}
+	if _, err := tools.slots(t.Context()); !errors.Is(err, errNoStartd) {
+		t.Errorf("without the startd's address: %v", err)
+	}
+	address := "<192.168.1.5:9618?addrs=192.168.1.5-9618&sock=startd_1_2>"
+	writeFile(t, filepath.Join(dir, "startd_address"), address+"\n$CondorVersion: 25.0.0 $\n", 0o644)
+	writeFile(t, filepath.Join(dir, "status.json"), `[{"State": "Owner", "Cpus": 0, "GPUs": 1,
+		"SlotBrokenReason": "Execute directory /private/var/htc-mac/execute is invalid"}]`, 0o644)
+	ads, err := tools.slots(t.Context())
+	if err != nil || len(ads) != 1 || ads[0]["SlotBrokenReason"] != "Execute directory /private/var/htc-mac/execute is invalid" {
+		t.Errorf("%v %v", ads, err)
+	}
+	args, _ := os.ReadFile(filepath.Join(dir, "args")) //nolint:gosec // the test's own file
+	if want := "-direct " + address + " -json -attributes State,Activity,Cpus,GPUs,SlotBrokenReason\n"; string(args) != want {
+		t.Errorf("condor_status %s, want %s", args, want)
+	}
+	writeFile(t, filepath.Join(dir, "status.json"), "", 0o644)
+	if ads, err := tools.slots(t.Context()); err != nil || len(ads) != 0 {
+		t.Errorf("without slots: %v %v", ads, err)
+	}
+	writeFile(t, filepath.Join(dir, "status.json"), "not JSON", 0o644)
+	if _, err := tools.slots(t.Context()); err == nil || errors.Is(err, errNoStartd) {
+		t.Errorf("with output that is not JSON: %v", err)
+	}
+}
+
+// The report of a Mac whose settings are wrong says so, as a fault.
+func TestReportOfWrongSettings(t *testing.T) {
+	b := newBench(t, config{})
+	writeFile(t, filepath.Join(b.dir, "etc", siteDir, siteConf), "HTC_MAC_IDLE_SECONDS = soon\n", 0o644)
+	cmd := exec.Command(filepath.Join(b.dir, "bin", "htc-mac"), "report") //nolint:gosec,noctx // the test's own build
+	cmd.Env = bare()
+	out, err := cmd.CombinedOutput()
+	got, perr := release.ParseReport(string(out))
+	if err != nil || perr != nil || !slices.Equal(got.JobsBlockedBy, []string{"fault"}) ||
+		!strings.HasPrefix(got.JobsReason, "this Mac's settings are wrong: ") || !strings.Contains(got.JobsReason, "HTC_MAC_IDLE_SECONDS") {
+		t.Errorf("%v %v %+v\n%s", err, perr, got, out)
+	}
+}
+
+func TestPoolName(t *testing.T) {
+	for name, want := range map[string]string{
+		"F4HP7QL65F":                       "F4HP7QL65F-scavenge",
+		"lab-mac-12":                       "lab-mac-12-scavenge",
+		"lab-mac-12.example.edu":           "lab-mac-12-scavenge",
+		"Brian’s MacBook Pro":              "BriansMacBookPro-scavenge",
+		"":                                 "mac-scavenge",
+		".local":                           "mac-scavenge",
+		"mac_1; rm -rf /\n":                "mac1rm-rf-scavenge",
+		"NETWORK_HOSTNAME = x\nSTART=True": "NETWORKHOSTNAMExSTARTTrue-scavenge",
+	} {
+		if got := poolName(name); got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
+	}
+	if name := poolName(macName()); name == "mac-scavenge" {
+		t.Error("this Mac has no name")
+	}
+}

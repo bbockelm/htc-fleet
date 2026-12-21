@@ -284,6 +284,9 @@ func (b *bench) settings(env ...string) (string, error) {
 }
 
 func TestWhatHTCondorIsTold(t *testing.T) {
+	if !regexp.MustCompile(`^htc-mac-[0-9A-F-]{36}$`).MatchString(privateNetwork()) {
+		t.Errorf("the private network is %q", privateNetwork())
+	}
 	b := newBench(t, config{})
 	site := filepath.Join(b.dir, "etc", siteDir, siteConf)
 	for text, want := range map[string]string{
@@ -296,6 +299,9 @@ func TestWhatHTCondorIsTold(t *testing.T) {
 		writeFile(t, site, text, 0o600)
 		// A job has a say in its wrapper's environment.
 		out, err := b.settings("_CONDOR_HTC_MAC_ALLOWED_USERS=*", "_CONDOR_MEMORY=77", "CONDOR_CONFIG=/dev/null")
+		if want != "" {
+			want += "NETWORK_HOSTNAME = " + poolName(macName()) + "\nPRIVATE_NETWORK_NAME = " + privateNetwork() + "\n"
+		}
 		if want == "" && err == nil || want != "" && out != want {
 			t.Errorf("%s: %v\n%s", text, err, out)
 		}

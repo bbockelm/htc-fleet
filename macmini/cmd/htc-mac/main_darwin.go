@@ -5,6 +5,7 @@
 //	htc-mac owner     tell HTCondor about the owner; a startd cron job
 //	htc-mac gpus      describe the GPU to HTCondor
 //	htc-mac settings  print HTCondor's share of the settings as its configuration
+//	htc-mac report    say what the Mac does, for htc-zygote
 //	htc-mac profile   print the sandbox that jobs run in
 //
 // Under the name job-wrapper it is HTCondor's USER_JOB_WRAPPER, and under the
@@ -33,13 +34,15 @@ func main() {
 		command = "prepare"
 	default:
 		if len(args) != 1 {
-			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|gpus|settings|profile")
+			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|gpus|settings|report|profile")
 			os.Exit(2)
 		}
 		command = args[0]
 	}
 	c, err := loadConfig()
-	if err == nil {
+	if command == "report" {
+		err = tellReport(c, err)
+	} else if err == nil {
 		switch command {
 		case "job-wrapper":
 			err = startJob(c, args)
