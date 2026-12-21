@@ -511,7 +511,7 @@ func (a *advertiser) conf(d *api.Desired) (applied, bool) {
 		digest = d.Release.Digest()
 		if rel = a.releases[digest]; rel == nil {
 			var err error
-			if rel, err = release.Open(d.Release, a.s.cfg.Keys()); err != nil {
+			if rel, err = a.s.trust(d.Endorsements).Open(d.Release); err != nil {
 				return applied{}, false
 			}
 			a.releases[digest] = rel

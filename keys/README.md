@@ -2,7 +2,8 @@
 
 The public halves of the keys that sign releases and updates, for hosts to
 trust. `ci.pub` signs in the release workflow, after an approval. `offline.pub`
-is held outside GitHub.
+is held outside GitHub. Either may endorse a fleet's own key; see
+[Releasing](../docs/releasing.md#a-fleets-own-key).
 
 | | SHA-256 |
 |---|---|

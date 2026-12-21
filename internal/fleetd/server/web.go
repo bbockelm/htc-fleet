@@ -863,7 +863,7 @@ func (s *Server) webPreviewBranch(w http.ResponseWriter, r *http.Request, _ *req
 	commit, files, err := s.repo.Files(r.Context(), in.Branch)
 	var snap *fleetrepo.Snapshot
 	if err == nil {
-		snap, err = fleetrepo.Parse(commit, files, s.cfg.Keys())
+		snap, err = s.parse(commit, files)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"commit": commit, "refused_reason": err.Error()})

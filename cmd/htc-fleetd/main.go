@@ -280,11 +280,18 @@ func checkRepo(ctx context.Context, cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
-	snap, err := fleetrepo.Parse(commit, files, cfg.Keys())
+	snap, err := fleetrepo.ParseFor(commit, files, cfg.Keys(), cfg.PublicURL, time.Now())
 	if err != nil {
 		return fmt.Errorf("commit %s would be refused:\n%w", commit, err)
 	}
 	fmt.Printf("commit %s is good\n", commit)
+	for _, d := range snap.Trust.Endorsed() {
+		what := d.Scope()
+		if why := d.Problem(cfg.PublicURL, time.Now()); why != "" {
+			what = "nothing: the endorsement " + why
+		}
+		fmt.Printf("  key %s  endorsed by %s: %s\n", d.KeyID, d.By, what)
+	}
 	for _, n := range snap.ReleaseNames() {
 		fmt.Printf("  release %s  %s\n", n, snap.Releases[n].Digest)
 	}

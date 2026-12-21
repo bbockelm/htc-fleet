@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
@@ -53,6 +54,9 @@ type assignment struct {
 	// Lacks are the features of the release that the host did not report that
 	// it knows.
 	Lacks []string
+	// Endorsements are those of the configuration, which go with what the
+	// host is sent.
+	Endorsements []*release.Envelope
 }
 
 // fits reports whether the profile, the release and the values go together.
@@ -150,8 +154,12 @@ func formats(st *api.Status) []int {
 }
 
 // lacks returns the features that r uses and a host did not report.
-func lacks(r *release.Release, st *api.Status) []string {
-	return slices.DeleteFunc(r.Needs(), func(f string) bool { return st != nil && slices.Contains(st.ReleaseFeatures, f) })
+func lacks(r *fleetrepo.Release, st *api.Status) []string {
+	needs := r.Needs()
+	if r.Endorsed != nil {
+		needs = append(needs, release.FeatureEndorsed)
+	}
+	return slices.DeleteFunc(needs, func(f string) bool { return st != nil && slices.Contains(st.ReleaseFeatures, f) })
 }
 
 // assign applies a profile to a host's values, and checks the release against
@@ -159,7 +167,7 @@ func lacks(r *release.Release, st *api.Status) []string {
 // reads, the features it knows, and its settings.
 func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value, h *store.Host) *assignment {
 	st := h.Status
-	a := &assignment{Values: map[string]string{}}
+	a := &assignment{Values: map[string]string{}, Endorsements: snap.Endorsements()}
 	if profile == "" {
 		return a
 	}
@@ -204,7 +212,7 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 	if len(a.Problems) == 0 {
 		a.Formats = formats(st)
 		a.Unreadable = !slices.Contains(a.Formats, a.Release.Format)
-		a.Lacks = lacks(a.Release.Release, st)
+		a.Lacks = lacks(a.Release, st)
 		var settings *api.Settings
 		if st != nil {
 			settings = st.Settings
@@ -266,7 +274,7 @@ func (a *assignment) render() (*release.Release, error) {
 
 // desired is the assignment as the host receives it.
 func (a *assignment) desired(suspended bool, u hostUpdate) *api.Desired {
-	d := &api.Desired{Suspended: suspended}
+	d := &api.Desired{Suspended: suspended, Endorsements: a.Endorsements}
 	u.fill(d)
 	if a.Release != nil {
 		d.Release = a.Release.Envelope
@@ -323,15 +331,44 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 	if last == nil {
 		last = &api.Desired{}
 	}
+	trust := s.trustWith(snap, last.Endorsements)
 	if last.Release != nil {
-		if _, err := release.Open(last.Release, s.cfg.Keys()); err != nil {
+		if _, err := trust.Open(last.Release); err != nil {
 			return nil, "", fmt.Errorf("%w: the release that %s last ran: %w", errUnavailable, h.ID, err)
 		}
 	}
-	last.Suspended = h.Suspended
+	last.Suspended, last.Endorsements = h.Suspended, trust.Envelopes()
 	s.updateFor(h).fill(last)
 	last.Generation = Generation(last)
 	return last, "", nil // what it was told before keeps its commit
+}
+
+// trustWith is the trust of the configuration in force, with endorsements
+// that a host was sent before as well. Those that no key of the service's
+// signed are left out.
+func (s *Server) trustWith(snap *fleetrepo.Snapshot, sent []*release.Envelope) *release.Trust {
+	now := time.Now()
+	var all []*release.Endorsed
+	if snap.Trust != nil {
+		all = snap.Trust.Endorsed()
+	}
+	if len(sent) > 0 {
+		more, err := release.OpenEndorsements(sent, s.cfg.Keys(), now)
+		if err != nil {
+			s.log.Warn("an endorsement that was sent before is no longer good", "err", err)
+		}
+		all = append(all, more...)
+	}
+	return release.NewTrust(s.cfg.Keys(), s.cfg.PublicURL, now, all...)
+}
+
+// trust is trustWith of the configuration in force, if there is one.
+func (s *Server) trust(sent []*release.Envelope) *release.Trust {
+	snap := s.snapshot()
+	if snap == nil {
+		snap = &fleetrepo.Snapshot{}
+	}
+	return s.trustWith(snap, sent)
 }
 
 // impact is how a new snapshot would change one host.
@@ -359,6 +396,7 @@ func impacts(old, next *fleetrepo.Snapshot, hosts []*store.Host) (out []impact) 
 			was = assign(old, h.Profile, h.Values, h)
 			i.From = was.releaseName()
 			if was.ok() {
+				was.Endorsements = nil // what runs is what counts
 				before = was.desired(false, hostUpdate{}).Generation
 			}
 		}
@@ -366,6 +404,7 @@ func impacts(old, next *fleetrepo.Snapshot, hosts []*store.Host) (out []impact) 
 		i.To = a.releaseName()
 		i.Limited = newlyLimited(was, a)
 		if a.ok() {
+			a.Endorsements = nil
 			i.Changed = a.desired(false, hostUpdate{}).Generation != before
 		} else {
 			i.Problem = a.why()

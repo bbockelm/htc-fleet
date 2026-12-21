@@ -109,6 +109,40 @@ enrolls it with a test htc-fleetd, and runs on it the `chtc-wsl` release that
 the latest release of htc-fleet attached (`e2e/wsl`), on `main` and on pull
 requests that touch the Windows side.
 
+## A fleet's own key
+
+A fleet may sign its releases with a key of its own. A key of `keys/`
+endorses it: it may sign releases of the names given, each a name or the
+start of one and `*`, for the services given or all, until it expires, at most
+three years after it is issued. Machines and `htc-fleetd` take the endorsement
+from the fleet's repository; see [the repository](fleetd.md#the-repository).
+Machines whose `htc-zygote` is v0.1.0-rc.18 or older keep running releases
+signed by the keys in `keys/`, and are not sent those of an endorsed key until
+they update.
+
+The fleet makes its key, signs its releases with it, and checks them:
+
+```
+htc-release keygen fleet.key                  # fleet.key and fleet.key.pub
+htc-release sign -key fleet.key DIR > example-spark-1.0.json
+htc-release verify -pub keys/ci.pub -endorsement example.json -fleet https://fleet.example.org example-spark-1.0.json
+```
+
+To endorse it with the key of `keys/ci.pub`, run the `Endorse a release key`
+workflow on a release tag, with the content of `fleet.key.pub`, the names,
+and the fleets, then approve `release-signing`. Its artifact `endorsement` is
+the file for the fleet's `endorsements/`. With the key of `keys/offline.pub`,
+on the machine that holds it:
+
+```
+htc-release endorse -key offline.key -names 'example-*' -fleets https://fleet.example.org -days 365 -note Example fleet.key.pub > example.json
+htc-release verify-endorsement -pub keys/offline.pub example.json
+```
+
+To renew, endorse again before it expires. To revoke, run the workflow with
+`revoke`, or `htc-release revoke -key offline.key fleet.key.pub`; the revocation
+goes beside the endorsement.
+
 ## HTCondor for the Mac package
 
 `macmini/htcondor.env` names the HTCondor release in the Mac package: its tag,

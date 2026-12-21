@@ -578,6 +578,10 @@ func describe(w io.Writer, o *agent.Overview) {
 		}
 		_ = t.Flush()
 	}
+	if len(o.ReleaseKeys) > 0 {
+		say("")
+		releaseKeys(w, o.ReleaseKeys)
+	}
 	if len(o.Status.Components) > 0 {
 		say("")
 		t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
@@ -591,6 +595,31 @@ func describe(w io.Writer, o *agent.Overview) {
 		say("")
 		reports(w, o.Activity.Reports)
 	}
+}
+
+// releaseKeys lists the keys that the machine trusts to sign releases, and
+// where each came from.
+func releaseKeys(w io.Writer, keys []agent.ReleaseKey) {
+	t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(t, "RELEASE KEY\tFROM\tSIGNS")
+	for _, k := range keys {
+		from := origin(k.From)
+		if k.EndorsedBy != "" {
+			from = "endorsed by " + k.EndorsedBy
+			if k.Issued != nil {
+				from += " on " + k.Issued.UTC().Format(time.DateOnly)
+			}
+		}
+		signs := k.Signs
+		if k.Note != "" {
+			signs += " (" + k.Note + ")"
+		}
+		if k.Problem != "" {
+			signs = "nothing: the endorsement " + k.Problem
+		}
+		_, _ = fmt.Fprintf(t, "%s\t%s\t%s\n", k.ID, from, signs)
+	}
+	_ = t.Flush()
 }
 
 // now says what the machine does at the moment, unless the first line has

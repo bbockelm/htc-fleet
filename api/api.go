@@ -209,6 +209,11 @@ type Desired struct {
 	// goes with it.
 	AutoUpdate bool              `json:"auto_update,omitempty"`
 	Packages   *release.Envelope `json:"packages,omitempty"`
+	// Endorsements are signed release.Endorsement documents: keys that may
+	// sign releases besides the host's own release keys. A host takes those
+	// that one of its own release keys signed, keeps them, and never lets
+	// them sign an update. A host from before them ignores them.
+	Endorsements []*release.Envelope `json:"endorsements,omitempty"`
 }
 
 // Status is a host's report, sent on every change and at least every five

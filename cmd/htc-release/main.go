@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
 	"github.com/bbockelm/htc-fleet/release"
@@ -28,7 +29,21 @@ const usage = `Usage:
   htc-release check DIR                               report whether a release is well formed
   htc-release sign -key KEYFILE DIR                   print the signed release
   htc-release render [-set name=value]... DIR         print the release with values filled in
-  htc-release verify -pub PUBFILE FILE                check a signed release and print it
+  htc-release verify -pub PUBFILE [-endorsement FILE]... [-fleet URL] FILE
+                                                      check a signed release and print it; it
+                                                      may be signed by a key that an
+                                                      endorsement signed by PUBFILE endorses
+
+  htc-release endorse -key KEYFILE -names NAMES [-fleets URLS] [-days N] [-note TEXT] PUBFILE
+                                                      print an endorsement of the key in
+                                                      PUBFILE, signed with KEYFILE: it may sign
+                                                      the releases of NAMES (each a name, or
+                                                      the start of one and "*"), for the
+                                                      services at URLS or all, for N days
+                                                      (365 if not given)
+  htc-release revoke -key KEYFILE [-note TEXT] PUBFILE
+                                                      print the end of the key's endorsement
+  htc-release verify-endorsement -pub PUBFILE FILE    check an endorsement and print it
 
   htc-release sign-update -key KEYFILE -version VERSION -epoch N [-packages PKGDIR] DIR
                                                       print the signed update for the
@@ -60,6 +75,13 @@ func run(args []string) error {
 	version := fs.String("version", "", "")
 	epoch := fs.Int("epoch", -1, "")
 	packages := fs.String("packages", "", "")
+	names := fs.String("names", "", "")
+	fleets := fs.String("fleets", "", "")
+	fleet := fs.String("fleet", "", "")
+	days := fs.Int("days", 365, "")
+	note := fs.String("note", "", "")
+	var endorsements []string
+	fs.Func("endorsement", "", func(s string) error { endorsements = append(endorsements, s); return nil })
 	values := map[string]string{}
 	fs.Func("set", "", func(s string) error {
 		name, value, ok := strings.Cut(s, "=")
@@ -110,16 +132,9 @@ func run(args []string) error {
 			return err
 		}
 		return printJSON(out)
-	case "verify":
-		e, keys, err := readEnvelope(arg, *pub)
-		if err != nil {
-			return err
-		}
-		r, err := release.Open(e, keys)
-		if err != nil {
-			return err
-		}
-		return printJSON(r)
+	case "verify", "endorse", "revoke", "verify-endorsement":
+		return endorsementCommand(args[0], arg, &endorsing{key: *keyFile, pub: *pub, names: *names, fleets: *fleets,
+			fleet: *fleet, days: *days, note: *note, endorsements: endorsements})
 	case "sign-update":
 		u, err := newUpdate(arg, *version, *epoch)
 		if err != nil {
@@ -170,8 +185,120 @@ func run(args []string) error {
 	return fmt.Errorf("unknown command %q", args[0])
 }
 
+// endorsing are the flags of the commands that know endorsements.
+type endorsing struct {
+	key, pub, names, fleets, fleet, note string
+	days                                 int
+	endorsements                         []string
+}
+
+// endorsementCommand runs verify, endorse, revoke and verify-endorsement.
+func endorsementCommand(command, arg string, o *endorsing) error {
+	switch command {
+	case "verify":
+		e, keys, err := readEnvelope(arg, o.pub)
+		if err != nil {
+			return err
+		}
+		trust, err := readTrust(keys, o.endorsements, o.fleet)
+		if err != nil {
+			return err
+		}
+		r, err := trust.Open(e)
+		if err != nil {
+			return err
+		}
+		return printJSON(r)
+	case "endorse", "revoke":
+		en, err := newEndorsement(arg, command == "revoke", o.names, o.fleets, o.days, o.note)
+		if err != nil {
+			return err
+		}
+		key, err := readKey(o.key)
+		if err != nil {
+			return err
+		}
+		e, err := release.SignEndorsement(en, key)
+		if err != nil {
+			return err
+		}
+		return printJSON(e)
+	case "verify-endorsement":
+		e, keys, err := readEnvelope(arg, o.pub)
+		if err != nil {
+			return err
+		}
+		d, err := release.OpenEndorsement(e, keys, time.Now())
+		if err != nil {
+			return err
+		}
+		out := struct {
+			release.Endorsement
+			KeyID string `json:"key_id"`
+		}{d.Endorsement, d.KeyID}
+		return printJSON(out)
+	}
+	return fmt.Errorf("unknown command %q", command)
+}
+
+// newEndorsement endorses the key in the file from now, or revokes it.
+func newEndorsement(pubFile string, revoke bool, names, fleets string, days int, note string) (*release.Endorsement, error) {
+	text, err := os.ReadFile(pubFile)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := release.ParsePublicKey(string(text))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", pubFile, err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	en := &release.Endorsement{Format: release.EndorsementFormat, Key: release.FormatPublicKey(pub), Issued: now, Revoked: revoke, Note: note}
+	if revoke {
+		if names != "" || fleets != "" {
+			return nil, errors.New("revoke takes no -names or -fleets")
+		}
+		return en, en.Validate()
+	}
+	if names == "" {
+		return nil, errors.New("-names is required")
+	}
+	if days < 1 {
+		return nil, errors.New("-days must be at least 1")
+	}
+	en.Names, en.Fleets = list(names), list(fleets)
+	en.Expires = now.Add(time.Duration(days) * 24 * time.Hour)
+	return en, en.Validate()
+}
+
+// list splits a list at commas and spaces.
+func list(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+// readTrust trusts keys, and the keys that the endorsements in the files
+// endorse for the fleet at the address, or for any if it is empty.
+func readTrust(keys []*mldsa.PublicKey, files []string, fleet string) (*release.Trust, error) {
+	now := time.Now()
+	var all []*release.Endorsed
+	for _, f := range files {
+		var e release.Envelope
+		if err := readJSON(f, &e); err != nil {
+			return nil, err
+		}
+		d, err := release.OpenEndorsement(&e, keys, now)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+		all = append(all, d)
+	}
+	return release.NewTrust(keys, fleet, now, all...), nil
+}
+
+// stdout is where the results go.
+var stdout io.Writer = os.Stdout
+
 func printJSON(v any) error {
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
 	return enc.Encode(v)
@@ -197,8 +324,8 @@ func keygen(path string) error {
 	if err := os.WriteFile(path+".pub", []byte(release.FormatPublicKey(pub)+"\n"), 0o644); err != nil { //nolint:gosec // public
 		return err
 	}
-	fmt.Println("SHA-256", release.Fingerprint(pub))
-	return nil
+	_, err = fmt.Fprintln(stdout, "SHA-256", release.Fingerprint(pub))
+	return err
 }
 
 func readKey(path string) (*mldsa.PrivateKey, error) {
