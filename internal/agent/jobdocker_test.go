@@ -93,7 +93,7 @@ func withJobs(version, src string) *release.Release {
 	ep.Mounts = []release.Mount{{Type: "bind", Source: src, Target: "/var/lib/ep"}}
 	ep.DockerJobs = &release.DockerJobs{
 		Images: []string{"reg.test/jobs/"}, Networks: []string{"none", "jobs"},
-		Binds:   []release.JobBind{{Path: src + "/execute", Writable: true}},
+		Binds:   []release.JobBind{{Path: src, Writable: true}},
 		Devices: []string{"/dev/fuse"}, MinUID: 1000,
 	}
 	return r
@@ -117,7 +117,7 @@ func TestSocketForJobs(t *testing.T) {
 		first := w.jobSockets[0]
 		want := &dockerproxy.Policy{
 			Label: "job=yes", Images: []string{"reg.test/jobs/"}, OwnImage: image("ep-1"),
-			Networks: []string{"none", "jobs"}, Binds: []dockerproxy.Bind{{Path: src + "/execute", Writable: true}},
+			Networks: []string{"none", "jobs"}, Binds: []dockerproxy.Bind{{Path: src, Writable: true}},
 			Devices: []string{"/dev/fuse"}, MinUID: 1000, JobLabels: []string{"job=yes"},
 			Reserved: []string{"ep", "htc-ep", "vpn", "htc-vpn"},
 		}

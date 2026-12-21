@@ -542,6 +542,14 @@ func (c *Component) validateJobsHost() (errs []error) {
 		}) {
 			bad("bind %s is not below a bind mount of the component that allows it", b.Path)
 		}
+		// Docker mounts the path itself as the component sees it when the
+		// first job mounts it, so the component may not be able to change
+		// what it is.
+		if i := slices.IndexFunc(c.Mounts, func(m Mount) bool {
+			return m.Type == "bind" && !m.ReadOnly && strings.HasPrefix(b.Path, strings.TrimSuffix(m.Source, "/")+"/")
+		}); i >= 0 {
+			bad("bind %s is below %s, which the component may change: it must be a bind mount of the component, or below a read-only one", b.Path, c.Mounts[i].Source)
+		}
 	}
 	for _, d := range j.Devices {
 		if !cleanAbs(d) || !strings.HasPrefix(d, "/dev/") {

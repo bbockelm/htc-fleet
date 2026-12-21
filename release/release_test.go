@@ -259,6 +259,12 @@ func TestDockerJobs(t *testing.T) {
 		"a writable bind of a read-only mount": func(j *DockerJobs, _ *Component) {
 			j.Binds = []JobBind{{Path: "/run/ep/cache", Writable: true}}
 		},
+		"a bind below a writable mount": func(j *DockerJobs, _ *Component) {
+			j.Binds = []JobBind{{Path: "/var/lib/ep/execute/jobs", Writable: true}}
+		},
+		"a read-only bind below a writable mount": func(j *DockerJobs, _ *Component) {
+			j.Binds = []JobBind{{Path: "/var/lib/ep/execute/jobs"}}
+		},
 		"an unclean bind":          func(j *DockerJobs, _ *Component) { j.Binds = []JobBind{{Path: "/var/lib/ep/execute/../.."}} },
 		"a device not in /dev":     func(j *DockerJobs, _ *Component) { j.Devices = []string{"/etc/passwd"} },
 		"GPUs the component lacks": func(_ *DockerJobs, c *Component) { c.GPUs = false },
