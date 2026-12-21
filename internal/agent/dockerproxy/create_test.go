@@ -103,7 +103,8 @@ func TestCreateRequests(t *testing.T) {
 	}{
 		{"as the starter asks", func(map[string]any, map[string]any) {}, true, ""},
 		{"privileged", set("Privileged", true), false, "Privileged"},
-		{"privileged in lower case", set("privileged", true), false, "Privileged"},
+		{"privileged in lower case", func(_, h map[string]any) { delete(h, "Privileged"); h["privileged"] = true }, false, "Privileged"},
+		{"privileged in lower case as well", set("privileged", true), false, "twice"},
 		{"privileged twice", func(_, h map[string]any) { h["privileged"] = false; h["PRIVILEGED"] = true }, false, "twice"},
 		{"host config in lower case", func(b, h map[string]any) { delete(b, "HostConfig"); h["Privileged"] = true; b["hostconfig"] = h }, false, "Privileged"},
 		{"host PID", set("PidMode", "host"), false, "PidMode"},

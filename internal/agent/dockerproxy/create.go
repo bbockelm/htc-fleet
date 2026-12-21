@@ -3,11 +3,14 @@ package dockerproxy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"maps"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/bbockelm/htc-fleet/policy"
 )
@@ -40,6 +43,74 @@ func fields(what string, raw json.RawMessage, known ...string) (object, error) {
 		out[known[i]] = value
 	}
 	return out, nil
+}
+
+// maxDepth is how deep the JSON of a body may nest.
+const maxDepth = 32
+
+// uniqueKeys checks that data is one JSON value, in which no object has a
+// name twice, in any case, at any depth. Docker would take the last of the
+// two, and add the entries of an object that comes twice to the first.
+func uniqueKeys(what string, data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := walkJSON(what, dec, 0); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return refuse("%s has more than one JSON value", what)
+	}
+	return nil
+}
+
+// walkJSON reads one value, and checks the names of its objects.
+func walkJSON(what string, dec *json.Decoder, depth int) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return refuse("%s is not JSON", what)
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	if depth >= maxDepth {
+		return refuse("%s nests too deeply", what)
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		if d == '{' {
+			tok, err := dec.Token()
+			name, ok := tok.(string)
+			if err != nil || !ok {
+				return refuse("%s is not JSON", what)
+			}
+			if seen[foldName(name)] {
+				return refuse("%s has %s twice", what, name)
+			}
+			seen[foldName(name)] = true
+		}
+		if err := walkJSON(what, dec, depth+1); err != nil {
+			return err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return refuse("%s is not JSON", what)
+	}
+	return nil
+}
+
+// foldName is the same for names that are the same but for case, as
+// strings.EqualFold and Docker's JSON see them.
+func foldName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
 }
 
 // empty reports whether a JSON value is null, false, zero, "", [] or {}:
@@ -124,13 +195,7 @@ func (o object) boolean(name string) (bool, error) {
 	return b, nil
 }
 
-func (o object) set(name string, v any) {
-	data, err := json.Marshal(v)
-	if err != nil {
-		panic(err) // only plain data comes here
-	}
-	o[name] = data
-}
+func (o object) set(name string, v any) { o[name] = mustJSON(v) }
 
 // The fields of a create request, by what may be done with them. A field of
 // none of these lists must be empty, and is left out.
@@ -157,6 +222,9 @@ var (
 // Docker: the job's label added, and no-new-privileges, every capability
 // dropped but those allowed, and a cgroup within htc.slice.
 func (p *Policy) create(body []byte) ([]byte, error) {
+	if err := uniqueKeys("the container", body); err != nil {
+		return nil, err
+	}
 	top, err := fields("the container", body, configFields...)
 	if err != nil {
 		return nil, err
@@ -196,10 +264,18 @@ func (p *Policy) create(body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if raw, ok := top["NetworkingConfig"]; ok {
-		if err := networking(raw, network); err != nil {
-			return nil, err
-		}
+	nc, err := networking(top["NetworkingConfig"], network)
+	if err != nil {
+		return nil, err
+	}
+	delete(top, "NetworkingConfig")
+	if nc != nil {
+		top.set("NetworkingConfig", nc)
+	}
+	top.set("Image", image)
+	top.set("User", user)
+	if env != nil {
+		top.set("Env", env)
 	}
 	top.set("HostConfig", host)
 	return json.Marshal(top)
@@ -225,31 +301,50 @@ func (p *Policy) labels(top object) error {
 }
 
 // networking checks that the only network named is the container's, with
-// nothing set for it.
-func networking(raw json.RawMessage, network string) error {
+// nothing set for it, and returns NetworkingConfig as it goes to Docker: nil
+// for none.
+func networking(raw json.RawMessage, network string) (object, error) {
+	if raw == nil || nullOrNothing(raw) {
+		return nil, nil
+	}
 	nc, err := fields("NetworkingConfig", raw, "EndpointsConfig")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var endpoints map[string]json.RawMessage
 	if raw, ok := nc["EndpointsConfig"]; ok && !nullOrNothing(raw) {
 		if err := json.Unmarshal(raw, &endpoints); err != nil {
-			return refuse("NetworkingConfig.EndpointsConfig is not an object")
+			return nil, refuse("NetworkingConfig.EndpointsConfig is not an object")
 		}
 	}
+	if len(endpoints) == 0 {
+		return nil, nil
+	}
+	out := map[string]object{}
 	for name, settings := range endpoints {
 		if name != network {
-			return refuse("a job's container may join no network but %s", network)
+			return nil, refuse("a job's container may join no network but %s", network)
 		}
+		// An address of its own, aliases, a MAC address, links or options
+		// are all left to Docker.
 		ep, err := fields("the settings for network "+name, settings, "IPAMConfig")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if raw, ok := ep["IPAMConfig"]; ok && !emptyStruct(raw) {
-			return refuse("a job's container may have no address of its own on network %s", name)
+			return nil, refuse("a job's container may have no address of its own on network %s", name)
 		}
+		out[name] = object{}
 	}
-	return nil
+	return object{"EndpointsConfig": mustJSON(out)}, nil
+}
+
+func mustJSON(v any) json.RawMessage {
+	data, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // only plain data comes here
+	}
+	return data
 }
 
 // hostConfig checks HostConfig, and returns it as it goes to Docker.
@@ -299,6 +394,10 @@ func (p *Policy) hostConfig(raw json.RawMessage) (object, error) {
 			return nil, refuse("a job's container may not ask name server %s", d)
 		}
 	}
+	delete(h, "Dns")
+	if len(dns) > 0 {
+		h.set("Dns", dns)
+	}
 	if adj, err := h.num("OomScoreAdj"); err != nil || adj < 0 || adj > 1000 {
 		return nil, refuse("HostConfig.OomScoreAdj %d is not allowed for a job", adj)
 	}
@@ -325,6 +424,7 @@ func (p *Policy) hostConfig(raw json.RawMessage) (object, error) {
 
 func (p *Policy) restartPolicy(h object) error {
 	raw, ok := h["RestartPolicy"]
+	delete(h, "RestartPolicy") // Docker's default is no
 	if !ok || emptyStruct(raw) {
 		return nil
 	}
@@ -340,6 +440,7 @@ func (p *Policy) restartPolicy(h object) error {
 
 func (p *Policy) logConfig(h object) error {
 	raw, ok := h["LogConfig"]
+	delete(h, "LogConfig")
 	if !ok || emptyStruct(raw) {
 		return nil
 	}
@@ -362,6 +463,12 @@ func (p *Policy) logConfig(h object) error {
 			return refuse("a job's container may not log with option %s", k)
 		}
 	}
+	out := object{}
+	out.set("Type", kind)
+	if len(cfg) > 0 {
+		out.set("Config", cfg)
+	}
+	h.set("LogConfig", out)
 	return nil
 }
 
@@ -374,6 +481,10 @@ func (p *Policy) caps(h object) error {
 		if !p.capAllowed(c) {
 			return refuse("a job's container may not have capability %s", c)
 		}
+	}
+	delete(h, "CapAdd")
+	if len(add) > 0 {
+		h.set("CapAdd", add)
 	}
 	h.set("CapDrop", []string{"ALL"})
 	return nil
@@ -442,12 +553,17 @@ func (p *Policy) binds(h object) error {
 			return err
 		}
 	}
+	delete(h, "Binds")
+	if len(binds) > 0 {
+		h.set("Binds", binds)
+	}
 	return nil
 }
 
 // mounts checks HostConfig.Mounts, which may only be binds.
 func (p *Policy) mounts(h object) error {
 	raw, ok := h["Mounts"]
+	delete(h, "Mounts")
 	if !ok || nullOrNothing(raw) {
 		return nil
 	}
@@ -455,6 +571,7 @@ func (p *Policy) mounts(h object) error {
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return refuse("HostConfig.Mounts is not a list")
 	}
+	var out []object
 	for _, item := range list {
 		m, err := fields("a mount", item, "Type", "Source", "Target", "ReadOnly", "Consistency", "BindOptions")
 		if err != nil {
@@ -472,14 +589,17 @@ func (p *Policy) mounts(h object) error {
 		if err != nil {
 			return err
 		}
+		consistency, err := m.str("Consistency")
+		if err != nil {
+			return err
+		}
+		mount := object{}
 		if raw, ok := m["BindOptions"]; ok && !emptyStruct(raw) {
-			bo, err := fields("a mount's BindOptions", raw, "Propagation", "NonRecursive", "ReadOnlyForceRecursive")
+			bo, err := bindOptions(raw)
 			if err != nil {
 				return err
 			}
-			if prop, err := bo.str("Propagation"); err != nil || !slices.Contains([]string{"", "private", "rprivate"}, prop) {
-				return refuse("a job may not mount with propagation %q", prop)
-			}
+			mount.set("BindOptions", bo)
 		}
 		src, err := m.str("Source")
 		if err != nil {
@@ -488,12 +608,51 @@ func (p *Policy) mounts(h object) error {
 		if err := p.source(src, !readOnly); err != nil {
 			return err
 		}
+		mount.set("Type", "bind")
+		mount.set("Source", src)
+		mount.set("Target", target)
+		mount.set("ReadOnly", readOnly)
+		if consistency != "" {
+			mount.set("Consistency", consistency)
+		}
+		out = append(out, mount)
+	}
+	if len(out) > 0 {
+		h.set("Mounts", out)
 	}
 	return nil
 }
 
+// bindOptions checks the options of a bind mount, and returns them as they
+// go to Docker.
+func bindOptions(raw json.RawMessage) (object, error) {
+	bo, err := fields("a mount's BindOptions", raw, "Propagation", "NonRecursive", "ReadOnlyForceRecursive")
+	if err != nil {
+		return nil, err
+	}
+	prop, err := bo.str("Propagation")
+	if err != nil || !slices.Contains([]string{"", "private", "rprivate"}, prop) {
+		return nil, refuse("a job may not mount with propagation %q", prop)
+	}
+	out := object{}
+	if prop != "" {
+		out.set("Propagation", prop)
+	}
+	for _, name := range []string{"NonRecursive", "ReadOnlyForceRecursive"} {
+		b, err := bo.boolean(name)
+		if err != nil {
+			return nil, err
+		}
+		if b {
+			out.set(name, true)
+		}
+	}
+	return out, nil
+}
+
 func (p *Policy) devices(h object) error {
 	raw, ok := h["Devices"]
+	delete(h, "Devices")
 	if !ok || nullOrNothing(raw) {
 		return nil
 	}
@@ -501,6 +660,7 @@ func (p *Policy) devices(h object) error {
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return refuse("HostConfig.Devices is not a list")
 	}
+	var out []object
 	for _, item := range list {
 		d, err := fields("a device", item, "PathOnHost", "PathInContainer", "CgroupPermissions")
 		if err != nil {
@@ -510,12 +670,18 @@ func (p *Policy) devices(h object) error {
 		if err != nil || !slices.Contains(p.Devices, host) {
 			return refuse("a job's container may not have device %q", host)
 		}
-		if perms, err := d.str("CgroupPermissions"); err != nil || strings.Trim(perms, "rwm") != "" {
+		perms, err := d.str("CgroupPermissions")
+		if err != nil || strings.Trim(perms, "rwm") != "" {
 			return refuse("a job's container may not have device %s with %q", host, perms)
 		}
-		if target, err := d.str("PathInContainer"); err != nil || (target != "" && !path.IsAbs(target)) {
+		target, err := d.str("PathInContainer")
+		if err != nil || (target != "" && !path.IsAbs(target)) {
 			return refuse("a job's container may not have device %s at %q", host, target)
 		}
+		out = append(out, object{"PathOnHost": mustJSON(host), "PathInContainer": mustJSON(target), "CgroupPermissions": mustJSON(perms)})
+	}
+	if len(out) > 0 {
+		h.set("Devices", out)
 	}
 	return nil
 }
@@ -525,6 +691,7 @@ var gpuWords = []string{"gpu", "nvidia", "compute", "utility"}
 
 func (p *Policy) deviceRequests(h object) error {
 	raw, ok := h["DeviceRequests"]
+	delete(h, "DeviceRequests")
 	if !ok || nullOrNothing(raw) {
 		return nil
 	}
@@ -532,6 +699,7 @@ func (p *Policy) deviceRequests(h object) error {
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return refuse("HostConfig.DeviceRequests is not a list")
 	}
+	var out []object
 	for _, item := range list {
 		if !p.GPUs {
 			return refuse("a job's container may not have the GPUs")
@@ -540,13 +708,16 @@ func (p *Policy) deviceRequests(h object) error {
 		if err != nil {
 			return err
 		}
-		if driver, err := r.str("Driver"); err != nil || (driver != "" && driver != "nvidia") {
+		driver, err := r.str("Driver")
+		if err != nil || (driver != "" && driver != "nvidia") {
 			return refuse("a job's container may not have devices of driver %q", driver)
 		}
-		if _, err := r.num("Count"); err != nil {
+		count, err := r.num("Count")
+		if err != nil {
 			return err
 		}
-		if _, err := r.strs("DeviceIDs"); err != nil {
+		ids, err := r.strs("DeviceIDs")
+		if err != nil {
 			return err
 		}
 		var caps [][]string
@@ -565,12 +736,26 @@ func (p *Policy) deviceRequests(h object) error {
 				}
 			}
 		}
+		req := object{"Driver": mustJSON(driver), "Count": mustJSON(count)}
+		if len(ids) > 0 {
+			req.set("DeviceIDs", ids)
+		}
+		if len(caps) > 0 {
+			req.set("Capabilities", caps)
+		}
+		out = append(out, req)
+	}
+	if len(out) > 0 {
+		h.set("DeviceRequests", out)
 	}
 	return nil
 }
 
 // exec checks the body of a request to run a command in a job's container.
 func (p *Policy) exec(body []byte) ([]byte, error) {
+	if err := uniqueKeys("the command", body); err != nil {
+		return nil, err
+	}
 	e, err := fields("the command", body,
 		"AttachStdin", "AttachStdout", "AttachStderr", "ConsoleSize", "DetachKeys", "Tty", "Env", "Cmd", "WorkingDir", "Privileged", "User")
 	if err != nil {
@@ -598,6 +783,9 @@ func (p *Policy) exec(body []byte) ([]byte, error) {
 // container. The command's streams go through the request's connection, so
 // that the proxy sees the end of it: it may not be detached.
 func execStart(body []byte) ([]byte, error) {
+	if err := uniqueKeys("the start of the command", body); err != nil {
+		return nil, err
+	}
 	s, err := fields("the start of the command", body, "Detach", "Tty", "ConsoleSize")
 	if err != nil {
 		return nil, err
