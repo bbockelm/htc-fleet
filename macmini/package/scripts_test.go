@@ -161,19 +161,26 @@ func TestStartCondorChecksTheJobsDirectory(t *testing.T) {
 }
 
 // An upgrade does not take the jobs' directory from HTCondor while the jobs'
-// volume is mounted there: postinstall makes it only when it is missing.
+// volume is mounted there: postinstall makes it root's only when it is
+// missing, and gives it to HTCondor where the volume is mounted.
 func TestPostinstallLeavesTheJobsDirectory(t *testing.T) {
 	data, err := os.ReadFile("scripts/postinstall")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for line := range strings.Lines(string(data)) {
-		if strings.Contains(line, `"$var/execute"`) && !strings.HasPrefix(line, `[ -d "$var/execute" ] || `) {
-			t.Errorf("postinstall changes the jobs' directory whether or not it is there:\n%s", line)
+		if strings.Contains(line, `"$var/execute"`) && strings.Contains(line, "root") && !strings.HasPrefix(line, `[ -d "$var/execute" ] || `) {
+			t.Errorf("postinstall gives the jobs' directory to root whether or not it is there:\n%s", line)
 		}
 	}
-	if !strings.Contains(string(data), "\n"+`[ -d "$var/execute" ] || install -d -o root -g wheel -m 755 "$var/execute"`+"\n") {
+	text := string(data)
+	if !strings.Contains(text, "\n"+`[ -d "$var/execute" ] || install -d -o root -g wheel -m 755 "$var/execute"`+"\n") {
 		t.Error("postinstall does not make the jobs' directory where it is missing")
+	}
+	mounted := "if mount | grep -q \" on $var/execute (apfs, \"; then\n" +
+		"    chown \"$uid:$uid\" \"$var/execute\" && chmod 755 \"$var/execute\"\nfi\n"
+	if !strings.Contains(text, mounted) {
+		t.Error("postinstall does not give a mounted jobs' volume back to HTCondor")
 	}
 }
 

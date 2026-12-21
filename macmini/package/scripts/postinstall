@@ -58,6 +58,11 @@ EOF
     mv -f "$etc/50-site.conf.new" "$site"
 fi
 printf 'CONDOR_IDS = %s.%s\n' "$uid" "$uid" > "$etc/installed.conf"
+# Over the jobs' volume, mounted by start-condor, the directory is HTCondor's, as
+# before an upgrade that an earlier version of this script got wrong.
+if mount | grep -q " on $var/execute (apfs, "; then
+    chown "$uid:$uid" "$var/execute" && chmod 755 "$var/execute"
+fi
 
 # The jobs' volume, which cannot grow over a third of the disk's free space. It is
 # known by its UUID, because anybody can plug in a disk with the same name.
