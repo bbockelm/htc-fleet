@@ -33,11 +33,12 @@ The distribution's `wsl.conf` turns off interop and the mounting of Windows driv
 
 ## Settings
 
-The settings are HTCondor configuration: `C:\ProgramData\htc-fleet\htc-fleet.conf`, then each file in `C:\ProgramData\htc-fleet\config.d` in name order. `include`, commands and `$ENV()` are refused. `htc-wsl` refuses to start, and the PC takes no jobs, if a file or directory of these is a link, belongs to anybody but SYSTEM, TrustedInstaller, Administrators or an administrator, or can be changed by anybody else, or if a name that starts with `ZYGOTE_WSL_` is not a setting. `htc-wsl status` lists each setting and the file it comes from.
+The settings are HTCondor configuration: `C:\ProgramData\htc-fleet\htc-fleet.conf`, then each file in `C:\ProgramData\htc-fleet\config.d` in name order. `include`, commands and `$ENV()` are refused. `htc-wsl` refuses to start, and the PC takes no jobs, if a file or directory of these, or the file of `AUTH_SSL_CLIENT_CAFILE`, is a link, belongs to anybody but SYSTEM, TrustedInstaller, Administrators or an administrator, or can be changed by anybody else, or if a name that starts with `ZYGOTE_WSL_` is not a setting. `htc-wsl status` lists each setting and the file it comes from.
 
 | Setting | Default | |
 |---|---|---|
 | `FLEETD_URL` | none | The service, `https` |
+| `AUTH_SSL_CLIENT_CAFILE` | none | The absolute path of a file of certificate authorities, in PEM, trusted for the service besides Windows' |
 | `ZYGOTE_WSL_WHILE_LOGGED_IN` | `True` | `True`: jobs also run while somebody is signed in and has not used the PC for `StartIdleTime`. `False`: only while nobody is signed in. |
 | `ZYGOTE_WSL_ON_BATTERY` | `False` | Jobs on battery power |
 | `ZYGOTE_WSL_KEEP_AWAKE` | `True` | Hold off sleep while a job runs |
@@ -51,7 +52,7 @@ The settings are HTCondor configuration: `C:\ProgramData\htc-fleet\htc-fleet.con
 | `ZYGOTE_WSL_VM_IDLE_TIMEOUT` | `60000` | Milliseconds that the virtual machine runs without a distribution |
 | `ZYGOTE_WSL_INSTANCE_IDLE_TIMEOUT` | `-1` | Milliseconds that the distribution runs without a WSL command; `-1` is forever |
 
-An empty value is the default. Each of these files is copied into the distribution when `htc-wsl` starts and within 30 seconds of a change: `htc-fleet.conf` as `/etc/htc-zygote/config.d/20-windows-00-htc-fleet.conf`, and `config.d\NAME` as `20-windows-10-NAME`. htc-zygote reads them as on Linux, `FLEETD_URL` and `FLEET_RELEASE_KEYS` among them, and leaves the `ZYGOTE_WSL_` settings to `htc-wsl`. The release's settings (`StartIdleTime`, `HTC_EP_JOB_NETWORK` and the others of `spark/release/variables.info`) are set in the machine's profile in fleetd.
+An empty value is the default. Each of these files is copied into the distribution when `htc-wsl` starts and within 30 seconds of a change: `htc-fleet.conf` as `/etc/htc-zygote/config.d/20-windows-00-htc-fleet.conf`, and `config.d\NAME` as `20-windows-10-NAME`. htc-zygote reads them as on Linux, `FLEETD_URL` and `FLEET_RELEASE_KEYS` among them, and leaves the `ZYGOTE_WSL_` settings to `htc-wsl`. The certificate authorities of `AUTH_SSL_CLIENT_CAFILE` go to `/etc/htc-zygote/windows-ca.pem`, and `20-windows-90-ca.conf` names that file for htc-zygote, after the files from Windows; both go when the setting does. `htc-wsl`'s own reports to fleetd trust them too. The release's settings (`StartIdleTime`, `HTC_EP_JOB_NETWORK` and the others of `spark/release/variables.info`) are set in the machine's profile in fleetd.
 
 The installer writes `config.d\00-install.conf` from its properties `FLEETD_URL` and `FLEET_RELEASE_KEYS`, the only two:
 

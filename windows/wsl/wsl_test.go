@@ -160,7 +160,7 @@ func TestZygoteFiles(t *testing.T) {
 		!strings.HasSuffix(got[0][1], "\nFLEETD_URL = https://fleet.example.org\n") {
 		t.Fatalf("%q", got)
 	}
-	r := FilesReport(DistroConf(), got)
+	r := FilesReport(DistroConf(), got, nil)
 	var b strings.Builder
 	if err := r.Encode(&b); err != nil {
 		t.Fatal(err)
@@ -169,12 +169,12 @@ func TestZygoteFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conf, files2, err := ParseFiles(back)
-	if err != nil || conf != DistroConf() || len(files2) != 2 || files2[1] != got[1] {
+	conf, files2, ca, err := ParseFiles(back)
+	if err != nil || conf != DistroConf() || len(files2) != 2 || files2[1] != got[1] || ca != nil {
 		t.Errorf("%v %q", err, files2)
 	}
 	bad := NewReport(KindFiles).Set("WslConf", "").Set("Zygote0Name", "../../passwd").Set("Zygote0Text", "")
-	if _, _, err := ParseFiles(bad); err == nil {
+	if _, _, _, err := ParseFiles(bad); err == nil {
 		t.Error("accepted a name outside config.d")
 	}
 }

@@ -83,6 +83,13 @@ msiexec /i htc-fleet-wsl-1.2.3-x64-unsigned.msi /qn FLEETD_URL=https://fleet.exa
 in `config.d` can come from Intune or Configuration Manager. With
 `ZYGOTE_WSL_SELF_UPDATE = False`, the default, IT's tools upgrade the package.
 
+A service whose certificate does not chain to an authority that Windows
+trusts needs `AUTH_SSL_CLIENT_CAFILE` in a file of `config.d`: the absolute
+path of a file of certificate authorities, in PEM, such as
+`C:\ProgramData\htc-fleet\ca.pem`. Like the settings, only SYSTEM and the
+administrators may own or change that file; otherwise `htc-wsl` refuses the
+settings, and `htc-wsl logs` says why.
+
 ### WSL
 
 `htc-fleet` needs WSL installed for every account, as WSL's MSI does
