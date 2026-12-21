@@ -58,6 +58,9 @@ type Agent struct {
 	contact time.Time
 	trouble string        // why the service cannot be used
 	updated chan struct{} // closed and replaced when the state changes
+	// connecting is the last enrollment that root started for the person
+	// at the screen.
+	connecting *connecting
 }
 
 // Options are the parts of an Agent that tests replace.

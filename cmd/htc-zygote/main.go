@@ -46,6 +46,9 @@ const usage = `Usage: sudo htc-zygote COMMAND
 Used by the installer, packages, systemd and launchd:
   install -service URL -release-keys FILE    Set up and start the agent. FILE has a
                                              key on each line; "-" is standard input
+  connect -service URL -for UID              Set up the agent for the service if it is
+                                             not, and start an enrollment that user UID
+                                             follows in the Mac app
   package-files DIR                          Write the files a package needs
   enrolled                                   Exit with status 0 if this machine is enrolled
   run                                        Be the agent
@@ -78,6 +81,7 @@ func run(args []string) error {
 	fs.BoolVar(&f.keepSettings, "keep-settings", false, "")
 	fs.StringVar(&f.service, "service", "", "")
 	fs.StringVar(&f.keys, "release-keys", "", "")
+	fs.IntVar(&f.forUID, "for", -1, "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -121,15 +125,18 @@ func run(args []string) error {
 		"run": runAgent, "status": status, "enrolled": enrolled, "pause": pause, "resume": resume, "enroll": enroll,
 		"key": key, "logs": logs, "policy": policy, "remove": remove,
 	}[args[0]]
-	if !ok && args[0] != "install" {
+	if !ok && args[0] != "install" && args[0] != "connect" {
 		fs.Usage()
 		return fmt.Errorf("there is no command %q", args[0])
 	}
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("run this as root: sudo htc-zygote %s", strings.Join(args, " "))
 	}
-	if args[0] == "install" {
+	switch args[0] {
+	case "install":
 		return install(ctx, f)
+	case "connect":
+		return connectCommand(ctx, f)
 	}
 	cfg, err := settingsFor(args[0], runtime.GOOS, func() { agent.Starting(agent.DefaultPaths()) }, func() (*agent.Config, error) {
 		if args[0] == "run" && f.config == agent.ConfigFile {
@@ -186,6 +193,7 @@ func settingsFor(command, goos string, starting func(), load func() (*agent.Conf
 type flags struct {
 	config, service, keys           string
 	json, follow, yes, keepSettings bool
+	forUID                          int
 }
 
 // checkSelf refuses, on a Mac, a program that anybody but root could change:
@@ -272,6 +280,15 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		ErrorLog: slog.NewLogLogger(a.Log().Handler(), slog.LevelError)}
 	go func() { _ = server.Serve(listener) }()
 	defer func() { _ = server.Close() }()
+	if runtime.GOOS == "darwin" {
+		// The Mac app's: status, pause and resume, for the user at the screen.
+		console, err := agent.ListenConsole(cfg)
+		if err != nil {
+			return err
+		}
+		consoleServer := agent.ServeConsole(console, a.Console())
+		defer func() { _ = consoleServer.Close() }()
+	}
 
 	leave := make(chan struct{})
 	go func() {
@@ -406,11 +423,11 @@ func readKeys(path string) ([]string, error) {
 
 // ask sends a command to the running agent.
 func ask(ctx context.Context, cfg *agent.Config, method, path string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, "http://agent"+path, nil)
+	req, err := http.NewRequestWithContext(ctx, method, "http://agent"+path, nil) //nolint:gosec // the agent's own socket
 	if err != nil {
 		return nil, err
 	}
-	resp, err := agent.Dial(cfg).Do(req)
+	resp, err := agent.Dial(cfg).Do(req) //nolint:gosec // the agent's own socket
 	if agent.NotRunning(err) {
 		return nil, fmt.Errorf("the agent is not running; start it with: systemctl start htc-zygote (%w)", err)
 	}

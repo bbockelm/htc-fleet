@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -112,7 +113,21 @@ func (a *Agent) Control(stop func()) http.Handler {
 	mux.HandleFunc("POST /enroll", func(w http.ResponseWriter, r *http.Request) {
 		enc := json.NewEncoder(w)
 		flush := http.NewResponseController(w)
+		a.stopConnecting() // one that runs on its own gives way
 		a.enroll(r.Context(), func(ev EnrollEvent) {
+			_ = enc.Encode(ev)
+			_ = flush.Flush()
+		})
+	})
+	mux.HandleFunc("POST /connect", func(w http.ResponseWriter, r *http.Request) {
+		uid, err := strconv.Atoi(r.FormValue("for"))
+		if err != nil || uid < 0 {
+			http.Error(w, "for names no user", http.StatusBadRequest)
+			return
+		}
+		enc := json.NewEncoder(w)
+		flush := http.NewResponseController(w)
+		a.connectFor(r.Context(), uid, func(ev EnrollEvent) {
 			_ = enc.Encode(ev)
 			_ = flush.Flush()
 		})

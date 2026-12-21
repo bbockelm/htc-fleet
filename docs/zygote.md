@@ -564,6 +564,14 @@ alone, marked as for testing. macOS may refuse an unsigned package downloaded
 in a browser; `xattr -d com.apple.quarantine FILE` lets it install. One
 downloaded with `curl` has no such mark.
 
+On a Mac the agent also listens on `console.sock`, which answers only the user
+logged in at the screen, as the socket's peer credentials tell, and only with
+the status, pause and resume. A pause or resume there is recorded as
+`sudo htc-zygote pause` by that user records it. `htc-zygote connect -service
+URL -for UID`, as root, runs `install` with the package's release keys unless
+the agent is set up for that service, and starts an enrollment that goes on by
+itself; `console.sock` shows its code to user `UID` alone.
+
 `install` bootstraps the LaunchDaemon `edu.wisc.chtc.htc-zygote`, or makes a
 running agent start the program on disk again. A new version of the package
 does the same once `install` has run. `self_update` is `package`;
@@ -579,7 +587,7 @@ package's `10-mac.conf`.
 |---|---|
 | `/etc/htc-zygote/htc-zygote.conf`, `config.d/` | Settings, as on Linux; `config.d/10-mac.conf` is the package's |
 | `/private/var/db/htc-zygote/` | As `/var/lib/htc-zygote/`, and the components' launchd jobs in `launchd/` |
-| `/private/var/run/htc-zygote/` | Control socket, and the components' output in `logs/` |
+| `/private/var/run/htc-zygote/` | Control socket, `console.sock`, and the components' output in `logs/` |
 | `/opt/htc-zygote/htc-zygote` | Program |
 | `/opt/htc-zygote/release-keys` | The package's release keys |
 | `/opt/htc-mac/etc/config.d/` | Settings of `htc-mac`, such as whose jobs may run: [macmini/docs/DESIGN.md](../macmini/docs/DESIGN.md#what-a-lab-decides) |
