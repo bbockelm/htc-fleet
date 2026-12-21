@@ -169,13 +169,13 @@ Packet filter rules by account are a second layer, and also cover HTCondor's own
 
 `make mac-pkg HTCONDOR=DIR` (through `package/build`) makes one package: `htc-mac`, HTCondor, htc-zygote and its LaunchDaemon, and scripts that create the accounts, the volume and the configuration. It contains no secret. The package must be signed and notarized; `package/make-pkg` does both when it is given the identities and the notarytool key. `package/background.mobileconfig` keeps users from switching the daemons off. `package/remove` takes everything away again, and Jamf can run it as a policy.
 
-The guard and HTCondor are the two process components of a release for `darwin/arm64` that the fleet service assigns:
+The guard and HTCondor are the two process components of `chtc-mac`, the release for `darwin/arm64` that `spark/tools/release --mac` writes:
 
 ```
 {"name": "guard", "kind": "process", "program": "/opt/htc-mac/bin/htc-mac", "command": ["guard"]},
 {"name": "condor", "kind": "process", "program": "/opt/htc-mac/libexec/start-condor", "after": ["guard"],
  "config_dir": "/private/var/htc-mac/pool.d",
- "files": [{"path": "pool.conf", "template": "COLLECTOR_HOST = {{collector}}\n", "reload": true}],
+ "files": [{"path": "pool.conf", "template": "COLLECTOR_HOST = {{CONDOR_HOST}}\nAllowedJobs = {{AllowedJobs}}\n", "reload": true}],
  "token_file": "/private/var/htc-mac/tokens.d/pool",
  "reload": ["/opt/htc-mac/libexec/reload-condor"]}
 ```

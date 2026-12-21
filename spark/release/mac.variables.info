@@ -1,0 +1,15 @@
+# The settings of the chtc-mac release, in the format of variables.info. Both go into pool.conf,
+# which HTCondor on the Mac reads; a change of either reloads HTCondor.
+
+[CONDOR_HOST]
+reload=true
+default=cm.chtc.wisc.edu
+type=string
+pattern=[A-Za-z0-9.-]+
+description=The pool's central manager
+
+[AllowedJobs]
+reload=true
+default=True
+type=expr
+description=Which jobs may run here, of those whose users the Mac allows: one ClassAd expression, with no $, such as (TARGET.AcctGroup ?: "") == "llm-course"

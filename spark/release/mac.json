@@ -1,0 +1,39 @@
+{
+  "format": 2,
+  "name": "chtc-mac",
+  "version": "@VERSION@",
+  "epoch": 0,
+  "platform": "darwin/arm64",
+  "components": [
+    {
+      "name": "guard",
+      "kind": "process",
+      "program": "/opt/htc-mac/bin/htc-mac",
+      "command": [
+        "guard"
+      ],
+      "stop_timeout_seconds": 20
+    },
+    {
+      "name": "condor",
+      "kind": "process",
+      "program": "/opt/htc-mac/libexec/start-condor",
+      "after": [
+        "guard"
+      ],
+      "config_dir": "/private/var/htc-mac/pool.d",
+      "files": [
+        {
+          "path": "pool.conf",
+          "template": "@mac.pool.conf",
+          "reload": true
+        }
+      ],
+      "token_file": "/private/var/htc-mac/tokens.d/pool",
+      "reload": [
+        "/opt/htc-mac/libexec/reload-condor"
+      ],
+      "stop_timeout_seconds": 20
+    }
+  ]
+}

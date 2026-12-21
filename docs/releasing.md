@@ -8,9 +8,9 @@
 3. `gh release create v1.2.3 --generate-notes`
 4. The workflow builds `htc-zygote` and its packages, then waits. Its summary
    shows the checksums of `htc-zygote` and its packages, and what changed in the
-   Spark releases since the last signed one. Read it, then approve
+   Spark, WSL and Mac releases since the last signed one. Read it, then approve
    `release-signing`.
-5. The signing job signs the RPMs, then the Spark releases and the update,
+5. The signing job signs the RPMs, then the Spark, WSL and Mac releases and the update,
    which lists every package of `htc-zygote` with its SHA-256 as signed.
 6. The workflow checks the signatures against `keys/ci.pub` and
    `keys/htc-fleet-packages*.asc`, builds `htc-fleetd` around the signed files,
@@ -26,6 +26,7 @@
 | `htc-zygote` RPM and deb | For hosts that a package manager looks after; the RPMs are signed |
 | `chtc-spark-VERSION.json`, `chtc-spark-vpn-VERSION.json` | Signed releases for a fleet's configuration repository |
 | `chtc-wsl-VERSION.json`, `chtc-wsl-vpn-VERSION.json` | The same for Windows PCs |
+| `chtc-mac-VERSION.json` | The same for Macs with `htc-mac-VERSION.pkg` |
 | `htc-mac-VERSION.pkg` | For arm64 Macs: `htc-zygote`, `htc-mac` and HTCondor, signed and notarized; with its checksum |
 | `htc-mac-VERSION-arm64-unsigned.pkg` | The same, not signed, in place of it until signing is set up |
 | `htc-fleet-wsl-VERSION-x64-unsigned.msi` | For Windows PCs: `htc-wsl` and its WSL distribution, not signed; with its checksum |

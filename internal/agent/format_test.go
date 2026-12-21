@@ -2,10 +2,8 @@ package agent
 
 import (
 	"crypto/mldsa"
-	"encoding/json"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -182,41 +180,7 @@ func TestReservedMemoryReplacesTheContainer(t *testing.T) {
 // TestSparkReloads checks which settings of the Spark release reload the
 // execution point and which replace it.
 func TestSparkReloads(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("tools/release needs python3")
-	}
-	out := filepath.Join(t.TempDir(), "spark")
-	cmd := exec.CommandContext(t.Context(), python, "../../spark/tools/release", "--version", "test", "--epoch", "0", //nolint:gosec // the test's own arguments
-		"--image", "ghcr.io/bbockelm/htc-ep@sha256:"+strings.Repeat("0", 64), out)
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("tools/release: %v\n%s", err, msg)
-	}
-	data, err := os.ReadFile(filepath.Join(out, "release.json")) //nolint:gosec // the test's own file
-	if err != nil {
-		t.Fatal(err)
-	}
-	var r release.Release
-	if err := json.Unmarshal(data, &r); err != nil {
-		t.Fatal(err)
-	}
-	inline := func(text *string) {
-		if name, ok := strings.CutPrefix(*text, "@"); ok {
-			b, err := os.ReadFile(filepath.Join(out, name)) //nolint:gosec // the test's own files
-			if err != nil {
-				t.Fatal(err)
-			}
-			*text = string(b)
-		}
-	}
-	for i := range r.Components {
-		c := &r.Components[i]
-		inline(&c.AppArmor)
-		inline(&c.Seccomp)
-		for j := range c.Files {
-			inline(&c.Files[j].Template)
-		}
-	}
+	r := toolRelease(t, "--version", "test", "--epoch", "0", "--image", "ghcr.io/bbockelm/htc-ep@sha256:"+strings.Repeat("0", 64))
 	// What makePlan does after the signature and the machine's policy, which
 	// depends on this machine.
 	hashes := func(name, value string) map[string]string {

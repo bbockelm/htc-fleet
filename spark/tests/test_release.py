@@ -35,7 +35,7 @@ class Release(unittest.TestCase):
 
     def write(self, name, *args, image=IMAGES[0]):
         out = os.path.join(self.tmp, name)
-        done = tool("release", "--image", image, "--version", "1.2", "--epoch", "3", *args, out)
+        done = tool("release", *(["--image", image] if image else []), "--version", "1.2", "--epoch", "3", *args, out)
         self.assertEqual(done.returncode, 0, done.stderr)
         with open(out + "/release.json", encoding="utf-8") as f:
             return out, json.load(f)
@@ -196,6 +196,29 @@ class Release(unittest.TestCase):
                     if name not in ("guard.network", "guard.vpn.network", "cache.conf"):
                         self.assertNotIn("{{", f.read(), name)
 
+    def test_the_mac_release(self):
+        out, release = self.write("mac", "--mac", image=None)
+        self.assertEqual((release["name"], release["platform"], release["format"]), ("chtc-mac", "darwin/arm64", 2))
+        self.assertEqual((release["version"], release["epoch"]), ("1.2", 3))
+        self.assertNotIn("networks", release)
+        parts = {c["name"]: c for c in release["components"]}
+        self.assertEqual(list(parts), ["guard", "condor"])
+        self.assertEqual({c["kind"] for c in parts.values()}, {"process"})
+        self.assertFalse([n for n, c in parts.items() if "image" in c])
+        self.assertEqual(parts["condor"]["after"], ["guard"])
+        self.assertEqual(parts["condor"]["token_file"], "/private/var/htc-mac/tokens.d/pool")
+        self.assertEqual(sorted(release["variables"]), ["AllowedJobs", "CONDOR_HOST"])
+        self.assertEqual(release["variables"]["AllowedJobs"]["type"], "expr")
+        self.assertEqual(sorted(os.listdir(out)), ["mac.pool.conf", "release.json"])
+        with open(os.path.join(out, "mac.pool.conf"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "COLLECTOR_HOST = {{CONDOR_HOST}}\nAllowedJobs = {{AllowedJobs}}\n")
+        diff = tool("release-diff", "none", out)
+        self.assertEqual(diff.returncode, 0, diff.stderr)
+        self.assertIn("| Image | none | none |", diff.stdout)
+        for flags in (["--image", IMAGES[0]], ["--vpn"], ["--wsl"]):
+            self.assertNotEqual(tool("release", "--mac", *flags, "--version", "1", "--epoch", "1", out + "x").returncode, 0, flags)
+            self.assertFalse(os.path.exists(out + "x"))
+
     def test_int_settings(self):
         integer = load_tool().integer
         for text, want in (("15", 15), ("15 * $(MINUTE)", 900), ("2 * $(hour) + 1", 7201), ("(1 + 2) * 3", 9), ("-4", -4)):
@@ -209,6 +232,8 @@ class Release(unittest.TestCase):
         for image, version in (("ghcr.io/x/y:1", "1"), (IMAGES[0] + " ", "1"), (IMAGES[0], 'a"b')):
             self.assertNotEqual(tool("release", "--image", image, "--version", version, "--epoch", "1", out).returncode, 0)
             self.assertFalse(os.path.exists(out))
+        self.assertNotEqual(tool("release", "--version", "1", "--epoch", "1", out).returncode, 0, "no image")
+        self.assertFalse(os.path.exists(out))
 
     def test_the_difference(self):
         old, release = self.write("old")
