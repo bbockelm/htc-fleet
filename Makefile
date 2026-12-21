@@ -161,7 +161,7 @@ MAC_PKG ?= $(PKG_DIR)/htc-mac-$(VERSION).pkg
 mac-pkg:
 	@test -n "$(HTCONDOR)" || { echo "set HTCONDOR to an HTCondor release directory for arm64 macOS"; exit 1; }
 	@mkdir -p $(dir $(MAC_PKG))
-	$(HOSTGO) COMMIT=$(COMMIT) macmini/package/build "$(HTCONDOR)" "$(VERSION)" $(MAC_PKG)
+	$(HOSTGO) COMMIT=$(COMMIT) HTC_MAC_TAGS=$(HTC_MAC_TAGS) macmini/package/build "$(HTCONDOR)" "$(VERSION)" $(MAC_PKG)
 
 # The Windows side: htc-wsl.exe and the htc-fleet WSL distribution's root file
 # system. windows/msi/build.ps1, on Windows, makes the MSI from them.

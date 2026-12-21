@@ -38,7 +38,11 @@ func checkWrapper(program string) error {
 		"DYLD_LIBRARY_PATH=/nonexistent"}
 	out, err := cmd.CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "pruned" {
-		return refused(program, csrStatus(), fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out))))
+		sip := csrStatus()
+		if ciSIPOff && sipDisabled(sip) {
+			return nil
+		}
+		return refused(program, sip, fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out))))
 	}
 	return nil
 }
@@ -51,11 +55,17 @@ func csrStatus() string {
 	return strings.TrimSpace(string(out))
 }
 
+// sipDisabled says whether csrutil's status says that System Integrity
+// Protection is off.
+func sipDisabled(status string) bool {
+	return strings.Contains(status, "status: disabled")
+}
+
 // refused says, on one line and first, why the wrapper cannot keep a job's
 // DYLD_ variables out; what dyld said follows.
 func refused(program, sip, detail string) error {
 	detail = strings.Join(strings.Fields(detail), " ")
-	if strings.Contains(sip, "status: disabled") {
+	if sipDisabled(sip) {
 		return fmt.Errorf("this Mac takes no jobs while System Integrity Protection is off (%s)", detail)
 	}
 	return fmt.Errorf("a job's DYLD_ variables reach %s, so it could run code outside the sandbox; "+
