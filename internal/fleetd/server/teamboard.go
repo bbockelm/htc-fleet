@@ -209,27 +209,12 @@ func (s *Server) teamEntries(ctx context.Context, reader string, staff, byInstit
 // institution, for the teams that are shown now. A team that staff hide
 // takes all it did off the board, and brings it back when shown again.
 func (s *Server) spanSums(ctx context.Context, from, to time.Time, byInstitution bool, shown map[string]bool) (map[string]store.Contribution, error) {
-	spans, err := s.store.CountingSpans(ctx, from, to)
-	if err != nil {
-		return nil, err
-	}
-	kept := to.Add(-s.activityLimits().Keep)
-	var sums []store.Contribution
-	if from.IsZero() {
-		// Of all spans, so that boards that show other teams keep the same.
-		sums, err = s.store.SpanTotals(ctx, spans, kept)
-	} else {
-		spans = slices.DeleteFunc(spans, func(sp store.CountingSpan) bool { return !shown[sp.TeamID] })
-		sums, err = s.store.SpanSums(ctx, spans, kept)
-	}
+	spans, sums, err := s.spanParts(ctx, from, to, func(sp store.CountingSpan) bool { return shown[sp.TeamID] })
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]store.Contribution{}
 	for i, sp := range spans {
-		if !shown[sp.TeamID] {
-			continue
-		}
 		key := sp.TeamID
 		if byInstitution {
 			key = sp.InstitutionID
@@ -242,6 +227,45 @@ func (s *Server) spanSums(ctx context.Context, from, to time.Time, byInstitution
 		out[key] = total
 	}
 	return out, nil
+}
+
+// spanParts are the spans between from and to in which machines counted
+// toward teams, and what the machine did in each: those that keep keeps, or
+// all if it is nil.
+func (s *Server) spanParts(ctx context.Context, from, to time.Time, keep func(store.CountingSpan) bool) ([]store.CountingSpan, []store.Contribution, error) {
+	spans, err := s.store.CountingSpans(ctx, from, to)
+	if err != nil {
+		return nil, nil, err
+	}
+	drop := func(sp store.CountingSpan) bool { return keep != nil && !keep(sp) }
+	kept := to.Add(-s.activityLimits().Keep)
+	var sums []store.Contribution
+	if from.IsZero() {
+		// Of all spans, so that boards that keep others keep the same.
+		sums, err = s.store.SpanTotals(ctx, spans, kept)
+	} else {
+		spans = slices.DeleteFunc(spans, drop)
+		sums, err = s.store.SpanSums(ctx, spans, kept)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if from.IsZero() && keep != nil {
+		var keptSpans []store.CountingSpan
+		var keptSums []store.Contribution
+		for i, sp := range spans {
+			if !drop(sp) {
+				keptSpans, keptSums = append(keptSpans, sp), append(keptSums, sums[i])
+			}
+		}
+		spans, sums = keptSpans, keptSums
+	}
+	return spans, sums, nil
+}
+
+// ranJobs says that a machine ran jobs in what it did.
+func ranJobs(c store.Contribution) bool {
+	return c.WorkingSeconds > 0 || c.GPUSeconds > 0 || c.CPUCoreSeconds > 0 || c.JobsDone > 0
 }
 
 // ranked is what rankBoard reads of an entry: its totals, its name, whether it

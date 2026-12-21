@@ -159,25 +159,15 @@ describe('Leaderboard', () => {
     // Without a public leaderboard, there is no choice of one.
     expect(screen.queryByLabelText('Also show it on the public leaderboard')).toBeNull();
   });
-  it('shows the name on the public leaderboard only if it is shown', async () => {
+  it('offers no choice of the public leaderboard, which shows nobody', async () => {
     vi.spyOn(api, 'session').mockResolvedValue({ signed_in: true, name: 'Olive', staff: false, may_enroll: true, provider: 'idp', version: 'v1', public_board: true });
-    vi.spyOn(api, 'peopleBoard').mockResolvedValue(people);
+    vi.spyOn(api, 'peopleBoard').mockResolvedValue({ ...people, you: { ...people.you, shown: true, public: true } });
     const set = vi.spyOn(api, 'setBoardName').mockResolvedValue({});
     show(<Leaderboard />);
-    const publicToo = await screen.findByLabelText('Also show it on the public leaderboard');
-    expect(publicToo).toBeDisabled();
-    expect(publicToo).not.toBeChecked();
-    fireEvent.click(screen.getByLabelText('Show my name on the leaderboard'));
-    expect(publicToo).toBeEnabled();
-    fireEvent.click(publicToo);
-    fireEvent.change(screen.getByLabelText('Name to show'), { target: { value: 'Olive O.' } });
+    fireEvent.change(await screen.findByLabelText('Name to show'), { target: { value: 'Olive O.' } });
+    expect(screen.queryByLabelText(/public leaderboard/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(set).toHaveBeenLastCalledWith(true, 'Olive O.', true));
-    // Not shown, the name is not public either, whatever the box said.
-    fireEvent.click(screen.getByLabelText('Show my name on the leaderboard'));
-    expect(publicToo).not.toBeChecked();
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(set).toHaveBeenLastCalledWith(false, 'Olive O.', false));
+    await waitFor(() => expect(set).toHaveBeenLastCalledWith(true, 'Olive O.', false));
     // Only staff are pointed to it.
     expect(screen.queryByRole('link', { name: 'Public leaderboard' })).toBeNull();
   });

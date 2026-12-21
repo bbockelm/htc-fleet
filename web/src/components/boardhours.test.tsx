@@ -34,6 +34,7 @@ const chart = (by: BoardChart['by'] = 'gpu'): BoardChart => ({
   from: hours[0],
   to: hours[167],
   by,
+  unit: 'teams',
   hours,
   series: [
     { kind: 'team', title: 'Chen Lab', total: 3, values: last(3) },
@@ -51,6 +52,16 @@ describe('seriesOf', () => {
       ['Biostat ML', 1],
       ['Other teams', 'other'],
       ['No team', 'none'],
+    ]);
+  });
+  it('names the institutions, and the rest', () => {
+    const c = chart();
+    c.unit = 'institutions';
+    c.series = [{ kind: 'institution', title: 'UW–Madison', total: 3, values: last(3) }, ...c.series.slice(2)];
+    expect(seriesOf(c).map((s) => [s.name, s.tone])).toEqual([
+      ['UW–Madison', 0],
+      ['Other institutions', 'other'],
+      ['No institution', 'none'],
     ]);
   });
 });
@@ -83,24 +94,38 @@ describe('BoardHours', () => {
 });
 
 describe('the leaderboards', () => {
-  it('chart what the board ranks by', async () => {
+  it('chart what the board ranks by, by team or by institution', async () => {
     vi.spyOn(api, 'session').mockResolvedValue({ signed_in: true, name: 'Olive', staff: false, may_enroll: true, provider: 'idp', version: 'v1' });
     vi.spyOn(api, 'peopleBoard').mockResolvedValue(people);
-    const hoursOf = vi.spyOn(api, 'boardHours').mockImplementation(async (by) => chart(by));
+    vi.spyOn(api, 'board').mockResolvedValue({ unit: 'institutions', period: '7d', by: 'cpu', entries: [] });
+    const hoursOf = vi.spyOn(api, 'boardHours').mockImplementation(async (by, unit) => ({ ...chart(by), unit: unit ?? 'teams' }));
     show(<Leaderboard />);
     expect(await screen.findByRole('slider', { name: /^GPU-hours that jobs used/ })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Rank by'), { target: { value: 'cpu' } });
     expect(await screen.findByRole('slider', { name: /^CPU core-hours that jobs used/ })).toBeInTheDocument();
-    expect(hoursOf).toHaveBeenLastCalledWith('cpu');
+    expect(hoursOf).toHaveBeenLastCalledWith('cpu', 'teams');
+    fireEvent.click(screen.getByRole('button', { name: 'Institutions' }));
+    expect(await screen.findByRole('slider', { name: 'CPU core-hours that jobs used in each hour of the last 7 days, by institution' })).toBeInTheDocument();
+    expect(hoursOf).toHaveBeenLastCalledWith('cpu', 'institutions');
   });
   it('chart the public one from what anybody may read', async () => {
     act(() => window.history.replaceState(null, '', '/public/leaderboard'));
-    vi.spyOn(api, 'publicPeople').mockResolvedValue({ unit: 'people', period: '7d', by: 'gpu', totals: { machines: 0, gpu_hours: 0, core_hours: 0, hours: 0, offered_hours: 0, jobs: 0 }, entries: [] });
-    const open = vi.spyOn(api, 'publicBoardHours').mockResolvedValue(chart());
+    vi.spyOn(api, 'publicGroups').mockImplementation(async (unit) => ({
+      unit,
+      period: '7d',
+      by: 'gpu',
+      min_machines: 3,
+      totals: { machines: 0, gpu_hours: 0, core_hours: 0, hours: 0, offered_hours: 0, jobs: 0 },
+      entries: [],
+    }));
+    const open = vi.spyOn(api, 'publicBoardHours').mockImplementation(async (by, unit) => ({ ...chart(by), unit: unit ?? 'teams' }));
     const signedIn = vi.spyOn(api, 'boardHours');
     show(<PublicLeaderboard />);
-    expect(await screen.findByRole('slider', { name: /^GPU-hours that jobs used/ })).toBeInTheDocument();
-    await waitFor(() => expect(open).toHaveBeenCalledWith('gpu'));
+    expect(await screen.findByRole('slider', { name: /^GPU-hours that jobs used.*by team$/ })).toBeInTheDocument();
+    await waitFor(() => expect(open).toHaveBeenCalledWith('gpu', 'teams'));
+    fireEvent.click(screen.getByRole('button', { name: 'Institutions' }));
+    expect(await screen.findByRole('slider', { name: /^GPU-hours that jobs used.*by institution$/ })).toBeInTheDocument();
+    expect(open).toHaveBeenLastCalledWith('gpu', 'institutions');
     expect(signedIn).not.toHaveBeenCalled();
   });
 });
