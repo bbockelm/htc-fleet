@@ -125,3 +125,62 @@ func TestRenderWindows(t *testing.T) {
 		}
 	}
 }
+
+// install.ps1 says what it does before each slow step, says while it waits
+// what the service does, and stops with a message rather than a trace.
+func TestWindowsScriptReports(t *testing.T) {
+	p := good(t)
+	out, err := RenderWindows(WindowsParams{ServiceURL: p.ServiceURL, ReleaseKeys: p.ReleaseKeys,
+		MSI: Build{URL: "https://fleet.example.org/download/htc-fleet-wsl-1.2.3-x64.msi", SHA256: strings.Repeat("c", 64)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(out)
+	for _, want := range []string{
+		`Say "Checking Windows and WSL."`,
+		// What "htc-wsl status" says while the distribution does not run.
+		`Get-Field $status 'Step'`, `Get-Field $status 'What to do'`, `Get-Field $status 'Problem'`,
+		// What to send for help.
+		"Get-Content -Tail 20", "foreach ($arg in '--version', '--status')", "the people who run $service",
+		// Virtualization, and WSL for every account.
+		"VirtualizationFirmwareEnabled", "https://aka.ms/enablevirtualization", "Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform",
+		"Get-AppxPackage -AllUsers", "Install-WslForAll",
+		"$global:LASTEXITCODE = [int]$failed",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("install.ps1 does not have %q", want)
+		}
+	}
+	// exit would close the window of irm | iex.
+	if m := regexp.MustCompile(`(?m)^[^#\n]*\bexit\b\s*[0-9$(]`).FindString(script); m != "" {
+		t.Errorf("install.ps1 exits: %q", m)
+	}
+	// What throws is in a function, and the one function that the script
+	// calls at its top is called in a try whose catch prints the message.
+	if !regexp.MustCompile(`(?s)\n    try \{\n        Install-HtcFleet\n    \} catch \{\n.*Write-Host \$text -ForegroundColor Red`).MatchString(script) {
+		t.Error("install.ps1 does not call Install-HtcFleet in a try that prints what failed")
+	}
+	lines := strings.Split(script, "\n")
+	indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+	for i, l := range lines {
+		if !regexp.MustCompile(`\bthrow\b`).MatchString(l) || strings.HasPrefix(strings.TrimSpace(l), "#") {
+			continue
+		}
+		inside := false
+		for j := i; j >= 0 && !inside; j-- {
+			inside = strings.HasPrefix(strings.TrimSpace(lines[j]), "function ") && (j == i || indent(lines[j]) < indent(l))
+		}
+		if !inside {
+			t.Errorf("line %d throws outside a function: %s", i+1, l)
+		}
+	}
+	var top []string
+	for _, l := range lines {
+		if m := regexp.MustCompile(`^        (Install-HtcFleet)$`).FindStringSubmatch(l); m != nil {
+			top = append(top, m[1])
+		}
+	}
+	if len(top) != 1 {
+		t.Errorf("Install-HtcFleet is called %d times at the top", len(top))
+	}
+}

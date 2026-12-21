@@ -6,20 +6,25 @@ distribution of its own, `htc-fleet`, and leave when somebody comes back.
 ## Install
 
 This needs Windows 11, version 22H2 or later, x64, with virtualization on in
-the firmware. In PowerShell, run as administrator:
+the firmware ([how](https://aka.ms/enablevirtualization)). In PowerShell, run
+as administrator:
 
 ```
 irm https://fleet.example.org/install.ps1 | iex
 ```
 
 The service's Add a machine page shows the line with its own address. The
-script installs WSL if it is missing; if Windows must restart, it asks, and
-goes on by itself at the next sign-in. It then installs the package, waits
+script installs WSL if it is missing, or if it is installed only for you from
+the Microsoft Store, and turns on Virtual Machine Platform; if Windows must
+restart, it asks, and goes on by itself at the next sign-in. It then installs the package, waits
 for the distribution, and shows an address and a code: open the address on any
 device, sign in, and check that the code and the PC are yours. Run the same
 line again to upgrade.
 
 Everything runs under one local account, `htc-fleet`, which cannot sign in.
+
+If the distribution does not start, the script says why, prints what to send
+for help, and stops. `htc-wsl status` says the same.
 
 ## When the PC is lent
 
@@ -77,3 +82,21 @@ msiexec /i htc-fleet-wsl-1.2.3-x64-unsigned.msi /qn FLEETD_URL=https://fleet.exa
 [lists of known machines](fleetd.md#lists-of-known-machines). Settings files
 in `config.d` can come from Intune or Configuration Manager. With
 `ZYGOTE_WSL_SELF_UPDATE = False`, the default, IT's tools upgrade the package.
+
+### WSL
+
+`htc-fleet` needs WSL installed for every account, as WSL's MSI does
+(`C:\Program Files\WSL`). WSL from the Microsoft Store is installed only for
+the people who installed it, and then `htc-wsl status` says so: install the
+x64 `.msi` from [WSL's releases](https://github.com/microsoft/WSL/releases),
+or deploy it with your tools, and run the installer again.
+
+If your organisation's policy turns WSL off (`AllowWSL` in
+`HKLM\SOFTWARE\Policies\WSL`, from Intune or Group Policy), `htc-wsl status`
+says so; HTC Fleet needs it allowed on the PC. With `AllowInboxWSL` off, WSL
+must be installed for every account.
+
+`htc-wsl status` also says when `htc-fleet` cannot read
+`C:\Program Files\htc-fleet` or write in `C:\ProgramData\htc-fleet\wsl`,
+when that directory has another account's files, when virtualization is off,
+and when Windows Security's controlled folder access may have blocked WSL.
