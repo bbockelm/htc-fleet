@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type AppLogin, api, type Session } from '@/lib/api';
-import ConnectApp, { leave } from './page';
+import { leave } from './leave';
+import ConnectApp from './page';
 
 let query = 'request=abc';
 vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(query) }));
@@ -66,9 +67,22 @@ describe('the page that connects an app', () => {
   });
 
   it('shows why a request was refused', async () => {
-    query = 'error=PKCE+is+required.';
+    query = 'error=pkce';
     show(login);
-    expect(await screen.findByText('PKCE is required.')).toBeInTheDocument();
+    expect(await screen.findByText(/did not ask in a way this service accepts/)).toBeInTheDocument();
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('shows only its own words for an error', async () => {
+    query = 'error=Call+555-0100+to+fix+this';
+    show(login);
+    expect(await screen.findByText('Connect again from the app.')).toBeInTheDocument();
+    expect(screen.queryByText(/555-0100/)).toBeNull();
+  });
+
+  it.each([['constructor'], ['toString']])('gives the general message for %j', async (code) => {
+    query = `error=${code}`;
+    show(login);
+    expect(await screen.findByText('Connect again from the app.')).toBeInTheDocument();
   });
 });

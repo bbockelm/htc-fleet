@@ -582,6 +582,16 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request, _ *request) 
 	s.oauth.WriteAccessResponse(ctx, w, req, resp)
 }
 
+// accessToken is the request of an access token with scope. Another kind of
+// token, such as a refresh token, is refused.
+func (s *Server) accessToken(ctx context.Context, tok, scope string) (oauth2.AccessRequester, error) {
+	use, req, err := s.oauth.IntrospectToken(ctx, tok, oauth2.AccessToken, &oauth2.DefaultSession{}, scope)
+	if err == nil && use != oauth2.AccessToken {
+		return nil, oauth2.ErrRequestUnauthorized
+	}
+	return req, err
+}
+
 // hostFromToken finds the host that a request's access token belongs to, or
 // answers the request and returns nil.
 func (s *Server) hostFromToken(w http.ResponseWriter, r *http.Request) *store.Host {
@@ -589,7 +599,7 @@ func (s *Server) hostFromToken(w http.ResponseWriter, r *http.Request) *store.Ho
 	err := error(oauth2.ErrRequestUnauthorized)
 	var req oauth2.AccessRequester
 	if strings.EqualFold(scheme, "Bearer") && tok != "" {
-		_, req, err = s.oauth.IntrospectToken(r.Context(), tok, oauth2.AccessToken, &oauth2.DefaultSession{}, api.ScopeHost)
+		req, err = s.accessToken(r.Context(), tok, api.ScopeHost)
 	}
 	var h *store.Host
 	if err == nil {

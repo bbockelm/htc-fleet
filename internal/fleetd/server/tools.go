@@ -166,7 +166,7 @@ func (s *Server) personFromToken(w http.ResponseWriter, r *http.Request, q *requ
 	err := error(oauth2.ErrRequestUnauthorized)
 	var req oauth2.AccessRequester
 	if strings.EqualFold(scheme, "Bearer") && tok != "" {
-		_, req, err = s.oauth.IntrospectToken(r.Context(), tok, oauth2.AccessToken, &oauth2.DefaultSession{}, api.ScopePerson)
+		req, err = s.accessToken(r.Context(), tok, api.ScopePerson)
 	}
 	var sess *store.Session
 	if err == nil {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -435,7 +436,7 @@ func TestAppRequestsRefused(t *testing.T) {
 		"host's client":       authorizeQuery(api.PersonClientID, appRedirect, ch),
 	} {
 		u := f.startApp(q)
-		if u.Path != connectPage || u.Query().Get("error") == "" || u.Query().Get("request") != "" {
+		if code := u.Query().Get("error"); u.Path != connectPage || code != connectApp && code != connectRequest || u.Query().Get("request") != "" {
 			t.Errorf("%s: sent to %s", name, u)
 		}
 	}
@@ -486,7 +487,7 @@ func TestAppPKCE(t *testing.T) {
 		q := authorizeQuery(appID, appRedirect, ch)
 		change(q)
 		u := f.startApp(q)
-		if u.Path != connectPage || !strings.Contains(u.Query().Get("error"), "code_challenge") {
+		if u.Path != connectPage || u.Query().Get("error") != connectPKCE {
 			t.Errorf("%s: sent to %s", name, u)
 		}
 	}
@@ -510,6 +511,52 @@ func TestAppPKCE(t *testing.T) {
 	}
 	if status, tok := f.postToken(form); status != 400 || tok.Error != "invalid_grant" {
 		t.Errorf("again: %d %+v", status, tok)
+	}
+}
+
+// A request whose answer could not be recorded can be answered again, and
+// once answered, not again.
+func TestAppAnsweredAgainAfterAFailure(t *testing.T) {
+	f, site := newAppFleet(t)
+	olive := f.owner()
+	const id = "https://app.example.org/fresh"
+	doc := jsonPage(appDocument(id))
+	up := func(w http.ResponseWriter) { w.Header().Set("Cache-Control", "no-store"); doc(w) }
+	site.set("/fresh", up)
+	req := appRequestOf(t, f.startApp(authorizeQuery(id, appRedirect, newPKCE())))
+	site.set("/fresh", func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+	before := site.times("/fresh")
+	if status, body := olive.request("POST", webPrefix+"/app-logins/"+req, map[string]any{"accept": true}); status == 200 || status == 404 ||
+		site.times("/fresh") == before {
+		t.Fatalf("while the app's description is unavailable: %d %s", status, body)
+	}
+	site.set("/fresh", up)
+	var d appDecision
+	olive.expect(200, "POST", "/app-logins/"+req, map[string]any{"accept": true}, &d)
+	if d.State != "approved" || !strings.HasPrefix(d.Redirect, appRedirect+"?") {
+		t.Errorf("%+v", d)
+	}
+	olive.expect(404, "POST", "/app-logins/"+req, map[string]any{"accept": true}, nil)
+}
+
+// One answer at a time is recorded for a request.
+func TestAppRequestClaimedOnce(t *testing.T) {
+	var a appRequests
+	id := a.add(&appRequest{created: time.Now()})
+	r, busy := a.claim(id)
+	if r == nil || busy {
+		t.Fatal(r, busy)
+	}
+	if r, busy := a.claim(id); r != nil || !busy {
+		t.Error("claimed twice", r, busy)
+	}
+	a.settle(id, false)
+	if r, busy := a.claim(id); r == nil || busy {
+		t.Error("not claimed again after a failure", r, busy)
+	}
+	a.settle(id, true)
+	if r, busy := a.claim(id); r != nil || busy || a.get(id) != nil {
+		t.Error("claimed after it was answered", r, busy)
 	}
 }
 
@@ -547,20 +594,24 @@ func TestAppTokens(t *testing.T) {
 	if e := call(t, s, "whoami", nil, nil); e != "" {
 		t.Fatal(e)
 	}
-	// The token is for /mcp only, and only an app's token is good there.
-	req, _ := http.NewRequestWithContext(t.Context(), "GET", f.url+api.MachinesPath, nil)
-	req.Header.Set("Authorization", "Bearer "+tok.Access)
-	resp, err := f.toolClient().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != 401 {
-		t.Errorf("the API: %d", resp.StatusCode)
+	// The token is for /mcp only, and only an app's access token is good
+	// there. A refresh token is good at neither.
+	for name, token := range map[string]string{"access": tok.Access, "refresh": tok.Refresh} {
+		req, _ := http.NewRequestWithContext(t.Context(), "GET", f.url+api.MachinesPath, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := f.toolClient().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != 401 {
+			t.Errorf("the API with the %s token: %d", name, resp.StatusCode)
+		}
 	}
 	tool := f.reader(olive)
 	h := f.joined(olive, "one")
-	for name, token := range map[string]string{"a tool's": tool.Login.AccessToken, "a host's": h.Token.AccessToken, "none at all": "x"} {
+	for name, token := range map[string]string{"a tool's": tool.Login.AccessToken, "a host's": h.Token.AccessToken, "an app's refresh": tok.Refresh,
+		"none at all": "x"} {
 		req, _ := http.NewRequestWithContext(t.Context(), "POST", f.url+mcpPath, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
@@ -573,7 +624,8 @@ func TestAppTokens(t *testing.T) {
 			t.Errorf("%s: %d %q", name, resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
 		}
 	}
-	// Refreshing rotates the refresh token. Using one twice ends the grant.
+	// Refreshing rotates the refresh token. The old one, used again soon
+	// after, is refused; the new one still works.
 	refresh := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}, "client_id": {appID}}
 	status, again := f.postToken(refresh)
 	if status != 200 || again.Access == "" || again.Refresh == "" || again.Refresh == tok.Refresh {
@@ -582,12 +634,28 @@ func TestAppTokens(t *testing.T) {
 	if e := call(t, f.mcpSession(again.Access), "whoami", nil, nil); e != "" {
 		t.Fatal(e)
 	}
-	if status, _ := f.postToken(refresh); status != 400 {
-		t.Errorf("the old refresh token: %d", status)
+	if status, out := f.postToken(refresh); status != 400 || out.Error != "invalid_grant" {
+		t.Errorf("the old refresh token: %d %+v", status, out)
 	}
 	refresh.Set("refresh_token", again.Refresh)
+	status, third := f.postToken(refresh)
+	if status != 200 || third.Refresh == "" {
+		t.Fatalf("after a reuse soon after: %d %+v", status, third)
+	}
+	if e := call(t, f.mcpSession(third.Access), "whoami", nil, nil); e != "" {
+		t.Fatal(e)
+	}
+	// Used again later, it ends the grant.
+	f.ageRotated(store.RefreshReuseGrace)
+	if status, _ := f.postToken(refresh); status != 400 {
+		t.Errorf("the old refresh token later: %d", status)
+	}
+	refresh.Set("refresh_token", third.Refresh)
 	if status, _ := f.postToken(refresh); status != 400 {
 		t.Errorf("after reuse: %d", status)
+	}
+	if f.mcpWorks(third.Access) {
+		t.Error("the access token works after reuse")
 	}
 	// Signing out ends what the session allowed.
 	other := f.connectApp(olive)
@@ -596,11 +664,89 @@ func TestAppTokens(t *testing.T) {
 		out.Error != "invalid_grant" {
 		t.Errorf("%d %+v", status, out)
 	}
-	c := f.toolClient()
-	c.Transport = bearer{other.Access, c.Transport}
-	if _, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(t.Context(),
-		&mcp.StreamableClientTransport{Endpoint: f.url + mcpPath, HTTPClient: c, DisableStandaloneSSE: true}, nil); err == nil {
+	if f.mcpWorks(other.Access) {
 		t.Error("the token works after signing out")
+	}
+}
+
+// mcpWorks reports whether an MCP client can connect with token.
+func (f *fleet) mcpWorks(token string) bool {
+	c := f.toolClient()
+	c.Transport = bearer{token, c.Transport}
+	s, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(f.t.Context(),
+		&mcp.StreamableClientTransport{Endpoint: f.url + mcpPath, HTTPClient: c, DisableStandaloneSSE: true}, nil)
+	if err == nil {
+		_ = s.Close()
+	}
+	return err == nil
+}
+
+// ageRotated moves the rotation of every rotated refresh token back by d.
+func (f *fleet) ageRotated(d time.Duration) {
+	f.t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(f.cfg.DataDir, store.FileName)+"?_pragma=busy_timeout(10000)")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	_, err = db.ExecContext(f.t.Context(), `UPDATE app_tokens SET rotated_at = rotated_at - ? WHERE rotated_at != 0`, d.Milliseconds())
+	if err := errors.Join(err, db.Close()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// Refreshes at the same moment with the same refresh token: one gets tokens,
+// and the others are refused without ending its grant.
+func TestAppRefreshesAtOnce(t *testing.T) {
+	f, _ := newAppFleet(t)
+	tok := f.connectApp(f.owner())
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}, "client_id": {appID}}
+	const n = 6
+	type result struct {
+		status int
+		tok    appTokens
+		err    error
+	}
+	results := make(chan result, n)
+	start := make(chan struct{})
+	for range n {
+		go func() {
+			<-start
+			var r result
+			req, err := http.NewRequestWithContext(t.Context(), "POST", f.url+tokenPath, strings.NewReader(form.Encode()))
+			if err == nil {
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				var resp *http.Response
+				if resp, err = f.toolClient().Do(req); err == nil {
+					r.status = resp.StatusCode
+					err = errors.Join(json.NewDecoder(resp.Body).Decode(&r.tok), resp.Body.Close())
+				}
+			}
+			r.err = err
+			results <- r
+		}()
+	}
+	close(start)
+	var won []appTokens
+	for range n {
+		r := <-results
+		switch {
+		case r.err != nil:
+			t.Error(r.err)
+		case r.status == 200:
+			won = append(won, r.tok)
+		case r.status != 400:
+			t.Errorf("%d %+v", r.status, r.tok)
+		}
+	}
+	if len(won) != 1 {
+		t.Fatalf("%d got tokens", len(won))
+	}
+	if e := call(t, f.mcpSession(won[0].Access), "whoami", nil, nil); e != "" {
+		t.Error(e)
+	}
+	form.Set("refresh_token", won[0].Refresh)
+	if status, out := f.postToken(form); status != 200 || out.Access == "" {
+		t.Errorf("the new refresh token: %d %+v", status, out)
 	}
 }
 
@@ -677,6 +823,50 @@ func TestMCPOwnerSeesOwnMachines(t *testing.T) {
 	var audit mcpAuditOut
 	if e := call(t, v.asOlive, "machine_audit", map[string]any{"id": v.mine}, &audit); e != "" || audit.Total == 0 || len(audit.Entries) == 0 {
 		t.Errorf("%s %+v", e, audit)
+	}
+}
+
+func TestMCPPages(t *testing.T) {
+	v := newVisible(t)
+	for _, offset := range []int64{1, 2, 1 << 40, 9223372036854775800, 9223372036854775807} {
+		var list mcpListOut
+		if e := call(t, v.asStan, "list_machines", map[string]any{"offset": offset, "limit": 200}, &list); e != "" || list.Total != 3 ||
+			len(list.Machines) != max(0, 3-int(min(offset, 3))) || list.NextOffset != 0 {
+			t.Errorf("offset %d: %s %+v", offset, e, list)
+		}
+	}
+	var list mcpListOut
+	if e := call(t, v.asStan, "list_machines", map[string]any{"limit": 2}, &list); e != "" || len(list.Machines) != 2 || list.NextOffset != 2 {
+		t.Errorf("%s %+v", e, list)
+	}
+	if e := call(t, v.asStan, "list_machines", map[string]any{"offset": -1}, nil); !strings.Contains(e, "negative") {
+		t.Errorf("%q", e)
+	}
+	for _, c := range []struct{ offset, limit, n, start, end int }{
+		{0, 50, 3, 0, 3}, {2, 50, 3, 2, 3}, {3, 50, 3, 3, 3}, {9223372036854775800, 200, 3, 3, 3}, {1, 9223372036854775807, 3, 1, 3}, {-5, 2, 3, 0, 2},
+	} {
+		if start, end := pageOf(c.offset, c.limit, c.n); start != c.start || end != c.end {
+			t.Errorf("%+v: %d %d", c, start, end)
+		}
+	}
+}
+
+// A tool that stops with a panic returns an error, and the service goes on.
+func TestMCPToolPanics(t *testing.T) {
+	f, _ := newAppFleet(t)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test"}, nil)
+	tool(f.srv, srv, false, &mcp.Tool{Name: "stops"}, func(context.Context, *mcpCall, mcpNone) (mcpWhoamiOut, error) { panic("stopped") })
+	tool(f.srv, srv, false, &mcp.Tool{Name: "whoami"}, f.srv.mcpWhoami)
+	f.srv.mcp = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true})
+	s := f.mcpSession(f.connectApp(f.owner()).Access)
+	for range 2 {
+		if e := call(t, s, "stops", nil, nil); !strings.Contains(e, "could not answer") {
+			t.Errorf("%q", e)
+		}
+		if e := call(t, s, "whoami", nil, nil); e != "" {
+			t.Error(e)
+		}
 	}
 }
 

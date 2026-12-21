@@ -229,12 +229,13 @@ func (s *Server) protectedResource(w http.ResponseWriter, _ *http.Request, _ *re
 
 // appRequest is an app's request that waits for a person's answer.
 type appRequest struct {
-	form     url.Values
-	client   string
-	name     string
-	redirect string // the host it goes back to
-	peer     string
-	created  time.Time
+	form      url.Values
+	client    string
+	name      string
+	redirect  string // the host it goes back to
+	peer      string
+	created   time.Time
+	answering bool // while a person's answer is recorded
 }
 
 // appRequests are the open requests, by the hash of their id.
@@ -265,20 +266,47 @@ func (a *appRequests) add(r *appRequest) string {
 	return id
 }
 
-// get returns the open request with id, and takes it away if take is set.
-func (a *appRequests) get(id string, take bool) *appRequest {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+// lookup is the open request with id, or nil. The caller holds mu.
+func (a *appRequests) lookup(id string) *appRequest {
 	k := secret.Hash(id)
 	r := a.open[k]
-	if r == nil || time.Since(r.created) > appRequestLife {
+	if r != nil && time.Since(r.created) > appRequestLife {
 		delete(a.open, k)
 		return nil
 	}
-	if take {
-		delete(a.open, k)
-	}
 	return r
+}
+
+// get returns the open request with id, or nil.
+func (a *appRequests) get(id string) *appRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lookup(id)
+}
+
+// claim returns the open request with id for one answer at a time, or busy
+// if another answer is being recorded. settle ends the claim.
+func (a *appRequests) claim(id string) (r *appRequest, busy bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r = a.lookup(id); r == nil || r.answering {
+		return nil, r != nil
+	}
+	r.answering = true
+	return r, false
+}
+
+// settle ends a claim. An answered request is removed; one whose answer
+// could not be recorded stays open.
+func (a *appRequests) settle(id string, answered bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	k := secret.Hash(id)
+	if answered {
+		delete(a.open, k)
+	} else if r := a.open[k]; r != nil {
+		r.answering = false
+	}
 }
 
 // headerOnly records where the library sends a browser.
@@ -294,8 +322,30 @@ func (h *headerOnly) WriteHeader(status int)      { h.status = status }
 func (h *headerOnly) location() string            { return h.h.Get("Location") }
 func (h *headerOnly) redirects() bool             { return h.location() != "" && h.status/100 == 3 }
 
-func connectError(description string) string {
-	return connectPage + "?" + url.Values{"error": {description}}.Encode()
+// Errors that connectPage explains. It shows a fixed text for each.
+const (
+	connectUnavailable = "unavailable" // the service could not check the request
+	connectPKCE        = "pkce"        // no PKCE, or not S256
+	connectApp         = "app"         // the app's description could not be used
+	connectRequest     = "request"     // anything else, such as a return address not in the description
+)
+
+func connectError(code string) string {
+	return connectPage + "?" + url.Values{"error": {code}}.Encode()
+}
+
+// connectCode is the code of connectPage for an error.
+func connectCode(r *http.Request, known *oauth2.RFC6749Error) string {
+	q := r.URL.Query()
+	switch {
+	case known.StatusCode() >= http.StatusInternalServerError:
+		return connectUnavailable
+	case q.Get("code_challenge") == "" || q.Get("code_challenge_method") != "S256":
+		return connectPKCE
+	case known.ErrorField == errInvalidClient:
+		return connectApp
+	}
+	return connectRequest
 }
 
 func requestedOffline(ar oauth2.Requester) bool { return ar.GetRequestedScopes().Has(offlineScope) }
@@ -367,7 +417,7 @@ func (s *Server) authorizeFail(w http.ResponseWriter, r *http.Request, ar oauth2
 	}
 	if known.StatusCode() >= http.StatusInternalServerError {
 		s.log.Warn("an app's request could not be handled", "client", client, "error", oauth2.ErrorToDebugRFC6749Error(err))
-		http.Redirect(w, r, connectError("The service could not check the app's request. Try again in a minute."), http.StatusFound)
+		http.Redirect(w, r, connectError(connectUnavailable), http.StatusFound)
 		return
 	}
 	s.failLimit.allow(s.clientIP(r))
@@ -380,7 +430,7 @@ func (s *Server) authorizeFail(w http.ResponseWriter, r *http.Request, ar oauth2
 			return
 		}
 	}
-	http.Redirect(w, r, connectError(known.GetDescription()), http.StatusFound)
+	http.Redirect(w, r, connectError(connectCode(r, known)), http.StatusFound)
 }
 
 // webAppInfo is an app's request, for the person who may allow it.
@@ -396,23 +446,28 @@ type webAppInfo struct {
 	Staff bool `json:"staff"`
 }
 
-// appLogin finds the request with the id in the path, or answers.
-func (s *Server) appLogin(w http.ResponseWriter, r *http.Request, q *request, take bool) *appRequest {
+// appLimit limits how often a person and an address look for requests, or
+// answers and returns false.
+func (s *Server) appLimit(w http.ResponseWriter, r *http.Request, q *request) bool {
 	if !s.codeLimit.allow(q.session.Principal) || !s.codeLimit.allow(s.clientIP(r)) {
 		s.refused(r, q.actor(), store.AccessRefused, "", "too_many_codes", "Too many codes were tried.")
 		webError(w, http.StatusTooManyRequests, "busy", "Too many requests. Wait a minute.")
-		return nil
+		return false
 	}
-	ar := s.apps.get(r.PathValue("id"), take)
-	if ar == nil {
-		webError(w, http.StatusNotFound, "not_found", "This request has expired or was answered. Connect again from the app.")
-	}
-	return ar
+	return true
+}
+
+func noAppRequest(w http.ResponseWriter) {
+	webError(w, http.StatusNotFound, "not_found", "This request has expired or was answered. Connect again from the app.")
 }
 
 func (s *Server) webAppLogin(w http.ResponseWriter, r *http.Request, q *request) {
-	a := s.appLogin(w, r, q, false)
+	if !s.appLimit(w, r, q) {
+		return
+	}
+	a := s.apps.get(r.PathValue("id"))
 	if a == nil {
+		noAppRequest(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, webAppInfo{Name: a.name, ClientID: a.client, ClientHost: hostOf(a.client), RedirectHost: a.redirect,
@@ -423,21 +478,30 @@ func (s *Server) webDecideAppLogin(w http.ResponseWriter, r *http.Request, q *re
 	var in struct {
 		Accept bool `json:"accept"`
 	}
-	if !webRead(w, r, &in) {
+	if !webRead(w, r, &in) || !s.appLimit(w, r, q) {
 		return
 	}
-	a := s.appLogin(w, r, q, true)
-	if a == nil {
+	id := r.PathValue("id")
+	a, busy := s.apps.claim(id)
+	switch {
+	case busy:
+		webError(w, http.StatusConflict, "busy", "This request is being answered.")
+		return
+	case a == nil:
+		noAppRequest(w)
 		return
 	}
 	location, err := s.answerApp(r.Context(), q, a, in.Accept)
-	if err != nil {
-		known := oauth2.ErrorToRFC6749Error(err)
-		if known.StatusCode() >= http.StatusInternalServerError {
-			s.webFail(w, r, err)
-			return
-		}
-		webError(w, http.StatusConflict, "closed", "The app's request is no longer good: "+known.GetDescription()+" Connect again from the app.")
+	// A request whose answer could not be recorded stays open until it
+	// expires, to be answered again.
+	s.apps.settle(id, err == nil)
+	switch {
+	case err != nil && oauth2.ErrorToRFC6749Error(err).StatusCode() >= http.StatusInternalServerError:
+		s.webFail(w, r, err)
+		return
+	case err != nil:
+		s.log.Info("an app's request could not be answered", "client", a.client, "detail", oauth2.ErrorToDebugRFC6749Error(err))
+		webError(w, http.StatusConflict, "closed", "The app's request could not be checked. Try again, or connect again from the app.")
 		return
 	}
 	state := "refused"
@@ -571,7 +635,7 @@ func (s *Server) appFromToken(w http.ResponseWriter, r *http.Request, q *request
 		s.mcpChallenge(w, false)
 		return false
 	}
-	_, req, err := s.oauth.IntrospectToken(r.Context(), tok, oauth2.AccessToken, &oauth2.DefaultSession{}, api.ScopePerson)
+	req, err := s.accessToken(r.Context(), tok, api.ScopePerson)
 	var sess *store.Session
 	if err == nil {
 		sess, err = s.appSession(r.Context(), req)

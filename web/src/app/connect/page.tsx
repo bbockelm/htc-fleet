@@ -5,9 +5,20 @@ import { useSearchParams } from 'next/navigation';
 import { Ago, Card, ErrorText, Loaded, Notice, Page } from '@/components/ui';
 import { api, type AppLogin } from '@/lib/api';
 import { useSession } from '@/lib/hooks';
+import { leave } from './leave';
 
-// leave sends the browser back to the app.
-export const leave = { to: (url: string) => window.location.assign(url) };
+// refusals are what the page says for each error code fleetd sends.
+const refusals: Record<string, string> = {
+  unavailable: 'The service could not check the request. Try again from the app in a few minutes.',
+  pkce: 'The app did not ask in a way this service accepts. Update the app, or use another.',
+  app: "The app's description could not be read or used. Connect again from the app.",
+  request: "The request did not match the app's description. Connect again from the app.",
+};
+
+// refusal is the message for an error code; an unknown code gets a general one.
+function refusal(code: string): string {
+  return Object.hasOwn(refusals, code) ? refusals[code] : 'Connect again from the app.';
+}
 
 // An app, such as Claude, asks to read machines as the person.
 export default function ConnectApp() {
@@ -19,7 +30,7 @@ export default function ConnectApp() {
     <Page title="Connect an app">
       {error !== '' ? (
         <Notice tone="bad" title="The app's request was refused">
-          {error}
+          {refusal(error)}
         </Notice>
       ) : request === '' ? (
         <p>The link has no request. Connect again from the app.</p>

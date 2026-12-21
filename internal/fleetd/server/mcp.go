@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,8 +84,14 @@ var errNoMachine = toolError("There is no such machine, or it belongs to someone
 // on a server that has it.
 func tool[In, Out any](s *Server, srv *mcp.Server, staffOnly bool, t *mcp.Tool, do func(context.Context, *mcpCall, In) (Out, error)) {
 	t.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, DestructiveHint: new(false), OpenWorldHint: new(false)}
-	mcp.AddTool(srv, t, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+	mcp.AddTool(srv, t, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (_ *mcp.CallToolResult, _ Out, err error) {
 		var zero Out
+		defer func() {
+			if p := recover(); p != nil {
+				s.log.Error("an MCP tool stopped", "tool", t.Name, "panic", p, "stack", string(debug.Stack()))
+				err = errors.New("the service could not answer; try again later")
+			}
+		}()
 		c := callOf(ctx)
 		if c == nil {
 			return nil, zero, errors.New("not signed in")
@@ -196,13 +203,21 @@ func (s *Server) mcpListMachines(ctx context.Context, c *mcpCall, in mcpListIn) 
 		list = slices.DeleteFunc(list, func(h webHost) bool { return !strings.EqualFold(h.State.Key, in.State) })
 	}
 	out := mcpListOut{Total: len(list), Machines: []mcpMachineSummary{}}
-	for _, h := range list[min(in.Offset, len(list)):min(in.Offset+limit, len(list))] {
+	start, end := pageOf(in.Offset, limit, len(list))
+	for _, h := range list[start:end] {
 		out.Machines = append(out.Machines, mcpMachineSummary{apiSummary(h), s.machineURL(h.ID)})
 	}
-	if in.Offset+limit < len(list) {
-		out.NextOffset = in.Offset + limit
+	if end < len(list) {
+		out.NextOffset = end
 	}
 	return out, nil
+}
+
+// pageOf is the slice bounds of the page at offset with limit items in a list
+// of n. An offset past the end is an empty page.
+func pageOf(offset, limit, n int) (start, end int) {
+	start = min(max(offset, 0), n)
+	return start, start + min(max(limit, 0), n-start)
 }
 
 // pageSize is n, or def if n is 0; at most most.

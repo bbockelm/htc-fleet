@@ -19,6 +19,11 @@ import (
 // clients, and their codes and tokens are kept in app_tokens, apart from those
 // of hosts: an authorization code, its PKCE request, access tokens and refresh
 // tokens. A code and its PKCE request have the same signature.
+//
+// A refresh token that is used again after it was rotated ends its grant,
+// unless it was rotated less than RefreshReuseGrace ago: an app that sent
+// the same refresh token more than once at the same moment is refused, and
+// keeps the tokens of the request that succeeded.
 
 const appSchema = `
 CREATE TABLE IF NOT EXISTS app_tokens (
@@ -27,6 +32,7 @@ CREATE TABLE IF NOT EXISTS app_tokens (
 	request_id TEXT NOT NULL,
 	client_id  TEXT NOT NULL,
 	active     INTEGER NOT NULL DEFAULT 1,
+	rotated_at INTEGER NOT NULL DEFAULT 0,
 	expires_at INTEGER NOT NULL,
 	request    TEXT NOT NULL,
 	PRIMARY KEY (signature, kind)
@@ -42,6 +48,10 @@ const (
 	appAccess  = "access"
 	appRefresh = "refresh"
 )
+
+// RefreshReuseGrace is how long after its rotation a refresh token used again
+// is refused without ending its grant.
+const RefreshReuseGrace = 30 * time.Second
 
 // IsApp reports whether a client is an app, named by the URL of its metadata.
 func IsApp(clientID string) bool { return oauth2.IsClientIdentifierURL(clientID) }
@@ -84,23 +94,34 @@ func (o *OAuth) createApp(ctx context.Context, kind, signature string, r oauth2.
 }
 
 // getApp finds a row. inactive is returned with the request if the row is no
-// longer active.
+// longer active; ErrNotFound alone if it is a refresh token rotated within
+// RefreshReuseGrace.
 func (o *OAuth) getApp(ctx context.Context, kind, signature string, session oauth2.Session, inactive error) (oauth2.Requester, error) {
 	var client, stored string
 	var active bool
-	err := o.s.conn(ctx).QueryRowContext(ctx, `SELECT client_id, active, request FROM app_tokens WHERE signature = ? AND kind = ?`, signature, kind).
-		Scan(&client, &active, &stored)
+	var rotated int64
+	err := o.s.conn(ctx).QueryRowContext(ctx, `SELECT client_id, active, rotated_at, request FROM app_tokens WHERE signature = ? AND kind = ?`, signature, kind).
+		Scan(&client, &active, &rotated, &stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, oauth2.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	if !active && o.justRotated(kind, rotated) {
+		return nil, oauth2.ErrNotFound
+	}
 	r, err := o.request(ctx, client, stored, session)
 	if err == nil && !active {
 		err = inactive
 	}
 	return r, err
+}
+
+// justRotated reports whether a refresh token was rotated at rotated, in
+// milliseconds, less than RefreshReuseGrace ago.
+func (o *OAuth) justRotated(kind string, rotated int64) bool {
+	return kind == appRefresh && rotated != 0 && millis(o.s.now()) < rotated+RefreshReuseGrace.Milliseconds()
 }
 
 func (o *OAuth) deleteApp(ctx context.Context, kind, signature string) error {
@@ -155,7 +176,8 @@ func (o *OAuth) CreateRefreshTokenSession(ctx context.Context, signature, _ stri
 }
 
 // GetRefreshTokenSession finds a refresh token. One that was rotated is
-// returned with ErrInactiveToken.
+// returned with ErrInactiveToken, which ends its grant, or is not found if it
+// was rotated within RefreshReuseGrace.
 func (o *OAuth) GetRefreshTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
 	return o.getApp(ctx, appRefresh, signature, session, oauth2.ErrInactiveToken)
 }
@@ -178,16 +200,17 @@ func (o *OAuth) UpdateRefreshTokenSession(ctx context.Context, signature string,
 // of its grant.
 func (o *OAuth) RotateRefreshToken(ctx context.Context, requestID, signature string) error {
 	c := o.s.conn(ctx)
-	res, err := c.ExecContext(ctx, `UPDATE app_tokens SET active = 0 WHERE signature = ? AND kind = ? AND active = 1`, signature, appRefresh)
+	res, err := c.ExecContext(ctx, `UPDATE app_tokens SET active = 0, rotated_at = ? WHERE signature = ? AND kind = ? AND active = 1`,
+		millis(o.s.now()), signature, appRefresh)
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err != nil {
 		return err
 	} else if n == 0 {
-		var active bool
-		err := c.QueryRowContext(ctx, `SELECT active FROM app_tokens WHERE signature = ? AND kind = ?`, signature, appRefresh).Scan(&active)
-		if errors.Is(err, sql.ErrNoRows) {
+		var rotated int64
+		err := c.QueryRowContext(ctx, `SELECT rotated_at FROM app_tokens WHERE signature = ? AND kind = ?`, signature, appRefresh).Scan(&rotated)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && o.justRotated(appRefresh, rotated) {
 			return oauth2.ErrNotFound
 		}
 		if err != nil {
