@@ -29,6 +29,10 @@ type Overview struct {
 	OfflineLimitHours float64 `json:"offline_limit_hours,omitempty"`
 	Enrolled          bool    `json:"enrolled"`
 	Revoked           bool    `json:"revoked"`
+	// EnrolledElsewhere is the service that the machine is enrolled with
+	// while the settings name another that has yet to say that it knows the
+	// machine.
+	EnrolledElsewhere string `json:"enrolled_elsewhere,omitempty"`
 	// ScreenPause is the user at the screen who paused the machine, if the
 	// owner's pause was made there.
 	ScreenPause int `json:"screen_pause,omitempty"`
@@ -65,7 +69,7 @@ func (a *Agent) overview() Overview {
 	defer a.mu.Unlock()
 	o := Overview{
 		Service: a.cfg.Service, ServiceProblem: a.trouble, OfflineHours: away.Hours(), OfflineLimitHours: a.last.limit.Hours(),
-		Enrolled: s.HostID != "", Revoked: s.Revoked, Awaiting: s.Awaiting, HostID: s.HostID, Thumbprint: a.fleet.thumbprint(),
+		Enrolled: s.enrolledWith(a.cfg.Service), EnrolledElsewhere: s.elsewhere(a.cfg.Service), Revoked: s.Revoked, Awaiting: s.Awaiting, HostID: s.HostID, Thumbprint: a.fleet.thumbprint(),
 		DockerProblem: a.last.docker, Trial: a.last.goal.trial, Idle: a.last.goal.why, Status: a.last.status,
 		Settings: a.cfg.Origins(), SettingsFile: a.cfg.File(), AllowLacks: a.settings.AllowLacks,
 	}

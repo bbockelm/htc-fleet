@@ -236,6 +236,8 @@ func glance(o *Overview, uid int) Glance {
 	switch {
 	case o.Revoked:
 		set(GlanceNotWorking, "the fleet has removed this machine")
+	case o.EnrolledElsewhere != "":
+		set(GlanceNotConnected, "checking that the fleet knows this machine")
 	case !o.Enrolled && o.Awaiting != nil && o.Awaiting.Ended == api.HostRefused:
 		set(GlanceNotConnected, "staff turned this machine down")
 	case !o.Enrolled && o.Awaiting != nil && o.Awaiting.Ended == api.HostLapsed:
@@ -244,15 +246,10 @@ func glance(o *Overview, uid int) Glance {
 		set(GlanceWaiting, "waiting for staff to approve this machine")
 	case !o.Enrolled:
 		set(GlanceNotConnected, "this machine is not connected to a fleet")
-	case o.Status.OwnerPaused && o.ScreenPause == 0:
-		set(GlancePaused, "paused by an administrator")
-		g.PausedBy = PausedByAdministrator
-	case o.Status.OwnerPaused && o.ScreenPause == uid:
-		set(GlancePaused, "paused by you")
-		g.PausedBy = PausedByYou
 	case o.Status.OwnerPaused:
-		set(GlancePaused, "paused by another user of this machine")
-		g.PausedBy = PausedByOther
+		g.PausedBy = pausedBy(o.ScreenPause, uid)
+		set(GlancePaused, map[string]string{PausedByAdministrator: "paused by an administrator", PausedByYou: "paused by you",
+			PausedByOther: "paused by another user of this machine"}[g.PausedBy])
 	case o.DockerProblem != "":
 		set(GlanceNotWorking, "the programs that run jobs cannot be started")
 	case o.Idle != "":
@@ -277,6 +274,18 @@ func glance(o *Overview, uid int) Glance {
 		g.Note = sentence("the fleet cannot be reached at the moment")
 	}
 	return g
+}
+
+// pausedBy says who made the owner's pause for uid at the screen: root if
+// screenPause is zero, or the user at the screen who made it.
+func pausedBy(screenPause, uid int) string {
+	switch screenPause {
+	case 0:
+		return PausedByAdministrator
+	case uid:
+		return PausedByYou
+	}
+	return PausedByOther
 }
 
 // sentence makes words from the agent a sentence about a Mac's owner.

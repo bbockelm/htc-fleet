@@ -45,6 +45,7 @@ type fakeMachine struct {
 	running   string // the service that the agent answers for
 	enrolled  bool
 	state     string // the service of the state, if it is not that of the settings
+	elsewhere string // what the agent says it is enrolled with, while the settings name a service that has yet to answer
 	unreached bool   // the service does not answer
 	connected []int
 	events    []agent.EnrollEvent
@@ -80,7 +81,7 @@ func (m *fakeMachine) connector(out io.Writer) *connector {
 			if m.running == "" {
 				return nil, errors.New("not running")
 			}
-			return &agent.Overview{Service: m.running, Enrolled: m.enrolled}, nil
+			return &agent.Overview{Service: m.running, Enrolled: m.enrolled && m.elsewhere == "", EnrolledElsewhere: m.elsewhere}, nil
 		},
 		connect: func(ctx context.Context, uid int) (io.ReadCloser, error) {
 			m.connected = append(m.connected, uid)
@@ -132,6 +133,12 @@ func TestConnect(t *testing.T) {
 			"https://fleet.test", 0, false, "", "connected to https://old.test"},
 		{"enrolled elsewhere by its state, agent not running", fakeMachine{service: "https://fleet.test", state: "https://old.test", enrolled: true},
 			"https://fleet.test", 0, false, "", "connected to https://old.test"},
+		{"enrolled elsewhere, the settings' service yet to answer", fakeMachine{service: "https://new.test", running: "https://new.test",
+			state: "https://old.test", elsewhere: "https://old.test", enrolled: true},
+			"https://fleet.test", 0, false, "", "connected to https://old.test"},
+		{"enrolled elsewhere, the settings' service yet to answer, the same", fakeMachine{service: "https://new.test", running: "https://new.test",
+			state: "https://old.test", elsewhere: "https://old.test", enrolled: true},
+			"https://new.test", 0, false, "", "connected to https://old.test"},
 		{"enrolled with a fleet that cannot be told", fakeMachine{state: "", enrolled: true},
 			"https://fleet.test", 0, false, "", "connected to a fleet"},
 		{"the administrator's", fakeMachine{service: "https://admin.test", from: "/etc/htc-zygote/config.d/50-site.conf:2", running: "https://admin.test"},

@@ -47,8 +47,11 @@ The package installs the program and the units, and starts nothing.
 trusts, then enables and starts `htc-zygote.service`. `enroll` shows the
 address and the code. On an upgrade the running agent is reloaded, and
 containers keep running. An enrollment is with the service that the settings
-named when it was made; once they name another, the machine is not enrolled
-until `enroll` connects it there.
+named when it was made. Once they name another, the machine goes on as it was
+until that service answers: if it knows the machine, the enrollment and what
+runs are the new service's; if it does not, the machine is not enrolled until
+`enroll` connects it there. Until the answer, `status` shows the service that
+the machine is enrolled with.
 
 On a machine that has the installer's kind of installation, `install` from the
 package removes the installer's program, command, guard and units, as `remove`

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -482,51 +481,151 @@ func TestScreenPause(t *testing.T) {
 	})
 }
 
-// A state of another service is not an enrollment with the service in the
-// settings; one from before states named their service is of that service.
-func TestStateOfAnotherService(t *testing.T) {
-	for _, c := range []struct {
-		name, was string
-		enrolled  bool
-	}{{"another", "https://old.test", false}, {"unnamed", "", true}} {
-		t.Run(c.name, func(t *testing.T) {
-			inWorld(t, func(t *testing.T, w *world) {
-				running(w)
-				w.kill()
-				path := filepath.Join(w.cfg.stateDir, "state.json")
-				var s State
-				if err := readJSON(path, &s); err != nil {
-					t.Fatal(err)
-				}
-				if s.Service != "https://fleet.test" || s.HostID == "" {
-					t.Fatalf("%+v", s)
-				}
-				s.Service = c.was
-				if err := writeJSON(path, s); err != nil {
-					t.Fatal(err)
-				}
-				if service, enrolled, err := EnrolledWith(w.cfg); err != nil || !enrolled || service != cmp.Or(c.was, w.cfg.Service) {
-					t.Errorf("enrolled with %q %t %v", service, enrolled, err)
-				}
-				if !c.enrolled {
-					// The service in the settings does not know this machine.
-					w.fleet = fleettest.New("https://fleet.test")
-				}
-				w.start(0)
-				w.until("the service in the state", time.Minute, func() bool { return w.agent.store.get().Service == w.cfg.Service })
-				o := w.agent.overview()
-				if o.Enrolled != c.enrolled || (o.HostID == s.HostID) != c.enrolled {
-					t.Errorf("%+v", o)
-				}
-				if g := w.agent.glanceFor(501); g.Connected != c.enrolled {
-					t.Errorf("%+v", g)
-				}
-				if _, enrolled, err := EnrolledWith(w.cfg); err != nil || enrolled != c.enrolled {
-					t.Errorf("enrolled %t %v", enrolled, err)
-				}
-			})
-		})
+// moved runs w until version 1 runs, ends the agent, and makes its state
+// that of another service, as a change of the service in the settings would
+// leave it. It returns the state before.
+func moved(t *testing.T, w *world, was string) State {
+	t.Helper()
+	running(w)
+	w.kill()
+	path := filepath.Join(w.cfg.stateDir, "state.json")
+	var s State
+	if err := readJSON(path, &s); err != nil {
+		t.Fatal(err)
 	}
+	if s.Service != "https://fleet.test" || s.HostID == "" || s.Good == nil {
+		t.Fatalf("%+v", s)
+	}
+	moved := s
+	moved.Service = was
+	if err := writeJSON(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// The service in the settings moved to another address: until it answers,
+// the machine is enrolled elsewhere and runs what it ran; once it knows the
+// machine, the state is its, with all that it held.
+func TestDomainMove(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		before := moved(t, w, "https://old.test")
+		enrolled := len(w.raw(auditEnrolled))
+		if service, enrolled, err := EnrolledWith(w.cfg); err != nil || !enrolled || service != "https://old.test" {
+			t.Errorf("enrolled with %q %t %v", service, enrolled, err)
+		}
+		w.setOffline(true)
+		w.start(0)
+		time.Sleep(10 * time.Minute)
+		o := w.agent.overview()
+		if o.Enrolled || o.EnrolledElsewhere != "https://old.test" || o.HostID != before.HostID {
+			t.Errorf("unanswered: %+v", o)
+		}
+		if g := w.agent.glanceFor(501); g.Connected || g.Reason != "Checking that the fleet knows this machine." {
+			t.Errorf("%+v", g)
+		}
+		if !w.runs("ep", "1") {
+			t.Errorf("stopped what it ran")
+		}
+		w.setOffline(false)
+		notify(w.agent.kick)
+		w.until("the new address's state", 10*time.Minute, func() bool { return w.agent.store.get().Service == w.cfg.Service })
+		s := w.agent.store.get()
+		if s.HostID != before.HostID || s.Good == nil || s.Desired == nil || s.Applied != before.Applied {
+			t.Errorf("after: %+v", s)
+		}
+		if o := w.agent.overview(); !o.Enrolled || o.EnrolledElsewhere != "" {
+			t.Errorf("%+v", o)
+		}
+		if !w.runs("ep", "1") {
+			t.Errorf("stopped what it ran")
+		}
+		if n := len(w.raw(auditEnrolled)); n != enrolled {
+			t.Errorf("enrolled %d times, before %d", n, enrolled)
+		}
+	})
+}
+
+// A service in the settings that does not know the machine drops the
+// state of the other, and the machine enrolls there as a new one.
+func TestMoveToAnotherFleet(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		moved(t, w, "https://old.test")
+		w.fleet = fleettest.New("https://fleet.test")
+		w.start(0)
+		w.until("dropped", 10*time.Minute, func() bool { return w.agent.store.get().HostID == "" })
+		// It asked to be let in, and did not register itself there.
+		if n := w.fleet.Requests("register"); n != 0 {
+			t.Errorf("registered %d times", n)
+		}
+		s := w.agent.store.get()
+		if s.Service != w.cfg.Service || s.Desired != nil || s.Good != nil || s.Applied != "" {
+			t.Errorf("%+v", s)
+		}
+		if o := w.agent.overview(); o.Enrolled || o.EnrolledElsewhere != "" {
+			t.Errorf("%+v", o)
+		}
+		if g := w.agent.glanceFor(501); g.Connected || g.State != GlanceNotConnected || g.Reason != "This machine is not connected to a fleet." {
+			t.Errorf("%+v", g)
+		}
+		if _, enrolled, err := EnrolledWith(w.cfg); err != nil || enrolled {
+			t.Errorf("enrolled %t %v", enrolled, err)
+		}
+		w.want(sample("1"))
+		var done bool
+		w.enroll(func(ev EnrollEvent) {
+			if ev.Code != nil {
+				time.AfterFunc(time.Minute, func() { _ = w.fleet.Decide(ev.Code.UserCode, true) })
+			}
+			done = done || ev.Done
+		})
+		if s := w.agent.store.get(); !done || s.HostID == "" || s.Service != w.cfg.Service {
+			t.Fatalf("%t %+v", done, s)
+		}
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") })
+	})
+}
+
+// A machine that waited for staff of another service, which the service in
+// the settings does not know, is a new machine there.
+func TestAwaitingAnotherFleet(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.fleet = fleettest.New("https://fleet.test")
+		if err := writeJSON(filepath.Join(w.cfg.stateDir, "state.json"),
+			State{Service: "https://old.test", Awaiting: &Awaiting{HostID: "h-old", Owner: "olive"}}); err != nil {
+			t.Fatal(err)
+		}
+		w.setOffline(true)
+		w.start(0)
+		time.Sleep(10 * time.Minute)
+		if s := w.agent.store.get(); s.Awaiting == nil || s.Service != "https://old.test" {
+			t.Errorf("before an answer: %+v", s)
+		}
+		w.setOffline(false)
+		notify(w.agent.kick)
+		w.until("dropped", 2*time.Hour, func() bool { s := w.agent.store.get(); return s.Awaiting == nil && s.Service == w.cfg.Service })
+		if g := w.agent.glanceFor(501); g.State != GlanceNotConnected || g.Reason != "This machine is not connected to a fleet." {
+			t.Errorf("%+v", g)
+		}
+	})
+}
+
+// A state from before states named their service is of the service in the
+// settings.
+func TestStateWithoutService(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		before := moved(t, w, "")
+		if service, enrolled, err := EnrolledWith(w.cfg); err != nil || !enrolled || service != w.cfg.Service {
+			t.Errorf("enrolled with %q %t %v", service, enrolled, err)
+		}
+		w.start(0)
+		if s := w.agent.store.get(); s.Service != w.cfg.Service || s.HostID != before.HostID {
+			t.Errorf("%+v", s)
+		}
+		if o := w.agent.overview(); !o.Enrolled {
+			t.Errorf("%+v", o)
+		}
+	})
 }
 
 func TestEnrolledWith(t *testing.T) {
@@ -561,6 +660,11 @@ func TestEnrolledWith(t *testing.T) {
 	s = State{HostID: "h"}
 	if was := s.of("https://fleet.test"); was != "" || s.HostID != "h" || s.Service != "https://fleet.test" {
 		t.Errorf("%q %+v", was, s)
+	}
+	s = State{Service: "https://old.test", HostID: "h"}
+	if s.enrolledWith("https://fleet.test") || !s.enrolledWith("https://old.test") || s.elsewhere("https://fleet.test") != "https://old.test" ||
+		s.elsewhere("https://old.test") != "" {
+		t.Errorf("%+v", s)
 	}
 }
 

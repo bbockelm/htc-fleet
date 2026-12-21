@@ -535,6 +535,8 @@ func describe(w io.Writer, o *agent.Overview) {
 		say("Paused by you. To take work again: sudo htc-zygote resume")
 	case o.Revoked:
 		say("%s has removed this machine. Nothing runs.", o.Service)
+	case o.EnrolledElsewhere != "":
+		say("Enrolled with %s. The settings name %s, which has yet to answer; until it does, what runs goes on.", o.EnrolledElsewhere, o.Service)
 	case !o.Enrolled && o.Awaiting != nil:
 		say("%s", awaiting(o.Awaiting))
 	case !o.Enrolled:
@@ -550,7 +552,7 @@ func describe(w io.Writer, o *agent.Overview) {
 		say("%s", now)
 	}
 	problems(say, o)
-	if o.ServiceProblem != "" && (o.Enrolled || o.Awaiting != nil && o.Awaiting.Ended == "") {
+	if o.ServiceProblem != "" && (o.Enrolled || o.EnrolledElsewhere != "" || o.Awaiting != nil && o.Awaiting.Ended == "") {
 		say("Service: %s", o.ServiceProblem)
 		if o.OfflineLimitHours > 0 && o.OfflineHours > 0.05 {
 			say("It has been out of reach for %.1f hours. After %.0f, everything stops.", o.OfflineHours, o.OfflineLimitHours)

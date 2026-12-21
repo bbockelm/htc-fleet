@@ -101,21 +101,11 @@ func (c *connector) run(ctx context.Context, address string, uid int) error {
 	if loadErr == nil && !setUp && now.administered() {
 		return fmt.Errorf("this machine's settings name another fleet, which they keep: %s, in %s", now.service, now.from)
 	}
-	switch o, err := c.status(ctx); {
-	case err == nil && o.Enrolled && !o.Revoked && o.Service != service:
-		return connectedElsewhere(o.Service)
-	case err == nil && o.Enrolled && !o.Revoked && setUp:
-		say("This machine is connected to %s.", service)
-		return nil
-	case err != nil:
-		// The agent does not answer: its state says.
-		was, enrolled, err := c.enrolled()
-		if err != nil {
-			return err
+	if connected, err := c.connected(ctx, service, setUp); err != nil || connected {
+		if connected {
+			say("This machine is connected to %s.", service)
 		}
-		if enrolled && was != service {
-			return connectedElsewhere(was)
-		}
+		return err
 	}
 	if err := c.probe(ctx, service); err != nil {
 		return fmt.Errorf("%w; nothing on this machine was changed", err)
@@ -144,6 +134,32 @@ func (c *connector) run(ctx context.Context, address string, uid int) error {
 		return nil
 	}
 	return c.begin(ctx, service, uid)
+}
+
+// connected reports whether this machine is connected to service already,
+// which is set up if the settings name it, and refuses if it is connected
+// to another: by the agent's word or, if it does not answer, by its state.
+func (c *connector) connected(ctx context.Context, service string, setUp bool) (bool, error) {
+	o, err := c.status(ctx)
+	if err != nil {
+		was, enrolled, err := c.enrolled()
+		switch {
+		case err != nil:
+			return false, err
+		case enrolled && was != service:
+			return false, connectedElsewhere(was)
+		}
+		return false, nil
+	}
+	switch {
+	case o.Enrolled && !o.Revoked && o.Service != service:
+		return false, connectedElsewhere(o.Service)
+	case o.EnrolledElsewhere != "" && o.EnrolledElsewhere != service:
+		// The settings name another service, which has yet to say that it
+		// knows this machine.
+		return false, connectedElsewhere(o.EnrolledElsewhere)
+	}
+	return o.Enrolled && !o.Revoked && setUp, nil
 }
 
 // begin starts the enrollment, which goes on by itself, and says how it

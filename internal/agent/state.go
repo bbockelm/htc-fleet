@@ -14,7 +14,10 @@ import (
 // keep their meaning.
 type State struct {
 	// Service is the fleet that HostID, Revoked and Awaiting are of. A state
-	// without it is of the service in the settings when it is read.
+	// without it is of the service in the settings when it is read. Once
+	// the settings name another, the state stays as it is until that service
+	// answers: it becomes the new service's if the service knows this
+	// machine, and is dropped if it does not.
 	Service string `json:"service,omitempty"`
 	HostID  string `json:"host_id,omitempty"`
 	Revoked bool   `json:"revoked,omitempty"`
@@ -60,6 +63,20 @@ type Awaiting struct {
 	Until  time.Time `json:"until,omitzero"`  // when staff's time runs out, by this machine's clock
 	// Ended is api.HostRefused or api.HostLapsed if staff did not approve it.
 	Ended string `json:"ended,omitempty"`
+}
+
+// enrolledWith reports whether the machine is enrolled with service.
+func (s *State) enrolledWith(service string) bool {
+	return s.HostID != "" && !s.Revoked && s.Service == service
+}
+
+// elsewhere returns the service that the machine is enrolled with, if it is
+// one other than service.
+func (s *State) elsewhere(service string) string {
+	if s.HostID == "" || s.Revoked || s.Service == service {
+		return ""
+	}
+	return s.Service
 }
 
 // of makes the state that of service. What the machine was to another

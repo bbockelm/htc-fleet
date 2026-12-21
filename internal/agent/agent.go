@@ -154,17 +154,21 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	if transport == nil {
 		transport = cfg.transport()
 	}
-	a.fleet = newFleet(cfg.Service, transport, key, hidden, func() bool { return a.store.get().HostID != "" })
+	a.fleet = newFleet(cfg.Service, transport, key, hidden, func() bool { s := a.store.get(); return s.enrolledWith(cfg.Service) })
 	if a.store, err = openStore(cfg.stateDir); err != nil {
 		return nil, err
 	}
-	if s := a.store.get(); s.Service != cfg.Service {
-		was := ""
-		if err := a.store.update(func(s *State) { was = s.of(cfg.Service) }); err != nil {
+	switch s := a.store.get(); {
+	case s.Service == "":
+		if err := a.store.update(func(s *State) { s.of(cfg.Service) }); err != nil {
 			a.log.Error("could not save the state", "error", err)
 		}
-		if was != "" {
-			a.log.Warn("the settings name another service; this machine is not enrolled with it", "was", was, "service", cfg.Service)
+	case s.Service != cfg.Service && (s.HostID != "" || s.Awaiting != nil):
+		a.log.Warn("the settings name another service; this machine is enrolled with it once it knows this machine",
+			"was", s.Service, "service", cfg.Service, "host", s.HostID)
+	case s.Service != cfg.Service:
+		if err := a.store.update(func(s *State) { s.of(cfg.Service) }); err != nil {
+			a.log.Error("could not save the state", "error", err)
 		}
 	}
 	if a.offline, err = openOffline(cfg.stateDir, opts.Clock); err != nil {
@@ -195,7 +199,7 @@ func (a *Agent) build(opts Options) error {
 	a.sender.changed = func() { notify(a.problems) }
 	a.sender.admitted = func() bool {
 		s := a.store.get()
-		return s.HostID != "" && !s.Revoked
+		return s.enrolledWith(cfg.Service)
 	}
 	var logs *collector
 	if cfg.sendsLogs() {
@@ -423,6 +427,7 @@ func (a *Agent) sync(ctx context.Context) {
 		a.note(err)
 		if err != nil {
 			a.refusedBy(err)
+			a.unknownHere(err)
 			a.log.Warn("could not ask the service", "error", err)
 			if s := a.store.get(); s.HostID != "" {
 				away, _ := a.offline.time()
@@ -470,7 +475,7 @@ func (a *Agent) startWaiting(id string) bool {
 		}
 		a.log.Info("accepted by its owner; waiting for staff to approve this machine", "host", id)
 		a.trail.record(auditAwaiting, audit.AppEvent{Subject: id})
-		s.HostID, s.Revoked, s.Applied = "", false, ""
+		s.HostID, s.Revoked, s.Applied, s.Service = "", false, "", a.cfg.Service
 		s.Desired, s.Good, s.Trial, s.Failed = nil, nil, nil, nil
 		s.Awaiting = &Awaiting{HostID: id}
 	})
@@ -495,10 +500,14 @@ func (a *Agent) awaitStaff(ctx context.Context) {
 		switch code := errorCode(err); {
 		case err == nil && st != nil:
 			have = st.State
+			a.heardFrom()
 			a.standing(st)
 		case err == nil:
+			a.heardFrom()
 		case isRevoked(err):
 			a.refusedBy(err)
+			return
+		case a.unknownHere(err):
 			return
 		case s.Awaiting.lapsed():
 			// Staff's time ran out while nobody heard the answer.
@@ -579,13 +588,14 @@ func (a *Agent) accept(d *api.Desired, admitted bool) {
 	id := a.fleet.hostID
 	a.fleet.mu.Unlock()
 	s := a.store.get()
-	if d == nil && !s.Revoked && s.HostID == id {
+	same := !s.Revoked && s.HostID == id && s.Service == a.cfg.Service
+	if d == nil && same {
 		return
 	}
 	if d != nil && s.Desired != nil && reflect.DeepEqual(*d, *s.Desired) {
 		d = nil
 	}
-	if d == nil && !s.Revoked && s.HostID == id {
+	if d == nil && same {
 		return
 	}
 	waits := false
@@ -593,6 +603,7 @@ func (a *Agent) accept(d *api.Desired, admitted bool) {
 		if waits = s.waiting() && !admitted; waits {
 			return
 		}
+		a.confirm(s, id)
 		if s.Revoked || s.HostID != id {
 			a.trail.record(auditEnrolled, audit.AppEvent{Subject: id})
 		}
@@ -624,6 +635,51 @@ func (a *Agent) accept(d *api.Desired, admitted bool) {
 	}
 }
 
+// confirm makes a state of another service that of the service in the
+// settings, which let this machine in as id. What it runs stays if the
+// service knows it as it was.
+func (a *Agent) confirm(s *State, id string) {
+	switch {
+	case s.Service == a.cfg.Service:
+	case s.HostID == id:
+		a.log.Info("the service in the settings knows this machine", "was", s.Service, "service", a.cfg.Service, "host", id)
+		s.Service = a.cfg.Service
+	default:
+		a.log.Warn("the service in the settings knows this machine as another", "was", s.Service, "host", s.HostID, "now", id)
+		s.of(a.cfg.Service)
+	}
+}
+
+// heardFrom notes that the service in the settings answered this machine.
+func (a *Agent) heardFrom() {
+	if s := a.store.get(); s.Service == a.cfg.Service {
+		return
+	}
+	a.fleet.mu.Lock()
+	id := a.fleet.hostID
+	a.fleet.mu.Unlock()
+	a.update(func(s *State) { a.confirm(s, id) })
+}
+
+// unknownHere drops a state of another service once the service in the
+// settings does not know this machine, which then needs enrolling. It
+// reports whether it did.
+func (a *Agent) unknownHere(err error) bool {
+	if code := errorCode(err); code != errInvalidClient && code != errUnauthorized {
+		return false
+	}
+	was := ""
+	a.update(func(s *State) {
+		if s.Service != a.cfg.Service {
+			was = s.of(a.cfg.Service)
+		}
+	})
+	if was != "" {
+		a.log.Warn("the service in the settings does not know this machine; enroll it there", "was", was, "service", a.cfg.Service)
+	}
+	return was != ""
+}
+
 // refusedBy stops everything if the service has removed this host.
 func (a *Agent) refusedBy(err error) {
 	if !isRevoked(err) || a.store.get().Revoked {
@@ -635,7 +691,7 @@ func (a *Agent) refusedBy(err error) {
 			a.log.Error("the service has removed this machine")
 			a.trail.record(auditRevoked, audit.AppEvent{Subject: s.HostID})
 		}
-		s.Revoked, s.HostID, s.Applied = true, "", ""
+		s.Revoked, s.HostID, s.Applied, s.Service = true, "", "", a.cfg.Service
 		s.Desired, s.Good, s.Trial, s.Failed, s.Awaiting = nil, nil, nil, nil, nil
 	})
 }
@@ -718,7 +774,7 @@ func (a *Agent) reportLoop(ctx context.Context) {
 	var problemsAt time.Time // when a change of the problems last brought a report
 	for {
 		wait := 5 * time.Minute
-		if s := a.store.get(); s.HostID != "" && !s.Revoked {
+		if s := a.store.get(); s.enrolledWith(a.cfg.Service) {
 			st := a.status(a.cfg.describe(machine))
 			if err := a.fleet.report(ctx, &st); err != nil {
 				a.refusedBy(err)
