@@ -30,7 +30,7 @@ export function PublicLeaderboard() {
   );
   return (
     <Page title="Leaderboard" actions={<Segmented label="Show" value={unit} options={units} onChange={switchTo} />}>
-      <p className="text-sm text-muted">Computers lent to research computing through CHTC’s pool, ranked by the computing they gave to research.</p>
+      <p className="text-sm text-muted">Computers lent to research computing, ranked by the computing they gave to research.</p>
       {unit === 'people' ? <People period={period} by={by} choices={choices} /> : <Groups unit={unit} period={period} by={by} choices={choices} />}
     </Page>
   );

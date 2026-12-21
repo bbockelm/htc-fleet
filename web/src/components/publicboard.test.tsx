@@ -54,7 +54,7 @@ describe('PublicLeaderboard', () => {
     expect(session).not.toHaveBeenCalled();
     expect(peopleBoard).not.toHaveBeenCalled();
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Leaderboard');
-    expect(screen.getByText('Computers lent to research computing through CHTC’s pool, ranked by the computing they gave to research.')).toBeVisible();
+    expect(screen.getByText('Computers lent to research computing, ranked by the computing they gave to research.')).toBeVisible();
     expect(names()).toEqual(['Chen Lab GPU crew', 'A contributor', 'A contributor']);
     // The fleet's totals for the period.
     const tiles = screen.getAllByRole('term').map((t) => `${t.textContent}: ${t.nextElementSibling?.textContent}`);
