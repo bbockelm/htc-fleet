@@ -43,43 +43,61 @@ func ListenConsole(cfg *Config) (net.Listener, error) {
 
 // ServeConsole answers on the console socket until the listener closes.
 func ServeConsole(ln net.Listener, h http.Handler) *http.Server {
-	return serveConsole(ln, h, consoleConns, 10*time.Second)
+	return serveConsole(ln, h, consoleConns, 10*time.Second, atScreen(ConsoleUser))
+}
+
+// atScreen reports whether uid is the user that consoleUser names.
+func atScreen(consoleUser func() (int, error)) func(uid int) bool {
+	return func(uid int) bool {
+		at, err := consoleUser()
+		return err == nil && at > 0 && uid == at
+	}
 }
 
 // consoleConns is how many connections the console socket takes at once.
 const consoleConns = 16
 
-// serveConsole answers at most conns connections at once, and closes each
-// that is quiet for limit.
-func serveConsole(ln net.Listener, h http.Handler, conns int, limit time.Duration) *http.Server {
+// serveConsole answers at most conns connections at once, from users that
+// admit lets in, and closes each that is quiet for limit. A connection from
+// anybody else is closed at once.
+func serveConsole(ln net.Listener, h http.Handler, conns int, limit time.Duration, admit func(uid int) bool) *http.Server {
 	server := &http.Server{Handler: h, ReadHeaderTimeout: limit, ReadTimeout: limit, WriteTimeout: limit, IdleTimeout: limit,
 		ConnContext: withPeer}
 	go func() {
-		_ = server.Serve(&limitedListener{Listener: ln, slots: make(chan struct{}, conns), closed: make(chan struct{})})
+		_ = server.Serve(&limitedListener{Listener: ln, admit: admit, slots: make(chan struct{}, conns), closed: make(chan struct{})})
 	}()
 	return server
 }
 
-// limitedListener holds at most cap(slots) connections open at once.
+// limitedListener holds at most cap(slots) connections open at once, from
+// the users that admit lets in.
 type limitedListener struct {
 	net.Listener
+	admit  func(uid int) bool
 	slots  chan struct{}
 	closed chan struct{}
 	once   sync.Once
 }
 
 func (l *limitedListener) Accept() (net.Conn, error) {
-	select {
-	case l.slots <- struct{}{}:
-	case <-l.closed:
-		return nil, net.ErrClosed
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		uid := connPeer(c)
+		if !l.admit(uid) {
+			_ = c.Close()
+			continue
+		}
+		select {
+		case l.slots <- struct{}{}:
+		case <-l.closed:
+			_ = c.Close()
+			return nil, net.ErrClosed
+		}
+		return &limitedConn{Conn: c, uid: uid, release: func() { <-l.slots }}, nil
 	}
-	c, err := l.Listener.Accept()
-	if err != nil {
-		<-l.slots
-		return nil, err
-	}
-	return &limitedConn{Conn: c, release: func() { <-l.slots }}, nil
 }
 
 func (l *limitedListener) Close() error {
@@ -89,6 +107,7 @@ func (l *limitedListener) Close() error {
 
 type limitedConn struct {
 	net.Conn
+	uid     int // at the other end
 	once    sync.Once
 	release func()
 }
@@ -103,10 +122,16 @@ type peerKey struct{}
 // withPeer notes who is at the other end of a connection: their user ID, or
 // -1 if that cannot be told.
 func withPeer(ctx context.Context, c net.Conn) context.Context {
-	uid := -1
 	if lc, ok := c.(*limitedConn); ok {
-		c = lc.Conn
+		return context.WithValue(ctx, peerKey{}, lc.uid)
 	}
+	return context.WithValue(ctx, peerKey{}, connPeer(c))
+}
+
+// connPeer is the user ID at the other end of c, or -1 if that cannot be
+// told.
+func connPeer(c net.Conn) int {
+	uid := -1
 	if uc, ok := c.(*net.UnixConn); ok {
 		if raw, err := uc.SyscallConn(); err == nil {
 			_ = raw.Control(func(fd uintptr) {
@@ -116,7 +141,7 @@ func withPeer(ctx context.Context, c net.Conn) context.Context {
 			})
 		}
 	}
-	return context.WithValue(ctx, peerKey{}, uid)
+	return uid
 }
 
 func peerOf(ctx context.Context) int {
@@ -197,6 +222,9 @@ type Glance struct {
 	Reason      string `json:"reason"`
 	Note        string `json:"note,omitempty"` // something wrong that does not stop the work
 	MachinePage string `json:"machine_page,omitempty"`
+	// EnrolledElsewhere is the service that the machine is connected to
+	// while Service has yet to say that it knows the machine.
+	EnrolledElsewhere string `json:"enrolled_elsewhere,omitempty"`
 	// PausedBy says who made the owner's pause, if there is one:
 	// PausedByYou, PausedByOther or PausedByAdministrator.
 	PausedBy string `json:"paused_by,omitempty"`
@@ -227,7 +255,7 @@ type Connecting struct {
 
 // glance makes an Overview plain, for uid at the screen.
 func glance(o *Overview, uid int) Glance {
-	g := Glance{Service: o.Service, Connected: o.Enrolled && !o.Revoked}
+	g := Glance{Service: o.Service, Connected: o.Enrolled && !o.Revoked, EnrolledElsewhere: o.EnrolledElsewhere}
 	if g.Connected && o.HostID != "" && strings.HasPrefix(o.Service, "https://") {
 		g.MachinePage = strings.TrimRight(o.Service, "/") + "/machines/" + o.HostID
 	}

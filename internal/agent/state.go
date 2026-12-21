@@ -23,7 +23,8 @@ type State struct {
 	Revoked bool   `json:"revoked,omitempty"`
 	Paused  bool   `json:"paused,omitempty"`
 	// ScreenPause is the user at the screen who paused, if the pause was
-	// made there; zero if root made it.
+	// made there; zero if root made it. An older version drops it when it
+	// writes the state, and the pause is then root's.
 	ScreenPause int `json:"screen_pause,omitempty"`
 
 	// MaxEpoch is the highest epoch of any release that has run here.

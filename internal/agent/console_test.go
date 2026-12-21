@@ -103,11 +103,13 @@ func TestConsoleSocket(t *testing.T) {
 	var mu sync.Mutex
 	console, consoleErr := me, error(nil)
 	fake := &fakeConsoleAgent{}
-	server := ServeConsole(ln, consoleHandler(fake, func() (int, error) {
+	// Everybody gets through to the handler, which answers only the user at
+	// the screen.
+	server := serveConsole(ln, consoleHandler(fake, func() (int, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		return console, consoleErr
-	}))
+	}), consoleConns, 10*time.Second, func(int) bool { return true })
 	t.Cleanup(func() { _ = server.Close() })
 	c := consoleClient(cfg.ConsoleSocket())
 	at := func(uid int, err error) {
@@ -521,7 +523,7 @@ func TestDomainMove(t *testing.T) {
 		if o.Enrolled || o.EnrolledElsewhere != "https://old.test" || o.HostID != before.HostID {
 			t.Errorf("unanswered: %+v", o)
 		}
-		if g := w.agent.glanceFor(501); g.Connected || g.Reason != "Checking that the fleet knows this machine." {
+		if g := w.agent.glanceFor(501); g.Connected || g.Reason != "Checking that the fleet knows this machine." || g.EnrolledElsewhere != "https://old.test" {
 			t.Errorf("%+v", g)
 		}
 		if !w.runs("ep", "1") {
@@ -730,9 +732,24 @@ func TestConsoleLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := consoleHandler(&fakeConsoleAgent{}, func() (int, error) { return os.Getuid(), nil })
-	server := serveConsole(ln, h, 2, 2*time.Second)
+	var admitted atomic.Bool
+	server := serveConsole(ln, h, 2, 2*time.Second, func(uid int) bool { return admitted.Load() && uid == os.Getuid() })
 	t.Cleanup(func() { _ = server.Close() })
 	var d net.Dialer
+	// Anybody but the user at the screen is closed at once, and takes no
+	// place.
+	for range 3 {
+		c, err := d.DialContext(t.Context(), "unix", cfg.ConsoleSocket())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Errorf("not closed: %v", err)
+		}
+	}
+	admitted.Store(true)
 	quiet := make([]net.Conn, 2)
 	for i := range quiet {
 		if quiet[i], err = d.DialContext(t.Context(), "unix", cfg.ConsoleSocket()); err != nil {
@@ -808,5 +825,99 @@ func TestProbe(t *testing.T) {
 				t.Errorf("%v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+// The service in the settings knows the machine as another host, and wants
+// what the old state held: the old releases go, and what it wants runs.
+func TestMoveToAnotherHostSameDesired(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		moved(t, w, "https://old.test")
+		path := filepath.Join(w.cfg.stateDir, "state.json")
+		var s State
+		if err := readJSON(path, &s); err != nil {
+			t.Fatal(err)
+		}
+		s.HostID = "h-old-other"
+		if err := writeJSON(path, s); err != nil {
+			t.Fatal(err)
+		}
+		w.start(0)
+		w.until("the new service's state", 10*time.Minute, func() bool { return w.agent.store.get().Service == w.cfg.Service })
+		time.Sleep(30 * time.Minute)
+		if got := w.agent.store.get(); got.Desired == nil || got.HostID == "h-old-other" {
+			t.Errorf("%+v", got)
+		}
+		if !w.runs("ep", "1") {
+			t.Errorf("version 1 does not run 30 minutes after the move")
+		}
+	})
+}
+
+// A machine that waits for staff when the settings move to another address
+// of the same service goes on waiting there, as the same host.
+func TestAwaitingDomainMove(t *testing.T) {
+	awaitingWorld(t, func(t *testing.T, w *world) {
+		w.start(0)
+		w.enrollFor(func(ev EnrollEvent) {
+			if ev.Code != nil {
+				_ = w.fleet.Decide(ev.Code.UserCode, true)
+			}
+			if ev.Awaiting != nil {
+				w.stop()
+			}
+		})
+		<-w.gone
+		w.stop = nil
+		path := filepath.Join(w.cfg.stateDir, "state.json")
+		var s State
+		if err := readJSON(path, &s); err != nil {
+			t.Fatal(err)
+		}
+		if s.Awaiting == nil {
+			t.Fatalf("%+v", s)
+		}
+		s.Service = "https://old.test"
+		if err := writeJSON(path, s); err != nil {
+			t.Fatal(err)
+		}
+		before := len(w.raw(auditAwaiting))
+		w.start(0)
+		w.until("the new address's state", 30*time.Minute, func() bool { return w.agent.store.get().Service == w.cfg.Service })
+		time.Sleep(30 * time.Minute)
+		got := w.agent.store.get()
+		if got.Awaiting == nil || got.Awaiting.HostID != s.Awaiting.HostID || got.Awaiting.Owner != s.Awaiting.Owner {
+			t.Errorf("%+v", got.Awaiting)
+		}
+		if n := len(w.raw(auditAwaiting)); n != before {
+			t.Errorf("waits again: %d records, %d before", n, before)
+		}
+	})
+}
+
+// Staff of the old service turned the machine down: that is not kept for
+// the service in the settings.
+func TestRefusedByAnotherFleet(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		if err := writeJSON(filepath.Join(w.cfg.stateDir, "state.json"),
+			State{Service: "https://old.test", Awaiting: &Awaiting{HostID: "h-old", Ended: api.HostRefused}}); err != nil {
+			t.Fatal(err)
+		}
+		w.setOffline(true)
+		w.start(0)
+		if s := w.agent.store.get(); s.Awaiting != nil || s.Service != w.cfg.Service {
+			t.Errorf("%+v", s)
+		}
+		if g := w.agent.glanceFor(501); g.Reason != "This machine is not connected to a fleet." {
+			t.Errorf("%+v", g)
+		}
+	})
+}
+
+// Only the user logged in at the screen gets a place on the console socket.
+func TestAtScreen(t *testing.T) {
+	at := func(uid int, err error) func(int) bool { return atScreen(func() (int, error) { return uid, err }) }
+	if !at(501, nil)(501) || at(501, nil)(502) || at(0, nil)(0) || at(-1, errors.New("none"))(-1) || at(501, errors.New("none"))(501) {
+		t.Error("let in the wrong user")
 	}
 }

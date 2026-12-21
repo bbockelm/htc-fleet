@@ -163,7 +163,7 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 		if err := a.store.update(func(s *State) { s.of(cfg.Service) }); err != nil {
 			a.log.Error("could not save the state", "error", err)
 		}
-	case s.Service != cfg.Service && (s.HostID != "" || s.Awaiting != nil):
+	case s.Service != cfg.Service && (s.HostID != "" || s.waiting()):
 		a.log.Warn("the settings name another service; this machine is enrolled with it once it knows this machine",
 			"was", s.Service, "service", cfg.Service, "host", s.HostID)
 	case s.Service != cfg.Service:
@@ -589,13 +589,7 @@ func (a *Agent) accept(d *api.Desired, admitted bool) {
 	a.fleet.mu.Unlock()
 	s := a.store.get()
 	same := !s.Revoked && s.HostID == id && s.Service == a.cfg.Service
-	if d == nil && same {
-		return
-	}
-	if d != nil && s.Desired != nil && reflect.DeepEqual(*d, *s.Desired) {
-		d = nil
-	}
-	if d == nil && same {
+	if same && (d == nil || s.Desired != nil && reflect.DeepEqual(*d, *s.Desired)) {
 		return
 	}
 	waits := false
@@ -603,7 +597,11 @@ func (a *Agent) accept(d *api.Desired, admitted bool) {
 		if waits = s.waiting() && !admitted; waits {
 			return
 		}
+		// What another service wanted may be gone now.
 		a.confirm(s, id)
+		if d != nil && s.Desired != nil && reflect.DeepEqual(*d, *s.Desired) {
+			d = nil
+		}
 		if s.Revoked || s.HostID != id {
 			a.trail.record(auditEnrolled, audit.AppEvent{Subject: id})
 		}
@@ -641,7 +639,7 @@ func (a *Agent) accept(d *api.Desired, admitted bool) {
 func (a *Agent) confirm(s *State, id string) {
 	switch {
 	case s.Service == a.cfg.Service:
-	case s.HostID == id:
+	case s.HostID == id || s.HostID == "" && s.Awaiting != nil && s.Awaiting.HostID == id:
 		a.log.Info("the service in the settings knows this machine", "was", s.Service, "service", a.cfg.Service, "host", id)
 		s.Service = a.cfg.Service
 	default:
