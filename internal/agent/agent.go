@@ -669,7 +669,7 @@ func (a *Agent) reportLoop(ctx context.Context) {
 	for {
 		wait := 5 * time.Minute
 		if s := a.store.get(); s.HostID != "" && !s.Revoked {
-			st := a.status(a.cfg.describeWindows(machine))
+			st := a.status(a.cfg.describe(machine))
 			if err := a.fleet.report(ctx, &st); err != nil {
 				a.refusedBy(err)
 				wait = b.next()
