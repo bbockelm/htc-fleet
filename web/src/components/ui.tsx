@@ -90,6 +90,7 @@ const names: Record<string, string> = {
   new: 'Not connected yet',
   offline: 'Offline',
   refused: 'Refused',
+  stopped: 'Stopped',
   'rolled-back': 'Rolled back',
   failed: 'Failing',
   suspended: 'Suspended',

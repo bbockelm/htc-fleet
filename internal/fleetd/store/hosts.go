@@ -49,6 +49,9 @@ type Host struct {
 	// Distress is the last report of its Windows side, without its log, or
 	// nil.
 	Distress *Distress
+	// Stopped says why the service stopped sending the release that the host
+	// ran before, if it did and was told nothing to run in its place.
+	Stopped string
 }
 
 // Value is a value set for one host.
@@ -65,7 +68,8 @@ const hostColumns = `id, label, (SELECT public_key FROM clients WHERE clients.id
 	status_at, seen_at, source_ip, offered, offered_at, created_at, revoked_at,
 	(SELECT json_group_array(json_object('name', name, 'value', value, 'by_staff', by_staff, 'by', set_by, 'at', set_at, 'principal', set_by_principal))
 		FROM host_values WHERE host_id = hosts.id),
-	COALESCE((SELECT json_object('at', at, 'claimed', claimed_at, 'problem', problem) FROM distress WHERE host_id = hosts.id ORDER BY id DESC LIMIT 1), '')`
+	COALESCE((SELECT json_object('at', at, 'claimed', claimed_at, 'problem', problem) FROM distress WHERE host_id = hosts.id ORDER BY id DESC LIMIT 1), ''),
+	COALESCE((SELECT stopped FROM host_desired WHERE host_id = hosts.id), '')`
 
 func scanHost(scan func(...any) error) (*Host, error) {
 	h := &Host{Values: map[string]Value{}}
@@ -73,7 +77,7 @@ func scanHost(scan func(...any) error) (*Host, error) {
 	var machine, status, values, distress string
 	var statusAt, seen, offered, created, revoked int64
 	if err := scan(&h.ID, &h.Label, &pub, &h.Thumbprint, &h.State, &h.Owner, &h.OwnerName, &h.Profile, &h.Suspended, &h.AutoUpdate,
-		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked, &values, &distress); err != nil {
+		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked, &values, &distress, &h.Stopped); err != nil {
 		return nil, err
 	}
 	h.PublicKey = pub
@@ -527,7 +531,9 @@ func (s *Store) Events(ctx context.Context, id string, limit int) ([]HostEvent, 
 // was in force when it was first told that release with those values. A host
 // that is told the same release with the same values again keeps the commit
 // it had, also none: what hosts were told before commits were kept has none.
-func (s *Store) SaveDesired(ctx context.Context, id string, d *api.Desired, commit string) error {
+// stopped says why the host was told to stop the release it ran before, or is
+// empty; it becomes the host's Stopped.
+func (s *Store) SaveDesired(ctx context.Context, id string, d *api.Desired, commit, stopped string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		var text, was string
 		err := t.QueryRowContext(ctx, `SELECT desired, commit_id FROM host_desired WHERE host_id = ?`, id).Scan(&text, &was)
@@ -540,8 +546,9 @@ func (s *Store) SaveDesired(ctx context.Context, id string, d *api.Desired, comm
 				commit = was
 			}
 		}
-		_, err = t.ExecContext(ctx, `INSERT INTO host_desired (host_id, desired, commit_id) VALUES (?,?,?)
-			ON CONFLICT (host_id) DO UPDATE SET desired = excluded.desired, commit_id = excluded.commit_id`, id, toJSON(d), commit)
+		_, err = t.ExecContext(ctx, `INSERT INTO host_desired (host_id, desired, commit_id, stopped) VALUES (?,?,?,?)
+			ON CONFLICT (host_id) DO UPDATE SET desired = excluded.desired, commit_id = excluded.commit_id, stopped = excluded.stopped`,
+			id, toJSON(d), commit, stopped)
 		return err
 	})
 }

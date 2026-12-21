@@ -262,3 +262,42 @@ func TestSample(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 }
+
+// The service's address is written one way, the way endorsements are
+// compared with it.
+func TestOrigin(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://fleet.example.org":       "https://fleet.example.org",
+		"https://Fleet.Example.org/":      "https://fleet.example.org",
+		"https://fleet.example.org:443":   "https://fleet.example.org",
+		"https://fleet.example.org.":      "https://fleet.example.org",
+		"https://FLEET.example.org.:443/": "https://fleet.example.org",
+		"https://fleet.example.org:8443":  "https://fleet.example.org:8443",
+		"https://[2001:DB8::1]:443":       "https://[2001:db8::1]",
+		"http://LocalHost.:80":            "http://localhost",
+		"http://localhost:8080/":          "http://localhost:8080",
+		"http://[::1]":                    "http://[::1]",
+		"https://fleet.example.org/a":     "",
+		"https://fleet.example.org/?":     "",
+		"https://user@fleet.example.org":  "",
+		"https://.":                       "",
+		"ftp://fleet.example.org":         "",
+		"%":                               "",
+	} {
+		got, err := Origin(in)
+		if want == "" {
+			if err == nil {
+				t.Errorf("%s: %s", in, got)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Errorf("%s: %q, %v; want %q", in, got, err, want)
+		}
+		if strings.HasPrefix(in, "https:") {
+			if a, err := release.FleetAddress(in); err != nil || a != got {
+				t.Errorf("%s: endorsements compare %q, %v", in, a, err)
+			}
+		}
+	}
+}

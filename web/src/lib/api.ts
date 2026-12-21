@@ -500,6 +500,7 @@ export interface Release {
   digest: string;
   key_id: string;
   machines: number;
+  problem?: string; // why it cannot be sent to machines
 }
 
 export interface Profile {
@@ -532,6 +533,7 @@ export interface Configuration {
   held?: Impact[];
   refusals?: Refusal[];
   notifications: Notifications;
+  notes?: string[]; // what is wrong in the commit that does not refuse it
 }
 
 /** Whether staff are told in Slack when something needs them. */
@@ -559,6 +561,7 @@ export interface BranchPreview {
   held?: Impact[];
   releases?: Release[];
   profiles?: Profile[];
+  notes?: string[];
 }
 
 export interface Updates {

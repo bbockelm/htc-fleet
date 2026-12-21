@@ -243,6 +243,9 @@ func (s *Server) describe(h *store.Host, a *assignment) webState {
 		return webState{"distress", "bad", "Windows reported a problem: " + distressed(h).Problem}
 	case a == nil:
 		return webState{"unknown", "busy", "There is no valid configuration yet. The machine keeps running its current software."}
+	case h.Stopped != "" && !a.ok():
+		return webState{"stopped", "bad", "Nothing runs: " + h.Stopped + ". It runs again when it can be sent its profile's release, which " +
+			"cannot be sent now: " + a.why() + "."}
 	case !a.fits():
 		return webState{"attention", "bad", "Its settings do not fit its profile: " + a.why() + ". It keeps its previous configuration."}
 	case !a.ok():
@@ -713,6 +716,8 @@ type webRelease struct {
 	Digest   string `json:"digest"`
 	KeyID    string `json:"key_id"`
 	Machines int    `json:"machines"`
+	// Problem says why it cannot be sent to machines, or is empty.
+	Problem string `json:"problem,omitempty"`
 }
 
 type webProfile struct {
@@ -751,7 +756,7 @@ func webSnapshot(snap *fleetrepo.Snapshot, hosts []*store.Host, defaultProfile s
 	releases, profiles := []webRelease{}, []webProfile{}
 	for _, n := range snap.ReleaseNames() {
 		r := snap.Releases[n]
-		releases = append(releases, webRelease{r.Name, r.Version, r.Epoch, r.Digest, r.Envelope.KeyID, perRelease[n]})
+		releases = append(releases, webRelease{r.Name, r.Version, r.Epoch, r.Digest, r.Envelope.KeyID, perRelease[n], snap.Untrusted(r, time.Now())})
 	}
 	for _, n := range snap.ProfileNames() {
 		p := snap.Profiles[n]
@@ -790,6 +795,7 @@ func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *req
 		}
 		out["commit"], out["since"] = snap.Commit, timeOrNil(info.Since)
 		out["releases"], out["profiles"], out["held"] = releases, profiles, held
+		out["notes"] = append([]string{}, snap.Notes(time.Now())...)
 	}
 	refusals, err := s.refusals(r.Context(), hosts)
 	if err != nil {
@@ -885,7 +891,7 @@ func (s *Server) webPreviewBranch(w http.ResponseWriter, r *http.Request, _ *req
 	}
 	releases, profiles := webSnapshot(snap, hosts, s.defaultProfile(snap))
 	writeJSON(w, http.StatusOK, map[string]any{"commit": commit, "changed": changed, "held": held,
-		"releases": releases, "profiles": profiles})
+		"releases": releases, "profiles": profiles, "notes": append([]string{}, snap.Notes(time.Now())...)})
 }
 
 func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
