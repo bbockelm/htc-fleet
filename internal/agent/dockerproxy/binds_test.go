@@ -2,6 +2,7 @@ package dockerproxy
 
 import (
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"net/http"
 	"path/filepath"
@@ -39,9 +40,7 @@ func (r *rig) sentMounts() ([]sentMount, []string) {
 
 // forgetDaemon makes the proxy ask Docker about itself again.
 func (r *rig) forgetDaemon() {
-	r.m.factsMu.Lock()
-	r.m.factsAt = time.Time{}
-	r.m.factsMu.Unlock()
+	r.m.Recheck()
 }
 
 // Each bind goes to Docker as a mount of the volume that the agent made of
@@ -200,29 +199,49 @@ func TestBindVolumesAreChecked(t *testing.T) {
 	}
 }
 
-// Docker before 26 mounts no path within a volume: a job may mount a bind's
-// path itself, and nothing below it.
+// Docker before 26 mounts no path within a volume, and drops those of the
+// containers it loads, as after it was downgraded: with it, a job's
+// container may have no binds, and none starts.
 func TestOldDockerTakesNoSubpaths(t *testing.T) {
 	r := newRig(t)
 	r.d.mu.Lock()
+	b := r.d.addLocked("made", true, map[string]any{"NetworkMode": "jobs"})
+	b.Image = "sha256:" + strings.Repeat("1", 64)
 	r.d.apiVersion = "1.44"
 	r.d.mu.Unlock()
 	r.forgetDaemon()
 	before := len(r.forwarded())
-	got := r.do("POST", api+"/containers/create", r.starter())
-	if got.status != http.StatusForbidden || !strings.Contains(got.body, "Docker 26 or later") {
-		t.Fatalf("%d %s", got.status, got.body)
+	whole := r.starter()
+	host(whole)["Binds"] = []string{r.execute + ":/execute"}
+	for name, body := range map[string]map[string]any{"below a bind": r.starter(), "a bind's path": whole} {
+		got := r.do("POST", api+"/containers/create", body)
+		if got.status != http.StatusForbidden || !strings.Contains(got.body, "Docker 26 or later") {
+			t.Fatalf("%s: %d %s", name, got.status, got.body)
+		}
+	}
+	if got := r.do("POST", api+"/containers/"+b.ID+"/start", nil); got.status != http.StatusForbidden || !strings.Contains(got.body, "Docker 26 or later") {
+		t.Fatalf("start: %d %s", got.status, got.body)
 	}
 	if len(r.forwarded()) != before {
 		t.Fatal("it reached Docker")
 	}
-	body := r.starter()
-	host(body)["Binds"] = []string{r.execute + ":/execute"}
-	if got := r.do("POST", api+"/containers/create", body); got.status != http.StatusCreated {
+	none := r.starter()
+	delete(host(none), "Binds")
+	delete(host(none), "Mounts")
+	if got := r.do("POST", api+"/containers/create", none); got.status != http.StatusCreated {
 		t.Fatalf("%d %s", got.status, got.body)
 	}
 	if p := r.lastForwarded().Path; p != api+"/containers/create" {
 		t.Errorf("Docker was asked %s", p)
+	}
+	// Once Docker is new enough again, and the proxy has asked it, the
+	// container starts.
+	r.d.mu.Lock()
+	r.d.apiVersion = "1.45"
+	r.d.mu.Unlock()
+	r.m.Recheck()
+	if got := r.do("POST", api+"/containers/"+b.ID+"/start", nil); got.status != http.StatusNoContent {
+		t.Fatalf("start: %d %s", got.status, got.body)
 	}
 }
 
@@ -314,5 +333,25 @@ func TestCreateQuery(t *testing.T) {
 	}
 	if q := r.lastForwarded().Query; q != "name=HTCJob1_0_slot1_1_PID9" {
 		t.Fatalf("Docker got %q", q)
+	}
+}
+
+// Once Docker cannot be reached, as while it restarts, perhaps as another
+// version, the proxy asks it again what it is before it goes by that.
+func TestUnreachableDockerIsAskedAgain(t *testing.T) {
+	root := t.TempDir()
+	m := New(filepath.Join(root, "docker.sock"), filepath.Join(root, "run"), slog.New(slog.DiscardHandler), nil)
+	m.facts, m.factsAt = daemonFacts{api: subpathAPI}, time.Now()
+	if _, err := m.daemon(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.lookup(t.Context(), "/info", &struct{}{}); err == nil {
+		t.Fatal("Docker was reached")
+	}
+	if _, err := m.daemon(t.Context()); err == nil {
+		t.Fatal("it went by what Docker said before")
+	}
+	if _, err := m.daemon(t.Context()); err == nil {
+		t.Fatal("it went by what Docker said before, the second time")
 	}
 }

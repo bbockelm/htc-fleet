@@ -22,9 +22,10 @@ import (
 type fakeJobSockets struct {
 	dir string
 
-	mu     sync.Mutex
-	served map[string]*dockerproxy.Policy
-	log    []string
+	mu       sync.Mutex
+	served   map[string]*dockerproxy.Policy
+	log      []string
+	rechecks int
 }
 
 func newFakeJobSockets(dir string) *fakeJobSockets {
@@ -69,6 +70,12 @@ func (f *fakeJobSockets) HandOff(time.Duration) []dockerproxy.Handed {
 	defer f.mu.Unlock()
 	f.log = append(f.log, "hand off")
 	return nil
+}
+
+func (f *fakeJobSockets) Recheck() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rechecks++
 }
 
 // ep is the policy of ep's socket, if it has one.
@@ -454,5 +461,44 @@ func TestDockerTooOldForJobs(t *testing.T) {
 			return w.runs("ep", "1") && w.jobSockets[0].Served("ep") && st != nil &&
 				slices.ContainsFunc(st.Components, func(s api.ComponentStatus) bool { return s.Name == "ep" && s.Error == "" })
 		})
+	})
+}
+
+// After Docker was downgraded below 26, a component with docker_jobs is
+// made again without its socket, and says so; the sockets ask Docker again
+// what it is.
+func TestDockerDowngradedForJobs(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		jobsWorld(w, func(string) {})
+		w.until("version 1 with the socket", 10*time.Minute, func() bool {
+			return w.runs("ep", "1") && w.jobSockets[0].Served("ep")
+		})
+		w.jobSockets[0].mu.Lock()
+		rechecks := w.jobSockets[0].rechecks
+		w.jobSockets[0].mu.Unlock()
+		w.docker.mu.Lock()
+		w.docker.version, w.docker.down = "25.0.3", true
+		w.docker.mu.Unlock()
+		time.Sleep(time.Minute)
+		w.docker.mu.Lock()
+		w.docker.down = false
+		w.docker.mu.Unlock()
+		w.until("version 1 without the socket", 2*time.Hour, func() bool {
+			st := w.fleet.Status()
+			return w.runs("ep", "1") && !w.jobSockets[0].Served("ep") && st != nil &&
+				slices.ContainsFunc(st.Components, func(s api.ComponentStatus) bool { return s.Name == "ep" && s.Error == noDockerJobs })
+		})
+		w.jobSockets[0].mu.Lock()
+		if w.jobSockets[0].rechecks == rechecks {
+			t.Error("the sockets were not told to ask Docker again")
+		}
+		w.jobSockets[0].mu.Unlock()
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		for _, m := range w.docker.running("ep").cfg.HostConfig.Mounts {
+			if m.Target == jobsMount {
+				t.Errorf("mounts %+v", m)
+			}
+		}
 	})
 }

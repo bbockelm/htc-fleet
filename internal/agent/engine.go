@@ -347,7 +347,7 @@ func (e *engine) watch(ctx context.Context) {
 		}
 		e.panics.Log(e.log, err)
 		e.log.Warn("lost the connection to Docker", "error", err)
-		e.do(ctx, func() { e.info = nil }) // it may come back as another version
+		e.do(ctx, e.forgetDocker)
 		e.wake()
 		if !sleep(ctx, 5*time.Second) {
 			return
@@ -674,7 +674,7 @@ func (e *engine) observe(ctx context.Context) ([]*box, []docker.Network, error) 
 	jobLabels, _ := e.jobLabelsAndNames()
 	list, err := componentContainers(ctx, e.docker, jobLabels, e.log)
 	if err != nil {
-		e.info = nil // it may come back as another version
+		e.forgetDocker()
 		return nil, nil, err
 	}
 	nets, err := e.docker.Networks(ctx, labelNetwork)
@@ -856,13 +856,24 @@ func (e *engine) keep(b *box) bool {
 	p := e.goal.plan.parts[b.name]
 	// A component that was told to drain takes no more work, so it is replaced
 	// even if it is wanted again.
-	return p != nil && p.hash == b.spec && e.record(b).Drain == nil && !e.lacksGPUs(b) && !e.lacksDockerJobs(b) && !e.holds(&b.meta)
+	return p != nil && p.hash == b.spec && e.record(b).Drain == nil && !e.lacksGPUs(b) && !e.otherDockerJobs(b, p) && !e.holds(&b.meta)
 }
 
-// lacksDockerJobs reports whether a container was made without its socket
-// for jobs, which Docker can serve now, as after Docker was updated.
-func (e *engine) lacksDockerJobs(b *box) bool {
-	return e.info != nil && e.info.AtLeast(jobsDocker) && e.record(b).NoDockerJobs
+// otherDockerJobs reports whether a container of a component with
+// docker_jobs was made without its socket for jobs, which Docker can serve
+// now, as after Docker was updated, or with it, which Docker can no longer
+// serve, as after it was downgraded.
+func (e *engine) otherDockerJobs(b *box, p *part) bool {
+	return e.info != nil && p.c.DockerJobs != nil && e.info.AtLeast(jobsDocker) == e.record(b).NoDockerJobs
+}
+
+// forgetDocker forgets what Docker is, as after the connection to it was
+// lost: it may come back as another version.
+func (e *engine) forgetDocker() {
+	e.info = nil
+	if e.jobs != nil {
+		e.jobs.Recheck()
+	}
 }
 
 // lacksGPUs reports whether a container was made without the GPUs it asks

@@ -29,6 +29,9 @@ type jobSockets interface {
 	Keep(components map[string]bool)
 	Close()
 	HandOff(limit time.Duration) []dockerproxy.Handed
+	// Recheck has the sockets ask Docker again what it is, as after the
+	// connection to it was lost.
+	Recheck()
 }
 
 // openJobSockets serves sockets below RUN/docker, and takes over those that

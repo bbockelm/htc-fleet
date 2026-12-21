@@ -77,10 +77,13 @@ type Manager struct {
 	maxStreams int32
 	bodyLimit  time.Duration
 
-	// What Docker last said of itself, and when.
+	// What Docker last said of itself, and when. recheck is set once
+	// Docker could not be reached, as while it restarts, perhaps as
+	// another version.
 	factsMu sync.Mutex
 	facts   daemonFacts
 	factsAt time.Time
+	recheck atomic.Bool
 
 	// stored, if set, keeps a listener with the service manager, so that
 	// it outlasts a crash of the agent; unstored forgets it.
@@ -93,17 +96,29 @@ type Manager struct {
 // each reason of each component.
 func New(upstream, dir string, log *slog.Logger, report func(Refusal)) *Manager {
 	var d net.Dialer
-	return &Manager{
+	m := &Manager{}
+	*m = Manager{
 		upstream: upstream, dir: dir, log: log, report: report,
 		client: &http.Client{Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return d.DialContext(ctx, "unix", upstream)
+				conn, err := d.DialContext(ctx, "unix", upstream)
+				if err != nil {
+					m.Recheck()
+				}
+				return conn, err
 			},
 			MaxIdleConns: 4, IdleConnTimeout: time.Minute,
 		}},
 		servers: map[string]*Server{}, inherited: map[string]*net.UnixListener{}, splices: map[*splice]bool{},
 		limiter: limiter{seen: map[string]*limited{}}, maxConns: maxConns, maxStreams: maxStreams, bodyLimit: bodyLimit,
 	}
+	return m
+}
+
+// Recheck makes the proxy ask Docker again what it is before it next
+// needs to know, as after Docker restarted.
+func (m *Manager) Recheck() {
+	m.recheck.Store(true)
 }
 
 // Server is one component's socket.
@@ -694,6 +709,15 @@ func (s *Server) routeContainer(ctx context.Context, req *http.Request, p *Polic
 	case m == http.MethodPost && slices.Contains([]string{"stop", "kill", "wait", "pause", "unpause", "resize"}, action):
 		return f, nil
 	case m == http.MethodPost && action == "start":
+		// Docker before 26 drops the paths within volumes of the containers
+		// it loads, as after it was downgraded, and mounts all of each.
+		facts, err := s.m.daemon(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if facts.api < subpathAPI {
+			return nil, refuse("a job's container may start only with Docker 26 or later")
+		}
 		image := func() (*imageInfo, error) { return s.inspectImage(ctx, c.Image) }
 		if err := p.startable(c, image, func(b Bind) error { return s.bindVolume(ctx, b) }); err != nil {
 			return nil, err
@@ -1044,6 +1068,9 @@ type daemonFacts struct {
 func (m *Manager) daemon(ctx context.Context) (daemonFacts, error) {
 	m.factsMu.Lock()
 	defer m.factsMu.Unlock()
+	if m.recheck.Swap(false) {
+		m.factsAt = time.Time{}
+	}
 	if !m.factsAt.IsZero() && time.Since(m.factsAt) < factsPeriod {
 		return m.facts, nil
 	}

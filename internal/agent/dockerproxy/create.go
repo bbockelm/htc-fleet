@@ -691,8 +691,8 @@ func (p *Policy) jobMount(src, target string, readOnly bool, how *creating) (obj
 		return nil, refuse("a job may mount %s only read-only", src)
 	case b.Volume == "":
 		return nil, refuse("a job may not mount %s: the machine has made no volume of %s", src, b.Path)
-	case sub != "" && !how.subpaths:
-		return nil, refuse("a job may mount what is below %s only with Docker 26 or later", b.Path)
+	case !how.subpaths:
+		return nil, refuse("a job may mount %s only with Docker 26 or later", src)
 	}
 	if err := how.volume(b); err != nil {
 		return nil, err

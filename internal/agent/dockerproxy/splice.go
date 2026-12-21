@@ -22,6 +22,7 @@ import (
 func (s *Server) forward(c *net.UnixConn, br *bufio.Reader, req *http.Request, f *forwarding, done func()) bool {
 	conn, err := (&net.Dialer{Timeout: dialLimit}).DialContext(req.Context(), "unix", s.m.upstream)
 	if err != nil {
+		s.m.Recheck()
 		writeError(c, http.StatusBadGateway, "htc-zygote: Docker cannot be reached")
 		return false
 	}
