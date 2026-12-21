@@ -5,7 +5,8 @@
 //
 // COMPONENT.json is the component, as htc-release render writes it. The
 // socket is DIR/NAME/docker.sock. Each refusal is a line on standard error
-// that starts with "refused".
+// that starts with "refused". The local volume of each of the component's
+// binds for jobs is made as the agent makes it, and removed at the end.
 package main
 
 import (
@@ -50,7 +51,8 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	if _, err := docker.New(*upstream).Info(ctx); err != nil {
+	d := docker.New(*upstream)
+	if _, err := d.Info(ctx); err != nil {
 		return err
 	}
 	name, digest, _ := strings.Cut(c.Image, "@")
@@ -62,6 +64,14 @@ func run() error {
 		return err
 	}
 	p.Reserved = []string{c.Name, "htc-" + c.Name}
+	for _, b := range p.Binds {
+		v := docker.Volume{Name: b.Volume, Driver: "local", Options: dockerproxy.BindVolumeOptions(b.Path),
+			Labels: map[string]string{"org.htcondor.zygote.volume": b.Volume, "org.htcondor.zygote.bind": c.JobLabel}}
+		if _, err := d.CreateVolume(ctx, v); err != nil {
+			return err
+		}
+		defer func() { _ = d.RemoveVolume(context.WithoutCancel(ctx), b.Volume) }()
+	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	m := dockerproxy.New(*upstream, *dir, log, func(r dockerproxy.Refusal) {
 		fmt.Fprintf(os.Stderr, "refused %s for %s: %s (%d more)\n", r.Request, r.Component, r.Reason, r.Repeats)

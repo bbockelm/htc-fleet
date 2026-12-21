@@ -60,25 +60,31 @@ mkdir -p "$run" && chmod 755 "$run"
 rm -f "$run/draining"
 
 # HTCondor runs docker as the condor user, on the socket that htc-zygote serves for jobs.
+# With neither that nor the host's socket, as when Docker is too old for jobs, HTCondor
+# finds no Docker and runs no jobs that need it.
 if [[ -d $jobs ]]; then
     chgrp condor "$jobs" && chmod 750 "$jobs" && ln -sfn "$jobs/docker.sock" "$sock" || exit
 fi
-until docker info >/dev/null 2>&1; do
-    say "waiting for Docker"; sleep 5
-done
-if [[ ! -d $jobs ]]; then
-    # The host's own socket, with docker_socket
-    gid=$(stat -c %g "$sock")
-    group=$(getent group "$gid" | cut -d: -f1)
-    if [[ -z $group ]]; then group=hostdocker; groupadd -g "$gid" "$group"; fi
-    usermod -aG "$group" condor
-fi
+if [[ -d $jobs || -S $sock ]]; then
+    until docker info >/dev/null 2>&1; do
+        say "waiting for Docker"; sleep 5
+    done
+    if [[ ! -d $jobs ]]; then
+        # The host's own socket, with docker_socket
+        gid=$(stat -c %g "$sock")
+        group=$(getent group "$gid" | cut -d: -f1)
+        if [[ -z $group ]]; then group=hostdocker; groupadd -g "$gid" "$group"; fi
+        usermod -aG "$group" condor
+    fi
 
-# One cgroup for all jobs, which evict can kill in one step
-if [[ $(docker info -f '{{.CgroupDriver}}') == systemd ]]; then
-    echo htc-jobs.slice > "$run/cgroup-parent"
+    # One cgroup for all jobs, which evict can kill in one step
+    if [[ $(docker info -f '{{.CgroupDriver}}') == systemd ]]; then
+        echo htc-jobs.slice > "$run/cgroup-parent"
+    else
+        echo /htc.slice/htc-jobs.slice > "$run/cgroup-parent"
+    fi
 else
-    echo /htc.slice/htc-jobs.slice > "$run/cgroup-parent"
+    say "no Docker for jobs here"
 fi
 
 chown condor:condor "$execute" && chmod 755 "$execute"

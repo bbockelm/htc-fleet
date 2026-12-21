@@ -1,8 +1,13 @@
 package agent
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -40,6 +45,86 @@ func (a *Agent) refusedJob(r dockerproxy.Refusal) {
 		"reason", r.Reason, "repeats", r.Repeats)
 	a.trail.record(auditJobsRefused, audit.AppEvent{Subject: r.Component, Reason: r.Reason, Outcome: "failure",
 		Details: map[string]any{"Request": r.Request, "Repeats": int64(r.Repeats)}})
+}
+
+// jobsDocker is the first version of Docker that serves sockets for jobs: it
+// mounts a path within a volume, as the socket asks for each bind of a job's
+// container.
+const jobsDocker = 26
+
+// noDockerJobs is the problem of a component that was made without its
+// socket for jobs, as Docker was too old. HTCondor in it finds no Docker, and
+// runs no jobs that need it.
+const noDockerJobs = "Docker jobs need Docker 26 or later"
+
+// dockerJobs reports whether Docker can serve the socket for jobs.
+func (m *maker) dockerJobs() bool { return m.info.AtLeast(jobsDocker) }
+
+// bindVolumes makes the local volume of each of the policy's binds, which
+// the containers of jobs mount through the component's socket, and removes
+// the component's others. A volume that is there is used if it is as it
+// would be made; one that is not is made again, unless a container uses it.
+func (m *maker) bindVolumes(ctx context.Context, p *dockerproxy.Policy) error {
+	label := m.part.c.JobLabel
+	keep := map[string]bool{}
+	for _, b := range p.Binds {
+		keep[b.Volume] = true
+		if fi, err := os.Lstat(b.Path); err == nil && !fi.IsDir() {
+			return fmt.Errorf("%s is not a directory", b.Path)
+		}
+		want := docker.Volume{Name: b.Volume, Driver: "local", Options: dockerproxy.BindVolumeOptions(b.Path),
+			Labels: map[string]string{labelVolume: b.Volume, labelBind: label}}
+		v, err := m.docker.CreateVolume(ctx, want)
+		if err != nil {
+			return err
+		}
+		if v.Labels[labelVolume] == "" || v.Labels[labelBind] == "" {
+			return fmt.Errorf("another volume in Docker is named %s, and was not made by htc-zygote for jobs", b.Volume)
+		}
+		if sameVolume(v, want) {
+			continue
+		}
+		err = m.docker.RemoveVolume(ctx, b.Volume)
+		if docker.IsConflict(err) {
+			return fmt.Errorf("the volume %s of %s was made otherwise, and containers still use it", b.Volume, b.Path)
+		}
+		if err != nil {
+			return err
+		}
+		if v, err = m.docker.CreateVolume(ctx, want); err != nil {
+			return err
+		}
+		if !sameVolume(v, want) {
+			return fmt.Errorf("Docker made the volume %s otherwise than asked", b.Volume) //nolint:staticcheck // a name
+		}
+	}
+	return removeBindVolumes(ctx, m.docker, label, keep)
+}
+
+// sameVolume reports whether a volume was made as want says.
+func sameVolume(v, want docker.Volume) bool {
+	return cmp.Or(v.Driver, "local") == cmp.Or(want.Driver, "local") && maps.Equal(v.Options, want.Options) &&
+		v.Labels[labelBind] == want.Labels[labelBind]
+}
+
+// removeBindVolumes removes the volumes of the binds of the jobs that have a
+// job label, but for those in keep. One that a container still uses is
+// left, with an error unless keep is set.
+func removeBindVolumes(ctx context.Context, d dockerAPI, label string, keep map[string]bool) error {
+	list, err := d.Volumes(ctx, labelBind+"="+label)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, v := range list {
+		if keep[v.Name] || v.Labels[labelBind] != label {
+			continue
+		}
+		if err := d.RemoveVolume(ctx, v.Name); err != nil && (keep == nil || !docker.IsConflict(err)) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // jobPolicy is what the component's jobs may have on this machine.

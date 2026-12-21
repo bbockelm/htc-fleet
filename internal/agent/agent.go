@@ -923,6 +923,9 @@ func stopAll(ctx context.Context, cfg *Config, d dockerAPI, purge bool, kernel t
 	}
 	for _, label := range s.JobLabels {
 		_, err := removeLabelled(ctx, d, label)
+		if err == nil {
+			err = removeBindVolumes(ctx, d, label, nil)
+		}
 		errs = append(errs, err)
 	}
 	// The table stays while anything that it isolates may still run.

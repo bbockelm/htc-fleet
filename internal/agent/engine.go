@@ -61,7 +61,7 @@ type dockerAPI interface {
 	CreateNetwork(ctx context.Context, cfg *docker.NetworkConfig) error
 	RemoveNetwork(ctx context.Context, id string) error
 	Volumes(ctx context.Context, label string) ([]docker.Volume, error)
-	CreateVolume(ctx context.Context, name string, labels map[string]string) (docker.Volume, error)
+	CreateVolume(ctx context.Context, v docker.Volume) (docker.Volume, error)
 	RemoveVolume(ctx context.Context, name string) error
 	Follow(ctx context.Context, id string, since time.Time, f func(docker.LogLine)) error
 	Watch(ctx context.Context, label string, f func(docker.Event)) error
@@ -101,6 +101,9 @@ type record struct {
 	// NoGPUs: the component asks for the GPUs, and was made without them, as
 	// the host had none.
 	NoGPUs bool `json:"no_gpus,omitempty"`
+	// NoDockerJobs: the component has docker_jobs, and was made without its
+	// socket for jobs, as Docker was older than jobsDocker.
+	NoDockerJobs bool `json:"no_docker_jobs,omitempty"`
 	// Stopped: htc-zygote stop-jobs stopped it, so its exit is not its
 	// failure.
 	Stopped bool `json:"stopped,omitempty"`
@@ -344,6 +347,7 @@ func (e *engine) watch(ctx context.Context) {
 		}
 		e.panics.Log(e.log, err)
 		e.log.Warn("lost the connection to Docker", "error", err)
+		e.do(ctx, func() { e.info = nil }) // it may come back as another version
 		e.wake()
 		if !sleep(ctx, 5*time.Second) {
 			return
@@ -778,6 +782,11 @@ func (e *engine) removeOrphans(ctx context.Context, s *State, v *view) {
 		// Nothing is left with a label that the goal does not use either. A
 		// component that uses it again records it before it starts.
 		if !e.plansLabel(label) {
+			if err := removeBindVolumes(ctx, e.docker, label, nil); err != nil {
+				e.log.Error("could not remove the volumes of binds for jobs", "label", label, "error", err)
+				v.again(5 * time.Second)
+				continue
+			}
 			if err := e.store.update(func(s *State) {
 				s.JobLabels = slices.DeleteFunc(s.JobLabels, func(l string) bool { return l == label })
 			}); err != nil {
@@ -847,7 +856,13 @@ func (e *engine) keep(b *box) bool {
 	p := e.goal.plan.parts[b.name]
 	// A component that was told to drain takes no more work, so it is replaced
 	// even if it is wanted again.
-	return p != nil && p.hash == b.spec && e.record(b).Drain == nil && !e.lacksGPUs(b) && !e.holds(&b.meta)
+	return p != nil && p.hash == b.spec && e.record(b).Drain == nil && !e.lacksGPUs(b) && !e.lacksDockerJobs(b) && !e.holds(&b.meta)
+}
+
+// lacksDockerJobs reports whether a container was made without its socket
+// for jobs, which Docker can serve now, as after Docker was updated.
+func (e *engine) lacksDockerJobs(b *box) bool {
+	return e.info != nil && e.info.AtLeast(jobsDocker) && e.record(b).NoDockerJobs
 }
 
 // lacksGPUs reports whether a container was made without the GPUs it asks
@@ -1671,6 +1686,9 @@ func (e *engine) statuses(d *decision, v *view, problem string) []api.ComponentS
 		}
 		if b := v.box(name); b != nil && b.Running() && e.lacksGPUs(b) && st.Error == "" {
 			st.Error = name + " started without the GPUs"
+		}
+		if b := v.box(name); b != nil && b.Running() && e.record(b).NoDockerJobs && st.Error == "" {
+			st.Error = noDockerJobs
 		}
 		st.Image = images[name]
 		st.Since = time.Now().UTC().Truncate(time.Second)

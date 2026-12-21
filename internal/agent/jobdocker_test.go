@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/release"
@@ -275,5 +276,147 @@ func TestJobsContainerIsNotAComponent(t *testing.T) {
 				t.Errorf("the job's container %s is left", id)
 			}
 		}
+	})
+}
+
+// jobsWorld starts a world whose execution point has a socket for its jobs,
+// with Docker as before as made, and returns the path that its jobs bind.
+func jobsWorld(w *world, before func(src string)) string {
+	w.cfg.Allow.DockerJobs = true
+	w.cfg.Allow.Binds[0].Writable = true
+	src := w.cfg.Allow.Binds[0].Path
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	w.cfg.Allow.Devices = []string{"/dev/fuse"}
+	w.docker.mu.Lock()
+	before(src)
+	w.docker.mu.Unlock()
+	w.want(withJobs("1", src))
+	w.start(0)
+	return src
+}
+
+// bindVolume is a volume of the bind of src for jobs with label, as made
+// with device.
+func bindVolume(name, label, device string) docker.Volume {
+	return docker.Volume{Name: name, Driver: "local", Options: dockerproxy.BindVolumeOptions(device),
+		Labels: map[string]string{labelVolume: name, labelBind: label}}
+}
+
+// The volume of each bind for jobs is made, or made again if it was made
+// otherwise, the component's others go, and so do all once the component
+// has gone with its jobs.
+func TestBindVolumesForJobs(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		var name string
+		src := jobsWorld(w, func(src string) {
+			name = dockerproxy.BindVolume("ep", src)
+			w.docker.volumes[name] = bindVolume(name, "job=yes", "/")
+			w.docker.volumes["htc-bind-ep-old"] = bindVolume("htc-bind-ep-old", "job=yes", "/old")
+			w.docker.volumes["htc-bind-db-old"] = bindVolume("htc-bind-db-old", "other=yes", "/old")
+		})
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.jobSockets[0].Served("ep") })
+		w.docker.mu.Lock()
+		if v := w.docker.volumes[name]; !reflect.DeepEqual(v, bindVolume(name, "job=yes", src)) {
+			t.Errorf("volume %+v", v)
+		}
+		if _, ok := w.docker.volumes["htc-bind-ep-old"]; ok {
+			t.Error("the volume of a bind that the component no longer has is left")
+		}
+		if _, ok := w.docker.volumes["htc-bind-db-old"]; !ok {
+			t.Error("another component's volume is gone")
+		}
+		// A job mounts it.
+		id := w.docker.add("job", map[string]string{"job": "yes"}, true)
+		w.docker.containers[id].cfg.HostConfig.Mounts = []docker.Mount{{Type: "volume", Source: name, Target: "/s"}}
+		w.docker.mu.Unlock()
+
+		r := withJobs("2", src)
+		r.Components = r.Components[:1]
+		g := w.want(r)
+		w.until("no ep", 2*time.Hour, func() bool {
+			_, left := w.docker.volumes[name]
+			return w.settled(g) && w.docker.running("ep") == nil && w.docker.jobs() == 0 && !left
+		})
+		w.docker.mu.Lock()
+		defer w.docker.mu.Unlock()
+		if len(w.docker.problems) > 0 {
+			t.Errorf("problems: %v", w.docker.problems)
+		}
+	})
+}
+
+// A volume of a bind that was made otherwise, and that a container still
+// uses, or one that htc-zygote did not make, keeps the component from
+// starting, and says why.
+func TestBindVolumesInTheWay(t *testing.T) {
+	for what, c := range map[string]struct {
+		volume func(name string) docker.Volume
+		why    string
+	}{
+		"used":    {func(name string) docker.Volume { return bindVolume(name, "job=yes", "/") }, "containers still use it"},
+		"foreign": {func(name string) docker.Volume { return docker.Volume{Name: name, Driver: "local"} }, "not made by htc-zygote"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			inWorld(t, func(t *testing.T, w *world) {
+				jobsWorld(w, func(src string) {
+					name := dockerproxy.BindVolume("ep", src)
+					w.docker.volumes[name] = c.volume(name)
+					id := w.docker.add("other", map[string]string{"other": "1"}, false)
+					w.docker.containers[id].cfg.HostConfig.Mounts = []docker.Mount{{Type: "volume", Source: name, Target: "/s"}}
+				})
+				w.until("the problem", 10*time.Minute, func() bool {
+					st := w.fleet.Status()
+					return st != nil && slices.ContainsFunc(st.Components, func(s api.ComponentStatus) bool {
+						return s.Name == "ep" && strings.Contains(s.Error, c.why)
+					})
+				})
+				w.docker.mu.Lock()
+				defer w.docker.mu.Unlock()
+				if w.jobSockets[0].Served("ep") || w.docker.running("ep") != nil {
+					t.Error("ep runs")
+				}
+			})
+		})
+	}
+}
+
+// With Docker before 26, a component with docker_jobs runs without its
+// socket, and says so; once Docker is new enough, it is made again with it.
+func TestDockerTooOldForJobs(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		jobsWorld(w, func(string) { w.docker.version = "25.0.3" })
+		w.until("version 1 without the socket", 10*time.Minute, func() bool {
+			st := w.fleet.Status()
+			return w.runs("ep", "1") && st != nil && slices.ContainsFunc(st.Components, func(s api.ComponentStatus) bool {
+				return s.Name == "ep" && s.Error == noDockerJobs
+			})
+		})
+		if w.jobSockets[0].Served("ep") || len(w.agent.store.get().JobSockets) != 0 {
+			t.Error("ep has a socket for jobs")
+		}
+		w.docker.mu.Lock()
+		cfg := w.docker.running("ep").cfg
+		for _, m := range cfg.HostConfig.Mounts {
+			if m.Target == jobsMount {
+				t.Errorf("mounts %+v", m)
+			}
+		}
+		if len(w.docker.volumes) != 0 {
+			t.Errorf("volumes %v", w.docker.volumes)
+		}
+		// Docker is updated, which it does not do running.
+		w.docker.version, w.docker.down = "27.0.0", true
+		w.docker.mu.Unlock()
+		time.Sleep(time.Minute)
+		w.docker.mu.Lock()
+		w.docker.down = false
+		w.docker.mu.Unlock()
+		w.until("version 1 with the socket", 2*time.Hour, func() bool {
+			st := w.fleet.Status()
+			return w.runs("ep", "1") && w.jobSockets[0].Served("ep") && st != nil &&
+				slices.ContainsFunc(st.Components, func(s api.ComponentStatus) bool { return s.Name == "ep" && s.Error == "" })
+		})
 	})
 }

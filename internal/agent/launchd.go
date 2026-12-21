@@ -301,7 +301,7 @@ func (p *processHost) RemoveNetwork(context.Context, string) error { return nil 
 
 func (p *processHost) Volumes(context.Context, string) ([]docker.Volume, error) { return nil, nil }
 
-func (p *processHost) CreateVolume(context.Context, string, map[string]string) (docker.Volume, error) {
+func (p *processHost) CreateVolume(context.Context, docker.Volume) (docker.Volume, error) {
 	return docker.Volume{}, errNoDocker
 }
 

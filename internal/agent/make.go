@@ -178,7 +178,7 @@ func (m *maker) start(ctx context.Context, old *box) (id string, err error) {
 	if err != nil {
 		return "", err
 	}
-	rec := &record{Container: id, Files: reloadHash(c), NoGPUs: c.GPUs && !m.gpus}
+	rec := &record{Container: id, Files: reloadHash(c), NoGPUs: c.GPUs && !m.gpus, NoDockerJobs: c.DockerJobs != nil && !m.dockerJobs()}
 	if m.token != "" {
 		rec.Token = hash(m.token)
 	}
@@ -214,9 +214,12 @@ func (m *maker) prepare(ctx context.Context) (*docker.ContainerConfig, error) {
 		}
 	}
 	var jobs *dockerproxy.Policy
-	if c.DockerJobs != nil {
+	if c.DockerJobs != nil && m.dockerJobs() {
 		if jobs, err = m.jobPolicy(profile); err != nil {
 			return nil, err
+		}
+		if err := m.bindVolumes(ctx, jobs); err != nil {
+			return nil, fmt.Errorf("the volumes of binds for jobs: %w", err)
 		}
 		dir, err := m.jobs.Serve(c.Name, jobs)
 		if err != nil {
@@ -266,12 +269,12 @@ func (m *maker) mounts(ctx context.Context) ([]docker.Mount, error) {
 	}
 	for _, mt := range c.Mounts {
 		if mt.Type == "volume" {
-			v, err := m.docker.CreateVolume(ctx, mt.Source, map[string]string{labelVolume: mt.Source})
+			v, err := m.docker.CreateVolume(ctx, docker.Volume{Name: mt.Source, Labels: map[string]string{labelVolume: mt.Source}})
 			if err != nil {
 				return nil, err
 			}
-			if v.Labels[labelVolume] == "" {
-				return nil, fmt.Errorf("another volume in Docker is named %s, and was not made by htc-zygote", mt.Source)
+			if v.Labels[labelVolume] == "" || v.Labels[labelBind] != "" {
+				return nil, fmt.Errorf("another volume in Docker is named %s, and was not made by htc-zygote for a component", mt.Source)
 			}
 			out = append(out, docker.Mount{Type: "volume", Source: mt.Source, Target: mt.Target, ReadOnly: mt.ReadOnly})
 			continue
