@@ -43,7 +43,7 @@ __attribute__((constructor)) static void f(void) { open(getenv("TRACE"), O_CREAT
 		defer cancel()
 		g := exec.CommandContext(ctx, program, "guard") //nolint:gosec // the test's own build
 		g.Env = bare()
-		if out, err := g.CombinedOutput(); err == nil || !strings.Contains(string(out), "DYLD_") {
+		if out, err := g.CombinedOutput(); err == nil || !refusal(string(out)) {
 			t.Errorf("the guard did not refuse to start: %v: %s", err, out)
 		}
 	} else {
@@ -212,7 +212,7 @@ func TestGuardEndsWhatTheJobLeaves(t *testing.T) {
 	if err := os.Rename(plain, program); err != nil {
 		t.Fatal(err)
 	}
-	if err := ask(filepath.Join(short, "s"), "clean "+b.job); err == nil || !strings.Contains(err.Error(), "DYLD_") {
+	if err := ask(filepath.Join(short, "s"), "clean "+b.job); err == nil || !refusal(err.Error()) {
 		t.Error("the guard prepared a job for a wrapper without the hardened runtime:", err)
 	}
 }
@@ -251,4 +251,10 @@ func TestOnlyTheProxyCanBeReached(t *testing.T) {
 	if err != nil || !strings.Contains(out, "hello") || !strings.Contains(out, "http://localhost:"+open) {
 		t.Error("the job cannot talk to itself on its own port:", err, out)
 	}
+}
+
+// refusal reports whether msg is the guard's refusal of a wrapper that a
+// job's DYLD_ variables reach, with System Integrity Protection on or off.
+func refusal(msg string) bool {
+	return strings.Contains(msg, "DYLD_") || strings.Contains(msg, "System Integrity Protection is off")
 }
