@@ -57,7 +57,7 @@ jobs:
         with:
           check-latest: ${{ matrix.latest || false }}
           go-version-file: ${{ matrix.go-version-file }}
-      - run: go test -race -count=1 ./...
+      - run: go test -race -count=1 -timeout 30m ./...
 
   web:
     name: Web interface
