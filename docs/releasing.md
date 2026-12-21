@@ -101,6 +101,11 @@ address and SHA-256 (`WINDOWS_PACKAGE_URL`, `WINDOWS_PACKAGE_SHA256` and
 staff alone. If the MSI fails, `htc-fleetd` is built without it, the rest is
 attached to the release, and the publishing job fails.
 
+The workflow `Windows` installs an MSI built from the branch on a runner,
+enrolls it with a test htc-fleetd, and runs on it the `chtc-wsl` release that
+the latest release of htc-fleet attached (`e2e/wsl`), on `main` and on pull
+requests that touch the Windows side.
+
 ## HTCondor for the Mac package
 
 `macmini/htcondor.env` names the HTCondor release in the Mac package: its tag,

@@ -3,6 +3,11 @@ name: Windows
 # The Windows side: htc-wsl's tests on Windows, and the real install on a
 # GitHub-hosted Windows Server 2025 runner, which has WSL 2 installed. What
 # this cannot cover is in windows/docs/DESIGN.md, under Tests.
+#
+# On main, and on pull requests that touch the Windows side or what runs in
+# its distribution, e2e also installs the package, connects it to a test
+# htc-fleetd and runs the published chtc-wsl release on it (e2e/wsl). It is
+# not among the checks that a branch rule requires.
 
 on:
   push:
@@ -34,6 +39,9 @@ jobs:
           (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/golangci/golangci-lint/v2/cmd/golangci-lint)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: golangci-lint run ./windows/... ./installer/...
+        env:
+          GOOS: windows
+      - run: golangci-lint run --build-tags e2e ./e2e/wsl ./e2e/fleettest
         env:
           GOOS: windows
 
@@ -235,4 +243,121 @@ jobs:
             "== $log"
             Get-Content $log | Select-String -Context 10, 2 -Pattern 'return value 3' | Select-Object -First 5
             Get-Content $log | Select-String -Pattern 'error|failed' | Select-Object -Last 50
+          }
+
+  # Whether e2e runs: always but on pull requests, and on those only when
+  # they touch the Windows side or what runs in its distribution.
+  changes:
+    name: Whether the Windows PC test applies
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      e2e: ${{ steps.files.outputs.e2e }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo e2e=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" -q '.[].filename')
+          if grep -E '^(windows/|installer/|e2e/wsl/|e2e/fleettest/|cmd/htc-zygote/|cmd/htc-fleetd/|internal/agent/|internal/setup/|internal/fleetd/demo/|\.github/workflows/windows\.yml$)' <<< "$files"; then
+            echo e2e=true >> "$GITHUB_OUTPUT"
+          else
+            echo e2e=false >> "$GITHUB_OUTPUT"
+          fi
+
+  service:
+    name: Build the test's htc-fleetd for WSL
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: .github/scripts/anonymous-docker-hub.sh
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+      - run: |
+          set -euo pipefail
+          mkdir -p bin/e2e-service
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/e2e-service/htc-fleetd ./cmd/htc-fleetd
+          docker build --platform linux/amd64 -f e2e/wsl/Dockerfile.service \
+            --output type=tar,dest=bin/e2e-service.tar bin/e2e-service
+          gzip -6nf bin/e2e-service.tar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-service
+          path: bin/e2e-service.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  e2e:
+    name: Enroll with a test htc-fleetd and run chtc-wsl
+    needs: [changes, build, service]
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: bin/windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-service
+          path: bin/e2e
+      - name: Build the MSI
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
+          windows/msi/build.ps1 -Version 0.0.1
+      # The release that PCs run, as the latest release of htc-fleet attached
+      # it, signed with keys/ci.pub.
+      - name: Download the published chtc-wsl release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          $tag = gh release list -R $env:REPO --exclude-drafts -L 1 --json tagName -q '.[0].tagName'
+          if ($LASTEXITCODE -ne 0 -or -not $tag) { throw 'no release of htc-fleet' }
+          gh release download $tag -R $env:REPO -p "chtc-wsl-$tag.json" -D bin/e2e
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "E2E_WSL_RELEASE=$((Resolve-Path "bin/e2e/chtc-wsl-$tag.json").Path)" >> $env:GITHUB_ENV
+      - name: Install the package, enroll it with a test htc-fleetd, and run chtc-wsl
+        shell: bash
+        env:
+          E2E_WSL_MSI: ${{ github.workspace }}\bin\windows\htc-fleet-wsl-0.0.1-x64-unsigned.msi
+          E2E_WSL_SERVICE: ${{ github.workspace }}\bin\e2e\e2e-service.tar.gz
+        run: .github/scripts/no-skips.sh go test -tags e2e -count=1 -timeout 65m -v ./e2e/wsl
+      - name: Logs
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path "$env:ProgramData\htc-fleet\log\htc-wsl.log") {
+            "== htc-wsl.log"
+            Get-Content "$env:ProgramData\htc-fleet\log\htc-wsl.log" | Select-Object -Last 200
+          }
+          foreach ($log in Get-ChildItem C:\htc-fleet-e2e-*\service.log -ErrorAction SilentlyContinue) {
+            "== $($log.FullName)"
+            Get-Content $log | Select-Object -Last 200
           }
