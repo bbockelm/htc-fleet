@@ -157,6 +157,13 @@ describe('the Add a machine page', () => {
       'href',
       'htc-fleet://connect?service=https%3A%2F%2Ffleet.example.org',
     );
+    // The app has the address only from the link.
+    const steps = screen.getAllByRole('listitem').slice(0, 3).map((li) => li.textContent);
+    expect(steps).toEqual([
+      'Open the downloaded package, and follow the installer.',
+      'Click Add this Mac. The HTC Fleet app opens with this fleet\u2019s address: check it, click Connect, and let an administrator approve.',
+      'Click Open in Browser, sign in, and check that the page shows the code that the app shows.',
+    ]);
     const terminal = screen.getByText('Use Terminal instead').closest('details');
     expect(terminal).not.toHaveAttribute('open');
     fireEvent.click(screen.getByText('Use Terminal instead'));

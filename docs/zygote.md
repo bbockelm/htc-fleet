@@ -46,7 +46,9 @@ The package installs the program and the units, and starts nothing.
 `htc-zygote install` keeps the service and the release keys that the service
 trusts, then enables and starts `htc-zygote.service`. `enroll` shows the
 address and the code. On an upgrade the running agent is reloaded, and
-containers keep running.
+containers keep running. An enrollment is with the service that the settings
+named when it was made; once they name another, the machine is not enrolled
+until `enroll` connects it there.
 
 On a machine that has the installer's kind of installation, `install` from the
 package removes the installer's program, command, guard and units, as `remove`
@@ -568,11 +570,20 @@ downloaded with `curl` has no such mark.
 
 On a Mac the agent also listens on `console.sock`, which answers only the user
 logged in at the screen, as the socket's peer credentials tell, and only with
-the status, pause and resume. A pause or resume there is recorded as
-`sudo htc-zygote pause` by that user records it. `htc-zygote connect -service
-URL -for UID`, as root, runs `install` with the package's release keys unless
-the agent is set up for that service, and starts an enrollment that goes on by
-itself; `console.sock` shows its code to user `UID` alone.
+the status, pause and resume, and the end of an enrollment that the user
+follows. A pause or resume there is recorded as `sudo htc-zygote pause` by
+that user records it. A resume there lifts only a pause made there, by any
+user at the screen; a pause made with `sudo htc-zygote pause` stays until
+`sudo htc-zygote resume`, which also tries a failed release again. The status
+says who paused.
+
+`htc-zygote connect -service URL -for UID`, as root, changes nothing if the
+Mac is connected to another fleet, by the agent's word or, if it does not
+answer, by its state; if an administrator's settings name another fleet; or if
+the service does not answer as a fleet. Otherwise it runs `install` with the
+package's release keys unless the agent is set up for that service, starts an
+enrollment that goes on by itself, and returns once the enrollment has begun,
+or after 20 seconds. `console.sock` shows its code to user `UID` alone.
 
 `install` bootstraps the LaunchDaemon `edu.wisc.chtc.htc-zygote`, or makes a
 running agent start the program on disk again. A new version of the package
@@ -604,17 +615,24 @@ platform: a Mac that is offered a release for Linux refuses it, and says so.
 ### The HTC Fleet app
 
 The package installs `/Applications/HTC Fleet.app`, a menu bar app. After an
-install in Installer it opens for the user at the screen and offers Connect;
-`sudo installer` opens it only to restart a copy that ran before. The menu
-shows the fleet, whether the Mac lends, is paused or does not work and why,
-and offers Connect, Pause Lending, Resume Lending, Open Machine Page and Open
-at Login. Quitting the app leaves the Mac lending. Pause and resume need no
-administrator.
+install in Installer it opens for the user at the screen and offers Connect,
+unless the Mac is connected or a file of an administrator's names its fleet
+(`FLEETD_URL` in `htc-zygote.conf` or in `config.d`, but for
+`00-install.conf`); then it opens in the menu bar alone. `sudo installer`
+opens it only to restart a copy that ran before. The menu shows the fleet,
+whether the Mac lends, is paused or does not work and why, and offers
+Connect, Pause Lending, Resume Lending, Open Machine Page and Open at Login.
+Resume Lending is not offered for a pause that an administrator made.
+Quitting the app leaves the Mac lending. Pause and resume need no
+administrator. `remove` turns Open at Login off, and clears the app's
+settings, for the user at the screen; other accounts keep theirs.
 
 Connect, and Add this Mac, show the fleet's address, which must be https,
 and do nothing until the person clicks Connect. macOS then asks for an
 administrator's name and password, and runs `htc-zygote connect` as root.
-The app shows the code, with Open in Browser, until the Mac is connected.
+The app shows the code, with Open in Browser, until the Mac is connected;
+until then Cancel stops it. A link to another fleet while the app asks about
+one is left aside, and the app says so.
 
 macOS (13 and later) shows a notice "Background Items Added" for the
 LaunchDaemon `edu.wisc.chtc.htc-zygote` when it starts, and for HTC Fleet

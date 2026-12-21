@@ -11,6 +11,13 @@ for label in $(launchctl list | awk '$3 ~ /^edu\.wisc\.chtc\.htc-fleet\./ { prin
     launchctl bootout "system/$label" 2> /dev/null
 done
 pkill -9 -U _htcjob1
+# The app's Open at Login and settings, for the user at the screen. Other
+# accounts keep theirs.
+user=$(stat -f %Su /dev/console 2> /dev/null)
+case $user in "" | root | loginwindow | _mbsetupuser) ;;
+*) [ -x "/Applications/HTC Fleet.app/Contents/MacOS/htc-fleet-app" ] &&
+    launchctl asuser "$(id -u "$user")" sudo -u "$user" "/Applications/HTC Fleet.app/Contents/MacOS/htc-fleet-app" --forget ;;
+esac
 pkill -x htc-fleet-app
 if volume=$(cat /opt/htc-mac/etc/volume 2> /dev/null) && [ -n "$volume" ]; then
     diskutil unmount force "$volume" > /dev/null 2>&1

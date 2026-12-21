@@ -139,10 +139,12 @@ function Mac({ service, mac }: { service: string; mac: MacPackage }) {
       </div>
       <ol className="list-decimal space-y-1 pl-5">
         <li>Open the downloaded package, and follow the installer.</li>
-        <li>The HTC Fleet app opens. Check the fleet&rsquo;s address, click Connect, and let an administrator approve.</li>
+        <li>
+          Click Add this Mac. The HTC Fleet app opens with this fleet&rsquo;s address: check it, click Connect, and let an administrator approve.
+        </li>
         <li>Click Open in Browser, sign in, and check that the page shows the code that the app shows.</li>
       </ol>
-      <p className="text-sm text-muted">Is HTC Fleet installed already? Add this Mac opens it with this fleet&rsquo;s address.</p>
+      <p className="text-sm text-muted">Is HTC Fleet installed already? Start with Add this Mac.</p>
       <details>
         <summary className="cursor-pointer text-sm font-medium">Use Terminal instead</summary>
         <div className="mt-3">
