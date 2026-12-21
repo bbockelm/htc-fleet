@@ -346,6 +346,41 @@ func TestSendHangs(t *testing.T) {
 	})
 }
 
+// An orderly stop sends what is left even if the last tries failed, so the
+// service hears that the agent stopped: here the service is back a moment
+// before the stop, as after a reboot while it was down. A wait that the
+// service asked for still holds.
+func TestSendAtStopAfterFailures(t *testing.T) {
+	for _, asked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("asked=%v", asked), func(t *testing.T) {
+			inWorld(t, func(t *testing.T, w *world) {
+				running(w)
+				time.Sleep(10 * time.Minute)
+				if asked {
+					w.fleet.Trouble(func(string) fleettest.Trouble {
+						return fleettest.Trouble{Status: http.StatusServiceUnavailable, RetryAfter: "3600"}
+					})
+				} else {
+					w.setOffline(true)
+				}
+				if err := w.agent.setPaused(true, "uid:1000"); err != nil {
+					t.Fatal(err)
+				}
+				// Every try fails, and the next waits longer.
+				time.Sleep(10 * time.Minute)
+				w.fleet.Trouble(nil)
+				w.setOffline(false)
+				w.end()
+				sent := w.fleet.Received().Audit
+				last := sent[len(sent)-1]
+				if stopped := strings.Contains(last, `"app.`+auditAgentStopped+`"`); stopped == asked {
+					t.Errorf("the last record that the service has: %s", last)
+				}
+			})
+		})
+	}
+}
+
 func TestSendForgetful(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)

@@ -78,6 +78,7 @@ type lane struct {
 	busy   bool      // there was something to send when last looked
 	gather time.Time // nothing is sent before, so that it goes together
 	hold   time.Time // nothing is sent before, because it did not work
+	asked  time.Time // the part of hold that the service asked for
 	tries  backoff
 	limit  int // bytes in a batch
 }
@@ -108,12 +109,24 @@ func (s *sender) run(ctx context.Context) {
 			return nil
 		}))
 	})
+	last := false
 	for ctx.Err() == nil {
 		ending := false
 		select {
 		case <-s.ending:
 			ending = true
 		default:
+		}
+		if ending && !last {
+			// One more try at the end, though tries failed before: the service
+			// may be back, and the next start may be long in coming. Only a
+			// wait that the service asked for still holds.
+			last = true
+			for _, l := range []*lane{&s.audit, &s.logs, &s.acts} {
+				if l.hold.After(l.asked) {
+					l.hold = l.asked
+				}
+			}
 		}
 		wait := time.Hour
 		if s.admitted() {
@@ -214,14 +227,19 @@ func (s *sender) failed(l *lane, err error) bool {
 	}
 	hold := func(lanes ...*lane) {
 		d := l.tries.next()
-		if e != nil && e.retryAfter > 0 {
+		asked := e != nil && e.retryAfter > 0
+		if asked {
 			// Not all machines at the same moment.
 			after := min(e.retryAfter, maxRetryAfter)
 			d = max(d, after+rand.N(after/10+1)) //nolint:gosec // not a secret
 		}
+		at := time.Now().Add(d)
 		for _, l := range lanes {
-			if at := time.Now().Add(d); at.After(l.hold) {
+			if at.After(l.hold) {
 				l.hold = at
+			}
+			if asked && at.After(l.asked) {
+				l.asked = at
 			}
 		}
 	}
@@ -242,6 +260,7 @@ func (s *sender) failed(l *lane, err error) bool {
 	case status == http.StatusNotFound:
 		// It may learn to take this.
 		l.hold = time.Now().Add(time.Hour)
+		l.asked = l.hold
 	case e == nil && !errors.Is(err, errStuck) && !errors.Is(err, errLocal), errorCode(err) == errUnauthorized, status >= 500, status == http.StatusTooManyRequests, status == http.StatusUnauthorized:
 		l.tries.max = 0
 		if l == &s.acts {
