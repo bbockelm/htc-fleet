@@ -70,10 +70,6 @@ type Config struct {
 	// PublicLeaderboard serves the leaderboard to anybody, without signing
 	// in. Set only by the HTCondor form.
 	PublicLeaderboard bool `json:"-"`
-	// PublicMinMachines is how many machines of a team or an institution
-	// must have run jobs in a period for the public leaderboard to name it.
-	// The others are summed as one. Set only by the HTCondor form.
-	PublicMinMachines int `json:"-"`
 
 	// AllowPlainHTTP permits an http public URL that is not loopback. Only
 	// the demo sets it.
@@ -263,7 +259,6 @@ func loadJSON(path string) (*Config, error) {
 		return nil, err
 	}
 	c := file.config()
-	c.PublicMinMachines = int(knobPublicMinMachines.Default())
 	dir, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
 		return nil, err

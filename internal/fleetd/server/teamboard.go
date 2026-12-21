@@ -47,6 +47,15 @@ type webContribution struct {
 	Jobs         int64   `json:"jobs"`
 }
 
+// add adds b to a.
+func (a *webContribution) add(b webContribution) {
+	a.GPUHours += b.GPUHours
+	a.CoreHours += b.CoreHours
+	a.Hours += b.Hours
+	a.OfferedHours += b.OfferedHours
+	a.Jobs += b.Jobs
+}
+
 func contribution(c store.Contribution) webContribution {
 	return webContribution{GPUHours: c.GPUSeconds / 3600, CoreHours: c.CPUCoreSeconds / 3600, Hours: c.WorkingSeconds / 3600,
 		OfferedHours: (c.WorkingSeconds + c.ReadySeconds) / 3600, Jobs: int64(math.Round(c.JobsDone))}
@@ -230,13 +239,23 @@ func (s *Server) spanSums(ctx context.Context, from, to time.Time, byInstitution
 }
 
 // spanParts are the spans between from and to in which machines counted
-// toward teams, and what the machine did in each: those that keep keeps, or
-// all if it is nil.
+// toward teams, and those in which the machines in the fleet counted toward
+// none, with no TeamID, and what the machine did in each: those that keep
+// keeps, or all if it is nil.
 func (s *Server) spanParts(ctx context.Context, from, to time.Time, keep func(store.CountingSpan) bool) ([]store.CountingSpan, []store.Contribution, error) {
 	spans, err := s.store.CountingSpans(ctx, from, to)
+	var hosts []*store.Host
+	if err == nil {
+		hosts, err = s.store.Hosts(ctx)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
+	ids := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		ids = append(ids, h.ID)
+	}
+	spans = append(spans, noTeamSpans(ids, spans, from, to)...)
 	drop := func(sp store.CountingSpan) bool { return keep != nil && !keep(sp) }
 	kept := to.Add(-s.activityLimits().Keep)
 	var sums []store.Contribution
@@ -263,9 +282,32 @@ func (s *Server) spanParts(ctx context.Context, from, to time.Time, keep func(st
 	return spans, sums, nil
 }
 
-// ranJobs says that a machine ran jobs in what it did.
-func ranJobs(c store.Contribution) bool {
-	return c.WorkingSeconds > 0 || c.GPUSeconds > 0 || c.CPUCoreSeconds > 0 || c.JobsDone > 0
+// noTeamSpans are the times between from and to in which each of hosts
+// counted toward no team: what spans, those in which machines counted toward
+// teams, leave.
+func noTeamSpans(hosts []string, spans []store.CountingSpan, from, to time.Time) []store.CountingSpan {
+	in := map[string][]store.CountingSpan{}
+	for _, sp := range spans {
+		in[sp.HostID] = append(in[sp.HostID], sp)
+	}
+	var out []store.CountingSpan
+	for _, h := range hosts {
+		list := in[h]
+		slices.SortFunc(list, func(x, y store.CountingSpan) int { return x.From.Compare(y.From) })
+		at := from
+		for _, sp := range list {
+			if at.Before(sp.From) {
+				out = append(out, store.CountingSpan{HostID: h, From: at, To: sp.From})
+			}
+			if sp.To.After(at) {
+				at = sp.To
+			}
+		}
+		if at.Before(to) {
+			out = append(out, store.CountingSpan{HostID: h, From: at, To: to})
+		}
+	}
+	return out
 }
 
 // ranked is what rankBoard reads of an entry: its totals, its name, whether it

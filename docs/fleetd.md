@@ -672,15 +672,15 @@ machines' names nor the person's identifier. Staff see who each person is. They 
 person off the board: others then do not see the entry, and it has no rank.
 
 The leaderboard's chart shows the last 7 days, hour by hour, in GPU-hours or
-processor core-hours, by team: the 5 visible teams that gave the most, then
-all other teams as Other, then the machines in no team. Machines count toward
-the team of their time, as on the leaderboard of teams. Of the machines in no
-team, those of people whom staff took off the board are left out. The chart
-names no team that is not visible, and nobody. By institution, it shows the 5
-institutions that gave the most, then all other institutions, then what
-machines gave toward none: in no team, in a team in no institution, or in a
-team that is not visible. It is the same for everybody, and kept for a
-minute.
+processor core-hours, by team or by institution: the 5 visible teams, or the
+5 institutions with a visible team, that gave the most, then all else as
+Other. Machines count toward the team of their time, as on the leaderboard of
+teams, and toward its institution then if the team is visible. Other is what
+machines gave in all other teams, in teams that are not visible or are gone,
+toward no institution, and in no team. Of the machines in no team, those of
+people whom staff took off the board are left out. Other is shown only if at
+least 2 machines gave to it. The chart names no team that is not visible, and
+nobody. It is the same for everybody, and kept for a minute.
 
 The audit log records `fleet.leaderboard.named`, `fleet.leaderboard.hidden`
 and `fleet.leaderboard.shown`.
@@ -690,20 +690,18 @@ and `fleet.leaderboard.shown`.
 | Setting | Default | |
 |---|---|---|
 | `FLEETD_PUBLIC_LEADERBOARD` | `False` | Serve the leaderboard to anybody, without signing in, at `/public/leaderboard` |
-| `FLEETD_PUBLIC_LEADERBOARD_MIN_MACHINES` | `3` | Name a team or an institution there only if at least this many of its machines ran jobs in the period |
 
 The public leaderboard ranks teams and institutions, with the same rankings
 and periods, and has the fleet's totals for the period and the leaderboard's
-chart, by team or by institution. It shows no person. It names a team only if
-it is visible and at least `FLEETD_PUBLIC_LEADERBOARD_MIN_MACHINES` of its
-machines ran jobs in the period, and an institution only if as many machines
-of its visible teams did; for the chart, the period is its 7 days. All other
-teams, also those that are not visible, are one entry, Other teams, and all
-other institutions one, Other institutions. At 0, every visible team and every
-institution is named. The totals leave out the people whom staff took off the
-board. It never shows who a person is, their machines' names, or a team's
-members. The landing page shows it too. An answer is kept for a minute. Off,
-its page and its API answer 404.
+chart, by team or by institution. It shows no person. It names every visible
+team, and every institution with a visible team. All else is one entry
+without a rank, Other teams or Other institutions: what machines did in teams
+that are not visible or are gone, toward no institution, and in no team. It
+has the number of its machines, and not their products. The totals are the
+sum of the entries. A person whom staff took off the board counts in their
+teams, and not in no team. It never shows who a person is, their machines'
+names, or a team's members. The landing page shows it too. An answer is kept
+for a minute. Off, its page and its API answer 404.
 
 `GET /web/v1/public/leaderboard?unit=teams|institutions&period=&by=` and
 `GET /web/v1/public/leaderboard/hours?unit=teams|institutions&by=` are its

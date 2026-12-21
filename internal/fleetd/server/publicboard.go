@@ -3,9 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"net/http"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -16,9 +14,8 @@ import (
 
 // The public leaderboard is the leaderboard of teams and institutions for
 // anybody, without signing in, if FLEETD_PUBLIC_LEADERBOARD is set. It shows
-// no person. It names a team or an institution only if it is visible, and
-// at least FLEETD_PUBLIC_LEADERBOARD_MIN_MACHINES of its machines ran jobs in
-// the period; the others are summed as one, Other.
+// no person. It names every visible team, and every institution with a
+// visible team; all else that machines did is summed as one, Other.
 
 // publicBoardFor is how long an answer of the public leaderboard is kept.
 const publicBoardFor = time.Minute
@@ -30,31 +27,29 @@ const publicPerMinute = 120
 // publicGroup is a team or an institution on the public leaderboard, or
 // all the others, which it does not name.
 type publicGroup struct {
-	Rank        *int   `json:"rank"`
-	Title       string `json:"title"`
-	Other       bool   `json:"other,omitempty"`       // all the others, without a title or a rank
+	Rank  *int   `json:"rank"`
+	Title string `json:"title"`
+	// Other is all the others, without a title, a rank, products or GPUs.
+	Other       bool   `json:"other,omitempty"`
 	Institution string `json:"institution,omitempty"` // of a team
 	Teams       int    `json:"teams,omitempty"`       // of an institution: its visible teams
 	lent
 	webContribution
 }
 
-// publicTotals add up the people on the public leaderboard, and the machines
-// that they have in the fleet now.
+// publicTotals add up the entries of the public leaderboard: what machines
+// did in the period, and the machines in the fleet now.
 type publicTotals struct {
 	Machines int `json:"machines"`
 	webContribution
 }
 
 type publicBoard struct {
-	Unit   string       `json:"unit"`
-	Period string       `json:"period"`
-	By     string       `json:"by"`
-	Totals publicTotals `json:"totals"`
-	// MinMachines is how many machines must have run jobs for a team or an
-	// institution in the period for the board to name it.
-	MinMachines int           `json:"min_machines"`
-	Entries     []publicGroup `json:"entries"`
+	Unit    string        `json:"unit"`
+	Period  string        `json:"period"`
+	By      string        `json:"by"`
+	Totals  publicTotals  `json:"totals"`
+	Entries []publicGroup `json:"entries"`
 }
 
 // publicAnswers keeps the answers of the public leaderboard, by unit, period
@@ -161,10 +156,6 @@ func (s *Server) keptAnswer(ctx context.Context, key string, build func(context.
 }
 
 func (s *Server) makePublicBoard(ctx context.Context, unit, period, by string) (*publicBoard, error) {
-	totals, err := s.publicTotals(ctx, period)
-	if err != nil {
-		return nil, err
-	}
 	entries, err := s.publicGroups(ctx, unit == "institutions", period)
 	if err != nil {
 		return nil, err
@@ -172,98 +163,88 @@ func (s *Server) makePublicBoard(ctx context.Context, unit, period, by string) (
 	rankBoard(entries, by, func(e *publicGroup) ranked {
 		return ranked{e.webContribution, e.Title, e.Other, &e.Rank}
 	})
-	return &publicBoard{Unit: unit, Period: period, By: by, Totals: totals, MinMachines: s.cfg.PublicMinMachines, Entries: entries}, nil
-}
-
-// publicTotals add up what the machines of all people did in the period, and
-// count the machines that they have in the fleet now. Staff's choice to take
-// somebody off the board leaves them out.
-func (s *Server) publicTotals(ctx context.Context, period string) (publicTotals, error) {
+	// In the order of the entries, so that the sum is always the same.
 	var totals publicTotals
-	sums, err := s.ownerSums(ctx, period)
-	var names map[string]store.BoardName
-	var has map[string]*lent
-	if err == nil {
-		names, err = s.store.BoardNames(ctx)
+	for _, e := range entries {
+		totals.Machines += e.Machines
+		totals.add(e.webContribution)
 	}
-	if err == nil {
-		has, err = s.lentBy(ctx, func(m store.Lender) string { return m.Owner })
-	}
-	if err != nil {
-		return totals, err
-	}
-	for p, l := range has {
-		if !names[p].Hidden {
-			totals.Machines += l.Machines
-		}
-	}
-	// In one order, so that the sum is always the same.
-	var sum store.Contribution
-	for _, p := range slices.Sorted(maps.Keys(sums)) {
-		if !names[p].Hidden {
-			sum.Add(sums[p])
-		}
-	}
-	totals.webContribution = contribution(sum)
-	return totals, nil
+	return &publicBoard{Unit: unit, Period: period, By: by, Totals: totals, Entries: entries}, nil
 }
 
-// otherGroups is the key of the groups that the public leaderboard does not
-// name.
+// otherGroups is the key of what the public leaderboard does not name.
 const otherGroups = "\x00other"
 
 // publicGroups are the entries of the public leaderboard of teams or of
-// institutions, without ranks. Of what machines did in teams, it names the
-// visible teams, or the institutions of visible teams, that enough machines
-// ran jobs for in the period. All else that machines did in teams, also in
-// teams that are not visible or are gone, is one entry, Other, if there is
-// any. Only visible teams count toward an institution.
+// institutions, without ranks: every visible team, or every institution
+// with a visible team, and Other, if there is any. Other is all else that
+// machines did: in teams that are not visible or are gone, toward no
+// institution or one that is not named, and in no team. Only visible teams
+// count toward an institution. The machines of people whom staff took off
+// the board count toward their teams, and not in no team.
 func (s *Server) publicGroups(ctx context.Context, byInstitution bool, period string) ([]publicGroup, error) {
 	teams, err := s.store.Teams(ctx)
 	var insts map[string]*store.Institution
+	var hosts []*store.Host
+	var names map[string]store.BoardName
 	if err == nil {
 		insts, err = s.institutionsByID(ctx)
 	}
+	if err == nil {
+		hosts, err = s.store.Hosts(ctx)
+	}
+	if err == nil {
+		names, err = s.store.BoardNames(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
-	team := map[string]*store.Team{}
+	team, named := map[string]*store.Team{}, map[string]bool{}
 	for _, t := range teams {
 		team[t.ID] = t
+		switch {
+		case !t.Visible:
+		case !byInstitution:
+			named[t.ID] = true
+		case insts[t.InstitutionID] != nil:
+			named[t.InstitutionID] = true
+		}
 	}
-	// groupOf is what a machine in a team counts toward; "" is nothing.
+	// groupOf is what a machine counts toward in a team and an institution;
+	// in no team, Other.
 	groupOf := func(teamID, institutionID string) string {
-		if !byInstitution {
-			return teamID
+		g := teamID
+		if byInstitution {
+			g = institutionID
 		}
-		if t := team[teamID]; t != nil && t.Visible {
-			return institutionID
+		if t := team[teamID]; t != nil && t.Visible && named[g] {
+			return g
 		}
-		return ""
+		return otherGroups
+	}
+	// counted are the machines whose time in no team counts.
+	counted := map[string]bool{}
+	for _, h := range hosts {
+		counted[h.ID] = h.Owner != "" && !names[h.Owner].Hidden
 	}
 	now := time.Now()
-	spans, sums, err := s.spanParts(ctx, boardFrom(period, now), now, nil)
+	spans, sums, err := s.spanParts(ctx, boardFrom(period, now), now, func(sp store.CountingSpan) bool { return sp.TeamID != "" || counted[sp.HostID] })
 	if err != nil {
 		return nil, err
 	}
-	did, ran := groupSums(spans, sums, groupOf)
-	named := func(g string) bool {
-		if byInstitution {
-			return insts[g] != nil && len(ran[g]) >= s.cfg.PublicMinMachines
-		}
-		t := team[g]
-		return t != nil && t.Visible && len(ran[g]) >= s.cfg.PublicMinMachines
+	did := map[string]store.Contribution{}
+	for i, sp := range spans {
+		g := groupOf(sp.TeamID, sp.InstitutionID)
+		sum := did[g]
+		sum.Add(sums[i])
+		did[g] = sum
 	}
 	has, err := s.lentBy(ctx, func(m store.Lender) string {
-		var g string
 		if t := team[m.TeamID]; t != nil {
-			g = groupOf(t.ID, t.InstitutionID)
+			return groupOf(t.ID, t.InstitutionID)
 		}
-		switch {
-		case g == "":
+		if m.TeamID == "" && names[m.Owner].Hidden {
 			return ""
-		case named(g):
-			return g
 		}
 		return otherGroups
 	})
@@ -271,64 +252,43 @@ func (s *Server) publicGroups(ctx context.Context, byInstitution bool, period st
 		return nil, err
 	}
 	entries := []publicGroup{}
-	add := func(id string, e publicGroup) {
-		if named(id) {
+	ids, all := publicTitles(teams, insts, byInstitution)
+	for i, id := range ids {
+		if e := all[i]; named[id] {
 			e.lent, e.webContribution = has[id].listed(), contribution(did[id])
 			entries = append(entries, e)
 		}
 	}
-	if byInstitution {
-		for _, x := range insts {
-			e := publicGroup{Title: x.Title}
-			for _, t := range teams {
-				if t.InstitutionID == x.ID && t.Visible {
-					e.Teams++
-				}
-			}
-			add(x.ID, e)
-		}
-	} else {
+	// Of Other, how many machines, and not which.
+	if rest, n := did[otherGroups], has[otherGroups].listed().Machines; rest.Any() || n > 0 {
+		entries = append(entries, publicGroup{Other: true, lent: lent{Machines: n, Products: []string{}}, webContribution: contribution(rest)})
+	}
+	return entries, nil
+}
+
+// publicTitles are the teams, with the titles of their institutions, or the
+// institutions, with the number of their visible teams, and their ids.
+func publicTitles(teams []*store.Team, insts map[string]*store.Institution, byInstitution bool) ([]string, []publicGroup) {
+	var ids []string
+	var out []publicGroup
+	if !byInstitution {
 		for _, t := range teams {
 			e := publicGroup{Title: t.Title}
 			if x := insts[t.InstitutionID]; x != nil {
 				e.Institution = x.Title
 			}
-			add(t.ID, e)
+			ids, out = append(ids, t.ID), append(out, e)
 		}
+		return ids, out
 	}
-	// In one order, so that the sum is always the same.
-	var rest store.Contribution
-	for _, g := range slices.Sorted(maps.Keys(did)) {
-		if !named(g) {
-			rest.Add(did[g])
-		}
-	}
-	if other := has[otherGroups].listed(); rest.Any() || other.Machines > 0 {
-		entries = append(entries, publicGroup{Other: true, lent: other, webContribution: contribution(rest)})
-	}
-	return entries, nil
-}
-
-// groupSums adds up what machines did in spans, by what groupOf says that
-// each counts toward, and finds the machines that ran jobs for each. Spans
-// toward "" are left out.
-func groupSums(spans []store.CountingSpan, sums []store.Contribution, groupOf func(team, institution string) string) (map[string]store.Contribution, map[string]map[string]bool) {
-	did := map[string]store.Contribution{}
-	ran := map[string]map[string]bool{}
-	for i, sp := range spans {
-		g := groupOf(sp.TeamID, sp.InstitutionID)
-		if g == "" {
-			continue
-		}
-		sum := did[g]
-		sum.Add(sums[i])
-		did[g] = sum
-		if ranJobs(sums[i]) {
-			if ran[g] == nil {
-				ran[g] = map[string]bool{}
+	for _, x := range insts {
+		e := publicGroup{Title: x.Title}
+		for _, t := range teams {
+			if t.InstitutionID == x.ID && t.Visible {
+				e.Teams++
 			}
-			ran[g][sp.HostID] = true
 		}
+		ids, out = append(ids, x.ID), append(out, e)
 	}
-	return did, ran
+	return ids, out
 }

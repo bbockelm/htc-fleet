@@ -146,16 +146,6 @@ func (r *reader) mb(k condorconfig.IntKnob) int {
 	return int(n)
 }
 
-// count reads a knob that counts something, which is not less than zero.
-func (r *reader) count(k condorconfig.IntKnob) int {
-	n := k.Get(r.cc)
-	if n < 0 || n > math.MaxInt32 {
-		r.errs = append(r.errs, fmt.Errorf("%s = %d: not a count", k.Name(), n))
-		return int(k.Default())
-	}
-	return int(n)
-}
-
 // fromCondor makes a Config of the knobs in cc. It is not finished.
 func fromCondor(cc *condorconfig.Config) (*Config, error) {
 	r := &reader{cc: cc}
@@ -214,7 +204,6 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 			PerMachineMB: r.mb(knobActivityMachineMB),
 		},
 		PublicLeaderboard: knobPublicLeaderboard.Get(cc),
-		PublicMinMachines: r.count(knobPublicMinMachines),
 		condor:            cc,
 	}
 	r.poolTokens(c)

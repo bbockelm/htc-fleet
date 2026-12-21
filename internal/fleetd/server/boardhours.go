@@ -23,13 +23,15 @@ const (
 	seriesTeam        = "team"
 	seriesInstitution = "institution"
 	seriesOther       = "other"
-	seriesNone        = "none"
 )
 
+// otherAtLeast is how many machines Other must have in the chart for the
+// chart to show it, so that it is never what one machine did, hour by hour.
+const otherAtLeast = 2
+
 // webSeries is a part of the chart of the leaderboard: a visible team, or an
-// institution, all others, or the machines that count toward none. Values
-// are hours of what the chart measures, one for each of its hours; Total adds
-// them up.
+// institution, or all else. Values are hours of what the chart measures, one
+// for each of its hours; Total adds them up.
 type webSeries struct {
 	Kind   string    `json:"kind"`
 	Title  string    `json:"title,omitempty"` // of a team or an institution
@@ -55,8 +57,7 @@ func (s *Server) webBoardHours(w http.ResponseWriter, r *http.Request, _ *reques
 }
 
 // serveBoardHours answers with the chart of the leaderboard. That of the
-// public leaderboard names only teams and institutions that enough machines
-// ran jobs for, and any cache may keep it.
+// public leaderboard is the same, and any cache may keep it.
 func (s *Server) serveBoardHours(w http.ResponseWriter, r *http.Request, public bool) {
 	by, ok := readBoardBy(w, r)
 	if !ok {
@@ -66,11 +67,8 @@ func (s *Server) serveBoardHours(w http.ResponseWriter, r *http.Request, public 
 	if !ok {
 		return
 	}
-	key, least := "hours "+boardHoursFor+" "+by+" "+unit, 0
-	if public {
-		key, least = "public "+key, s.cfg.PublicMinMachines
-	}
-	body, err := s.keptAnswer(r.Context(), key, func(ctx context.Context) (any, error) { return s.boardHours(ctx, by, unit, least) })
+	key := "hours " + boardHoursFor + " " + by + " " + unit
+	body, err := s.keptAnswer(r.Context(), key, func(ctx context.Context) (any, error) { return s.boardHours(ctx, by, unit) })
 	if err != nil {
 		s.webFail(w, r, err)
 		return
@@ -115,11 +113,11 @@ func readBoardUnit(w http.ResponseWriter, r *http.Request) (string, bool) {
 // boardHours sums what machines gave in each hour of the period, by team or
 // by institution. Each machine counts toward the team it counted toward at
 // the time, as on the leaderboard of teams, and toward the institution of
-// that team then, if the team is visible now. What machines gave toward none
-// counts as none, except what the machines of people whom staff took off the
-// leaderboard gave in no team. A team or an institution is named only if at
-// least least machines ran jobs for it.
-func (s *Server) boardHours(ctx context.Context, by, unit string, least int) (*webBoardChart, error) {
+// that team then, if the team is visible now. All else is Other: what
+// machines gave in teams that are not visible or are gone, toward no
+// institution, and in no team, except what the machines of people whom staff
+// took off the leaderboard gave in no team.
+func (s *Server) boardHours(ctx context.Context, by, unit string) (*webBoardChart, error) {
 	now := time.Now()
 	first := boardFrom(boardHoursFor, now)
 	out := &webBoardChart{From: first, To: now, By: by, Unit: unit, Hours: []time.Time{}}
@@ -146,15 +144,13 @@ func (s *Server) boardHours(ctx context.Context, by, unit string, least int) (*w
 	if err != nil {
 		return nil, err
 	}
-	off := map[string]bool{}
 	var counted []string
 	for _, h := range hosts {
-		if names[h.Owner].Hidden {
-			off[h.ID] = true
-		} else {
+		if h.Owner != "" && !names[h.Owner].Hidden {
 			counted = append(counted, h.ID)
 		}
 	}
+	spans = append(spans, noTeamSpans(counted, spans, first, now)...)
 	// Spans are grouped by machine, team and institution.
 	type key struct{ host, team, institution string }
 	var keys []key
@@ -169,31 +165,25 @@ func (s *Server) boardHours(ctx context.Context, by, unit string, least int) (*w
 		group[i] = index[k]
 	}
 	got, err := s.store.GroupHours(ctx, spans, group)
-	var all []store.ActivityHour
-	if err == nil && len(counted) > 0 {
-		if len(off) == 0 {
-			counted = nil // all of them
-		}
-		all, err = s.store.ActivitySums(ctx, counted, first, now, false)
-	}
 	if err != nil {
 		return nil, err
 	}
-	visible := map[string]bool{}
+	visible, shown := map[string]bool{}, map[string]bool{}
 	var named []chartGroup
 	for _, t := range teams {
 		visible[t.ID] = t.Visible
+		shown[t.InstitutionID] = shown[t.InstitutionID] || t.Visible
 		if unit == "teams" {
 			named = append(named, chartGroup{id: t.ID, title: t.Title, visible: t.Visible})
 		}
 	}
 	for _, x := range insts {
-		named = append(named, chartGroup{id: x.ID, title: x.Title, visible: true})
+		named = append(named, chartGroup{id: x.ID, title: x.Title, visible: shown[x.ID]})
 	}
 	parts := make([]groupHour, len(got))
 	for i, g := range got {
 		k := keys[g.Group]
-		part := groupHour{group: k.team, host: k.host, counted: !off[k.host], hour: g.Hour, did: g.Contribution}
+		part := groupHour{group: k.team, host: k.host, hour: g.Hour, did: g.Contribution}
 		if unit == "institutions" {
 			part.group = ""
 			if visible[k.team] {
@@ -206,33 +196,30 @@ func (s *Server) boardHours(ctx context.Context, by, unit string, least int) (*w
 	if unit == "institutions" {
 		kind = seriesInstitution
 	}
-	out.Series = boardSeries(by, kind, first, len(out.Hours), named, parts, all, least)
+	out.Series = boardSeries(by, kind, first, len(out.Hours), named, parts)
 	return out, nil
 }
 
-// chartGroup is a team or an institution that the chart may name.
+// chartGroup is a team or an institution that the chart may name: an
+// institution is visible if a team in it is.
 type chartGroup struct {
 	id, title string
 	visible   bool
 }
 
 // groupHour is what a machine did in an hour toward a team or an institution,
-// or toward none if group is "". Counted says that the machine counts toward
-// none when in no team.
+// or toward none if group is "".
 type groupHour struct {
 	group, host string
-	counted     bool
 	hour        time.Time
 	did         store.Contribution
 }
 
 // boardSeries splits what machines did in each of n hours from first: the
-// boardTop visible groups that gave the most, of those that at least least
-// machines ran jobs for, then Other, which is all other groups, then None,
-// which is what all, the hours that counted machines did, less what they did
-// toward groups, and what other machines did toward none. Other and None are
-// left out if they are nothing. No group that is not visible is named.
-func boardSeries(by, kind string, first time.Time, n int, groups []chartGroup, parts []groupHour, all []store.ActivityHour, least int) []webSeries {
+// boardTop visible groups that gave the most, then Other, which is all else.
+// Other is left out if it is nothing, or if fewer than otherAtLeast machines
+// gave to it. No group that is not visible is named.
+func boardSeries(by, kind string, first time.Time, n int, groups []chartGroup, parts []groupHour) []webSeries {
 	measure := func(c store.Contribution) (float64, float64) {
 		if by == "cpu" {
 			return c.CPUCoreSeconds / 3600, c.GPUSeconds / 3600
@@ -252,47 +239,38 @@ func boardSeries(by, kind string, first time.Time, n int, groups []chartGroup, p
 		g             chartGroup
 		values        []float64
 		total, second float64
-		ran           map[string]bool // machines that ran jobs for it
+		gave          map[string]bool // the machines that gave to it
 	}
 	byID := map[string]*sums{}
 	for _, g := range groups {
-		byID[g.id] = &sums{g: g, values: make([]float64, n), ran: map[string]bool{}}
+		byID[g.id] = &sums{g: g, values: make([]float64, n), gave: map[string]bool{}}
 	}
 	other := webSeries{Kind: seriesOther, Values: make([]float64, n)}
-	none := webSeries{Kind: seriesNone, Values: make([]float64, n)}
-	for _, h := range all {
-		if k := at(h.Start); k >= 0 {
-			v, _ := measure(store.Contribution{CPUCoreSeconds: float64(h.CPUCoreSeconds), GPUSeconds: float64(h.GPUSeconds)})
-			none.Values[k] += v
-		}
-	}
+	gave := map[string]bool{} // the machines that gave to Other
 	for _, p := range parts {
 		k := at(p.hour)
 		if k < 0 {
 			continue
 		}
 		v, w := measure(p.did)
-		if p.counted {
-			none.Values[k] -= v
-		}
-		if p.group == "" {
-			none.Values[k] += v
-			continue
-		}
 		if g := byID[p.group]; g != nil {
 			g.values[k] += v
 			g.total += v
 			g.second += w
-			if ranJobs(p.did) {
-				g.ran[p.host] = true
+			if v > 0 {
+				g.gave[p.host] = true
 			}
 		} else {
-			other.Values[k] += v // a group that is gone
+			// In none, or a group that is gone.
+			other.Values[k] += v
+			if v > 0 {
+				gave[p.host] = true
+			}
 		}
 	}
 	var ranked []*sums
 	for _, g := range byID {
-		if g.g.visible && g.total > 0 && len(g.ran) >= least {
+		if g.g.visible && g.total > 0 {
 			ranked = append(ranked, g)
 		}
 	}
@@ -309,20 +287,16 @@ func boardSeries(by, kind string, first time.Time, n int, groups []chartGroup, p
 			for k, v := range g.values {
 				other.Values[k] += v
 			}
+			for h := range g.gave {
+				gave[h] = true
+			}
 		}
 	}
-	for _, x := range []*webSeries{&other, &none} {
-		for k, v := range x.Values {
-			// What is left of a sum less its parts may be a little off.
-			if v < 1e-9 {
-				v = 0
-			}
-			x.Values[k] = v
-			x.Total += v
-		}
-		if x.Total > 0 {
-			out = append(out, *x)
-		}
+	for _, v := range other.Values {
+		other.Total += v
+	}
+	if other.Total > 0 && len(gave) >= otherAtLeast {
+		out = append(out, other)
 	}
 	return out
 }

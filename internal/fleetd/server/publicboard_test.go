@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,9 +16,8 @@ import (
 	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
 )
 
-// withPublicBoard turns the public leaderboard on, with the default of
-// FLEETD_PUBLIC_LEADERBOARD_MIN_MACHINES.
-func withPublicBoard(f *fleet) { f.cfg.PublicLeaderboard, f.cfg.PublicMinMachines = true, 3 }
+// withPublicBoard turns the public leaderboard on.
+func withPublicBoard(f *fleet) { f.cfg.PublicLeaderboard = true }
 
 // withPages serves a small web interface with a page of the public
 // leaderboard.
@@ -146,10 +146,9 @@ func publicGroupsOf(t *testing.T, got publicBoardPage) string {
 	return strings.Join(out, ", ")
 }
 
-// publicFleet has a team that is visible and big enough to be named, in an
-// institution; one that is visible but small, in another institution; one
-// that is not visible; and machines in no team, of whom one person is off
-// the board.
+// publicFleet has a team that is visible, in an institution; another that
+// is visible, in another institution; one that is not visible; and machines
+// in no team, of whom one person is off the board.
 type publicFleet struct {
 	f                     *fleet
 	olive, mei, pat, hugo *browser
@@ -195,7 +194,8 @@ func newPublicFleet(t *testing.T, change ...func(*fleet)) *publicFleet {
 	p.pat.post("/teams/"+p.quiet+"/institution", map[string]any{"institution": p.college})
 	p.stan.post("/institutions/"+p.college+"/decide", map[string]any{"team": p.quiet, "accept": true})
 	// Olive's three machines are in her lab; Mei's three in hers, but only
-	// one runs jobs; one of Pat's in the team that is not visible.
+	// one runs jobs; one of Pat's in the team that is not visible, and one
+	// in none, which does nothing.
 	for _, x := range []struct {
 		owner      *browser
 		name, team string
@@ -236,24 +236,30 @@ func newPublicFleet(t *testing.T, change ...func(*fleet)) *publicFleet {
 }
 
 // secrets are what the public leaderboard of a publicFleet must never say:
-// who people are, their names, their machines, and the teams and the
-// institution that it does not name.
+// who people are, their names, their machines, the identifiers of teams and
+// institutions, and the team that it does not name.
 func (p *publicFleet) secrets() []string {
 	out := []string{"idp.example.org", "olive", "Olive\"", "Ollie", "Mei M", "mei", "pat", "hugo", "Hugo", "laptop", "desktop", "server", "box", "rig",
-		"spare", "Small Lab", "Quiet", "Tiny College", p.small, p.quiet, p.college, p.lab, p.university}
+		"spare", "Quiet", p.small, p.quiet, p.college, p.lab, p.university}
 	for _, h := range p.hosts {
 		out = append(out, h.Token.HostID)
 	}
 	return out
 }
 
+// named are the teams and the institutions that the public leaderboard of a
+// publicFleet names.
+var named = strings.NewReplacer("Olive Lab", "", "Example University", "", "Small Lab", "", "Tiny College", "")
+
 func testPublicBoard(t *testing.T) {
 	p := newPublicFleet(t)
 	f := p.f
 	got, raw := f.publicBoard("")
-	// Only Olive Lab has three machines that ran jobs. Of the others, Small
-	// Lab is visible but has one, and Quiet Team is not visible.
-	if s, want := publicGroupsOf(t, got), "1 Olive Lab of Example University 2/4 5 jobs 3 machines, - (other) 2/12 6 jobs 4 machines"; s != want {
+	// Every visible team, also Small Lab, whose spares ran no jobs. Other is
+	// Quiet Team, which is not visible, and Pat's machine in no team; Hugo's
+	// is left out.
+	if s, want := publicGroupsOf(t, got), "1 Olive Lab of Example University 2/4 5 jobs 3 machines, 2 Small Lab of Tiny College 1/4 5 jobs 3 machines, "+
+		"- (other) 1/8 1 jobs 2 machines"; s != want {
 		t.Errorf("teams:\n got %s\nwant %s", s, want)
 	}
 	// All machines but Hugo's.
@@ -261,36 +267,31 @@ func testPublicBoard(t *testing.T) {
 		t.Errorf("totals: %+v, want %+v", got.Totals, want)
 	}
 	if keys := strings.Join(keysOf(t, raw), " "); keys !=
-		"by core_hours entries gpu_hours gpus hours institution jobs machines min_machines offered_hours other period products rank title totals unit" {
+		"by core_hours entries gpu_hours gpus hours institution jobs machines offered_hours other period products rank title totals unit" {
 		t.Errorf("the members: %s", keys)
+	}
+	// Of Other, how many machines, and not what they are.
+	if !strings.Contains(raw, `"other":true,"machines":2,"products":[],"gpus":false`) {
+		t.Errorf("other: %s", raw)
 	}
 	_, byCPU := f.publicBoard("unit=teams&by=cpu&period=all")
 	_, insts := f.publicBoard("unit=institutions")
 	for _, text := range []string{raw, byCPU, insts} {
-		scrubbed := strings.NewReplacer("Olive Lab", "", "Example University", "").Replace(text)
+		scrubbed := named.Replace(text)
 		for _, secret := range p.secrets() {
 			if strings.Contains(scrubbed, secret) {
 				t.Errorf("anybody reads %q: %s", secret, text)
 			}
 		}
 	}
+	// Quiet Team is in Tiny College, but not visible: it is Other here too.
 	got, _ = f.publicBoard("unit=institutions")
-	if s, want := publicGroupsOf(t, got), "1 Example University 2/4 5 jobs 3 machines, - (other) 1/4 5 jobs 3 machines"; s != want {
+	if s, want := publicGroupsOf(t, got), "1 Example University 2/4 5 jobs 3 machines, 2 Tiny College 1/4 5 jobs 3 machines, "+
+		"- (other) 1/8 1 jobs 2 machines"; s != want {
 		t.Errorf("institutions:\n got %s\nwant %s", s, want)
 	}
 	if !strings.Contains(insts, `"teams":1`) {
 		t.Errorf("institutions: %s", insts)
-	}
-
-	// Once another machine of Small Lab runs jobs, the lab has two that
-	// did, still too few.
-	more := f.joined(p.mei, "meis-laptop")
-	p.mei.post("/machines/"+more.Token.HostID+"/team", map[string]any{"team": p.small})
-	time.Sleep(time.Hour)
-	p.works(more, 0, 1, 1)
-	got, raw = f.publicBoard("unit=teams&period=all")
-	if strings.Contains(raw, "Small Lab") || strings.Count(raw, `"other":true`) != 1 {
-		t.Errorf("two machines: %s", raw)
 	}
 
 	// An answer is kept for a minute.
@@ -329,31 +330,72 @@ func testPublicBoard(t *testing.T) {
 	}
 }
 
-// With FLEETD_PUBLIC_LEADERBOARD_MIN_MACHINES at 1, every visible team that
-// ran jobs is named, and 0 names those that did not too.
-func TestPublicBoardMinMachines(t *testing.T) {
+// sumOf adds up the entries of a public leaderboard, Other too.
+func sumOf(t *testing.T, got publicBoardPage) publicTotals {
+	t.Helper()
+	var groups []publicGroup
+	if err := json.Unmarshal(got.Entries, &groups); err != nil {
+		t.Fatal(err)
+	}
+	var sum publicTotals
+	for _, e := range groups {
+		sum.Machines += e.Machines
+		sum.add(e.webContribution)
+	}
+	return sum
+}
+
+// near says that two totals are the same, but for rounding.
+func near(a, b publicTotals) bool {
+	same := func(x, y float64) bool { return math.Abs(x-y) < 1e-9 }
+	return a.Machines == b.Machines && a.Jobs == b.Jobs && same(a.GPUHours, b.GPUHours) && same(a.CoreHours, b.CoreHours) &&
+		same(a.Hours, b.Hours) && same(a.OfferedHours, b.OfferedHours)
+}
+
+// The totals are what the entries add up to, Other too, by team and by
+// institution, in each period. A person whom staff took off the board counts
+// in their team, and not in no team.
+func TestPublicBoardTotals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p := newPublicFleet(t, func(f *fleet) { f.cfg.PublicMinMachines = 1 })
-		got, raw := p.f.publicBoard("")
-		if s, want := publicGroupsOf(t, got), "1 Olive Lab of Example University 2/4 5 jobs 3 machines, 2 Small Lab of Tiny College 1/4 5 jobs 3 machines, "+
-			"- (other) 1/8 1 jobs 1 machines"; s != want {
-			t.Errorf("teams:\n got %s\nwant %s", s, want)
+		p := newPublicFleet(t)
+		// Hugo puts his rig in Olive Lab; what it did in no team before is
+		// left out.
+		join(p.hugo, p.olive, p.lab)
+		rig := p.hosts[6]
+		p.hugo.post("/machines/"+rig.Token.HostID+"/team", map[string]any{"team": p.lab})
+		time.Sleep(time.Hour)
+		p.works(rig, 0, 2, 7)
+		// And a visible team in no institution, which is Other by
+		// institution.
+		lone := p.mei.createTeam("Lone Team")
+		p.stan.post("/teams/"+lone+"/visible", map[string]any{"visible": true})
+		another := p.f.joined(p.mei, "meis-laptop")
+		p.mei.post("/machines/"+another.Token.HostID+"/team", map[string]any{"team": lone})
+		time.Sleep(time.Hour)
+		p.works(another, 1, 3, 2)
+		time.Sleep(time.Minute)
+		var first publicTotals
+		for i, q := range []string{"unit=teams&period=7d", "unit=institutions&period=7d", "unit=teams&period=all", "unit=institutions&period=all"} {
+			got, _ := p.f.publicBoard(q)
+			if sum := sumOf(t, got); !near(got.Totals, sum) {
+				t.Errorf("%s: totals %+v, the entries %+v: %s", q, got.Totals, sum, publicGroupsOf(t, got))
+			}
+			if i == 0 {
+				first = got.Totals
+			} else if !near(got.Totals, first) {
+				t.Errorf("%s: totals %+v, by team %+v", q, got.Totals, first)
+			}
 		}
-		if strings.Contains(raw, "Quiet") {
-			t.Errorf("a team that is not visible: %s", raw)
-		}
-		got, _ = p.f.publicBoard("unit=institutions")
-		if s, want := publicGroupsOf(t, got), "1 Example University 2/4 5 jobs 3 machines, 2 Tiny College 1/4 5 jobs 3 machines"; s != want {
-			t.Errorf("institutions:\n got %s\nwant %s", s, want)
-		}
-	})
-	synctest.Test(t, func(t *testing.T) {
-		f := newFleet(t, withPublicBoard, func(f *fleet) { f.cfg.PublicMinMachines = 0 })
-		olive, stan := f.owner(), f.staff()
-		lab := olive.createTeam("Olive Lab")
-		stan.post("/teams/"+lab+"/visible", map[string]any{"visible": true})
-		if _, raw := f.publicBoard(""); !strings.Contains(raw, `"title":"Olive Lab"`) {
-			t.Errorf("0: %s", raw)
+		// Hugo's rig counts in Olive Lab, and not otherwise.
+		for q, want := range map[string]string{
+			"unit=teams": "1 Olive Lab of Example University 2/6 12 jobs 4 machines, 2 Small Lab of Tiny College 1/4 5 jobs 3 machines, " +
+				"3 Lone Team 1/3 2 jobs 1 machines, - (other) 1/8 1 jobs 2 machines",
+			"unit=institutions": "1 Example University 2/6 12 jobs 4 machines, 2 Tiny College 1/4 5 jobs 3 machines, " +
+				"- (other) 2/11 3 jobs 3 machines",
+		} {
+			if got, _ := p.f.publicBoard(q); publicGroupsOf(t, got) != want {
+				t.Errorf("%s:\n got %s\nwant %s", q, publicGroupsOf(t, got), want)
+			}
 		}
 	})
 }

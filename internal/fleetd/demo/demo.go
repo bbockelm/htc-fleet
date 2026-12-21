@@ -134,7 +134,6 @@ func Run(ctx context.Context, o Options) error {
 		ReleaseKeys:       append([]string{pub}, o.ReleaseKeys...),
 		PoolTokens:        config.PoolTokens{Enabled: true, SigningKeyFile: poolKey, TrustDomain: "fleet-demo.test"},
 		PublicLeaderboard: true,
-		PublicMinMachines: 3,
 		ZygoteDir:         o.ZygoteDir,
 	}
 	if err := cfg.Finish(); err != nil {

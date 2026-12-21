@@ -135,8 +135,6 @@ var (
 
 	knobPublicLeaderboard = condorconfig.DefineBool("FLEETD_PUBLIC_LEADERBOARD", false, condorconfig.Startup,
 		"Serve the public leaderboard, which anybody may read without signing in.")
-	knobPublicMinMachines = condorconfig.DefineInt("FLEETD_PUBLIC_LEADERBOARD_MIN_MACHINES", 3, condorconfig.Startup,
-		"The public leaderboard names a team or an institution only if at least this many of its machines ran jobs in the period.")
 )
 
 // knob is what every typed knob has.
@@ -160,5 +158,5 @@ var knobs = []knob{
 	knobAdvertise, knobCollectorHost, knobUpdateInterval, knobTokenDirectory,
 	knobLogsKeep, knobLogsMachineMB, knobLogsTotalMB,
 	knobActivityKeep, knobActivityMachineMB,
-	knobPublicLeaderboard, knobPublicMinMachines,
+	knobPublicLeaderboard,
 }
