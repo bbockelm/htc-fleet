@@ -4,7 +4,9 @@
 #
 #   package/binaries VERSION DIR
 #
-# COMMIT, if set, goes into htc-zygote's version.
+# COMMIT, if set, goes into htc-zygote's version. HTC_MAC_TAGS, if set, are
+# build tags for htc-mac: htc_mac_ci_sip_off is for tests on Macs without
+# System Integrity Protection, and a release refuses it.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
@@ -24,7 +26,7 @@ build() { # DIR CGO OUTPUT PACKAGE [FLAGS...]
     (cd "$dir" && env -i PATH="$PATH" HOME="$tmp/home" TMPDIR="$tmp" GOMODCACHE="$modcache" GOCACHE="$cache" \
         GOOS=darwin GOARCH=arm64 CGO_ENABLED="$cgo" go build -buildvcs=false -trimpath "$@" -o "$output" "$package")
 }
-build "$here/.." 1 "$out/htc-mac" ./cmd/htc-mac -ldflags=-s
+build "$here/.." 1 "$out/htc-mac" ./cmd/htc-mac -ldflags=-s -tags="${HTC_MAC_TAGS:-}"
 module=github.com/bbockelm/htc-fleet
 build "$repo" 0 "$out/htc-zygote" ./cmd/htc-zygote \
     -ldflags="-s -w -X $module/version.Version=$version -X $module/version.Commit=${COMMIT:-}"

@@ -106,7 +106,9 @@ jobs:
         env:
           SHA256: ${{ needs.build.outputs.sha256 }}
         run: .github/scripts/unpack-htcondor-macos.sh "$RUNNER_TEMP/htcondor-macos-arm64.tar.gz" "$RUNNER_TEMP/condor"
-      - run: make mac-pkg HTCONDOR="$RUNNER_TEMP/condor" MAC_PKG=dist/htc-mac.pkg
+      # GitHub's Macs run without System Integrity Protection, which the
+      # guard needs; this build of htc-mac runs jobs there anyway.
+      - run: make mac-pkg HTCONDOR="$RUNNER_TEMP/condor" MAC_PKG=dist/htc-mac.pkg HTC_MAC_TAGS=htc_mac_ci_sip_off
       - name: Run HTCondor from the package
         run: |
           set -euo pipefail

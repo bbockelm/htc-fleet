@@ -3,7 +3,8 @@
 // Package mac installs the htc-mac package on this Mac, connects it to a
 // fleet service, and runs the chtc-mac release on it, as a lab's Mac does.
 // Without System Integrity Protection, as on GitHub's runners, it requires
-// instead that the guard refuses to start and that the service hears why.
+// instead that the guard refuses to start and that the service hears why,
+// unless the package's htc-mac is the build for tests (htc_mac_ci_sip_off).
 // It changes the Mac for good: run it only on a machine made for the test,
 // such as a CI runner.
 //
@@ -110,7 +111,7 @@ func TestMacPackage(t *testing.T) {
 	})
 
 	var m machineInfo
-	if !protected {
+	if !protected && !testBuild(t) {
 		refusesWithoutSIP(t, stan, machine)
 		return
 	}
@@ -146,6 +147,22 @@ func TestMacPackage(t *testing.T) {
 	if !m.running(components) {
 		t.Errorf("after HTCondor started, the service hears: %s", m.describe())
 	}
+	// The startd takes the jobs' directory: else it has a slot of nothing.
+	if log, err := sudoTry(t, time.Minute, "cat", condorLog+"/StartLog"); err != nil {
+		t.Errorf("StartLog: %v", err)
+	} else if bad := regexp.MustCompile(`(?m)^.*(Execute path \(|stat\(\) failed on execute path).*$`).FindString(log); bad != "" {
+		t.Errorf("the startd refuses the jobs' directory: %s", bad)
+	}
+}
+
+// testBuild says whether the installed htc-mac is the build for tests, which
+// runs jobs without System Integrity Protection.
+func testBuild(t *testing.T) bool {
+	t.Helper()
+	out := run(t, time.Minute, "go", "version", "-m", "/opt/htc-mac/bin/htc-mac")
+	yes := strings.Contains(out, "htc_mac_ci_sip_off")
+	t.Logf("htc-mac is the build for tests: %v", yes)
+	return yes
 }
 
 // chtcMac makes the chtc-mac release as a release does, and returns its
@@ -547,7 +564,7 @@ func diagnose(t *testing.T, stan *person, machine string) {
 		{"the guard's output", []string{"tail", "-n", "30", componentLogs + "guard.log"}},
 		{"start-condor's output", []string{"tail", "-n", "30", componentLogs + "condor.log"}},
 		{"MasterLog", []string{"tail", "-n", "40", condorLog + "/MasterLog"}},
-		{"StartdLog", []string{"tail", "-n", "40", condorLog + "/StartdLog"}},
+		{"StartLog", []string{"tail", "-n", "40", condorLog + "/StartLog"}},
 	} {
 		out, err := sudoTry(t, time.Minute, c.cmd...)
 		if err != nil {

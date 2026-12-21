@@ -33,6 +33,9 @@ func runGuard(c *config) error {
 	if err := checkWrapper(self); err != nil {
 		return err
 	}
+	if ciSIPOff {
+		fmt.Fprintln(os.Stderr, "htc-mac: a build for tests, which runs jobs without System Integrity Protection")
+	}
 	g := &keeper{c: c, self: self, limits: guard.Limits{MemoryBytes: uint64(c.MemoryMB) << 20, Leave: time.Duration(c.LeaveSeconds) * time.Second}}
 	if c.JobUser != "" {
 		u, err := user.Lookup(c.JobUser)

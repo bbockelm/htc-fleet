@@ -354,7 +354,11 @@ jobs:
           COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          macmini/package/binaries "$VERSION" mac-binaries
+          HTC_MAC_TAGS= macmini/package/binaries "$VERSION" mac-binaries
+          if go version -m mac-binaries/htc-mac | grep -q htc_mac_ci_sip_off; then
+            echo "htc-mac is the build for tests, which runs without System Integrity Protection" >&2
+            exit 1
+          fi
           macmini/package/stage "$RUNNER_TEMP/condor" "$VERSION" "$RUNNER_TEMP/stage" mac-binaries
           "$RUNNER_TEMP/stage/make-pkg" "$RUNNER_TEMP/unsigned.pkg"
       - id: digests
