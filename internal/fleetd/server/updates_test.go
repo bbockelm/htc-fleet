@@ -173,7 +173,7 @@ func testUpdateIsSpreadOut(t *testing.T) {
 	if u := f.updates(); u.Behind != 0 || u.Current != 8 {
 		t.Errorf("updates = %+v", u)
 	}
-	if m := f.staff().machine(g.hosts[0].Token.HostID); m.Agent.Version != "v2" || !*m.Agent.Current || m.State.Key != "running" {
+	if m := f.staff().machine(g.hosts[0].Token.HostID); m.Agent.Version != "v2" || !*m.Agent.Current || m.Agent.Offered != "" || m.State.Key != "running" {
 		t.Errorf("%+v %+v", m.Agent, m.State)
 	}
 }
@@ -423,7 +423,7 @@ func testUpdateTurns(t *testing.T) {
 	}
 	stan := f.staff()
 	for i, want := range []string{"Updated by the package manager.", "Updates turned off by the owner."} {
-		if m := stan.machine(g.hosts[i].Token.HostID); m.Agent.Text != want {
+		if m := stan.machine(g.hosts[i].Token.HostID); m.Agent.Text != want || m.Agent.Offered != "v2" {
 			t.Errorf("agent = %+v", m.Agent)
 		}
 	}
