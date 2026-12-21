@@ -125,8 +125,8 @@ jobs:
         shell: powershell
         run: |
           irm http://127.0.0.1:8765/install.ps1 | iex
-          # It throws when it fails; what htc-wsl last returned is not its result.
-          exit 0
+          # It sets LASTEXITCODE to 1 when it fails, and to 0 when it does not.
+          exit $LASTEXITCODE
       - name: Check what was installed
         shell: pwsh
         run: |

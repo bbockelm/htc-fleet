@@ -192,7 +192,7 @@ htc-zygote in the distribution enrolls as on Linux, with the device flow. `htc-w
 ### Requirements
 
 - Windows 11, version 22H2 or later (build 22621), x64
-- WSL 2.0.9 or later, from the Store or its MSI
+- WSL 2.0.9 or later, installed for every account (WSL's MSI, in `C:\Program Files\WSL`). WSL's package from the Microsoft Store is registered for each person who installs it, and `htc-fleet` is not one of them: `wsl --import` as `htc-fleet` then fails with `Wsl/E_ACCESSDENIED`.
 - Virtualization on in the firmware
 - The policy "Allow the Windows Subsystem For Linux" not disabled
 
@@ -208,10 +208,17 @@ irm https://fleet.example.org/install.ps1 | iex
 
 fleetd serves `install.ps1` (`installer/install.ps1.in`, filled in by `installer.RenderWindows`) with its address, its release keys, and the MSI's address and SHA-256 in it. The script takes no arguments. It
 
-1. checks that it runs as an administrator, on Windows build 22621 or later, x64;
-2. installs WSL with `wsl.exe --install --no-distribution` when `wsl --version` does not answer, and runs `wsl --update` when it is older than 2.0.9; if Windows must restart (`VirtualMachinePlatform` is `EnablePending`), it registers a task that runs it again, elevated, at the person's next sign-in, asks, and restarts;
-3. downloads the MSI, checks its SHA-256, and installs it with `FLEETD_URL` and `FLEET_RELEASE_KEYS`;
-4. waits up to 10 minutes until `htc-wsl status` answers and no restart of the distribution is due, then runs `htc-wsl enroll` if the PC is not enrolled and it has a console.
+1. prints "Checking Windows and WSL." and checks that it runs as an administrator, on Windows build 22621 or later, x64;
+2. stops if the hypervisor does not run and the firmware says that virtualization is off (`Win32_ComputerSystem.HypervisorPresent`, `Win32_Processor.VirtualizationFirmwareEnabled`);
+3. installs WSL with `wsl.exe --install --no-distribution` when `wsl --version` does not answer, runs `wsl --update` when it is older than 2.0.9, and turns on `VirtualMachinePlatform` when it is off; if Windows must restart (`VirtualMachinePlatform` is `EnablePending`), it registers a task that runs it again, elevated, at the person's next sign-in, asks, and restarts;
+4. when WSL is not installed for every account (no `C:\Program Files\WSL\wsl.exe`), says for whom the Store's package is registered (`Get-AppxPackage -AllUsers`), and installs the x64 MSI of WSL's latest release on GitHub, if Microsoft signed it; if that fails it warns and goes on, and the service says what it finds;
+5. downloads the MSI, checks its SHA-256, and installs it with `FLEETD_URL` and `FLEET_RELEASE_KEYS`;
+6. waits up to 10 minutes until `htc-wsl status` answers and no restart of the distribution is due, printing what the service does (its `Step`) when that changes and every 15 seconds; it stops early when the status has `What to do`, or the same `Problem` for 3 minutes, and then prints the status, the end of `htc-wsl.log`, `wsl --version` and `wsl --status`;
+7. runs `htc-wsl enroll` if the PC is not enrolled and it has a console.
+
+It does not throw or exit: when it fails it prints why in red and sets `$LASTEXITCODE` to 1.
+
+When `wsl --import` fails, the service looks at what could have kept WSL from `htc-fleet`: whether WSL is installed for every account, for whom the Store's package is registered (`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore`), WSL's policies (`HKLM\SOFTWARE\Policies\WSL`), whether `htc-fleet` can read the root file system and write in `wsl`, whose files are in `wsl`, and controlled folder access. It gives `htc-fleet` back its access to `wsl` and the root file system and tries once more if that was missing, logs what it found, and puts the cause in plain words in `Problem`, and what to do in `What to do`, of `htc-wsl status` (`windows/wsl/importcheck.go`).
 
 Running it again upgrades.
 
@@ -233,7 +240,7 @@ Uninstalling, but not upgrading, runs `htc-wsl unregister` before the service st
 
 | `htc-wsl ...` | |
 |---|---|
-| `status` | Whether the distribution runs, jobs, the owner, a pending restart, each setting and where it comes from, then `htc-zygote status` |
+| `status` | Whether the distribution runs, and while it does not what the service does (`Step`), its problem and what to do; jobs, the owner, a pending restart, each setting and where it comes from, then `htc-zygote status` |
 | `pause`, `resume` | As `htc-zygote pause` and `resume` |
 | `logs` | The last 200 lines of `htc-wsl`'s log |
 | `enroll`, `key` | As htc-zygote's |

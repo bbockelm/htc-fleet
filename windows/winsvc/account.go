@@ -64,6 +64,10 @@ const (
 	sddlAccountFile = "D:P(A;;FA;;;SY)(A;;FR;;;BA)"
 )
 
+// sddlDisk is the access control list of the distribution's directory,
+// which is htc-fleet's to write.
+func sddlDisk(sid string) string { return sddlSystem + "(A;OICI;FA;;;BA)(A;OICI;FA;;;" + sid + ")" }
+
 // mkdirACL makes a directory with an access control list, or sets the list
 // of one that is there.
 func mkdirACL(path, sddl string) error {

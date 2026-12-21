@@ -70,10 +70,10 @@ func (s *Session) Registered(ctx context.Context) (bool, error) {
 	return slices.Contains(strings.Fields(out), wsl.Distribution), nil
 }
 
-// Import registers the distribution from the root file system.
-func (s *Session) Import(ctx context.Context, p Paths) error {
-	_, err := s.WSL(ctx, "--import", wsl.Distribution, p.WSL, p.RootFS, "--version", "2")
-	return err
+// Import registers the distribution from the root file system, and returns
+// what wsl.exe printed.
+func (s *Session) Import(ctx context.Context, p Paths) (string, error) {
+	return s.WSL(ctx, "--import", wsl.Distribution, p.WSL, p.RootFS, "--version", "2")
 }
 
 // Configure turns off interop and drive mounting in the distribution's

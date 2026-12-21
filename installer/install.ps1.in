@@ -6,6 +6,9 @@
 # It installs WSL if it is missing, restarting Windows if it must, then
 # htc-fleet for Windows. Run it again to upgrade. To undo everything, uninstall
 # "HTC Fleet" in Settings, Apps.
+#
+# When it fails it says why in red and sets $LASTEXITCODE to 1; when it is
+# done, or waits for Windows to restart, to 0.
 
 & {
     $ErrorActionPreference = 'Stop'
@@ -19,9 +22,15 @@
     $minWsl = [version]'2.0.9'
     $taskName = 'htc-fleet install'
     $wslExe = "$env:SystemRoot\System32\wsl.exe"
+    $htcWsl = Join-Path $env:ProgramFiles 'htc-fleet\htc-wsl.exe'
+    $logFile = Join-Path $env:ProgramData 'htc-fleet\log\htc-wsl.log'
+    $waitMinutes = 10
     $env:WSL_UTF8 = '1'
 
     function Say([string]$text) { Write-Host $text }
+    function Warn([string]$text) { Write-Host $text -ForegroundColor Yellow }
+    # Fail stops the installer. The end of this script prints why, without
+    # PowerShell's trace.
     function Fail([string]$text) { throw "htc-fleet: $text" }
 
     # Run a program and return the lines it prints, its errors among them.
@@ -52,6 +61,15 @@
         Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
     }
 
+    # Windows must restart: this carries on after the next sign-in.
+    function Request-Restart([string]$why) {
+        Register-AfterRestart
+        Say "$why Windows must restart to finish. This carries on after you sign in again."
+        if ((Test-Console) -and (Read-Host "Restart now? [y/N]") -match '^[yY]') {
+            Restart-Computer -Force
+        }
+    }
+
     function Get-WslVersion {
         $out = Invoke-Program $wslExe '--version'
         if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
@@ -60,86 +78,261 @@
         [version]$found.Groups[1].Value
     }
 
+    function Get-FeatureState([string]$name) {
+        $f = Get-WindowsOptionalFeature -Online -FeatureName $name -ErrorAction SilentlyContinue
+        if ($f) { "$($f.State)" } else { '' }
+    }
+
     function Test-RestartPending {
         foreach ($name in 'VirtualMachinePlatform', 'Microsoft-Windows-Subsystem-Linux') {
-            $f = Get-WindowsOptionalFeature -Online -FeatureName $name -ErrorAction SilentlyContinue
-            if ($f -and $f.State -eq 'EnablePending') { return $true }
+            if ((Get-FeatureState $name) -eq 'EnablePending') { return $true }
         }
         $false
     }
 
-    if (-not (Test-Admin)) { Fail "run this in PowerShell as an administrator" }
-    $build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild
-    if ($build -lt $minBuild) { Fail "this needs Windows 11, version 22H2 or later; this is build $build" }
-    if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { Fail "this needs a 64-bit Intel or AMD processor" }
-
-    if (Test-RestartPending) {
-        Register-AfterRestart
-        Fail "Windows must restart to finish installing WSL; this carries on after you sign in again"
+    # Whether Windows' hypervisor runs, which WSL 2 needs.
+    function Test-Hypervisor {
+        try { [bool](Get-CimInstance Win32_ComputerSystem).HypervisorPresent } catch { $true }
     }
-    $wsl = Get-WslVersion
-    if (-not $wsl) {
-        Say "Installing WSL."
-        & $wslExe --install --no-distribution
-        if ($LASTEXITCODE -ne 0) { Fail "wsl --install failed with $LASTEXITCODE" }
-        if (Test-RestartPending) {
-            Register-AfterRestart
-            Say "Windows must restart to finish installing WSL. This carries on after you sign in again."
-            if ((Test-Console) -and (Read-Host "Restart now? [y/N]") -match '^[yY]') {
-                Restart-Computer -Force
+
+    # Whether the firmware says that virtualization is off. While the
+    # hypervisor runs, Windows does not say, and this is false.
+    function Test-FirmwareVirtualizationOff {
+        try { [bool](@(Get-CimInstance Win32_Processor) | Where-Object { $_.VirtualizationFirmwareEnabled -eq $false }) }
+        catch { $false }
+    }
+
+    # WSL installed for every account, by its own installer.
+    function Test-WslForAll { Test-Path (Join-Path $env:ProgramFiles 'WSL\wsl.exe') }
+
+    # The accounts for which WSL's package from the Microsoft Store is
+    # registered; none if that is not known.
+    function Get-WslPackageUsers {
+        try {
+            @(Get-AppxPackage -AllUsers -Name 'MicrosoftCorporationII.WindowsSubsystemForLinux' -ErrorAction Stop) |
+                ForEach-Object { $_.PackageUserInformation } |
+                Where-Object { "$($_.InstallState)" -eq 'Installed' } |
+                ForEach-Object { if ($_.UserSecurityId.Username) { $_.UserSecurityId.Username } else { $_.UserSecurityId.Sid } } |
+                Sort-Object -Unique
+        } catch { @() }
+    }
+
+    # Installs WSL for every account with the installer from WSL's releases
+    # on GitHub, signed by Microsoft. It returns whether Windows must restart.
+    function Install-WslForAll {
+        $release = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/microsoft/WSL/releases/latest' -UserAgent 'htc-fleet-installer'
+        $asset = @($release.assets | Where-Object { $_.name -match '^wsl\..*x64\.msi$' }) | Select-Object -First 1
+        if (-not $asset) { throw "WSL's release $($release.tag_name) has no installer for x64" }
+        $file = Join-Path ([IO.Path]::GetTempPath()) ("wsl-" + [guid]::NewGuid() + ".msi")
+        $log = Join-Path ([IO.Path]::GetTempPath()) 'htc-fleet-wsl-install.log'
+        try {
+            Say "Downloading WSL $($release.tag_name)."
+            Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $file
+            $sig = Get-AuthenticodeSignature $file
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+                throw "the WSL installer from GitHub is not signed by Microsoft"
             }
+            Say "Installing WSL $($release.tag_name) for every account."
+            $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/i', "`"$file`"", '/qn', '/norestart', '/l*v', "`"$log`"")
+            if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "WSL's installer failed with $($p.ExitCode); see $log" }
+            $p.ExitCode -eq 3010
+        } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $file
+        }
+    }
+
+    # A line of "htc-wsl status", such as Problem, or "".
+    function Get-Field([string]$status, [string]$name) {
+        if ($status -match "(?m)^${name}: (.*)$") { $Matches[1].Trim() } else { '' }
+    }
+
+    # What is happening, from "htc-wsl status".
+    function Get-Doing([string]$status) {
+        if ($status -notmatch '(?m)^Distribution: ') { return 'Starting the htc-wsl service.' }
+        if ($status -match '(?m)^Distribution: running') {
+            if ($status -match '(?m)^Restart: ') { return 'Starting the distribution again, for its settings.' }
+            return 'Starting htc-zygote in the distribution.'
+        }
+        $step = Get-Field $status 'Step'
+        if ($step) { return $step.Substring(0, 1).ToUpper() + $step.Substring(1) + '.' }
+        'Starting the distribution.'
+    }
+
+    function Format-Elapsed([datetime]$since) {
+        $s = [int]((Get-Date) - $since).TotalSeconds
+        if ($s -lt 60) { "$s s" } else { "{0} min {1} s" -f [math]::Floor($s / 60), ($s % 60) }
+    }
+
+    # What to send for help when the distribution does not start.
+    function Show-Report([string]$status) {
+        Say ""
+        Say "What htc-wsl says:"
+        foreach ($line in $status -split "`n") {
+            if ($line -match '^Settings:') { break }
+            if ($line.Trim()) { Say "  $line" }
+        }
+        Say ""
+        Say "The end of its log, $($logFile):"
+        Get-Content -Tail 20 -ErrorAction SilentlyContinue $logFile | ForEach-Object { Say "  $_" }
+        foreach ($arg in '--version', '--status') {
+            Say ""
+            Say "wsl $($arg):"
+            Invoke-Program $wslExe $arg | Where-Object { $_.Trim() } | ForEach-Object { Say "  $_" }
+        }
+        Say ""
+    }
+
+    function Install-HtcFleet {
+        Say "Checking Windows and WSL."
+        if (-not (Test-Admin)) { Fail "run this in PowerShell as an administrator" }
+        $build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild
+        if ($build -lt $minBuild) { Fail "this needs Windows 11, version 22H2 or later; this is build $build" }
+        if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { Fail "this needs a 64-bit Intel or AMD processor" }
+
+        if (Test-RestartPending) {
+            Request-Restart "WSL is being installed."
             return
         }
-        $wsl = Get-WslVersion
-        if (-not $wsl) { Fail "WSL was installed but does not answer; restart Windows and run this again" }
-    }
-    if ($wsl -lt $minWsl) {
-        Say "Updating WSL from $wsl."
-        & $wslExe --update
-        if ($LASTEXITCODE -ne 0) { Fail "wsl --update failed with $LASTEXITCODE" }
-    }
-
-    Say "Downloading htc-fleet for Windows."
-    $msi = Join-Path ([IO.Path]::GetTempPath()) ("htc-fleet-" + [guid]::NewGuid() + ".msi")
-    try {
-        Invoke-WebRequest -UseBasicParsing -Uri $msiUrl -OutFile $msi
-        if ((Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant() -ne $msiSum) {
-            Fail "the download is damaged or has been tampered with; nothing was installed"
+        if (-not (Test-Hypervisor) -and (Test-FirmwareVirtualizationOff)) {
+            Fail ("virtualization is turned off in this PC's firmware, so WSL 2 cannot run. Turn it on in the UEFI or BIOS " +
+                "settings (https://aka.ms/enablevirtualization), then run this again")
         }
-        Say "Installing."
-        $log = Join-Path ([IO.Path]::GetTempPath()) 'htc-fleet-install.log'
-        $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @(
-            '/i', "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$log`"",
-            "FLEETD_URL=`"$service`"", "FLEET_RELEASE_KEYS=`"$keys`"")
-        if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { Fail "the installer failed with $($p.ExitCode); see $log" }
-    } finally {
-        Remove-Item -Force -ErrorAction SilentlyContinue $msi
+        $wsl = Get-WslVersion
+        if (-not $wsl) {
+            Say "Installing WSL."
+            & $wslExe --install --no-distribution
+            if ($LASTEXITCODE -ne 0) { Fail "wsl --install failed with $LASTEXITCODE" }
+            if (Test-RestartPending) {
+                Request-Restart "WSL is installed."
+                return
+            }
+            $wsl = Get-WslVersion
+            if (-not $wsl) { Fail "WSL was installed but does not answer; restart Windows and run this again" }
+        }
+        if ($wsl -lt $minWsl) {
+            Say "Updating WSL from $wsl."
+            & $wslExe --update
+            if ($LASTEXITCODE -ne 0) { Fail "wsl --update failed with $LASTEXITCODE" }
+        }
+        if ((Get-FeatureState 'VirtualMachinePlatform') -eq 'Disabled') {
+            Say "Turning on Virtual Machine Platform, which WSL 2 needs."
+            $r = Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart
+            if ($r.RestartNeeded) {
+                Request-Restart "Virtual Machine Platform is on."
+                return
+            }
+        }
+        if (-not (Test-Hypervisor)) {
+            Warn ("Windows' hypervisor does not run, so WSL 2 may not start. If the distribution does not start, turn on " +
+                "virtualization in the PC's UEFI or BIOS settings (https://aka.ms/enablevirtualization).")
+        }
+
+        # htc-fleet runs WSL under an account of its own, which WSL from the
+        # Microsoft Store, registered for some people only, does not reach.
+        if (-not (Test-WslForAll)) {
+            $users = @(Get-WslPackageUsers)
+            if ($users) {
+                Say "WSL is installed only for $($users -join ', '), from the Microsoft Store. htc-fleet runs under an account of its own, which needs WSL installed for every account."
+            } else {
+                Say "WSL is not installed for every account on this PC. htc-fleet runs under an account of its own, which needs that."
+            }
+            $restart = $false
+            try { $restart = Install-WslForAll } catch { Warn "WSL could not be installed for every account: $($_.Exception.Message)" }
+            if ($restart) {
+                Request-Restart "WSL is installed for every account."
+                return
+            }
+            if (-not (Test-WslForAll)) {
+                Warn ("WSL is still not installed for every account, so the distribution may not start. To do it yourself, " +
+                    "install the .msi from https://github.com/microsoft/WSL/releases and run this again.")
+            }
+        }
+
+        Say "Downloading htc-fleet for Windows."
+        $msi = Join-Path ([IO.Path]::GetTempPath()) ("htc-fleet-" + [guid]::NewGuid() + ".msi")
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $msiUrl -OutFile $msi
+            if ((Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant() -ne $msiSum) {
+                Fail "the download is damaged or has been tampered with; nothing was installed"
+            }
+            Say "Installing htc-fleet."
+            $log = Join-Path ([IO.Path]::GetTempPath()) 'htc-fleet-install.log'
+            $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @(
+                '/i', "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$log`"",
+                "FLEETD_URL=`"$service`"", "FLEET_RELEASE_KEYS=`"$keys`"")
+            if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { Fail "the installer failed with $($p.ExitCode); see $log" }
+        } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $msi
+        }
+
+        Say "Waiting for the distribution to start. The first time takes a few minutes."
+        $start = Get-Date
+        $deadline = $start.AddMinutes($waitMinutes)
+        $shown = ''
+        $shownAt = $start
+        $problem = ''
+        $problemSince = $start
+        $advice = ''
+        $status = ''
+        $ready = $false
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 5
+            # It succeeds once htc-zygote answers. The distribution may start
+            # again for its settings, but not while jobs run, as after an upgrade.
+            $status = (Invoke-Program $htcWsl 'status') -join "`n"
+            $ready = $LASTEXITCODE -eq 0 -and -not ($status -match '(?m)^Restart: ' -and $status -match '(?m)^Jobs running: 0')
+            if ($ready) { break }
+            # A problem that someone must fix comes with what to do.
+            $advice = Get-Field $status 'What to do'
+            if ($advice) { break }
+            $now = Get-Field $status 'Problem'
+            if ($now -ne $problem) {
+                $problem = $now
+                $problemSince = Get-Date
+                if ($problem) { Warn "  Problem, trying again: $problem" }
+            } elseif ($problem -and ((Get-Date) - $problemSince).TotalMinutes -ge 3) {
+                break
+            }
+            $doing = Get-Doing $status
+            if ($doing -ne $shown -or ((Get-Date) - $shownAt).TotalSeconds -ge 15) {
+                Say "  $doing ($(Format-Elapsed $start))"
+                $shown = $doing
+                $shownAt = Get-Date
+            }
+        }
+        if (-not $ready) {
+            Show-Report $status
+            $problem = Get-Field $status 'Problem'
+            if ($advice) { Fail "the distribution cannot start: $problem`nWhat to do: $advice" }
+            if ($problem) { Fail "the distribution did not start: $problem" }
+            Fail "the distribution did not start in $waitMinutes minutes"
+        }
+        if ($status -notmatch '(?m)^Not enrolled yet') {
+            Say "Installed."
+        } elseif (Test-Console) {
+            & $htcWsl enroll
+            if ($LASTEXITCODE -ne 0) { Say "To connect this PC later: htc-wsl enroll" }
+        } else {
+            Say "Installed. To connect this PC: htc-wsl enroll"
+        }
+        Say ""
+        Say "Done."
+        Say "  htc-wsl status   what this PC is doing"
+        Say "  htc-wsl pause    stop lending it"
     }
 
-    $htcWsl = Join-Path $env:ProgramFiles 'htc-fleet\htc-wsl.exe'
-    Say "Waiting for the distribution to start."
-    $deadline = (Get-Date).AddMinutes(10)
-    do {
-        Start-Sleep -Seconds 5
-        # It succeeds once htc-zygote answers. The distribution may start again
-        # for its settings, but not while jobs run, as after an upgrade.
-        $status = (Invoke-Program $htcWsl 'status') -join "`n"
-        $ready = $LASTEXITCODE -eq 0 -and -not ($status -match '(?m)^Restart: ' -and $status -match '(?m)^Jobs running: 0')
-    } until ($ready -or (Get-Date) -gt $deadline)
-    if (-not $ready) {
-        Say $status
-        Fail "htc-zygote did not start in the distribution; see C:\ProgramData\htc-fleet\log\htc-wsl.log"
+    $failed = $false
+    try {
+        Install-HtcFleet
+    } catch {
+        $failed = $true
+        $text = "$($_.Exception.Message)"
+        if ($text -notmatch '^htc-fleet: ') { $text = "htc-fleet: $text (line $($_.InvocationInfo.ScriptLineNumber) of install.ps1)" }
+        Write-Host $text -ForegroundColor Red
+        $help = "For help, send what this printed to the people who run $service."
+        if (Test-Path $logFile) { $help += " The whole log is $logFile." }
+        Write-Host $help
     }
-    if ($status -notmatch '(?m)^Not enrolled yet') {
-        Say "Installed."
-    } elseif (Test-Console) {
-        & $htcWsl enroll
-        if ($LASTEXITCODE -ne 0) { Say "To connect this PC later: htc-wsl enroll" }
-    } else {
-        Say "Installed. To connect this PC: htc-wsl enroll"
-    }
-    Say ""
-    Say "Done."
-    Say "  htc-wsl status   what this PC is doing"
-    Say "  htc-wsl pause    stop lending it"
+    # Not exit, which would close the window that runs irm | iex.
+    $global:LASTEXITCODE = [int]$failed
 }
