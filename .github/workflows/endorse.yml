@@ -16,9 +16,14 @@ on:
         required: false
         type: string
       fleets:
-        description: Addresses of the services it is for; empty for all
+        description: Addresses of the services it is for (required, unless for all)
         required: false
         type: string
+      all_fleets:
+        description: Endorse it for every service instead
+        required: false
+        default: false
+        type: boolean
       days:
         description: Days until it expires
         required: false
@@ -54,11 +59,22 @@ jobs:
           KEY: ${{ inputs.key }}
           NAMES: ${{ inputs.names }}
           FLEETS: ${{ inputs.fleets }}
+          ALL_FLEETS: ${{ inputs.all_fleets }}
           DAYS: ${{ inputs.days }}
           NOTE: ${{ inputs.note }}
           REVOKE: ${{ inputs.revoke }}
         run: |
           set -euo pipefail
+          if [ "$REVOKE" != true ]; then
+            if [ -z "$FLEETS" ] && [ "$ALL_FLEETS" != true ]; then
+              echo "::error::give the fleets the key is for, or choose to endorse it for every service"
+              exit 1
+            fi
+            if [ -n "$FLEETS" ] && [ "$ALL_FLEETS" = true ]; then
+              echo "::error::give the fleets, or choose every service, not both"
+              exit 1
+            fi
+          fi
           mkdir -p out
           CGO_ENABLED=0 go build -trimpath -o out/htc-release ./cmd/htc-release
           cp keys/ci.pub out/ci.pub
@@ -69,10 +85,14 @@ jobs:
           printf '%s\n' "$KEY" > out/fleet.pub
           # The same with a key made here, to refuse a mistake before anyone approves.
           ./out/htc-release keygen "$RUNNER_TEMP/check" > /dev/null
+          scope=(-fleets "$FLEETS")
+          if [ "$ALL_FLEETS" = true ]; then
+            scope=(-all-fleets)
+          fi
           if [ "$REVOKE" = true ]; then
             ./out/htc-release revoke -key "$RUNNER_TEMP/check" -note "$NOTE" out/fleet.pub > "$RUNNER_TEMP/check.json"
           else
-            ./out/htc-release endorse -key "$RUNNER_TEMP/check" -names "$NAMES" -fleets "$FLEETS" -days "$DAYS" -note "$NOTE" \
+            ./out/htc-release endorse -key "$RUNNER_TEMP/check" -names "$NAMES" "${scope[@]}" -days "$DAYS" -note "$NOTE" \
               out/fleet.pub > "$RUNNER_TEMP/check.json"
           fi
           {
@@ -108,6 +128,7 @@ jobs:
           KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           NAMES: ${{ inputs.names }}
           FLEETS: ${{ inputs.fleets }}
+          ALL_FLEETS: ${{ inputs.all_fleets }}
           DAYS: ${{ inputs.days }}
           NOTE: ${{ inputs.note }}
           REVOKE: ${{ inputs.revoke }}
@@ -115,10 +136,14 @@ jobs:
           set -euo pipefail
           install -m 755 in/htc-release htc-release
           mkdir signed
+          scope=(-fleets "$FLEETS")
+          if [ "$ALL_FLEETS" = true ]; then
+            scope=(-all-fleets)
+          fi
           if [ "$REVOKE" = true ]; then
             printf '%s\n' "$KEY" | ./htc-release revoke -key - -note "$NOTE" in/fleet.pub > signed/endorsement.json
           else
-            printf '%s\n' "$KEY" | ./htc-release endorse -key - -names "$NAMES" -fleets "$FLEETS" -days "$DAYS" -note "$NOTE" \
+            printf '%s\n' "$KEY" | ./htc-release endorse -key - -names "$NAMES" "${scope[@]}" -days "$DAYS" -note "$NOTE" \
               in/fleet.pub > signed/endorsement.json
           fi
           ./htc-release verify-endorsement -pub in/ci.pub signed/endorsement.json | tee -a "$GITHUB_STEP_SUMMARY"

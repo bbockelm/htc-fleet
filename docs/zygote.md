@@ -149,7 +149,14 @@ that a key of `FLEET_RELEASE_KEYS` signed in
 `/var/lib/htc-zygote/endorsements.json`, and checks them against
 `FLEET_RELEASE_KEYS` at every start. Of the endorsements of one key, the one
 issued last is in effect; a revocation ends it. An endorsed key signs no update
-of `htc-zygote` and endorses no other key. A release signed by a key that is not
+of `htc-zygote` and endorses no other key. An endorsement or revocation of a
+key of `FLEET_RELEASE_KEYS` itself has no effect. An endorsement issued more
+than a day ahead of the machine's clock is refused; a
+revocation is taken whenever it was issued, and what was taken is kept if the
+clock goes back. The machine reads at most 256 endorsements of what the
+service sends at once, revocations first, and logs a warning if it drops
+some. Epochs are counted for each release name: a release is refused if the
+machine has run a higher epoch of the same name. A release signed by a key that is not
 endorsed, whose endorsement expired or was revoked, or whose name the
 endorsement does not cover, is refused, and the machine's page says why.
 `status` lists each key the machine trusts, where it came from, and what it may

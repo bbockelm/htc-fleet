@@ -34,13 +34,14 @@ const usage = `Usage:
                                                       may be signed by a key that an
                                                       endorsement signed by PUBFILE endorses
 
-  htc-release endorse -key KEYFILE -names NAMES [-fleets URLS] [-days N] [-note TEXT] PUBFILE
+  htc-release endorse -key KEYFILE -names NAMES (-fleets URLS | -all-fleets) [-days N] [-note TEXT] PUBFILE
                                                       print an endorsement of the key in
                                                       PUBFILE, signed with KEYFILE: it may sign
                                                       the releases of NAMES (each a name, or
                                                       the start of one and "*"), for the
-                                                      services at URLS or all, for N days
-                                                      (365 if not given)
+                                                      services at URLS, or for every service
+                                                      with -all-fleets, for N days (365 if
+                                                      not given)
   htc-release revoke -key KEYFILE [-note TEXT] PUBFILE
                                                       print the end of the key's endorsement
   htc-release verify-endorsement -pub PUBFILE FILE    check an endorsement and print it
@@ -77,6 +78,7 @@ func run(args []string) error {
 	packages := fs.String("packages", "", "")
 	names := fs.String("names", "", "")
 	fleets := fs.String("fleets", "", "")
+	allFleets := fs.Bool("all-fleets", false, "")
 	fleet := fs.String("fleet", "", "")
 	days := fs.Int("days", 365, "")
 	note := fs.String("note", "", "")
@@ -133,7 +135,7 @@ func run(args []string) error {
 		}
 		return printJSON(out)
 	case "verify", "endorse", "revoke", "verify-endorsement":
-		return endorsementCommand(args[0], arg, &endorsing{key: *keyFile, pub: *pub, names: *names, fleets: *fleets,
+		return endorsementCommand(args[0], arg, &endorsing{key: *keyFile, pub: *pub, names: *names, fleets: *fleets, allFleets: *allFleets,
 			fleet: *fleet, days: *days, note: *note, endorsements: endorsements})
 	case "sign-update":
 		u, err := newUpdate(arg, *version, *epoch)
@@ -188,6 +190,7 @@ func run(args []string) error {
 // endorsing are the flags of the commands that know endorsements.
 type endorsing struct {
 	key, pub, names, fleets, fleet, note string
+	allFleets                            bool
 	days                                 int
 	endorsements                         []string
 }
@@ -210,7 +213,7 @@ func endorsementCommand(command, arg string, o *endorsing) error {
 		}
 		return printJSON(r)
 	case "endorse", "revoke":
-		en, err := newEndorsement(arg, command == "revoke", o.names, o.fleets, o.days, o.note)
+		en, err := newEndorsement(arg, command == "revoke", o)
 		if err != nil {
 			return err
 		}
@@ -241,8 +244,10 @@ func endorsementCommand(command, arg string, o *endorsing) error {
 	return fmt.Errorf("unknown command %q", command)
 }
 
-// newEndorsement endorses the key in the file from now, or revokes it.
-func newEndorsement(pubFile string, revoke bool, names, fleets string, days int, note string) (*release.Endorsement, error) {
+// newEndorsement endorses the key in the file from now, or revokes it. An
+// endorsement names its fleets, or says that it is for all of them.
+func newEndorsement(pubFile string, revoke bool, o *endorsing) (*release.Endorsement, error) {
+	names, fleets, days, note := o.names, o.fleets, o.days, o.note
 	text, err := os.ReadFile(pubFile)
 	if err != nil {
 		return nil, err
@@ -254,13 +259,19 @@ func newEndorsement(pubFile string, revoke bool, names, fleets string, days int,
 	now := time.Now().UTC().Truncate(time.Second)
 	en := &release.Endorsement{Format: release.EndorsementFormat, Key: release.FormatPublicKey(pub), Issued: now, Revoked: revoke, Note: note}
 	if revoke {
-		if names != "" || fleets != "" {
-			return nil, errors.New("revoke takes no -names or -fleets")
+		if names != "" || fleets != "" || o.allFleets {
+			return nil, errors.New("revoke takes no -names, -fleets or -all-fleets")
 		}
 		return en, en.Validate()
 	}
 	if names == "" {
 		return nil, errors.New("-names is required")
+	}
+	switch {
+	case fleets == "" && !o.allFleets:
+		return nil, errors.New("give -fleets, the services that the key is for, or -all-fleets to endorse it for every service")
+	case fleets != "" && o.allFleets:
+		return nil, errors.New("give -fleets or -all-fleets, not both")
 	}
 	if days < 1 {
 		return nil, errors.New("-days must be at least 1")

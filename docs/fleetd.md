@@ -856,20 +856,30 @@ forms, or both `fleet.conf` and `fleet.json`, refuses the commit.
 
 A commit is used only if everything in it is valid: each release is signed by
 one of `FLEET_RELEASE_KEYS` or by a key that an endorsement here endorses for
-its name and this service, each endorsement is signed by one of
-`FLEET_RELEASE_KEYS`, and each profile names a release here and gives it
-values it accepts. Otherwise the last good commit stays in force, and the
-Configuration page says what is wrong. Links, submodules and files over 4 MiB
-are refused.
+its name, each endorsement is signed by one of `FLEET_RELEASE_KEYS`, and each
+profile names a release here and gives it values it accepts. Otherwise the
+last good commit stays in force, and the Configuration page says what is
+wrong. Links, submodules and files over 4 MiB are refused.
 
 An endorsement in `endorsements/` lets a key of the fleet's own sign releases
 of the names it gives; see [Releasing](releasing.md#a-fleets-own-key).
 Every machine is sent the endorsements in effect, one for each key: the one
-issued last. A machine takes those signed by a key it trusts. A release
-signed by an endorsed key goes only to machines whose `htc-zygote` reports
-that it reads endorsements; the others keep what they run, and their page says
-that their `htc-zygote` is too old for it. To revoke a key, add its revocation
-beside the endorsement, and remove the releases it signed in the same commit.
+issued last, unless it has expired. Revocations are always sent, also to a
+machine that keeps its previous configuration. A machine takes those signed by
+a key it trusts. A release signed by an endorsed key goes only to machines
+whose `htc-zygote` reports that it reads endorsements; the others keep what
+they run, and their page says that their `htc-zygote` is too old for it.
+
+A release whose key's endorsement has expired, was revoked, or is for other
+services does not refuse the commit: it is sent to no machine, and the
+Configuration page and `htc-fleetd check` say so. A machine whose profile names
+it keeps its previous configuration if that is still trusted. A machine that
+last ran a release that is no longer trusted is told to run nothing, and its
+page says why. The Configuration page and `htc-fleetd check` also warn 30
+days before an endorsement that a release uses expires. To revoke a key, add its revocation beside the endorsement, and
+point the profiles that name its releases to other releases in the same
+commit. An endorsement or revocation of one of `FLEET_RELEASE_KEYS` has no
+effect, and the Configuration page and `htc-fleetd check` say so.
 
 Check a commit before it is merged:
 

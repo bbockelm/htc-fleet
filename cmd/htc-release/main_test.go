@@ -95,16 +95,22 @@ func TestEndorseAndSign(t *testing.T) {
 	}
 
 	for name, args := range map[string][]string{
-		"no names":       {"endorse", "-key", root, fleet + ".pub"},
-		"every name":     {"endorse", "-key", root, "-names", "*", fleet + ".pub"},
-		"too long":       {"endorse", "-key", root, "-names", "a", "-days", "2000", fleet + ".pub"},
+		"no names":       {"endorse", "-key", root, "-all-fleets", fleet + ".pub"},
+		"every name":     {"endorse", "-key", root, "-names", "*", "-all-fleets", fleet + ".pub"},
+		"too long":       {"endorse", "-key", root, "-names", "a", "-days", "2000", "-all-fleets", fleet + ".pub"},
 		"revoke a name":  {"revoke", "-key", root, "-names", "a", fleet + ".pub"},
-		"not a key file": {"endorse", "-key", root, "-names", "a", endorsement},
+		"revoke fleets":  {"revoke", "-key", root, "-all-fleets", fleet + ".pub"},
+		"not a key file": {"endorse", "-key", root, "-names", "a", "-all-fleets", endorsement},
+		"no fleets":      {"endorse", "-key", root, "-names", "a", fleet + ".pub"},
+		"both":           {"endorse", "-key", root, "-names", "a", "-fleets", "https://fleet.example.org", "-all-fleets", fleet + ".pub"},
 	} {
 		if _, err := do(t, args...); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
+	// For every service, if that is what is asked.
+	all := write(t, filepath.Join(dir, "all.json"), must(t, "endorse", "-key", root, "-names", "example-*", "-all-fleets", fleet+".pub"))
+	must(t, "verify", "-pub", root+".pub", "-endorsement", all, "-fleet", "https://another.example.org", signed)
 }
 
 // The Mac package of the version is listed beside the Linux packages; others
