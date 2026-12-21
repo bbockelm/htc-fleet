@@ -558,6 +558,167 @@ export function HourBars({
   );
 }
 
+// SeriesTone is the colour of a part of a chart: the first, second… of those
+// that are named, or of all the others, or of what belongs to none.
+export type SeriesTone = number | 'other' | 'none';
+
+// Series is a part of a chart, with a value for each of its hours.
+export interface Series {
+  key: string;
+  name: string;
+  tone: SeriesTone;
+  total: number;
+  values: number[];
+}
+
+// The classes are written out, so that the stylesheet has them.
+const seriesFills = ['fill-se-1', 'fill-se-2', 'fill-se-3', 'fill-se-4', 'fill-se-5'];
+const seriesBacks = ['bg-se-1', 'bg-se-2', 'bg-se-3', 'bg-se-4', 'bg-se-5'];
+const toneFill = (t: SeriesTone) => (typeof t === 'number' ? seriesFills[t % seriesFills.length] : t === 'other' ? 'fill-st-paused' : 'fill-st-off-b');
+const toneBack = (t: SeriesTone) => (typeof t === 'number' ? seriesBacks[t % seriesBacks.length] : t === 'other' ? 'bg-st-paused' : 'bg-st-off-b');
+
+export function SeriesSwatch({ tone }: { tone: SeriesTone }) {
+  return <span aria-hidden="true" className={`swatch ${toneBack(tone)}`} />;
+}
+
+// SeriesToggles is a legend that shows or hides each part, with its total.
+export function SeriesToggles({
+  label,
+  series,
+  hidden,
+  unit,
+  onChange,
+}: {
+  label: string;
+  series: Series[];
+  hidden: string[];
+  unit: string;
+  onChange: (hidden: string[]) => void;
+}) {
+  return (
+    <ul aria-label={label} className={list}>
+      {series.map((s) => {
+        const off = hidden.includes(s.key);
+        return (
+          <li key={s.key}>
+            <button
+              type="button"
+              aria-pressed={!off}
+              className={`inline-flex min-h-7 items-center gap-1.5 rounded-sm px-1 hover:bg-sunk ${off ? 'text-muted line-through' : ''}`}
+              onClick={() => onChange(off ? hidden.filter((h) => h !== s.key) : [...hidden, s.key])}
+            >
+              <span className={off ? 'inline-flex opacity-30' : 'inline-flex'}>
+                <SeriesSwatch tone={s.tone} />
+              </span>
+              <span className="wrap-anywhere">{s.name}</span>
+              <span className="text-muted tabular-nums">
+                {hours(s.total * 3600)} {unit}
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+// SeriesBars has a bar for each hour, as high as all its parts, stacked in
+// the order of series, the first at the bottom.
+export function SeriesBars({ label, starts, series, hidden, unit }: { label: string; starts: string[]; series: Series[]; hidden: string[]; unit: string }) {
+  const [box, width] = useWidth();
+  const shown = series.filter((s) => !hidden.includes(s.key));
+  const totals = starts.map((_, i) => shown.reduce((n, s) => n + (s.values[i] ?? 0), 0));
+  const most = Math.max(1, Math.ceil(Math.max(0, ...totals)));
+  const [top, high, left] = [10, 170, 12 + 7 * number(most).length];
+  const first = Date.parse(starts[0]);
+  const step = (width - left) / Math.max(starts.length, 1);
+  const gap = step > 3 ? 1 : 0;
+  const x = (t: number) => left + ((t - first) / 3600e3) * step;
+  const value = (v: number) => `${hours(v * 3600, 1)} ${unit}`;
+  const bars = starts.map((start, i): Item => {
+    const parts = series.filter((s) => (s.values[i] ?? 0) > 0);
+    return {
+      x: left + (i + 0.5) * step,
+      text: `${hourRange(start)}: ${
+        parts
+          .filter((s) => !hidden.includes(s.key))
+          .map((s) => `${s.name} ${value(s.values[i])}`)
+          .join('; ') || 'nothing'
+      }`,
+      tip: (
+        <>
+          <TipTitle>{hourRange(start)}</TipTitle>
+          {parts.length === 0 && <p className="text-muted">Nothing</p>}
+          {parts.map((s) => (
+            <TipRow
+              key={s.key}
+              dim={hidden.includes(s.key)}
+              name={
+                <>
+                  <SeriesSwatch tone={s.tone} />
+                  <span className="wrap-anywhere">{s.name}</span>
+                  {hidden.includes(s.key) && ' (hidden)'}
+                </>
+              }
+              value={value(s.values[i])}
+            />
+          ))}
+          {parts.length > 1 && (
+            <div className="mt-1 border-t border-line pt-1">
+              <TipRow name="All shown" value={value(totals[i])} />
+            </div>
+          )}
+        </>
+      ),
+    };
+  });
+  return (
+    <Explorer
+      label={label}
+      items={bars}
+      box={box}
+      width={width}
+      height={top + high + 22}
+      find={(px, py) => {
+        const n = Math.floor((px - left) / step);
+        return py < top || py > top + high || !bars[n] ? -1 : n;
+      }}
+    >
+      {(on) => (
+        <>
+          {ticks(most).map((v) => {
+            const y = top + high - (high * v) / most;
+            return (
+              <g key={v}>
+                <line x1={left - 4} x2={width} y1={y} y2={y} className="stroke-line" strokeDasharray={v ? '2 3' : undefined} />
+                <text x={left - 6} y={y + 4} textAnchor="end" className={axisText}>
+                  {number(v)}
+                </text>
+              </g>
+            );
+          })}
+          {starts.map((start, i) => {
+            let y = top + high;
+            return (
+              <g key={start}>
+                {shown.map((s) => {
+                  const v = s.values[i] ?? 0;
+                  if (v <= 0) return null;
+                  const h = Math.min((high * v) / most, high);
+                  y -= h;
+                  return <rect key={s.key} x={left + i * step} y={y} width={Math.max(step - gap, 0.5)} height={h} className={toneFill(s.tone)} />;
+                })}
+              </g>
+            );
+          })}
+          {on !== null && <rect x={left + on * step - 1} y={top} width={step + 1} height={high} fill="none" className="stroke-strong" strokeWidth={2} />}
+          <Axis from={first} to={first + starts.length * 3600e3} x={x} y={top + high} right={width + 30} lines={top} />
+        </>
+      )}
+    </Explorer>
+  );
+}
+
 // MiniDays has a column for each day of a machine, in a table.
 export function MiniDays({ machine, days, gpus, names }: { machine: string; days: ActivityBucket[] | undefined; gpus: boolean; names: Names }) {
   const hatch = useHatch();

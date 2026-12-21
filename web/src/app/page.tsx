@@ -2,13 +2,14 @@
 
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
-import { HowTo, Legend, Segmented, Tile, Tiles } from '@/components/charts';
+import { useState } from 'react';
+import { HourBars, HowTo, Legend, LegendToggles, Segmented, Tile, Tiles } from '@/components/charts';
 import { anySent, ContributionTable, joined, shows, useShow, type Row } from '@/components/Contribution';
 import { rankText } from '@/components/Leaderboard';
 import { MachineList } from '@/components/MachineList';
 import { Card, Loaded, Page } from '@/components/ui';
 import { bytes, hours, moved, offered, stateNames, sum } from '@/lib/activity';
-import { api, type MachineSummary } from '@/lib/api';
+import { api, type ActivityState, type MachineSummary, type MyActivity } from '@/lib/api';
 import { count, number } from '@/lib/format';
 
 export default function MyMachines() {
@@ -41,7 +42,14 @@ function Mine({ machines }: { machines: MachineSummary[] }) {
   const activity = useQuery({ queryKey: ['machines', 'activity'], queryFn: api.myActivity, refetchInterval: 60_000 });
   return (
     <>
-      <Loaded query={activity}>{(a) => <Summary rows={joined(a.machines, machines)} />}</Loaded>
+      <Loaded query={activity}>
+        {(a) => (
+          <>
+            <Summary rows={joined(a.machines, machines)} />
+            <ByHour activity={a} rows={joined(a.machines, machines)} />
+          </>
+        )}
+      </Loaded>
       <section aria-label="Your machines" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold text-strong">Machines</h2>
@@ -62,6 +70,36 @@ function Mine({ machines }: { machines: MachineSummary[] }) {
         )}
       </section>
     </>
+  );
+}
+
+const names = stateNames(true);
+
+// ByHour charts how the person's machines spent each hour.
+function ByHour({ activity: a, rows }: { activity: MyActivity; rows: Row[] }) {
+  const [hidden, setHidden] = useState<ActivityState[]>([]);
+  if (!a.buckets?.length || !anySent(rows)) return null;
+  return (
+    <section aria-label="Your machines over time" className="rounded-lg border border-line bg-card p-4 sm:p-5">
+      <h2 className="mb-2 text-lg font-semibold text-strong">Your machines, hour by hour</h2>
+      <div className="space-y-2">
+        <HourBars
+          label={`How your ${rows.length === 1 ? 'machine' : `${number(rows.length)} machines`} spent each hour of the last 7 days`}
+          buckets={a.buckets}
+          marks={a.markers ?? []}
+          machines={a.machines.length}
+          gpus={a.machines.some((m) => m.gpus)}
+          hidden={hidden}
+          names={names}
+        />
+        <LegendToggles names={names} hidden={hidden} onChange={setHidden} />
+        <HowTo>
+          each bar is one hour, oldest on the left. Its full height is your machines, one hour each; its colours are the hours they spent in each state. Point
+          at a bar, or move to the chart with Tab and along it with the arrow keys, for that hour in hours and percent. Choose a state in the legend to show or
+          hide it. Marks above are updates, rollbacks and drains of your machines.
+        </HowTo>
+      </div>
+    </section>
   );
 }
 

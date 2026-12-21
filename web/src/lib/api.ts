@@ -742,6 +742,25 @@ export interface PublicBoard<E> {
   entries: E[];
 }
 
+// BoardSeries is a part of the leaderboard's chart: a visible team, all other
+// teams, or the machines in no team. values are hours, one for each of the
+// chart's hours, and total adds them up.
+export interface BoardSeries {
+  kind: 'team' | 'other' | 'none';
+  title?: string;
+  total: number;
+  values: number[];
+}
+
+// BoardChart is what machines gave in each hour of the last 7 days, by team.
+export interface BoardChart {
+  from: string;
+  to: string;
+  by: BoardBy;
+  hours: string[];
+  series: BoardSeries[];
+}
+
 export type ActivityState = 'working' | 'ready' | 'owner' | 'paused' | 'updating' | 'problem' | 'off';
 export type ActivityPeriod = '24h' | '7d';
 
@@ -818,6 +837,9 @@ export interface MyActivity {
   from: string;
   to: string;
   machines: ActivityMachine[];
+  // buckets sum the machines' hours.
+  buckets?: ActivityBucket[];
+  markers?: ActivityMark[];
 }
 
 export interface FleetActivity extends MyActivity {
@@ -955,6 +977,8 @@ export const api = {
   setBoardName: (shown: boolean, name: string, publicToo: boolean) => call('POST', '/me/leaderboard', { shown, name, public: publicToo }),
   hideOnBoard: (person: string, hidden: boolean) => call('POST', '/leaderboard/people', { person, hidden }),
   board: (unit: BoardUnit, period: BoardPeriod, by: BoardBy) => call<Board>('GET', `/leaderboard/teams?unit=${unit}&period=${period}&by=${by}`),
+  boardHours: (by: BoardBy) => call<BoardChart>('GET', `/leaderboard/hours?by=${by}`),
+  publicBoardHours: (by: BoardBy) => call<BoardChart>('GET', `/public/leaderboard/hours?by=${by}`),
   publicPeople: (period: BoardPeriod, by: BoardBy) => call<PublicBoard<PublicContributor>>('GET', `/public/leaderboard?unit=people&period=${period}&by=${by}`),
   publicGroups: (unit: BoardUnit, period: BoardPeriod, by: BoardBy) =>
     call<PublicBoard<PublicGroup>>('GET', `/public/leaderboard?unit=${unit}&period=${period}&by=${by}`),

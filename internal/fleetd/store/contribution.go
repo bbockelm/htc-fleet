@@ -160,6 +160,51 @@ func (s *Store) SpanSums(ctx context.Context, spans []CountingSpan, kept time.Ti
 	return out, nil
 }
 
+// GroupHour is what the machines of a group of spans did in an hour.
+type GroupHour struct {
+	Group int
+	Hour  time.Time
+	Contribution
+}
+
+// GroupHours adds up what the machine of each span did in each hour, by the
+// group of the span: group[i] is that of spans[i]. An hour that a span covers
+// in part counts by the part. Hours no longer kept count for nothing.
+func (s *Store) GroupHours(ctx context.Context, spans []CountingSpan, group []int) ([]GroupHour, error) {
+	if len(group) != len(spans) {
+		return nil, fmt.Errorf("%d groups for %d spans", len(group), len(spans))
+	}
+	now := millis(s.now())
+	var pieces []piece
+	for i, sp := range spans {
+		if a, b := millis(sp.From), millis(sp.To); a < b {
+			pieces = append(pieces, byHour(group[i], sp.HostID, a, b, now)...)
+		}
+	}
+	if len(pieces) == 0 {
+		return nil, nil
+	}
+	//nolint:gosec // columns of this package
+	rows, err := s.read.QueryContext(ctx, `SELECT p.i, x.hour_ms, `+contributed(" * p.w")+`
+		FROM (SELECT value ->> 'i' AS i, value ->> 'h' AS h, value ->> 'a' AS a, value ->> 'b' AS b, value ->> 'w' AS w FROM json_each(?)) p
+		CROSS JOIN activity_hourly x ON x.host_id = p.h AND x.hour_ms >= p.a AND x.hour_ms < p.b GROUP BY p.i, x.hour_ms ORDER BY x.hour_ms, p.i`,
+		toJSON(pieces))
+	if err != nil {
+		return nil, err
+	}
+	var out []GroupHour
+	for rows.Next() {
+		var g GroupHour
+		var hour int64
+		if err := g.scan(rows, &g.Group, &hour); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		g.Hour = fromMillis(hour)
+		out = append(out, g)
+	}
+	return out, errors.Join(rows.Err(), rows.Close())
+}
+
 // piece is the rows of a host from From to To, of which Weight counts toward
 // a span.
 type piece struct {

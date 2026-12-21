@@ -639,7 +639,8 @@ compared with the 24 hours or 7 days before when the machine reported in
 the first day of those. Owners see the data that jobs
 moved only by whole days (UTC) that are over: the totals say which days they
 count. Staff see it by the hour, today's too.
-Staff read the hours of any set of machines, summed.
+Staff read the hours of any set of machines, summed. Owners read those of
+their own machines, summed, with the updates, rollbacks and drains among them.
 
 ## Leaderboard
 
@@ -658,6 +659,14 @@ Others see how many machines a person has and their products, and neither the
 machines' names nor the person's identifier. Staff see who each person is. They can take a
 person off the board: others then do not see the entry, and it has no rank.
 
+The leaderboard's chart shows the last 7 days, hour by hour, in GPU-hours or
+processor core-hours, by team: the 5 visible teams that gave the most, then
+all other teams as Other, then the machines in no team. Machines count toward
+the team of their time, as on the leaderboard of teams. Of the machines in no
+team, those of people whom staff took off the board are left out. The chart
+names no team that is not visible, and nobody. It is the same for everybody,
+and kept for a minute.
+
 The audit log records `fleet.leaderboard.named`, `fleet.leaderboard.hidden`
 and `fleet.leaderboard.shown`.
 
@@ -673,8 +682,8 @@ a name on the leaderboard and also choose, on the Leaderboard page, to show it
 on the public one; nobody has chosen that until they do. It leaves out the
 people whom staff took off the board, also from the totals, and the teams that
 are not visible. It never shows who a person is, their machines' names, or a
-team's members. An answer is kept for a minute. Off, its page and its API
-answer 404. `fleet.leaderboard.named` records the choice.
+team's members. It has the leaderboard's chart. An answer is kept for a
+minute. Off, its page and its API answer 404. `fleet.leaderboard.named` records the choice.
 
 ## Reading from the command line
 
