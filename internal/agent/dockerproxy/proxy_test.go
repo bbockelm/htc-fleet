@@ -32,7 +32,9 @@ type rig struct {
 	refusals []Refusal
 }
 
-func newRig(t *testing.T) *rig {
+// newRig makes a rig; each of opts changes its manager before the socket is
+// served.
+func newRig(t *testing.T, opts ...func(*Manager)) *rig {
 	t.Helper()
 	r := &rig{t: t, d: newFakeDaemon(t)}
 	root := shortDir(t)
@@ -60,6 +62,9 @@ func newRig(t *testing.T) *rig {
 		defer r.mu.Unlock()
 		r.refusals = append(r.refusals, f)
 	})
+	for _, o := range opts {
+		o(r.m)
+	}
 	t.Cleanup(r.m.Close)
 	dir, err := r.m.Serve("ep", r.policy)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -27,11 +28,16 @@ const SocketName = "docker.sock"
 
 const (
 	headerLimit   = time.Minute      // to send the head of a request
+	bodyLimit     = time.Minute      // to send a body that is checked
 	dialLimit     = 10 * time.Second // to reach Docker
 	lookupLimit   = 30 * time.Second // for what the proxy asks Docker itself
-	maxBody       = 4 << 20          // of a request whose body is checked
+	maxHead       = 64 << 10         // of the head of a request
+	maxBody       = 1 << 20          // of a request whose body is checked
 	maxAnswer     = 64 << 20         // of an answer that is changed
+	maxConns      = 64               // open at once on one component's socket, streams included
+	maxRequest    = 256              // of a request as reports name it
 	refusalPeriod = time.Minute      // between log lines for the same refusal
+	maxRefusals   = 1024             // reasons of refusals whose reports are spaced out
 )
 
 // Refusal is a request that the proxy did not pass on.
@@ -61,6 +67,10 @@ type Manager struct {
 	closed    bool
 	handlers  sync.WaitGroup
 	limiter   limiter
+	// maxConns is the most connections open at once on a component's
+	// socket, and bodyLimit the time to send a body that is checked.
+	maxConns  int32
+	bodyLimit time.Duration
 
 	// stored, if set, keeps a listener with the service manager, so that
 	// it outlasts a crash of the agent; unstored forgets it.
@@ -82,7 +92,7 @@ func New(upstream, dir string, log *slog.Logger, report func(Refusal)) *Manager 
 			MaxIdleConns: 4, IdleConnTimeout: time.Minute,
 		}},
 		servers: map[string]*Server{}, inherited: map[string]*net.UnixListener{}, splices: map[*splice]bool{},
-		limiter: limiter{seen: map[string]*limited{}},
+		limiter: limiter{seen: map[string]*limited{}}, maxConns: maxConns, bodyLimit: bodyLimit,
 	}
 }
 
@@ -94,6 +104,7 @@ type Server struct {
 	ln        *net.UnixListener
 	policy    atomic.Pointer[Policy]
 	stop      chan struct{}
+	conns     atomic.Int32 // open, streams included
 }
 
 // Dir is the directory of a component's socket.
@@ -251,41 +262,93 @@ func (s *Server) accept() {
 			continue
 		}
 		delay = 0
+		if s.conns.Add(1) > s.m.maxConns {
+			s.conns.Add(-1)
+			s.tooMany(c)
+			continue
+		}
+		done := sync.OnceFunc(func() { s.conns.Add(-1) })
 		s.m.handlers.Add(1)
 		go func() {
 			defer s.m.handlers.Done()
-			s.handle(c)
+			s.handle(c, done)
 		}()
 	}
+}
+
+// tooMany answers a connection beyond the most that the socket keeps open.
+func (s *Server) tooMany(c *net.UnixConn) {
+	r := refuse("the component has %d connections open", s.m.maxConns).(*refusal)
+	s.m.refuse(Refusal{Component: s.component, Reason: r.why}, r.code)
+	_ = c.SetWriteDeadline(time.Now().Add(time.Second))
+	writeError(c, http.StatusTooManyRequests, "htc-zygote: "+r.why)
+	_ = c.Close()
 }
 
 // versionRE is the API version that may start a path.
 var versionRE = regexp.MustCompile(`^(/v[0-9]{1,3}\.[0-9]{1,3})(/.*)$`)
 
-// handle answers the one request of a connection.
-func (s *Server) handle(c *net.UnixConn) {
+// errHeadTooBig is the head of a request that is longer than maxHead.
+var errHeadTooBig = errors.New("the head of the request is too big")
+
+// headReader lets through no more than left bytes, for the head of a
+// request.
+type headReader struct {
+	r    io.Reader
+	left int
+}
+
+func (h *headReader) Read(p []byte) (int, error) {
+	if h.left <= 0 {
+		return 0, errHeadTooBig
+	}
+	if len(p) > h.left {
+		p = p[:h.left]
+	}
+	n, err := h.r.Read(p)
+	h.left -= n
+	return n, err
+}
+
+// handle answers the one request of a connection. done is called once the
+// connection is closed.
+func (s *Server) handle(c *net.UnixConn, done func()) {
 	spliced := false
 	defer func() {
 		if !spliced {
 			_ = c.Close()
+			done()
 		}
 	}()
-	br := bufio.NewReader(c)
+	hr := &headReader{r: c, left: maxHead}
+	br := bufio.NewReader(hr)
 	_ = c.SetReadDeadline(time.Now().Add(headerLimit))
 	req, err := http.ReadRequest(br)
 	if err != nil {
+		if hr.left <= 0 {
+			writeError(c, http.StatusRequestHeaderFieldsTooLarge, "htc-zygote: "+errHeadTooBig.Error())
+		}
 		return
 	}
-	_ = c.SetReadDeadline(time.Time{})
+	hr.left = math.MaxInt
+	// A body that is checked is read before the request goes on, in time; an
+	// image's archive is passed on as it comes.
+	_ = c.SetReadDeadline(time.Now().Add(s.m.bodyLimit))
 	p := s.policy.Load()
 	ctx, cancel := context.WithTimeout(context.Background(), lookupLimit)
 	f, err := s.route(ctx, req, p)
 	cancel()
+	_ = c.SetReadDeadline(time.Time{})
 	if err != nil {
 		s.answerRefusal(c, req, err)
 		return
 	}
-	spliced = s.forward(c, br, req, f)
+	spliced = s.forward(c, br, req, f, done)
+}
+
+// refused reports a refusal of req.
+func (s *Server) refused(req *http.Request, r *refusal) {
+	s.m.refuse(Refusal{Component: s.component, Request: clip(req.Method+" "+req.URL.Path, maxRequest), Reason: r.why}, r.code)
 }
 
 // answerRefusal tells the client why its request did not go on.
@@ -295,13 +358,13 @@ func (s *Server) answerRefusal(c net.Conn, req *http.Request, err error) {
 	case errors.As(err, &nf):
 		writeError(c, http.StatusNotFound, nf.Error())
 	default:
-		why, ok := isRefusal(err)
+		r, ok := isRefusal(err)
 		if !ok {
-			writeError(c, http.StatusBadGateway, "htc-zygote: "+err.Error())
+			writeError(c, http.StatusBadGateway, "htc-zygote: "+clip(err.Error(), maxReason))
 			return
 		}
-		s.m.refuse(Refusal{Component: s.component, Request: req.Method + " " + req.URL.Path, Reason: why})
-		writeError(c, http.StatusForbidden, "htc-zygote: "+why)
+		s.refused(req, r)
+		writeError(c, http.StatusForbidden, "htc-zygote: "+r.why)
 	}
 }
 
@@ -871,12 +934,12 @@ type limited struct {
 	repeats int
 }
 
-// refuse reports a refusal, unless one for the same reason was reported less
-// than refusalPeriod ago.
-func (m *Manager) refuse(r Refusal) {
+// refuse reports a refusal, unless one for the same reason, code, was
+// reported less than refusalPeriod ago.
+func (m *Manager) refuse(r Refusal, code string) {
 	l := &m.limiter
 	l.mu.Lock()
-	key := r.Component + "\x00" + r.Reason
+	key := r.Component + "\x00" + code
 	now := time.Now()
 	e := l.seen[key]
 	if e != nil && now.Sub(e.last) < refusalPeriod {
@@ -885,12 +948,16 @@ func (m *Manager) refuse(r Refusal) {
 		return
 	}
 	if e == nil {
-		if len(l.seen) > 1000 {
+		if len(l.seen) >= maxRefusals {
 			for k, v := range l.seen {
 				if now.Sub(v.last) >= refusalPeriod {
 					delete(l.seen, k)
 				}
 			}
+		}
+		if len(l.seen) >= maxRefusals {
+			l.mu.Unlock()
+			return // as if reported: there are only so many reasons
 		}
 		e = &limited{}
 		l.seen[key] = e

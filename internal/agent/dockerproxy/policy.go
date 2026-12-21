@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bbockelm/htc-fleet/policy"
 	"github.com/bbockelm/htc-fleet/release"
@@ -115,20 +116,40 @@ func (p *Policy) labelKV() (string, string) {
 }
 
 // refusal is a request that the policy does not allow. Its text is for
-// people, and goes back to the client.
-type refusal struct{ why string }
+// people, and goes back to the client; code is the same for every refusal
+// for the same reason, whatever the request had in it.
+type refusal struct{ why, code string }
 
 func (r *refusal) Error() string { return r.why }
 
-func refuse(format string, args ...any) error { return &refusal{fmt.Sprintf(format, args...)} }
+// maxReason is the most of a reason that is kept, as what the client sent
+// may be in it.
+const maxReason = 256
 
-// isRefusal reports whether err is a refusal, and its text.
-func isRefusal(err error) (string, bool) {
+func refuse(format string, args ...any) error {
+	return &refusal{why: clip(fmt.Sprintf(format, args...), maxReason), code: format}
+}
+
+// clip cuts s to at most n bytes, at the start of a character, and marks the
+// cut.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n - len("...")
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.ToValidUTF8(s[:cut], "") + "..."
+}
+
+// isRefusal returns err as a refusal, if it is one.
+func isRefusal(err error) (*refusal, bool) {
 	var r *refusal
 	if errors.As(err, &r) {
-		return r.why, true
+		return r, true
 	}
-	return "", false
+	return nil, false
 }
 
 // imageRE is an image reference as Docker reads one, with nothing more.

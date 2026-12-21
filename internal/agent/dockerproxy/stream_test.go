@@ -313,11 +313,12 @@ func TestRefusalsAreReportedNowAndThen(t *testing.T) {
 	for range 5 {
 		r.do("POST", api+"/build", nil)
 	}
-	r.do("POST", api+"/swarm/init", nil)
+	r.do("POST", api+"/swarm/init", nil) // the same reason, whatever the path
+	r.do("POST", api+"/containers/create", map[string]any{"Image": "postgres"})
 	r.mu.Lock()
 	got := append([]Refusal(nil), r.refusals...)
 	r.mu.Unlock()
-	if len(got) != 2 || got[0].Component != "ep" || got[0].Request != "POST "+api+"/build" || !strings.Contains(got[1].Reason, "/swarm/init") {
+	if len(got) != 2 || got[0].Component != "ep" || got[0].Request != "POST "+api+"/build" || !strings.Contains(got[1].Reason, "postgres") {
 		t.Fatalf("%+v", got)
 	}
 	r.m.limiter.mu.Lock()
@@ -328,7 +329,7 @@ func TestRefusalsAreReportedNowAndThen(t *testing.T) {
 	r.do("POST", api+"/build", nil)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if last := r.refusals[len(r.refusals)-1]; len(r.refusals) != 3 || last.Repeats != 4 {
+	if last := r.refusals[len(r.refusals)-1]; len(r.refusals) != 3 || last.Repeats != 5 {
 		t.Fatalf("%+v", r.refusals)
 	}
 }

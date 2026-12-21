@@ -17,7 +17,9 @@ import (
 
 // forward sends the request on to Docker and its answer back. It returns
 // whether the client's connection now belongs to a splice.
-func (s *Server) forward(c *net.UnixConn, br *bufio.Reader, req *http.Request, f *forwarding) bool {
+// done is called once the connection is closed, by the splice if it takes
+// the connection.
+func (s *Server) forward(c *net.UnixConn, br *bufio.Reader, req *http.Request, f *forwarding, done func()) bool {
 	conn, err := (&net.Dialer{Timeout: dialLimit}).DialContext(req.Context(), "unix", s.m.upstream)
 	if err != nil {
 		writeError(c, http.StatusBadGateway, "htc-zygote: Docker cannot be reached")
@@ -54,9 +56,9 @@ func (s *Server) forward(c *net.UnixConn, br *bufio.Reader, req *http.Request, f
 		if body.err != nil {
 			err = body.err // net/http does not wrap it so that errors.As finds it
 		}
-		if why, ok := isRefusal(err); ok {
-			s.m.refuse(Refusal{Component: s.component, Request: req.Method + " " + req.URL.Path, Reason: why})
-			writeError(c, http.StatusForbidden, "htc-zygote: "+why)
+		if r, ok := isRefusal(err); ok {
+			s.refused(req, r)
+			writeError(c, http.StatusForbidden, "htc-zygote: "+r.why)
 		} else {
 			writeError(c, http.StatusBadGateway, "htc-zygote: Docker did not take the request")
 		}
@@ -96,7 +98,7 @@ func (s *Server) forward(c *net.UnixConn, br *bufio.Reader, req *http.Request, f
 		_ = up.Close()
 		return false
 	}
-	sp := &splice{m: s.m, client: c, upstream: up, duplex: duplex}
+	sp := &splice{m: s.m, client: c, upstream: up, duplex: duplex, done: done}
 	return sp.start(br, ubr)
 }
 
@@ -151,6 +153,7 @@ type splice struct {
 	m                *Manager
 	client, upstream *net.UnixConn
 	duplex           bool
+	done             func() // called once both are closed, if set
 
 	stopping atomic.Bool
 	wg       sync.WaitGroup
@@ -266,6 +269,9 @@ func (sp *splice) closeAll() {
 	if !already {
 		_ = sp.client.Close()
 		_ = sp.upstream.Close()
+		if sp.done != nil {
+			sp.done()
+		}
 	}
 	sp.m.mu.Lock()
 	delete(sp.m.splices, sp)
