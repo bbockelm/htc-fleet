@@ -39,10 +39,12 @@ func TestPublicBoardOff(t *testing.T) {
 				t.Errorf("%s: %d %s, want 404 %s", path, status, body, none)
 			}
 		}
-		status, body := p.request("GET", webPrefix+"/public/leaderboard", nil)
-		_, none := p.request("GET", webPrefix+"/public/nothing", nil)
-		if status != http.StatusNotFound || body != none {
-			t.Errorf("%d %s, want 404 %s", status, body, none)
+		for _, path := range []string{"/public/leaderboard", "/public/leaderboard/hours"} {
+			status, body := p.request("GET", webPrefix+path, nil)
+			_, none := p.request("GET", webPrefix+"/public/nothing", nil)
+			if status != http.StatusNotFound || body != none {
+				t.Errorf("%s: %d %s, want 404 %s", path, status, body, none)
+			}
 		}
 	}
 	for _, p := range []*browser{nobody, olive} {

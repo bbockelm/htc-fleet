@@ -8,7 +8,7 @@ import type { Column } from '@/lib/table';
 import { useView } from '@/lib/useView';
 import { HowTo, Segmented, Tile, Tiles } from './charts';
 import { DataTable } from './DataTable';
-import { bys, figures, machineFilter, periods, Pick, pick, rank, type Unit, units } from './Leaderboard';
+import { BoardHours, bys, figures, machineFilter, periods, Pick, pick, rank, type Unit, units } from './Leaderboard';
 import { Loaded, Page } from './ui';
 
 const how =
@@ -31,6 +31,7 @@ export function PublicLeaderboard() {
   return (
     <Page title="Leaderboard" actions={<Segmented label="Show" value={unit} options={units} onChange={switchTo} />}>
       <p className="text-sm text-muted">Computers lent to research computing, ranked by the computing they gave to research.</p>
+      <BoardHours by={by} anybody />
       {unit === 'people' ? <People period={period} by={by} choices={choices} /> : <Groups unit={unit} period={period} by={by} choices={choices} />}
     </Page>
   );

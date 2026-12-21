@@ -55,6 +55,31 @@ describe('My machines', () => {
     expect(screen.getByRole('region', { name: 'What your machines did' })).toHaveTextContent('40');
     expect(within(table).getAllByRole('img', { name: /Lab Spark|Desk box/ }).length).toBe(2);
   });
+  it('charts how the machines spent each hour', async () => {
+    vi.spyOn(api, 'myMachines').mockResolvedValue([summary('h-1', 'Lab Spark'), summary('h-2', 'Desk box')]);
+    vi.spyOn(api, 'peopleBoard').mockResolvedValue({ period: '7d', by: 'gpu', entries: [] } as never);
+    const buckets = Array.from({ length: 168 }, (_, i) => ({ start: at(i), states: { working: 3600, ready: 3600 }, cpu_core_s: 7200, gpu_s: 0, jobs_done: 0, jobs_cut: 0 }));
+    vi.spyOn(api, 'myActivity').mockResolvedValue({
+      from: at(0),
+      to: at(168),
+      machines: [machine('h-1', 'Lab Spark'), machine('h-2', 'Desk box')],
+      buckets,
+      markers: [{ at: at(100), kind: 'update', name: 'chtc-spark 1.4', hosts: 1 }],
+    });
+    show(<MyMachines />);
+    const bars = await screen.findByRole('slider', { name: 'How your 2 machines spent each hour of the last 7 days' });
+    expect(bars.getAttribute('aria-valuetext')).toMatch(/Running jobs 1 hours, 50%; Ready for jobs 1 hours, 50%/);
+    const legend = screen.getByRole('list', { name: 'States: choose which to show' });
+    fireEvent.click(within(legend).getByRole('button', { name: 'Ready for jobs' }));
+    expect(bars.getAttribute('aria-valuetext')).not.toMatch(/Ready for jobs/);
+  });
+  it('has no hourly chart before the machines report', async () => {
+    vi.spyOn(api, 'myMachines').mockResolvedValue([summary('h-1', 'Lab Spark')]);
+    vi.spyOn(api, 'myActivity').mockResolvedValue({ from: at(0), to: at(168), machines: [machine('h-1', 'Lab Spark', { totals: zero, days: [] })], buckets: [], markers: [] });
+    show(<MyMachines />);
+    expect(await screen.findByText(/Nothing yet\. Once your machines report/)).toBeInTheDocument();
+    expect(screen.queryByRole('slider')).toBeNull();
+  });
   it('says nothing has come yet, and switches to the software list', async () => {
     vi.spyOn(api, 'myMachines').mockResolvedValue([summary('h-1', 'Lab Spark')]);
     vi.spyOn(api, 'myActivity').mockResolvedValue({ from: at(0), to: at(168), machines: [machine('h-1', 'Lab Spark', { totals: zero, days: [] })] });

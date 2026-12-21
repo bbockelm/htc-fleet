@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -123,6 +124,38 @@ func TestSpanSums(t *testing.T) {
 	}
 	cases[10].want = 3 // the days before the machine have nothing
 	check("hours dropped", at(30))
+}
+
+func TestGroupHours(t *testing.T) {
+	x := openTimed(t)
+	t0 := x.at
+	id := x.host("a")
+	x.at = t0.Add(100*time.Hour + 30*time.Minute)
+	x.busy(id, t0, 100)
+	x.take(id, "now", 1, span(t0.Add(100*time.Hour), 30, "working", ""))
+	at := func(h float64) time.Time { return t0.Add(time.Duration(h * float64(time.Hour))) }
+	spans := []CountingSpan{
+		{HostID: id, From: at(1.5), To: at(3.25)}, {HostID: id, From: at(2), To: at(4)}, {HostID: "another", From: t0, To: x.at},
+		{HostID: id, From: at(100), To: x.at}, {HostID: id, From: at(7), To: at(7)},
+	}
+	got, err := x.GroupHours(t.Context(), spans, []int{0, 1, 0, 2, 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s []string
+	for _, g := range got {
+		s = append(s, fmt.Sprintf("%d@%g:%g", g.Group, g.Hour.Sub(t0).Hours(), g.WorkingSeconds/3600))
+	}
+	// A span to now has all of the hour that it is in.
+	if want := "0@1:0.5 0@2:1 1@2:1 0@3:0.25 1@3:1 2@100:0.5"; strings.Join(s, " ") != want {
+		t.Errorf("got %s, want %s", strings.Join(s, " "), want)
+	}
+	if _, err := x.GroupHours(t.Context(), spans, []int{0}); err == nil {
+		t.Error("groups that do not match the spans")
+	}
+	if got, err := x.GroupHours(t.Context(), nil, nil); err != nil || len(got) != 0 {
+		t.Errorf("no spans: %+v, %v", got, err)
+	}
 }
 
 func TestOwnerSums(t *testing.T) {

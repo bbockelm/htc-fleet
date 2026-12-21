@@ -61,8 +61,8 @@ type publicBoard struct {
 }
 
 // publicAnswers keeps the answers of the public leaderboard, by unit, period
-// and what they rank by, so that requests without a session cannot make the
-// service sum the fleet for each one.
+// and what they rank by, and those of the chart of the leaderboard, so that
+// requests cannot make the service sum the fleet for each one.
 type publicAnswers struct {
 	mu   sync.Mutex // held while an answer is made
 	kept map[string]publicAnswer
@@ -89,13 +89,7 @@ func (s *Server) pagesOfPublicBoard(w http.ResponseWriter, r *http.Request, q *r
 // webTeamBoard do for somebody signed in who is not staff, without anything
 // of who anybody is but the names that people chose to show here.
 func (s *Server) webPublicBoard(w http.ResponseWriter, r *http.Request, q *request) {
-	if !s.cfg.PublicLeaderboard {
-		s.webNotFound(w, r, q)
-		return
-	}
-	if !s.publicLimit.allow(s.clientIP(r)) {
-		w.Header().Set("Retry-After", "60")
-		webError(w, http.StatusTooManyRequests, "busy", "Too many requests from this network. Try again in a minute.")
+	if !s.publicOK(w, r, q) {
 		return
 	}
 	unit := cmp.Or(r.URL.Query().Get("unit"), "people")
@@ -112,23 +106,48 @@ func (s *Server) webPublicBoard(w http.ResponseWriter, r *http.Request, q *reque
 		s.webFail(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age="+strconv.Itoa(int(publicBoardFor.Seconds())))
+	writeKept(w, body)
+}
+
+// publicOK answers a request of the public leaderboard and returns false if
+// it is off, or if the request's network asks too often.
+func (s *Server) publicOK(w http.ResponseWriter, r *http.Request, q *request) bool {
+	if !s.cfg.PublicLeaderboard {
+		s.webNotFound(w, r, q)
+		return false
+	}
+	if !s.publicLimit.allow(s.clientIP(r)) {
+		w.Header().Set("Retry-After", "60")
+		webError(w, http.StatusTooManyRequests, "busy", "Too many requests from this network. Try again in a minute.")
+		return false
+	}
+	return true
+}
+
+// writeKept answers with a kept answer.
+func writeKept(w http.ResponseWriter, body []byte) {
+	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body) //nolint:gosec // JSON that this service made, served as JSON
 }
 
 // publicAnswer is the answer for a unit, period and ranking: the one kept,
 // if it is recent, or a new one.
 func (s *Server) publicAnswer(ctx context.Context, unit, period, by string) ([]byte, error) {
+	return s.keptAnswer(ctx, unit+" "+period+" "+by, func(ctx context.Context) (any, error) { return s.makePublicBoard(ctx, unit, period, by) })
+}
+
+// keptAnswer is the answer kept for key, if it is recent, or a new one that
+// build makes. The answer must be the same for everybody who may read it.
+func (s *Server) keptAnswer(ctx context.Context, key string, build func(context.Context) (any, error)) ([]byte, error) {
 	a := &s.public
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	key := unit + " " + period + " " + by
 	now := time.Now()
 	if kept, ok := a.kept[key]; ok && now.Sub(kept.at) < publicBoardFor {
 		return kept.body, nil
 	}
-	board, err := s.makePublicBoard(ctx, unit, period, by)
+	board, err := build(ctx)
 	if err != nil {
 		return nil, err
 	}

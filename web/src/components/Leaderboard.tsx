@@ -4,12 +4,12 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useState } from 'react';
 import { hours, nth } from '@/lib/activity';
-import { api, type BoardBy, type BoardEntry, type BoardPeriod, type BoardSelf, type BoardUnit, type Contributor } from '@/lib/api';
+import { api, type BoardBy, type BoardChart, type BoardEntry, type BoardPeriod, type BoardSelf, type BoardUnit, type Contributor } from '@/lib/api';
 import { number, personText } from '@/lib/format';
 import { useChange, useSession } from '@/lib/hooks';
 import type { Column, Filter } from '@/lib/table';
 import { useView } from '@/lib/useView';
-import { HowTo, Segmented } from './charts';
+import { HowTo, Segmented, SeriesBars, SeriesToggles, type Series } from './charts';
 import { DataTable } from './DataTable';
 import { Badge, Card, ErrorText, Loaded, Page } from './ui';
 
@@ -121,6 +121,7 @@ export function Leaderboard() {
           : anybody can read it, without signing in. It names only the people who chose to show their name there.
         </p>
       )}
+      <BoardHours by={by} />
       {unit === 'people' ? (
         <People period={period} by={by} staff={staff} publicBoard={session?.public_board ?? false} choices={choices} />
       ) : (
@@ -372,6 +373,56 @@ function Groups({ unit, period, by, staff, choices }: { unit: BoardUnit; period:
         </>
       )}
     </Loaded>
+  );
+}
+
+const byUnit: Record<BoardBy, string> = { gpu: 'GPU-hours', cpu: 'CPU core-hours' };
+
+// seriesOf names the parts of the leaderboard's chart.
+export function seriesOf(chart: BoardChart): Series[] {
+  let named = 0;
+  return chart.series.map((s, i) => {
+    const key = `${s.kind} ${i}`;
+    if (s.kind === 'team') return { key, name: s.title ?? 'A team', tone: named++, total: s.total, values: s.values };
+    return { key, name: s.kind === 'other' ? 'Other teams' : 'No team', tone: s.kind, total: s.total, values: s.values };
+  });
+}
+
+// BoardHours charts what machines gave in each hour of the last 7 days, by
+// team, in what the leaderboard ranks by: that of the public leaderboard for
+// anybody.
+export function BoardHours({ by, anybody = false }: { by: BoardBy; anybody?: boolean }) {
+  const chart = useQuery({
+    queryKey: [anybody ? 'public-board' : 'board', 'hours', by],
+    queryFn: () => (anybody ? api.publicBoardHours(by) : api.boardHours(by)),
+    refetchInterval: 60_000,
+  });
+  const [hidden, setHidden] = useState<string[]>([]);
+  const unit = byUnit[by];
+  return (
+    <section aria-label="By team, hour by hour" className="rounded-lg border border-line bg-card p-4 sm:p-5">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-strong">{unit} by team, hour by hour</h2>
+        <p className="text-sm text-muted">Last 7 days</p>
+      </div>
+      <Loaded query={chart}>
+        {(c) => {
+          const series = seriesOf(c);
+          if (series.length === 0 || c.hours.length === 0) return <p className="text-sm">No machine has run jobs in the last 7 days.</p>;
+          return (
+            <div className="space-y-2">
+              <SeriesBars label={`${unit} that jobs used in each hour of the last 7 days, by team`} starts={c.hours} series={series} hidden={hidden} unit={unit} />
+              <SeriesToggles label="Teams: choose which to show" series={series} hidden={hidden} unit={unit} onChange={setHidden} />
+              <HowTo>
+                each bar is one hour, oldest on the left. Its height is the {unit} that jobs used in that hour; its colours are the teams the machines counted
+                toward. The 5 teams that gave the most in these 7 days have their own colour. Point at a bar, or move to the chart with Tab and along it with the
+                arrow keys, for that hour. Choose a team in the legend to show or hide it.
+              </HowTo>
+            </div>
+          );
+        }}
+      </Loaded>
+    </section>
   );
 }
 

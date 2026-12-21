@@ -139,6 +139,40 @@ func checkFleetActivity(t *testing.T, id, other string, olive, stan *browser, wo
 	}
 }
 
+// The hours of an owner's machines are of those machines only.
+func TestMyActivityHours(t *testing.T) { synctest.Test(t, testMyActivityHours) }
+
+func testMyActivityHours(t *testing.T) {
+	f := newFleet(t)
+	olive, pat, hugo := f.owner(), f.signIn("pat", "members"), f.signIn("hugo", "members")
+	a, b := f.joined(olive, "a"), f.joined(pat, "b")
+	time.Sleep(time.Hour)
+	for h, cores := range map[*testhost.Host]int64{a: 1, b: 4} {
+		if err := h.Login(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		end := time.Now()
+		if _, err := h.SendActivity(t.Context(), api.ActivityBatch{StreamID: "s", First: 1, Records: []api.ActivityRecord{
+			{Interval: &api.ActivityInterval{Start: end.Add(-time.Hour), End: end, State: api.ActivityWorking}},
+			{Hour: &api.ActivityHour{Start: end.Add(-time.Hour).Truncate(time.Hour), Source: "a", CPUCoreSeconds: cores * 3600}},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, cores := range map[*browser]int64{olive: 1, pat: 4, hugo: 0} {
+		var list activityList
+		p.expect(http.StatusOK, "GET", "/machines/activity", nil, &list)
+		var got, working int64
+		for _, b := range list.Buckets {
+			got += b.CPUCoreSeconds
+			working += b.States[api.ActivityWorking]
+		}
+		if n := len(list.Buckets); n != 7*24 || got != cores*3600 || list.Buckets[n-1].CPUCoreSeconds != got || working != min(cores, 1)*3600 {
+			t.Errorf("%s: %d hours, %d core-seconds, %d working", p.who.Principal, n, got, working)
+		}
+	}
+}
+
 // Owners read the bytes that jobs moved only of whole days that are over,
 // so that two reads do not tell what one job moved.
 func TestActivityBytesByDay(t *testing.T) { synctest.Test(t, testActivityBytesByDay) }
@@ -337,7 +371,7 @@ func TestActivityMarkers(t *testing.T) { synctest.Test(t, testActivityMarkers) }
 
 func testActivityMarkers(t *testing.T) {
 	f := newFleet(t)
-	one, two := f.joined(f.owner(), "one"), f.joined(f.owner(), "two")
+	one, two := f.joined(f.owner(), "one"), f.joined(f.signIn("pat", "members"), "two")
 	time.Sleep(20 * time.Minute)
 	for _, h := range []*testhost.Host{one, two} {
 		tr, err := testhost.OpenTrail(t.TempDir(), "h")
@@ -377,6 +411,15 @@ func testActivityMarkers(t *testing.T) {
 		got.At = time.Time{}
 		if got != want[i] {
 			t.Errorf("got %+v, want %+v", got, want[i])
+		}
+	}
+	// Owners read the marks of their own machines; somebody without
+	// machines, none.
+	for _, p := range []*browser{f.owner(), f.signIn("pat", "members"), f.signIn("hugo", "members")} {
+		var list activityList
+		p.expect(http.StatusOK, "GET", "/machines/activity", nil, &list)
+		if mine := len(list.Machines); len(list.Markers) != 2*mine || mine > 0 && list.Markers[0].Hosts != 1 {
+			t.Errorf("%s: %+v", p.who.Principal, list.Markers)
 		}
 	}
 	for _, c := range []struct {

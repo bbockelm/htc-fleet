@@ -564,7 +564,7 @@ func (s *Server) activityOf(ctx context.Context, q *request, hosts []*store.Host
 }
 
 // webMyActivity is what the person's machines did in the last 7 days, or 24
-// hours, and on each day.
+// hours: on each day, and summed by the hour, with what their trails say.
 func (s *Server) webMyActivity(w http.ResponseWriter, r *http.Request, q *request) {
 	to := time.Now()
 	from, ok := period(w, r.URL.Query().Get("period"), to)
@@ -579,14 +579,24 @@ func (s *Server) webMyActivity(w http.ResponseWriter, r *http.Request, q *reques
 	if !ok {
 		return
 	}
-	hosts, err := s.store.HostsOwnedBy(r.Context(), q.session.Principal)
+	ctx := r.Context()
+	hosts, err := s.store.HostsOwnedBy(ctx, q.session.Principal)
 	var machines []webActivityMachine
 	var days map[string][]webBucket
+	var buckets []webBucket
+	markers := []webMarker{}
 	if err == nil {
-		machines, err = s.activityOf(r.Context(), q, hosts, from, to)
+		machines, err = s.activityOf(ctx, q, hosts, from, to)
 	}
 	if err == nil {
-		days, err = s.daysOf(r.Context(), hosts, from, to, east)
+		days, err = s.daysOf(ctx, hosts, from, to, east)
+	}
+	if err == nil {
+		buckets, err = s.bucketsOf(ctx, q, hosts, from, to)
+	}
+	// Marks of no machines named are those of all.
+	if ids, _ := inPeriod(hosts, from, to); err == nil && len(ids) > 0 {
+		markers, err = s.marksOf(ctx, ids, from, to)
 	}
 	if err != nil {
 		s.webFail(w, r, err)
@@ -595,7 +605,7 @@ func (s *Server) webMyActivity(w http.ResponseWriter, r *http.Request, q *reques
 	for i := range machines {
 		machines[i].Days = days[machines[i].ID]
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "machines": machines})
+	writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "machines": machines, "buckets": buckets, "markers": markers})
 }
 
 // webFleetActivity is what machines did, summed by the hour, with what their
