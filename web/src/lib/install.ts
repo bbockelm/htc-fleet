@@ -1,4 +1,4 @@
-import type { MacPackage, ZygotePackage } from './api';
+import type { Agent, MacPackage, MachineFacts, Session, ZygotePackage } from './api';
 
 // packagedProgram is where the package puts htc-zygote. The installer's
 // program may come first in root's PATH.
@@ -33,20 +33,32 @@ function connectSteps(service: string, program = packagedProgram, enroll = 'htc-
   ];
 }
 
-// repositorySteps add the service's repository, from the file at repoFile,
-// install the version of htc-zygote that the service has, and connect it.
-export function repositorySteps(service: string, repoFile: string, pkg: ZygotePackage): Step[] {
+// repositoryInstall adds the service's repository, from the file at repoFile,
+// and installs the version of htc-zygote that the service has. Over an older
+// version it is an upgrade, and a running htc-zygote starts the new program.
+export function repositoryInstall(repoFile: string, pkg: ZygotePackage): Step[] {
   const add =
     pkg.format === 'deb'
       ? `sudo curl -fsSLo /etc/apt/sources.list.d/htc-fleet.sources ${quote(repoFile)}`
       : `sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo ${quote(repoFile)}`;
   const install =
     pkg.format === 'deb' ? `sudo apt update && sudo apt install ${quote(`htc-zygote=${pkg.version}`)}` : `sudo dnf install ${quote(`htc-zygote-${pkg.version}`)}`;
-  return [{ what: "Add this service's repository:", command: add }, { what: 'Install htc-zygote:', command: install }, ...connectSteps(service)];
+  return [
+    { what: "Add this service's repository:", command: add },
+    { what: 'Install htc-zygote:', command: install },
+  ];
 }
 
-// packageSteps download a package of htc-zygote, install it and connect it.
-export function packageSteps(service: string, pkg: ZygotePackage): Step[] {
+// repositorySteps add the service's repository, install htc-zygote and
+// connect it.
+export function repositorySteps(service: string, repoFile: string, pkg: ZygotePackage): Step[] {
+  return [...repositoryInstall(repoFile, pkg), ...connectSteps(service)];
+}
+
+// packageInstall downloads a package of htc-zygote and installs it. Over an
+// older version it is an upgrade, and a running htc-zygote starts the new
+// program.
+export function packageInstall(pkg: ZygotePackage): Step[] {
   const file = quote(pkg.name);
   const install = pkg.format === 'deb' ? `sudo apt install ./${file}` : `sudo dnf install ./${file}`;
   return [
@@ -55,19 +67,61 @@ export function packageSteps(service: string, pkg: ZygotePackage): Step[] {
       command: `curl -fLO ${quote(pkg.url)}\necho ${quote(`${pkg.sha256}  ${pkg.name}`)} | sha256sum -c`,
     },
     { what: 'Install it:', command: install },
-    ...connectSteps(service),
   ];
 }
 
-// macSteps download the Mac package, install it and connect it.
-export function macSteps(service: string, mac: MacPackage): Step[] {
-  const file = quote(mac.name);
+// packageSteps download a package of htc-zygote, install it and connect it.
+export function packageSteps(service: string, pkg: ZygotePackage): Step[] {
+  return [...packageInstall(pkg), ...connectSteps(service)];
+}
+
+// macInstall downloads the Mac package and installs it. Over an older version
+// it is an upgrade, and a running htc-zygote starts the new program.
+export function macInstall(mac: MacPackage): Step[] {
   return [
     {
       what: 'Download the package, and check that it arrived intact:',
       command: `curl -fLO ${quote(mac.url)}\necho ${quote(`${mac.sha256}  ${mac.name}`)} | shasum -a 256 -c`,
     },
-    { what: 'Install it:', command: `sudo installer -pkg ${file} -target /` },
-    ...connectSteps(service, macProgram, macProgram),
+    { what: 'Install it:', command: `sudo installer -pkg ${quote(mac.name)} -target /` },
   ];
+}
+
+// macSteps download the Mac package, install it and connect it.
+export function macSteps(service: string, mac: MacPackage): Step[] {
+  return [...macInstall(mac), ...connectSteps(service, macProgram, macProgram)];
+}
+
+// Upgrade is how a person brings a machine's htc-zygote to the version that
+// the service has. Each way is for one package manager; there are none if the
+// service has no package for the machine.
+export interface Upgrade {
+  version: string;
+  ways: { label?: string; steps: Step[] }[];
+  unsigned?: boolean; // the Mac package, which only staff are offered
+}
+
+// managers name the package managers by format. A machine does not say which
+// it has.
+const managers = { deb: 'With apt (Debian or Ubuntu):', rpm: 'With dnf (RHEL, Fedora or Rocky):' } as const;
+
+// upgradeOf says how to upgrade the htc-zygote of a machine that a package
+// keeps from updating itself. It is null if the machine runs the version that
+// the service has, is not updated by a package, or is a Windows PC.
+export function upgradeOf(agent: Agent, machine: MachineFacts, session: Session): Upgrade | null {
+  const version = agent.offered;
+  if (!version || machine.host || agent.updates !== 'package') return null;
+  const mac = machine.platform?.startsWith('darwin/') ?? false;
+  if (mac) {
+    const pkg = session.mac;
+    if (!pkg || pkg.version !== version || machine.arch !== 'arm64') return { version, ways: [] };
+    return { version, ways: [{ steps: macInstall(pkg) }], unsigned: !pkg.signed };
+  }
+  const ways = (['deb', 'rpm'] as const).flatMap((format) => {
+    const pkg = session.packages?.find((p) => p.format === format && p.arch === machine.arch);
+    if (!pkg) return [];
+    const repoFile = session.repository?.[format];
+    return [{ label: managers[format], steps: repoFile ? repositoryInstall(repoFile, pkg) : packageInstall(pkg) }];
+  });
+  return { version, ways };
 }

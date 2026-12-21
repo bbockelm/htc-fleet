@@ -2,11 +2,11 @@
 
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { CopyLine } from '@/components/CopyLine';
+import { CopyLine, Steps } from '@/components/CopyLine';
 import { Card, Notice, Page, SignedElsewhere, StaffOnly } from '@/components/ui';
 import type { MacPackage, Session, WindowsPackage, ZygotePackage } from '@/lib/api';
 import { useSession } from '@/lib/hooks';
-import { archNames, macSteps, packageSteps, quote, repositorySteps, type Step } from '@/lib/install';
+import { archNames, macSteps, packageSteps, quote, repositorySteps } from '@/lib/install';
 
 const arches: Record<string, string> = { amd64: 'Intel or AMD', arm64: 'ARM' };
 
@@ -146,19 +146,6 @@ function Windows({ windows }: { windows: WindowsPackage }) {
         if the PC lacks it, and then Windows may have to restart.
       </p>
     </div>
-  );
-}
-
-function Steps({ steps }: { steps: Step[] }) {
-  return (
-    <ol className="list-decimal space-y-3 pl-5">
-      {steps.map((s) => (
-        <li key={s.what} className="space-y-1">
-          <p>{s.what}</p>
-          <CopyLine text={s.command} />
-        </li>
-      ))}
-    </ol>
   );
 }
 

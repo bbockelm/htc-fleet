@@ -217,7 +217,9 @@ type webAgent struct {
 	Version string `json:"version"`
 	// Current says whether that is the version the service has. It is nil if
 	// either is unknown.
-	Current *bool  `json:"current"`
+	Current *bool `json:"current"`
+	// Offered is the version that the service has, if the host runs another.
+	Offered string `json:"offered,omitempty"`
 	Updates string `json:"updates"` // api.SelfUpdate*, or "" if unknown
 	Text    string `json:"text"`    // how it is updated
 	Error   string `json:"error,omitempty"`
@@ -229,6 +231,9 @@ func (s *Server) agent(h *store.Host) webAgent {
 	if st != nil && st.update != nil && out.Version != "" {
 		same := out.Version == st.update.Version
 		out.Current = &same
+		if !same {
+			out.Offered = st.update.Version
+		}
 	}
 	if h.Status == nil || h.State != store.StateActive {
 		return out

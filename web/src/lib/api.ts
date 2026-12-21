@@ -122,6 +122,8 @@ export interface State {
 export interface Agent {
   version: string;
   current: boolean | null;
+  // offered is the version that the service has, if the machine runs another.
+  offered?: string;
   updates: 'on' | 'package' | 'off' | '';
   text: string;
   error?: string;
@@ -149,6 +151,9 @@ export interface MachineFacts {
   hostname: string;
   product?: string;
   arch: string;
+  // platform is GOOS/GOARCH, such as darwin/arm64; empty from an older
+  // machine, which runs Linux.
+  platform?: string;
   os: string;
   cpus: number;
   memory_mb: number;

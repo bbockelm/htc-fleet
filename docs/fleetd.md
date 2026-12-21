@@ -964,6 +964,12 @@ the commands that download a package, check it against its sum, and install
 it. For Macs it links to the package attached to the service's GitHub release;
 an unsigned one only staff see. See [macOS](zygote.md#macos).
 
+The page of a machine that runs an older htc-zygote from a package shows the
+commands that upgrade it to the version that the service has: for a Mac, those
+that download and install the package; for Linux, those of apt and of dnf for
+its processor, as the Add a machine page has them without the connecting
+steps. Without a package of that version for the machine, it says so.
+
 A machine is offered only profiles whose release runs on its platform; a
 release without `platform` runs on Linux. A new Mac gets
 `FLEET_DEFAULT_PROFILE_MAC`, and no profile if that release is not for Macs.

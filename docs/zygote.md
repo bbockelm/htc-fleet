@@ -406,7 +406,8 @@ with the old ones and reports, as a problem with its installation, that the
 installer must be run again. The update counts as installed either way.
 
 An agent from a package is left to the package manager, which upgrades it
-from the service's repository.
+from the service's repository. The machine's page on the service shows the
+commands that upgrade it.
 
 ## Files
 
