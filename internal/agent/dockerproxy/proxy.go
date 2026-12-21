@@ -310,7 +310,7 @@ func (s *Server) accept() {
 
 // tooMany answers a connection beyond the most that the socket keeps open.
 func (s *Server) tooMany(c *net.UnixConn) {
-	r := refuse("the component has %d connections open", s.m.maxConns).(*refusal)
+	r := refusalOf("the component has %d connections open", s.m.maxConns)
 	s.m.refuse(Refusal{Component: s.component, Reason: r.why}, r.code)
 	_ = c.SetWriteDeadline(time.Now().Add(time.Second))
 	writeError(c, http.StatusTooManyRequests, "htc-zygote: "+r.why)

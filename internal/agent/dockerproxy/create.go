@@ -392,30 +392,8 @@ func (p *Policy) hostConfig(raw json.RawMessage, systemd bool) (object, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"PidMode", "UTSMode", "UsernsMode", "Cgroup", "Runtime"} {
-		if v, err := h.str(name); err != nil || v != "" {
-			return nil, refuse("HostConfig.%s %q is not allowed for a job", name, v)
-		}
-	}
-	for _, name := range []string{"MaskedPaths", "ReadonlyPaths"} {
-		if !nullOrNothing(h[name]) {
-			return nil, refuse("HostConfig.%s is not allowed for a job", name)
-		}
-		delete(h, name)
-	}
-	for _, name := range []string{"Privileged", "OomKillDisable"} {
-		if b, err := h.boolean(name); err != nil || b {
-			return nil, refuse("HostConfig.%s is not allowed for a job", name)
-		}
-	}
-	for _, name := range []string{"PidMode", "UTSMode", "UsernsMode", "Cgroup", "Runtime", "Privileged", "OomKillDisable"} {
-		delete(h, name) // Docker's defaults, which the checks above leave
-	}
-	if v, err := h.str("IpcMode"); err != nil || !slices.Contains([]string{"", "private", "none"}, v) {
-		return nil, refuse("HostConfig.IpcMode %q is not allowed for a job", v)
-	}
-	if v, err := h.str("CgroupnsMode"); err != nil || !slices.Contains([]string{"", "private"}, v) {
-		return nil, refuse("HostConfig.CgroupnsMode %q is not allowed for a job", v)
+	if err := defaultsOnly(h); err != nil {
+		return nil, err
 	}
 	network, err := h.str("NetworkMode")
 	if err != nil || !slices.Contains(p.Networks, network) {
@@ -456,6 +434,38 @@ func (p *Policy) hostConfig(raw json.RawMessage, systemd bool) (object, error) {
 	}
 	h.set("CgroupParent", parent)
 	return h, nil
+}
+
+// defaultsOnly checks the fields of HostConfig that a job may only leave as
+// Docker has them, or as private, and leaves out those that it need not pass
+// on.
+func defaultsOnly(h object) error {
+	for _, name := range []string{"PidMode", "UTSMode", "UsernsMode", "Cgroup", "Runtime"} {
+		if v, err := h.str(name); err != nil || v != "" {
+			return refuse("HostConfig.%s %q is not allowed for a job", name, v)
+		}
+	}
+	for _, name := range []string{"MaskedPaths", "ReadonlyPaths"} {
+		if !nullOrNothing(h[name]) {
+			return refuse("HostConfig.%s is not allowed for a job", name)
+		}
+		delete(h, name)
+	}
+	for _, name := range []string{"Privileged", "OomKillDisable"} {
+		if b, err := h.boolean(name); err != nil || b {
+			return refuse("HostConfig.%s is not allowed for a job", name)
+		}
+	}
+	for _, name := range []string{"PidMode", "UTSMode", "UsernsMode", "Cgroup", "Runtime", "Privileged", "OomKillDisable"} {
+		delete(h, name) // Docker's defaults, which the checks above leave
+	}
+	if v, err := h.str("IpcMode"); err != nil || !slices.Contains([]string{"", "private", "none"}, v) {
+		return refuse("HostConfig.IpcMode %q is not allowed for a job", v)
+	}
+	if v, err := h.str("CgroupnsMode"); err != nil || !slices.Contains([]string{"", "private"}, v) {
+		return refuse("HostConfig.CgroupnsMode %q is not allowed for a job", v)
+	}
+	return nil
 }
 
 func (p *Policy) restartPolicy(h object) error {

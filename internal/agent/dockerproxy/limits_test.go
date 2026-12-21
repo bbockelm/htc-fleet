@@ -74,7 +74,7 @@ func TestConnectionsAreLimited(t *testing.T) {
 	r.d.add("job", true)
 	var streams []io.Closer
 	for range 2 {
-		c, _, resp := r.raw("POST " + api + "/containers/job/wait HTTP/1.1\r\nHost: d\r\n\r\n")
+		c, _, resp := r.raw("POST " + api + "/containers/job/wait HTTP/1.1\r\nHost: d\r\n\r\n") //nolint:bodyclose // the wait ends with its connection
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("wait: %s", resp.Status)
 		}

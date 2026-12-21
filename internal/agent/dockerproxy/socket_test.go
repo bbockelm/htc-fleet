@@ -42,7 +42,7 @@ func TestSocketIsMadeOutOfTheComponentsReach(t *testing.T) {
 	if fi, err := os.Lstat(sock); err != nil || fi.Mode().Type() != fs.ModeSocket || fi.Mode().Perm() != 0o666 {
 		t.Fatalf("the socket: %v %v", fi.Mode(), err)
 	}
-	c, err := net.Dial("unix", sock)
+	c, err := (&net.Dialer{}).DialContext(t.Context(), "unix", sock)
 	if err != nil {
 		t.Fatal(err)
 	}

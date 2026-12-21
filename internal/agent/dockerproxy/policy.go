@@ -131,7 +131,9 @@ func (r *refusal) Error() string { return r.why }
 // may be in it.
 const maxReason = 256
 
-func refuse(format string, args ...any) error {
+func refuse(format string, args ...any) error { return refusalOf(format, args...) }
+
+func refusalOf(format string, args ...any) *refusal {
 	return &refusal{why: clip(fmt.Sprintf(format, args...), maxReason), code: format}
 }
 

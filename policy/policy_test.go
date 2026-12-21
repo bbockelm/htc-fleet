@@ -112,7 +112,7 @@ func TestPolicyOnComponents(t *testing.T) {
 		}
 	}
 	p.DockerJobs = false
-	comp := release.Component{Name: "c", Image: image("x"), Network: "bridge", JobLabel: "j=1", DockerJobs: &release.DockerJobs{}}
+	comp := release.Component{Name: "c", Image: image("ep"), Network: "bridge", JobLabel: "j=1", DockerJobs: &release.DockerJobs{}}
 	if err := p.Check(&release.Release{Components: []release.Component{comp}}, nil); err == nil || !strings.Contains(err.Error(), "containers for jobs") {
 		t.Errorf("docker_jobs where it is not allowed: %v", err)
 	}
