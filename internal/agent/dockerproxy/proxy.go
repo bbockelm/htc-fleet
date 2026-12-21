@@ -148,18 +148,8 @@ func (m *Manager) Serve(component string, p *Policy) (string, error) {
 	ln := m.inherited[component]
 	delete(m.inherited, component)
 	if ln == nil {
-		sock := filepath.Join(dir, SocketName)
-		if err := os.Remove(sock); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
 		var err error
-		if ln, err = net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"}); err != nil {
-			return "", err
-		}
-		// Who may connect is up to the directory, which the component may
-		// give to a group of its own.
-		if err := os.Chmod(sock, 0o666); err != nil { //nolint:gosec // see above
-			_ = ln.Close()
+		if ln, err = m.listen(component, dir); err != nil {
 			return "", err
 		}
 		m.store(component, ln)
@@ -169,6 +159,43 @@ func (m *Manager) Serve(component string, p *Policy) (string, error) {
 	m.servers[component] = s
 	go s.accept()
 	return dir, nil
+}
+
+// listenUnix is net.ListenUnix, or what a test puts in its place.
+var listenUnix = net.ListenUnix
+
+// listen makes the component's socket in dir. The component can change what
+// is in dir, so the socket is made and its mode set in the agent's own
+// directory, and then renamed into dir: a rename replaces whatever has the
+// name, and follows no link.
+func (m *Manager) listen(component, dir string) (*net.UnixListener, error) {
+	staged := filepath.Join(m.dir, "."+component+".sock")
+	if err := os.Remove(staged); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	ln, err := listenUnix("unix", &net.UnixAddr{Name: staged, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	ln.SetUnlinkOnClose(false) // the socket is not where it was made
+	// Who may connect is up to the directory, which the component may give
+	// to a group of its own.
+	err = os.Chmod(staged, 0o666) //nolint:gosec // see above
+	if err == nil {
+		sock := filepath.Join(dir, SocketName)
+		if err = os.Remove(sock); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		if err == nil {
+			err = os.Rename(staged, sock)
+		}
+	}
+	if err != nil {
+		_ = ln.Close()
+		_ = os.Remove(staged)
+		return nil, err
+	}
+	return ln, nil
 }
 
 // store keeps a copy of a new listener with the service manager.
@@ -200,7 +227,7 @@ func (m *Manager) Keep(components map[string]bool) {
 	}
 	for name, ln := range m.inherited {
 		if !components[name] {
-			ln.SetUnlinkOnClose(true)
+			ln.SetUnlinkOnClose(false) // the directory goes, with the socket
 			_ = ln.Close()
 			if m.unstored != nil {
 				m.unstored(listenerName(name))
@@ -214,7 +241,7 @@ func (m *Manager) Keep(components map[string]bool) {
 // close stops the server. With remove set, the socket goes as well.
 func (s *Server) close(remove bool) {
 	close(s.stop)
-	s.ln.SetUnlinkOnClose(remove)
+	s.ln.SetUnlinkOnClose(false) // the directory goes, with the socket
 	_ = s.ln.Close()
 	if remove {
 		if s.m.unstored != nil {
