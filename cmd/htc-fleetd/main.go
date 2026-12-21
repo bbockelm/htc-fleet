@@ -308,6 +308,9 @@ func checkRepo(ctx context.Context, cfg *config.Config) error {
 	if p := snap.Fleet.DefaultProfileWSL; p != "" {
 		fmt.Printf("  new Windows PCs get the profile %s\n", p)
 	}
+	if p := snap.Fleet.DefaultProfileMac; p != "" {
+		fmt.Printf("  new Macs get the profile %s\n", p)
+	}
 	return nil
 }
 

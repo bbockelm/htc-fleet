@@ -44,6 +44,13 @@ func (c *Config) hostKind() string {
 	return release.HostWSL
 }
 
+// describe is m as this machine reports it: on its platform, and with what
+// htc-wsl says of a Windows PC.
+func (c *Config) describe(m api.Machine) api.Machine {
+	m.Platform = c.hostPlatform()
+	return c.describeWindows(m)
+}
+
 // describeWindows puts what Windows says of the PC into m, as far as the
 // link has told it.
 func (c *Config) describeWindows(m api.Machine) api.Machine {

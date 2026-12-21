@@ -46,7 +46,10 @@ type Fleet struct {
 	DefaultProfile string `json:"default_profile,omitempty"`
 	// DefaultProfileWSL is that of a new Windows PC, with a release for
 	// release.HostWSL. Only fleet.conf has it.
-	DefaultProfileWSL string  `json:"-"`
+	DefaultProfileWSL string `json:"-"`
+	// DefaultProfileMac is that of a new Mac, with a release for a darwin
+	// platform. Only fleet.conf has it.
+	DefaultProfileMac string  `json:"-"`
 	Updates           Updates `json:"updates"`
 	// File is fleet.conf or fleet.json, or "" if there is neither.
 	File string `json:"-"`
@@ -102,6 +105,13 @@ func (f *Fleet) check(s *Snapshot) error {
 			errs = append(errs, fmt.Errorf("%s names %q, which is not a good profile of this commit", knobDefaultProfileWSL.Name(), name))
 		} else if s.Releases[p.Release].Host != release.HostWSL {
 			errs = append(errs, fmt.Errorf("%s names %q, whose release %s is not for Windows PCs", knobDefaultProfileWSL.Name(), name, p.Release))
+		}
+	}
+	if name := f.DefaultProfileMac; name != "" {
+		if p := profiles[name]; p == nil {
+			errs = append(errs, fmt.Errorf("%s names %q, which is not a good profile of this commit", knobDefaultProfileMac.Name(), name))
+		} else if !strings.HasPrefix(s.Releases[p.Release].Platform, "darwin/") {
+			errs = append(errs, fmt.Errorf("%s names %q, whose release %s is not for Macs", knobDefaultProfileMac.Name(), name, p.Release))
 		}
 	}
 	u := f.Updates

@@ -486,6 +486,7 @@ export interface Profile {
   machines: number;
   default: boolean;
   default_wsl: boolean; // of new Windows PCs
+  default_mac: boolean; // of new Macs
   host: string; // "wsl" if its release is for Windows PCs
   file: string;
 }

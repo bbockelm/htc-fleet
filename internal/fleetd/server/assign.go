@@ -106,12 +106,31 @@ func (a *assignment) refusal(what string) string {
 // or if the machine has yet to say what it is.
 func otherKind(r *release.Release, m *api.Machine) string {
 	switch {
-	case *m == api.Machine{} || r.Host == m.Host:
+	case *m == api.Machine{}:
 		return ""
-	case r.Host == release.HostWSL:
+	case r.Host == release.HostWSL && m.Host != release.HostWSL:
 		return "is for Windows PCs, and this machine is none"
+	case r.Host != release.HostWSL && m.Host == release.HostWSL:
+		return "is not for Windows PCs, and this machine is one"
 	}
-	return "is not for Windows PCs, and this machine is one"
+	platform := machinePlatform(m)
+	if goos, goarch, _ := strings.Cut(platform, "/"); r.RunsOn(goos, goarch) {
+		return ""
+	}
+	want := r.Platform
+	if want == "" {
+		want = "Linux"
+	}
+	return "is for " + want + ", and this machine is " + platform
+}
+
+// machinePlatform is the machine's GOOS/GOARCH. A host that does not report
+// it runs Linux.
+func machinePlatform(m *api.Machine) string {
+	if m.Platform != "" {
+		return m.Platform
+	}
+	return "linux/" + m.Arch
 }
 
 // profilesFor are the names of the profiles whose release is for a kind of
