@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -117,20 +118,89 @@ func groupOf(value string) string {
 	return ""
 }
 
-// shownTo says how a viewer sees the lines of a machine's logs.
-func shownTo(q *request) func(string) string {
+// shownTo says how a viewer sees the lines of a machine's logs: staff as they
+// came, and anybody else, the machine's owner or an approver, as ownersLine
+// has them.
+func shownTo(q *request) *logstore.View {
 	if q.staff {
 		return nil
 	}
-	return func(text string) string {
-		if !mayNameOwner(text) {
-			return text
-		}
-		for _, o := range jobOwner {
-			text = o.re.ReplaceAllStringFunc(text, func(match string) string { return o.with(o.re.FindStringSubmatch(match)) })
-		}
+	return &logstore.View{Line: ownersLine, Hidden: starterNote}
+}
+
+// ownersLine is a line as the machine's owner sees it, and false for one that
+// only staff see.
+func ownersLine(text string) (string, bool) {
+	if starterLine.MatchString(text) {
+		return "", false
+	}
+	if startdLine.MatchString(text) {
+		text = withoutStartdNames(text)
+	}
+	return withoutJobOwner(text), true
+}
+
+// withoutJobOwner puts someUser in place of each form of jobOwner.
+func withoutJobOwner(text string) string {
+	if !mayNameOwner(text) {
 		return text
 	}
+	for _, o := range jobOwner {
+		text = o.re.ReplaceAllStringFunc(text, func(match string) string { return o.with(o.re.FindStringSubmatch(match)) })
+	}
+	return text
+}
+
+func starterNote(n int64) string {
+	if n == 1 {
+		return "[1 line of starter logs: visible to staff]"
+	}
+	return fmt.Sprintf("[%d lines of starter logs: visible to staff]", n)
+}
+
+// The lines of HTCondor's daemons, as a Mac's htc-mac follow-logs and a Linux
+// execution point's logs program copy them: they start with the file's name,
+// or the daemon's. The starters' logs hold jobs' commands and files, and the
+// startd's names the users and machines that ran jobs.
+var (
+	startdLine  = regexp.MustCompile(`^(?:StartLog|startd): `)
+	starterLine = regexp.MustCompile(`^(?:[A-Za-z0-9_]+Log\.slot[0-9]+(?:_[0-9]+)?|starter(?: [^\s:]+)?): `)
+)
+
+// hiddenText stands for what the startd's lines say of others.
+const hiddenText = "[hidden]"
+
+// startdNames are the forms in which the startd's lines name who used the
+// machine: HTCondor's addresses, user@domain, job IDs and IP addresses. A
+// slot's name, slot1_1@host, is the machine's own.
+var startdNames = []struct {
+	re   *regexp.Regexp
+	with func(m []string) string
+}{
+	{regexp.MustCompile(`<[^<>\s]*:[0-9]+[^<>\s]*>`), func([]string) string { return hiddenText }},
+	{regexp.MustCompile(`\b([A-Za-z0-9._%+-]+)@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*`), func(m []string) string {
+		if slotName.MatchString(m[1]) {
+			return m[0]
+		}
+		return hiddenText
+	}},
+	// A job ID, in brackets as in slot1_1[123.0], after "job" or "job ID is",
+	// or in a global job ID: not just any number with a dot, such as Cpus: 1.0
+	{regexp.MustCompile(`\[[0-9]+\.[0-9]+\]`), func([]string) string { return "[" + hiddenText + "]" }},
+	{regexp.MustCompile(`(?i)(\bjob(?:\s*id)?(?:\s+is)?:?\s+)[0-9]+\.[0-9]+\b`), func(m []string) string { return m[1] + hiddenText }},
+	{regexp.MustCompile(`#[0-9]+\.[0-9]+#`), func([]string) string { return "#" + hiddenText + "#" }},
+	{regexp.MustCompile(`\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b`), func([]string) string { return hiddenText }},
+	{regexp.MustCompile(`(?i)\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b|\b(?:[0-9a-f]{1,4}:)+:(?:[0-9a-f]{1,4}:)*[0-9a-f]{1,4}\b`), func([]string) string { return hiddenText }},
+}
+
+var slotName = regexp.MustCompile(`^slot[0-9]+(?:_[0-9]+)?$`)
+
+// withoutStartdNames puts hiddenText in place of each of startdNames.
+func withoutStartdNames(text string) string {
+	for _, n := range startdNames {
+		text = n.re.ReplaceAllStringFunc(text, func(match string) string { return n.with(n.re.FindStringSubmatch(match)) })
+	}
+	return text
 }
 
 // logReader waits for a place among those that read logs, and returns how to
