@@ -393,7 +393,8 @@ func passing(err error) bool {
 		return false
 	}
 	var e *apiError
-	return !errors.As(err, &e) || e.status >= 500 || e.status == http.StatusTooManyRequests
+	return !errors.As(err, &e) || e.status >= 500 || e.status == http.StatusTooManyRequests ||
+		e.status == http.StatusNotFound && !notTaken(err)
 }
 
 // awaitApproval polls as RFC 8628 says.

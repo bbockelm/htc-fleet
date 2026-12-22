@@ -35,6 +35,7 @@ type Server struct {
 	problems []string
 	builds   map[string][]byte
 	trouble  func(path string) Trouble
+	proxy    string // the page of every answer, if set
 	got      Received
 	journals map[string]*journal  // by stream
 	staff    bool                 // owners' approvals wait for staff
@@ -81,6 +82,10 @@ func (s *Server) Want(d api.Desired) string {
 
 // Revoke removes every host, or takes them back.
 func (s *Server) Revoke(yes bool) { s.change(func() { s.revoked = yes }) }
+
+// Proxy makes every answer a 404 with this page, as a proxy in front of the
+// service sends while the service restarts; "" ends it.
+func (s *Server) Proxy(page string) { s.change(func() { s.proxy = page }) }
 
 // PoolTokens sets where pool tokens come from; nil means there are none.
 func (s *Server) PoolTokens(f func() *api.PoolToken) { s.change(func() { s.pool = f }) }
@@ -130,6 +135,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	route := r.Method + " " + r.URL.Path
+	if s.proxy != "" {
+		http.Error(w, s.proxy, http.StatusNotFound)
+		return
+	}
 	switch route {
 	case "GET " + api.MetadataPath:
 		s.metadata(w)

@@ -9,17 +9,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // The report says what this Mac does, for htc-zygote, which runs it every
 // half minute: lines of Name = Value. CpusBusy and GpusBusy are what running
 // jobs have. JobsBlockedBy and JobsReason say why no job may start: HTCondor
-// cannot use the Mac, HTCondor does not answer, the guard's report is missing,
-// the owner is back, the Mac has not been unused for long enough, or too
-// little disk is free.
+// cannot use the Mac, has not started (and what its logs say of that), or does
+// not answer, the guard's report is missing, the owner is back, the Mac has
+// not been unused for long enough, or too little disk is free.
 
 // reportLimit is how long the report may take.
 const reportLimit = 12 * time.Second
@@ -84,6 +87,139 @@ func (t condorTools) run(ctx context.Context, tool string, args ...string) (stri
 // start, or HTCondor does not run.
 var errNoStartd = errors.New("the startd has not started")
 
+// noStartd is errNoStartd with what HTCondor's logs say of it.
+type noStartd struct{ why string }
+
+func (e noStartd) Error() string { return errNoStartd.Error() + ": " + e.why }
+func (e noStartd) Unwrap() error { return errNoStartd }
+
+// noStartd returns errNoStartd, with what the logs of the master and the
+// startd say of it if they say something.
+func (t condorTools) noStartd(ctx context.Context) error {
+	out, err := t.run(ctx, "condor_config_val", "MASTER_LOG", "STARTD_LOG")
+	names := strings.Split(strings.TrimSpace(out), "\n")
+	if err != nil || len(names) != 2 {
+		return errNoStartd
+	}
+	if why := startdTrouble(tail(strings.TrimSpace(names[0])), tail(strings.TrimSpace(names[1]))); why != "" {
+		return noStartd{why: why}
+	}
+	return errNoStartd
+}
+
+// tailBytes is how much of the end of a log is read.
+const tailBytes = 64 << 10
+
+// tail returns the whole lines in the end of a log, or "". A log that is not
+// a plain file is not read.
+func tail(name string) string {
+	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // HTCondor's log, which the configuration names
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	from := max(0, info.Size()-tailBytes)
+	data := make([]byte, info.Size()-from)
+	n, _ := f.ReadAt(data, from)
+	text := string(data[:n])
+	if from > 0 {
+		_, text, _ = strings.Cut(text, "\n") // the rest of a line
+	}
+	return text
+}
+
+var (
+	// logTime is the time at the start of a line of HTCondor's logs.
+	logTime = regexp.MustCompile(`^(\d\d/\d\d/\d\d \d\d:\d\d:\d\d) `)
+	// How the master tells of the startd.
+	startdEnded   = regexp.MustCompile(`The STARTD \(pid \d+\) ((?:exited with status|died due to|was killed because) .*)`)
+	startdAgain   = regexp.MustCompile(`restarting \S*condor_startd in (\d+) seconds`)
+	masterStarted = regexp.MustCompile(`\(CONDOR_MASTER\) STARTING UP`)
+	startdStarted = regexp.MustCompile(`\(CONDOR_STARTD\) STARTING UP`)
+	startdError   = regexp.MustCompile(`^ERROR\b`)
+)
+
+// startdTrouble says, in a line, why the startd does not run, from the ends of
+// the master's log and of the startd's: how it ended last since the master
+// started, when the master starts it again, and the startd's last error since
+// it last started. It is "" if they say none of that.
+func startdTrouble(master, startd string) string {
+	var ended, again string
+	var endedAt time.Time
+	for line := range strings.Lines(master) {
+		at, text := logLine(line)
+		if masterStarted.MatchString(text) {
+			ended, endedAt, again = "", time.Time{}, ""
+		} else if m := startdEnded.FindStringSubmatch(text); m != nil {
+			ended, endedAt, again = clip(m[1], 80), at, ""
+		} else if m := startdAgain.FindStringSubmatch(text); m != nil && ended != "" {
+			again = m[1] + " seconds later"
+			if seconds, err := strconv.Atoi(m[1]); err == nil && !at.IsZero() && !endedAt.IsZero() {
+				next := at.Add(time.Duration(seconds) * time.Second)
+				again = "at " + clock(next)
+				if next.UTC().YearDay() == endedAt.UTC().YearDay() && next.UTC().Year() == endedAt.UTC().Year() {
+					again = "at " + next.UTC().Format("15:04Z")
+				}
+			}
+		}
+	}
+	var last string
+	for line := range strings.Lines(startd) {
+		_, text := logLine(line)
+		if startdStarted.MatchString(text) {
+			last = ""
+		} else if startdError.MatchString(text) {
+			last = text
+		}
+	}
+	var parts []string
+	if ended != "" {
+		part := "the startd " + ended
+		if !endedAt.IsZero() {
+			part += " at " + clock(endedAt)
+		}
+		if again != "" {
+			part += ", and starts again " + again
+		}
+		parts = append(parts, part)
+	}
+	if last != "" {
+		parts = append(parts, "its last error: "+clip(last, 110))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// logLine splits a line of HTCondor's log into its time, if it has one that
+// can be read, and the rest.
+func logLine(line string) (time.Time, string) {
+	line = strings.TrimRight(line, "\r\n")
+	m := logTime.FindStringSubmatch(line)
+	if m == nil {
+		return time.Time{}, line
+	}
+	at, _ := time.ParseInLocation("01/02/06 15:04:05", m[1], time.Local)
+	return at, line[len(m[0]):]
+}
+
+// clock is a time as the report gives it.
+func clock(t time.Time) string { return t.UTC().Format("2006-01-02 15:04Z") }
+
+// clip cuts s to at most n bytes.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n - len("...")
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
+}
+
 // slots asks the startd for its slots' ads.
 func (t condorTools) slots(ctx context.Context) ([]map[string]any, error) {
 	name, err := t.run(ctx, "condor_config_val", "STARTD_ADDRESS_FILE")
@@ -92,12 +228,12 @@ func (t condorTools) slots(ctx context.Context) ([]map[string]any, error) {
 	}
 	f, err := os.Open(strings.TrimSpace(name))
 	if err != nil {
-		return nil, errNoStartd
+		return nil, t.noStartd(ctx)
 	}
 	defer func() { _ = f.Close() }()
 	address, _ := bufio.NewReader(f).ReadString('\n')
 	if address = strings.TrimSpace(address); !strings.HasPrefix(address, "<") {
-		return nil, errNoStartd
+		return nil, t.noStartd(ctx)
 	}
 	out, err := t.run(ctx, "condor_status", "-direct", address, "-json", "-attributes", strings.Join(slotAttrs, ","))
 	if err != nil {
@@ -171,6 +307,9 @@ func judgeReport(c *config, ads []map[string]any, slotsErr error, s guardSeen, f
 		r.blockedBy, r.reason = "fault", "HTCondor cannot use this Mac: "+broken
 	case errors.Is(slotsErr, errNoStartd):
 		r.blockedBy, r.reason = "fault", "HTCondor has not started"
+		if e := (noStartd{}); errors.As(slotsErr, &e) {
+			r.reason += ": " + e.why
+		}
 	case slotsErr != nil:
 		r.blockedBy, r.reason = "fault", "HTCondor does not answer"
 	case len(ads) == 0:

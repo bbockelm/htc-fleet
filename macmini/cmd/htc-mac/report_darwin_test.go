@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -68,6 +69,8 @@ func TestReport(t *testing.T) {
 		{name: "no guard", ads: []map[string]any{idleSlot()}, seen: guardSeen{back: true},
 			blockedBy: []string{"unseen"}, reason: "whether somebody uses this Mac cannot be seen"},
 		{name: "no startd", err: errNoStartd, seen: away, blockedBy: []string{"fault"}, reason: "HTCondor has not started"},
+		{name: "no startd, and why", err: noStartd{why: "the startd exited with status 4"}, seen: away,
+			blockedBy: []string{"fault"}, reason: "HTCondor has not started: the startd exited with status 4"},
 		{name: "no answer", err: errors.New("condor_status: exit status 1: timed out"), seen: away,
 			blockedBy: []string{"fault"}, reason: "HTCondor does not answer"},
 		{name: "no slots", ads: []map[string]any{}, seen: away, blockedBy: []string{"fault"}, reason: "HTCondor offers nothing of this Mac"},
@@ -127,8 +130,11 @@ func fakeCondor(t *testing.T) (dir string) {
 	if err := os.MkdirAll(bin, 0o755); err != nil { //nolint:gosec // as the package has it
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(bin, "condor_config_val"), "#!/bin/sh\n[ \"$*\" = STARTD_ADDRESS_FILE ] || exit 1\n"+
-		"[ \"$CONDOR_CONFIG\" = "+dir+"/etc/condor_config ] || exit 1\necho "+dir+"/startd_address\n", 0o755)
+	writeFile(t, filepath.Join(bin, "condor_config_val"), "#!/bin/sh\n[ \"$CONDOR_CONFIG\" = "+dir+"/etc/condor_config ] || exit 1\n"+
+		"case \"$*\" in\n"+
+		"STARTD_ADDRESS_FILE) echo "+dir+"/startd_address;;\n"+
+		"'MASTER_LOG STARTD_LOG') echo "+dir+"/MasterLog; echo "+dir+"/StartLog;;\n"+
+		"*) exit 1;;\nesac\n", 0o755)
 	writeFile(t, filepath.Join(bin, "condor_status"), "#!/bin/sh\necho \"$@\" > "+dir+"/args\ncat "+dir+"/status.json\n", 0o755)
 	return dir
 }
@@ -136,8 +142,15 @@ func fakeCondor(t *testing.T) (dir string) {
 func TestReportAsksTheStartd(t *testing.T) {
 	dir := fakeCondor(t)
 	tools := condorTools{dir: dir}
-	if _, err := tools.slots(t.Context()); !errors.Is(err, errNoStartd) {
+	if _, err := tools.slots(t.Context()); !errors.Is(err, errNoStartd) || errors.As(err, new(noStartd)) {
 		t.Errorf("without the startd's address: %v", err)
+	}
+	writeFile(t, filepath.Join(dir, "MasterLog"), "12/22/26 17:30:32 The STARTD (pid 4242) exited with status 4\n", 0o600)
+	writeFile(t, filepath.Join(dir, "StartLog"), "12/22/26 17:30:32 ERROR \"no\" at line 1 in file x.cpp\n", 0o600)
+	var e noStartd
+	if _, err := tools.slots(t.Context()); !errors.Is(err, errNoStartd) || !errors.As(err, &e) ||
+		!strings.HasPrefix(e.why, "the startd exited with status 4 at ") || !strings.HasSuffix(e.why, `; its last error: ERROR "no" at line 1 in file x.cpp`) {
+		t.Errorf("without the startd's address, with the logs: %v", err)
 	}
 	address := "<192.168.1.5:9618?addrs=192.168.1.5-9618&sock=startd_1_2>"
 	writeFile(t, filepath.Join(dir, "startd_address"), address+"\n$CondorVersion: 25.0.0 $\n", 0o644)
@@ -158,6 +171,90 @@ func TestReportAsksTheStartd(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "status.json"), "not JSON", 0o644)
 	if _, err := tools.slots(t.Context()); err == nil || errors.Is(err, errNoStartd) {
 		t.Errorf("with output that is not JSON: %v", err)
+	}
+}
+
+// logAt is a time as HTCondor's logs have it.
+func logAt(t time.Time) string { return t.In(time.Local).Format("01/02/06 15:04:05") + " " }
+
+// The master's log and the startd's say why the startd does not run.
+func TestStartdTrouble(t *testing.T) {
+	at := time.Date(2026, 12, 22, 17, 30, 31, 0, time.UTC)
+	started := logAt(at) + "Started DaemonCore process \"/opt/htc-mac/condor/sbin/condor_startd\", pid and pgroup = 4242\n"
+	exited := logAt(at.Add(time.Second)) + "The STARTD (pid 4242) exited with status 4\n" +
+		logAt(at.Add(time.Second)) + "restarting /opt/htc-mac/condor/sbin/condor_startd in 3600 seconds\n"
+	banner := logAt(at) + "******************************************************\n" +
+		logAt(at) + "** condor_startd (CONDOR_STARTD) STARTING UP\n"
+	failed := logAt(at.Add(time.Second)) + "ERROR \"Execute directory /private/var/htc-mac/execute is invalid\" at line 123 in file startd_main.cpp\n"
+	for _, tc := range []struct {
+		name, master, startd, want string
+	}{
+		{name: "nothing", want: ""},
+		{name: "started, and nothing since", master: started, startd: banner, want: ""},
+		{name: "an exit and an error", master: started + exited, startd: banner + failed,
+			want: "the startd exited with status 4 at 2026-12-22 17:30Z, and starts again at 18:30Z; " +
+				"its last error: ERROR \"Execute directory /private/var/htc-mac/execute is invalid\" at line 123 in file startd_main.cpp"},
+		{name: "an exit near midnight", master: logAt(at.Add(6*time.Hour)) + "The STARTD (pid 7) exited with status 4\n" +
+			logAt(at.Add(6*time.Hour)) + "restarting /opt/htc-mac/condor/sbin/condor_startd in 3600 seconds\n",
+			want: "the startd exited with status 4 at 2026-12-22 23:30Z, and starts again at 2026-12-23 00:30Z"},
+		{name: "a signal", master: started + logAt(at) + "The STARTD (pid 4242) died due to signal 6 (Abort trap)\n",
+			want: "the startd died due to signal 6 (Abort trap) at 2026-12-22 17:30Z"},
+		{name: "the last of several exits", master: strings.Repeat(started+exited, 3) + started +
+			logAt(at.Add(time.Hour)) + "The STARTD (pid 4243) exited with status 1\n",
+			want: "the startd exited with status 1 at 2026-12-22 18:30Z"},
+		{name: "an error before the last start", startd: banner + failed + banner, want: ""},
+		{name: "an exit before the master started", master: started + exited + logAt(at) + "** condor_master (CONDOR_MASTER) STARTING UP\n" + started, want: ""},
+		{name: "a log without times", master: "The STARTD (pid 4242) exited with status 4\nrestarting condor_startd in 10 seconds\n",
+			startd: "ERROR: no\n", want: "the startd exited with status 4, and starts again 10 seconds later; its last error: ERROR: no"},
+		{name: "another daemon", master: "The SCHEDD (pid 1) exited with status 4\nrestarting condor_schedd in 10 seconds\n", want: ""},
+		{name: "a long error", startd: "ERROR \"" + strings.Repeat("é", 200) + "\"\n",
+			want: "its last error: ERROR \"" + strings.Repeat("é", 50) + "..."},
+	} {
+		if got := startdTrouble(tc.master, tc.startd); got != tc.want {
+			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+	// The longest is whole in the report.
+	long := startdTrouble(logAt(at)+"The STARTD (pid 4242) exited with status 99 (daemon will not restart automatically)"+strings.Repeat("!", 100)+"\n"+
+		logAt(at)+"restarting /opt/htc-mac/condor/sbin/condor_startd in 99999999 seconds\n", "ERROR "+strings.Repeat("x", 500)+"\n")
+	text := judgeReport(&config{}, nil, noStartd{why: long}, guardSeen{}, 0).String()
+	if got, err := release.ParseReport(text); err != nil || len(got.JobsReason) > release.MaxReason ||
+		!strings.HasPrefix(got.JobsReason, "HTCondor has not started: the startd exited") || !strings.HasSuffix(got.JobsReason, "xxx...") {
+		t.Errorf("%+v %v\n%s", got, err, text)
+	}
+}
+
+// Only the end of a log is read, and only a log that is a plain file.
+func TestTail(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "StartLog")
+	if got := tail(log); got != "" {
+		t.Errorf("without the log: %q", got)
+	}
+	writeFile(t, log, "first\nsecond\n", 0o600)
+	if got := tail(log); got != "first\nsecond\n" {
+		t.Errorf("a short log: %q", got)
+	}
+	writeFile(t, log, strings.Repeat("a line of the log\n", 2*tailBytes/18)+"the last\n", 0o600)
+	got := tail(log)
+	if len(got) > tailBytes || !strings.HasPrefix(got, "a line of the log\n") || !strings.HasSuffix(got, "\nthe last\n") {
+		t.Errorf("a long log: %d bytes, %q...", len(got), got[:min(len(got), 40)])
+	}
+	secret := filepath.Join(dir, "secret")
+	writeFile(t, secret, "ERROR is a secret\n", 0o600)
+	link := filepath.Join(dir, "MasterLog")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := tail(link); got != "" {
+		t.Errorf("a link: %q", got)
+	}
+	fifo := filepath.Join(dir, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := tail(fifo); got != "" {
+		t.Errorf("a pipe: %q", got)
 	}
 }
 
