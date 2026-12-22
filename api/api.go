@@ -92,6 +92,10 @@ const (
 const (
 	GrantDevice            = "urn:ietf:params:oauth:grant-type:device_code"
 	GrantClientCredentials = "client_credentials"
+	// GrantAuthorizationCode and GrantRefreshToken are for apps that read
+	// as a person over MCP.
+	GrantAuthorizationCode = "authorization_code"
+	GrantRefreshToken      = "refresh_token"
 	AssertionType          = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 
 	// ScopeHost is the scope of everything below /api/v1/host.

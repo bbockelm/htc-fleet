@@ -32,8 +32,10 @@ import (
 )
 
 // The service is an OAuth 2.0 authorization server whose clients are hosts.
-// The device and client credentials grants are the only ones, and a signature
-// with the host's key is the only way to authenticate.
+// The device and client credentials grants are theirs, and a signature with
+// the host's key is the only way to authenticate. People's command-line tools
+// use the device grant too (see tools.go), and apps that read over MCP the
+// authorization code grant (see useApps).
 
 // OAuth's endpoints. Hosts learn them from the metadata.
 const (
@@ -110,7 +112,7 @@ func (o oauthStore) SetClientAssertionJWT(ctx context.Context, clientID, jti str
 	return o.OAuth.SetClientAssertionJWT(ctx, clientID, jti, exp)
 }
 
-func newAuthServer(s *Server, key []byte) *authServer {
+func newAuthServer(s *Server, key []byte) (*authServer, error) {
 	issuer := s.cfg.PublicURL
 	cfg := &oauth2.Config{
 		Issuer: issuer, GlobalSecret: key,
@@ -126,12 +128,18 @@ func newAuthServer(s *Server, key []byte) *authServer {
 	}
 	cfg.JWTStrategy = onlyMLDSA{&libjwt.DefaultStrategy{Config: cfg}}
 	codes := compose.NewOAuth2HMACStrategy(cfg)
-	return &authServer{
-		Provider: compose.Compose(cfg, oauthStore{s.store.OAuth(), s}, &compose.CommonStrategy{CoreStrategy: userCodes{codes}},
-			compose.OAuth2ClientCredentialsGrantFactory, compose.RFC8628DeviceAuthorizeFactory, compose.RFC8628UserAuthorizeFactory,
-			compose.RFC8628DeviceAuthorizeTokenFactory, compose.OAuth2TokenIntrospectionFactory),
-		codes: codes,
+	factories := []compose.Factory{compose.OAuth2ClientCredentialsGrantFactory, compose.RFC8628DeviceAuthorizeFactory,
+		compose.RFC8628UserAuthorizeFactory, compose.RFC8628DeviceAuthorizeTokenFactory, compose.OAuth2TokenIntrospectionFactory}
+	if s.cfg.MCP.Enabled {
+		if err := s.useApps(cfg); err != nil {
+			return nil, err
+		}
+		factories = append(factories, compose.OAuth2AuthorizeExplicitFactory, compose.OAuth2PKCEFactory, compose.OAuth2RefreshTokenGrantFactory)
 	}
+	return &authServer{
+		Provider: compose.Compose(cfg, oauthStore{s.store.OAuth(), s}, &compose.CommonStrategy{CoreStrategy: userCodes{codes}}, factories...),
+		codes:    codes,
+	}, nil
 }
 
 // oauthKeySize is the length of the key that codes and access tokens are made
@@ -367,9 +375,9 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, limit int64) (cli
 // servers that have an authorization endpoint.
 func (s *Server) oauthMetadata(w http.ResponseWriter, _ *http.Request, _ *request) {
 	issuer := s.cfg.PublicURL
-	writeJSON(w, http.StatusOK, struct {
+	m := struct {
 		oauth2.OAuth2AuthorizationServerMetadata
-		ResponseTypes []string `json:"response_types_supported"` // required, and there are none
+		ResponseTypes []string `json:"response_types_supported"` // required, and there are none without apps
 	}{oauth2.OAuth2AuthorizationServerMetadata{
 		Issuer:                            issuer,
 		TokenEndpoint:                     issuer + tokenPath,
@@ -379,7 +387,17 @@ func (s *Server) oauthMetadata(w http.ResponseWriter, _ *http.Request, _ *reques
 		TokenEndpointAuthMethodsSupported: []string{store.AuthMethod, "none"},
 		TokenEndpointAuthSigningAlgValuesSupported: []string{api.AssertionAlg},
 		RFC8628DeviceAuthorizationMetadata:         &oauth2.RFC8628DeviceAuthorizationMetadata{DeviceAuthorizationEndpoint: issuer + devicePath},
-	}, []string{}})
+	}, []string{}}
+	if s.cfg.MCP.Enabled {
+		m.AuthorizationEndpoint = issuer + authorizePath
+		m.ResponseTypes = []string{"code"}
+		m.GrantTypesSupported = append(slices.Clone(m.GrantTypesSupported), api.GrantAuthorizationCode, api.GrantRefreshToken)
+		m.CodeChallengeMethodsSupported = []string{"S256"}
+		m.RFC9207AuthorizationServerIssuerIdentificationMetadata = &oauth2.RFC9207AuthorizationServerIssuerIdentificationMetadata{
+			AuthorizationResponseISSParameterSupported: true}
+		m.DraftClientIDMetadataDocumentMetadata = &oauth2.DraftClientIDMetadataDocumentMetadata{ClientIDMetadataDocumentSupported: true}
+	}
+	writeJSON(w, http.StatusOK, m)
 }
 
 func (s *Server) source(r *http.Request) store.Source {
@@ -510,6 +528,10 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request, _ *request) 
 		s.toolToken(w, r)
 		return
 	}
+	if s.fromApp(r) {
+		s.appToken(w, r)
+		return
+	}
 	ctx, ip := r.Context(), s.clientIP(r)
 	req, err := s.oauth.NewAccessRequest(ctx, r, &oauth2.DefaultSession{})
 	if err == nil && !req.GetGrantTypes().Has(api.GrantDevice) && !req.GetRequestedScopes().HasOneOf(api.ScopeHost) {
@@ -560,6 +582,16 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request, _ *request) 
 	s.oauth.WriteAccessResponse(ctx, w, req, resp)
 }
 
+// accessToken is the request of an access token with scope. Another kind of
+// token, such as a refresh token, is refused.
+func (s *Server) accessToken(ctx context.Context, tok, scope string) (oauth2.AccessRequester, error) {
+	use, req, err := s.oauth.IntrospectToken(ctx, tok, oauth2.AccessToken, &oauth2.DefaultSession{}, scope)
+	if err == nil && use != oauth2.AccessToken {
+		return nil, oauth2.ErrRequestUnauthorized
+	}
+	return req, err
+}
+
 // hostFromToken finds the host that a request's access token belongs to, or
 // answers the request and returns nil.
 func (s *Server) hostFromToken(w http.ResponseWriter, r *http.Request) *store.Host {
@@ -567,7 +599,7 @@ func (s *Server) hostFromToken(w http.ResponseWriter, r *http.Request) *store.Ho
 	err := error(oauth2.ErrRequestUnauthorized)
 	var req oauth2.AccessRequester
 	if strings.EqualFold(scheme, "Bearer") && tok != "" {
-		_, req, err = s.oauth.IntrospectToken(r.Context(), tok, oauth2.AccessToken, &oauth2.DefaultSession{}, api.ScopeHost)
+		req, err = s.accessToken(r.Context(), tok, api.ScopeHost)
 	}
 	var h *store.Host
 	if err == nil {

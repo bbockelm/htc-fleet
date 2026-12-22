@@ -27,6 +27,7 @@ const (
 	signedIn            // any person
 	ownerOrStaff        // the machine's owner, or staff; {id} names the machine
 	staffOnly
+	mcpReader // a person, with an app's access token; only for mcpPath
 
 	// byToken goes with signedIn, ownerOrStaff or staffOnly on a route that a
 	// person reads with an access token instead of a session.
@@ -53,6 +54,7 @@ type request struct {
 	mayEnroll bool
 	grant     *store.Grant // if that is why the person may enroll
 	peer      string       // the address it came from
+	app       string       // the app's client, for mcpReader
 }
 
 func (q *request) actor() store.Actor {
@@ -60,7 +62,7 @@ func (q *request) actor() store.Actor {
 }
 
 func (s *Server) routes() []route {
-	return []route{
+	rs := []route{
 		{"GET", "/healthz", anyone, s.healthz},
 		{"GET", "/login", anyone, s.startLogin},
 		{"GET", "/login/callback", visitor, s.finishLogin},
@@ -175,6 +177,24 @@ func (s *Server) routes() []route {
 		{"", "/public/", anyone, s.pagesOfPublicBoard},
 		{"", "/", anyone, s.webPages},
 	}
+	if s.cfg.MCP.Enabled {
+		rs = append(rs, s.appRoutes()...)
+	}
+	return rs
+}
+
+// appRoutes are those of apps that read over MCP.
+func (s *Server) appRoutes() []route {
+	return []route{
+		{"GET", resourceMetaPath, anyone, s.protectedResource},
+		{"GET", authorizePath, anyone, s.oauthAuthorize},
+		{"GET", webPrefix + "/app-logins/{id}", signedIn, s.webAppLogin},
+		{"POST", webPrefix + "/app-logins/{id}", signedIn, s.webDecideAppLogin},
+		{"GET", webPrefix + "/apps", signedIn, s.webAppGrants},
+		{"POST", webPrefix + "/apps/{id}/revoke", signedIn, s.webRevokeAppGrant},
+		// Every tool there only reads: see mcpServer.
+		{"", mcpPath, mcpReader, s.serveMCP},
+	}
 }
 
 func (s *Server) mux() (http.Handler, error) {
@@ -199,6 +219,8 @@ func (rt route) check() error {
 		return fmt.Errorf("route %s %s is for visitors, which may only read", rt.method, rt.path)
 	case rt.access&byToken != 0 && (rt.method != http.MethodGet || !slices.Contains([]access{signedIn, ownerOrStaff, staffOnly}, rt.access&^byToken)):
 		return fmt.Errorf("route %s %s is for people's tokens, which may only read", rt.method, rt.path)
+	case (rt.access == mcpReader) != (rt.path == mcpPath):
+		return fmt.Errorf("route %s %s: apps' tokens are for %s only, and it is only for them", rt.method, rt.path, mcpPath)
 	}
 	return nil
 }
@@ -207,6 +229,9 @@ func (rt route) check() error {
 func (s *Server) guard(rt route) http.HandlerFunc {
 	if rt.access&byToken != 0 {
 		return s.tokenGuard(rt)
+	}
+	if rt.access == mcpReader {
+		return s.mcpGuard(rt)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := &request{peer: s.clientIP(r)}

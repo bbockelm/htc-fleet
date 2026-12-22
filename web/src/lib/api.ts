@@ -371,6 +371,36 @@ export interface ToolLogin {
   staff: boolean; // it would see every machine
 }
 
+// AppLogin is an app's request, such as Claude's, to read machines as the
+// person.
+export interface AppLogin {
+  name: string;
+  client_id: string;
+  client_host: string;
+  redirect_host: string;
+  source_ip: string;
+  created_at: string;
+  expires_at: string;
+  staff: boolean; // it would see every machine
+  // Its access would end this long after its last use, or after it is
+  // allowed, in seconds.
+  idle_seconds: number;
+  lifetime_seconds: number;
+}
+
+// ConnectedApp is an app that a person allowed to read machines as them.
+export interface ConnectedApp {
+  id: string;
+  app: string;
+  client_id: string;
+  client_host: string;
+  person: Person;
+  approved_at: string;
+  used_at: string;
+  ends_at: string; // unless it is used again sooner
+  staff: boolean; // it sees every machine
+}
+
 export interface Approval {
   id: string;
   label: string;
@@ -947,6 +977,11 @@ export const api = {
     call<{ state: string; machine_id?: string }>('POST', `/enrollments/${id(code)}`, { accept, label }),
   toolLogin: (code: string) => call<ToolLogin>('GET', `/tool-logins/${id(code)}`),
   decideToolLogin: (code: string, accept: boolean) => call<{ state: ToolLogin['state'] }>('POST', `/tool-logins/${id(code)}`, { accept }),
+  appLogin: (request: string) => call<AppLogin>('GET', `/app-logins/${id(request)}`),
+  decideAppLogin: (request: string, accept: boolean) =>
+    call<{ state: 'approved' | 'refused'; redirect: string }>('POST', `/app-logins/${id(request)}`, { accept }),
+  connectedApps: (everyone: boolean) => call<{ apps: ConnectedApp[] }>('GET', everyone ? '/apps?everyone=true' : '/apps').then((r) => r.apps),
+  revokeApp: (app: string) => call('POST', `/apps/${id(app)}/revoke`),
   approvals: () => call<{ machines: Approval[] }>('GET', '/approvals').then((r) => r.machines),
   decideApproval: (m: string, approve: boolean) => call('POST', `/approvals/${id(m)}`, { approve }),
   grants: () => call<{ grants: Grant[] }>('GET', '/grants').then((r) => r.grants),

@@ -766,6 +766,47 @@ A host's token does not work there, nor a person's in the host API. The audit
 log records each tool that a person allows (`fleet.tool.approved`) or refuses
 (`fleet.tool.refused`), and each token it gets (`fleet.tool.token`).
 
+## Reading with Claude
+
+Apps such as Claude read the same over MCP, at `/mcp`. In Claude Code:
+
+```
+claude mcp add --transport http fleet https://fleet.example.org/mcp
+```
+
+In claude.ai, add a custom connector with the URL
+`https://fleet.example.org/mcp`.
+
+The app opens a page of the service. The person signs in, sees the app's name,
+the host its description is on and the host the browser returns to, and allows
+it or not. The app then reads as that person, as the command-line tool does:
+their own machines, or every machine for staff. Its tools only read: machines,
+one machine in detail, a machine's logs and audit log, and, for staff, the
+machines waiting for approval, the update of htc-zygote, the fleet's activity
+and the state of the repository. Staff tools link to the pages where staff act.
+
+An app is named by the URL of its description, a Client ID Metadata Document,
+which the service fetches over https from a public address. A token works at
+`/mcp` only. Access tokens last an hour. The app's access ends
+`FLEETD_MCP_APP_IDLE` after its last use, `FLEETD_MCP_APP_LIFETIME` after the
+person allowed it, when the person removes it on the Connected apps page
+(staff see and remove everyone's there), or when a refresh token or code of it
+is used a second time. Signing out of the browser does not end
+it. The app reads as staff only while the person's last sign-in, at the
+approval or since, said so and is no older than `FLEETD_SESSION_LIFETIME`.
+
+The audit log records each app that a person allows (`fleet.app.approved`),
+refuses (`fleet.app.refused`) or removes (`fleet.app.revoked`), each app's
+access that ends on its own, with why (`fleet.app.revoked`), and each access
+token it gets with a code (`fleet.app.token`).
+
+| Setting | Default | |
+|---|---|---|
+| `FLEETD_MCP` | `True` | Serve `/mcp` |
+| `FLEETD_MCP_CLIENT_DOMAINS` | any | Domains whose apps may connect, and their subdomains; `.example.org` for the subdomains only |
+| `FLEETD_MCP_APP_IDLE` | `336h` | A connected app's access ends this long after its last use |
+| `FLEETD_MCP_APP_LIFETIME` | `2160h` | A connected app's access ends at the latest this long after the person allowed it |
+
 ## The repository
 
 ```

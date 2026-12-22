@@ -338,23 +338,32 @@ func releaseLabel(digest string, names map[string]store.ReleaseName) string {
 }
 
 func (s *Server) webList(w http.ResponseWriter, r *http.Request, q *request, hosts []*store.Host, err error) {
-	var names map[string]store.ReleaseName
-	var who people
+	var out []webHost
 	if err == nil {
-		names, err = s.store.ReleaseNames(r.Context())
-	}
-	if err == nil {
-		who, err = s.people(r.Context(), owners(hosts)...)
+		out, err = s.summaries(r.Context(), q, hosts)
 	}
 	if err != nil {
 		s.webFail(w, r, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"machines": out})
+}
+
+// summaries are hosts as q sees them in a list.
+func (s *Server) summaries(ctx context.Context, q *request, hosts []*store.Host) ([]webHost, error) {
+	names, err := s.store.ReleaseNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	who, err := s.people(ctx, owners(hosts)...)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]webHost, len(hosts))
 	for i, h := range hosts {
 		out[i] = s.summary(h, names, who, q)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"machines": out})
+	return out, nil
 }
 
 func (s *Server) webMyMachines(w http.ResponseWriter, r *http.Request, q *request) {
@@ -375,42 +384,52 @@ func owners(hosts []*store.Host) []string {
 	return out
 }
 
+// webWaiting is a machine that waits for staff.
+type webWaiting struct {
+	ID        string      `json:"id"`
+	Label     string      `json:"label"`
+	Owner     string      `json:"owner"`
+	Principal string      `json:"principal"`
+	OwnerWho  webPerson   `json:"owner_person"`
+	Machine   api.Machine `json:"machine"`
+	SourceIP  string      `json:"source_ip"`
+	CreatedAt time.Time   `json:"created_at"`
+	// Thumbprint is the machine's key, which first asked at FirstSeen.
+	Thumbprint string     `json:"thumbprint"`
+	FirstSeen  *time.Time `json:"first_seen"`
+}
+
 func (s *Server) webApprovals(w http.ResponseWriter, r *http.Request, q *request) {
-	hosts, err := s.store.HostsAwaiting(r.Context(), s.cfg.Enrollment.ApprovalLifetime.D())
-	var who people
-	if err == nil {
-		who, err = s.people(r.Context(), owners(hosts)...)
-	}
+	out, err := s.awaiting(r.Context(), q)
 	if err != nil {
 		s.webFail(w, r, err)
 		return
 	}
-	type waiting struct {
-		ID        string      `json:"id"`
-		Label     string      `json:"label"`
-		Owner     string      `json:"owner"`
-		Principal string      `json:"principal"`
-		OwnerWho  webPerson   `json:"owner_person"`
-		Machine   api.Machine `json:"machine"`
-		SourceIP  string      `json:"source_ip"`
-		CreatedAt time.Time   `json:"created_at"`
-		// Thumbprint is the machine's key, which first asked at FirstSeen.
-		Thumbprint string     `json:"thumbprint"`
-		FirstSeen  *time.Time `json:"first_seen"`
+	writeJSON(w, http.StatusOK, map[string]any{"machines": out})
+}
+
+// awaiting are the machines that wait for staff, for staff.
+func (s *Server) awaiting(ctx context.Context, q *request) ([]webWaiting, error) {
+	hosts, err := s.store.HostsAwaiting(ctx, s.cfg.Enrollment.ApprovalLifetime.D())
+	var who people
+	if err == nil {
+		who, err = s.people(ctx, owners(hosts)...)
 	}
-	out := make([]waiting, len(hosts))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]webWaiting, len(hosts))
 	for i, h := range hosts {
-		out[i] = waiting{h.ID, h.Label, display(h.OwnerName, h.Owner), h.Owner, who.show(q, h.Owner, h.OwnerName), h.Machine, h.SourceIP, h.CreatedAt, h.Thumbprint, nil}
-		c, err := s.store.ContactOf(r.Context(), h.Thumbprint)
+		out[i] = webWaiting{h.ID, h.Label, display(h.OwnerName, h.Owner), h.Owner, who.show(q, h.Owner, h.OwnerName), h.Machine, h.SourceIP, h.CreatedAt, h.Thumbprint, nil}
+		c, err := s.store.ContactOf(ctx, h.Thumbprint)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			s.webFail(w, r, err)
-			return
+			return nil, err
 		}
 		if c != nil {
 			out[i].FirstSeen = &c.First
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"machines": out})
+	return out, nil
 }
 
 func (s *Server) webDecideApproval(w http.ResponseWriter, r *http.Request, q *request) {
@@ -766,44 +785,68 @@ func webSnapshot(snap *fleetrepo.Snapshot, hosts []*store.Host, defaultProfile s
 	return releases, profiles
 }
 
+// webConfigurationInfo is the configuration in force, and how the last check
+// of the repository went. The members after DefaultProfile are there once a
+// commit was accepted.
+type webConfigurationInfo struct {
+	Repository     string           `json:"repository"`
+	Branch         string           `json:"branch"`
+	CheckedAt      *time.Time       `json:"checked_at"`
+	CheckError     string           `json:"check_error"`
+	RefusedCommit  string           `json:"refused_commit"`
+	RefusedReason  string           `json:"refused_reason"`
+	Keys           []string         `json:"keys"`
+	DefaultProfile string           `json:"default_profile"`
+	Notifications  webNotifications `json:"notifications"`
+
+	Commit   string       `json:"commit,omitzero"`
+	Since    *time.Time   `json:"since,omitzero"`
+	Notes    []string     `json:"notes,omitzero"` // what is wrong in the commit that does not refuse it
+	Releases []webRelease `json:"releases,omitzero"`
+	Profiles []webProfile `json:"profiles,omitzero"`
+	Held     []webImpact  `json:"held,omitzero"`
+	Refusals []webRefusal `json:"refusals"`
+}
+
 func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *request) {
-	hosts, err := s.store.Hosts(r.Context())
+	out, err := s.configuration(r.Context())
 	if err != nil {
 		s.webFail(w, r, err)
 		return
 	}
-	info := s.syncState()
-	keys := []string{}
-	for _, k := range s.cfg.Keys() {
-		keys = append(keys, release.KeyID(k))
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) configuration(ctx context.Context) (*webConfigurationInfo, error) {
+	hosts, err := s.store.Hosts(ctx)
+	if err != nil {
+		return nil, err
 	}
-	out := map[string]any{
-		"repository": s.repositoryName(), "branch": s.cfg.Git.Branch, "checked_at": timeOrNil(info.Checked),
-		"check_error": info.Failed, "refused_commit": info.BadCommit, "refused_reason": info.BadReason,
-		"keys": keys, "default_profile": s.defaultProfile(s.snapshot()), "notifications": s.notifications(),
+	info := s.syncState()
+	out := &webConfigurationInfo{Repository: s.repositoryName(), Branch: s.cfg.Git.Branch, CheckedAt: timeOrNil(info.Checked),
+		CheckError: info.Failed, RefusedCommit: info.BadCommit, RefusedReason: info.BadReason, Keys: []string{},
+		DefaultProfile: s.defaultProfile(s.snapshot()), Notifications: s.notifications()}
+	for _, k := range s.cfg.Keys() {
+		out.Keys = append(out.Keys, release.KeyID(k))
 	}
 	if snap := s.snapshot(); snap != nil {
-		releases, profiles := webSnapshot(snap, hosts, s.defaultProfile(snap))
-		held := []webImpact{}
+		out.Releases, out.Profiles = webSnapshot(snap, hosts, s.defaultProfile(snap))
+		out.Held = []webImpact{}
 		for _, h := range hosts {
 			if h.State != store.StateActive {
 				continue
 			}
 			if a := assign(snap, h.Profile, h.Values, h); !a.ok() {
-				held = append(held, webImpact{ID: h.ID, Label: h.Label, Problem: a.why()})
+				out.Held = append(out.Held, webImpact{ID: h.ID, Label: h.Label, Problem: a.why()})
 			}
 		}
-		out["commit"], out["since"] = snap.Commit, timeOrNil(info.Since)
-		out["releases"], out["profiles"], out["held"] = releases, profiles, held
-		out["notes"] = append([]string{}, snap.Notes(time.Now())...)
+		out.Commit, out.Since = snap.Commit, timeOrNil(info.Since)
+		out.Notes = append([]string{}, snap.Notes(time.Now())...)
 	}
-	refusals, err := s.refusals(r.Context(), hosts)
-	if err != nil {
-		s.webFail(w, r, err)
-		return
+	if out.Refusals, err = s.refusals(ctx, hosts); err != nil {
+		return nil, err
 	}
-	out["refusals"] = refusals
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 // webRefusal is a machine that refused what it was told to run, or rolled it

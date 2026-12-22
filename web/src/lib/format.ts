@@ -32,6 +32,15 @@ export function count(n: number, what: string): string {
   return `${n} ${what}${n === 1 ? '' : 's'}`;
 }
 
+// lasting is a length of time in seconds, in whole days, or in hours or
+// minutes if shorter.
+export function lasting(seconds: number): string {
+  const day = 86_400;
+  if (seconds >= day) return count(Math.round(seconds / day), 'day');
+  if (seconds >= 3600) return count(Math.round(seconds / 3600), 'hour');
+  return count(Math.max(1, Math.round(seconds / 60)), 'minute');
+}
+
 export function dateTime(at: string | null | undefined): string {
   return at ? new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
 }

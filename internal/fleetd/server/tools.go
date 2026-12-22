@@ -129,8 +129,17 @@ func (s *Server) toolFail(w http.ResponseWriter, r *http.Request, err error) {
 // toolSession returns the live session that approved a tool's request or
 // token, which must be the same person's.
 func (s *Server) toolSession(ctx context.Context, req oauth2.Requester) (*store.Session, error) {
+	if req.GetClient().GetID() != api.PersonClientID {
+		return nil, errNotTool
+	}
+	return s.boundSession(ctx, req)
+}
+
+// boundSession returns the live session that a request or token is bound
+// to, which must be the same person's.
+func (s *Server) boundSession(ctx context.Context, req oauth2.Requester) (*store.Session, error) {
 	ds, ok := req.GetSession().(*oauth2.DefaultSession)
-	if req.GetClient().GetID() != api.PersonClientID || !ok || ds.Subject == "" {
+	if !ok || ds.Subject == "" {
 		return nil, errNotTool
 	}
 	hash, _ := ds.Extra[toolSessionKey].(string)
@@ -157,7 +166,7 @@ func (s *Server) personFromToken(w http.ResponseWriter, r *http.Request, q *requ
 	err := error(oauth2.ErrRequestUnauthorized)
 	var req oauth2.AccessRequester
 	if strings.EqualFold(scheme, "Bearer") && tok != "" {
-		_, req, err = s.oauth.IntrospectToken(r.Context(), tok, oauth2.AccessToken, &oauth2.DefaultSession{}, api.ScopePerson)
+		req, err = s.accessToken(r.Context(), tok, api.ScopePerson)
 	}
 	var sess *store.Session
 	if err == nil {
@@ -192,23 +201,33 @@ func (s *Server) tokenGuard(rt route) http.HandlerFunc {
 			return
 		}
 		if id := r.PathValue("id"); rule == ownerOrStaff || id != "" {
-			h, err := s.store.Host(r.Context(), id)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				s.apiFail(w, r, err)
+			h, err := s.personMachine(r, q, id)
+			if errors.Is(err, store.ErrNotFound) {
+				apiError(w, http.StatusNotFound, "not_found", "there is no such machine, or it belongs to someone else")
 				return
 			}
-			if err == nil && !q.staff && h.Owner != q.session.Principal {
-				s.refused(r, q.actor(), store.AccessRefused, h.ID, "not_owner", "The machine belongs to someone else.")
-				err = store.ErrNotFound
-			}
 			if err != nil {
-				apiError(w, http.StatusNotFound, "not_found", "there is no such machine, or it belongs to someone else")
+				s.apiFail(w, r, err)
 				return
 			}
 			q.host = h
 		}
 		rt.handler(w, r, q)
 	}
+}
+
+// personMachine is the machine with id if q may read it, as its owner or as
+// staff, or ErrNotFound. Somebody else's is noted as refused.
+func (s *Server) personMachine(r *http.Request, q *request, id string) (*store.Host, error) {
+	h, err := s.store.Host(r.Context(), id)
+	if err != nil {
+		return nil, err
+	}
+	if !q.staff && h.Owner != q.session.Principal {
+		s.refused(r, q.actor(), store.AccessRefused, h.ID, "not_owner", "The machine belongs to someone else.")
+		return nil, store.ErrNotFound
+	}
+	return h, nil
 }
 
 // webToolInfo is a tool's request, for the person who may approve it.

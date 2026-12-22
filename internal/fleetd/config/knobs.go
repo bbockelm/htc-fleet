@@ -136,6 +136,14 @@ var (
 	knobPublicLeaderboard = condorconfig.DefineBool("FLEETD_PUBLIC_LEADERBOARD", false, condorconfig.Startup,
 		"Serve the public leaderboard, which anybody may read without signing in.")
 
+	knobMCP = condorconfig.DefineBool("FLEETD_MCP", true, condorconfig.Startup,
+		"Serve /mcp, where apps such as Claude read what a person may see, with their consent.")
+	knobMCPClientDomains = condorconfig.DefineList("FLEETD_MCP_CLIENT_DOMAINS", nil, condorconfig.Startup,
+		"Domains whose apps may ask, with their subdomains; .example.org for the subdomains only. Any if empty.")
+	knobMCPAppIdle = condorconfig.DefineDuration("FLEETD_MCP_APP_IDLE", 14*day, condorconfig.Startup,
+		"A connected app's access ends this long after its last use.")
+	knobMCPAppLifetime = condorconfig.DefineDuration("FLEETD_MCP_APP_LIFETIME", 90*day, condorconfig.Startup,
+		"A connected app's access ends at the latest this long after the person allowed it.")
 	knobSlackWebhookFile = condorconfig.DefineString("FLEETD_SLACK_WEBHOOK_FILE", "", condorconfig.Startup,
 		"File with the address of a Slack incoming webhook, to tell staff what needs them. Off if empty.")
 )
@@ -162,5 +170,6 @@ var knobs = []knob{
 	knobLogsKeep, knobLogsMachineMB, knobLogsTotalMB,
 	knobActivityKeep, knobActivityMachineMB,
 	knobPublicLeaderboard,
+	knobMCP, knobMCPClientDomains, knobMCPAppIdle, knobMCPAppLifetime,
 	knobSlackWebhookFile,
 }
