@@ -11,6 +11,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/notify"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 	"github.com/bbockelm/htc-fleet/release"
 )
@@ -105,6 +106,7 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 			return err
 		}
 		s.log.Warn("stopped the update of htc-zygote", "version", st.update.Version, "reason", reason)
+		s.notify.Notify(notify.Notice{Kind: notify.UpdateStopped, Name: "Version " + st.update.Version, Detail: reason})
 		_, err := s.readUpdate(ctx)
 		s.hub.allChanged()
 		return err

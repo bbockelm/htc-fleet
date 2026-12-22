@@ -122,6 +122,7 @@ func TestKnobDefaults(t *testing.T) {
 		"FLEETD_ZYGOTE_DIR":              c.ZygoteDir == "",
 		"FLEETD_ADVERTISE_HOSTS":         reflect.ValueOf(c.Advertise).IsZero(),
 		"FLEETD_PUBLIC_LEADERBOARD":      !c.PublicLeaderboard,
+		"FLEETD_SLACK_WEBHOOK_FILE":      c.SlackWebhookFile == "",
 		"warnings":                       len(c.Warnings()) == 0,
 	} {
 		if !ok {
@@ -203,6 +204,7 @@ func TestKnobs(t *testing.T) {
 			return c.Git.Branch == "production" && c.Git.TokenUser == "me"
 		}},
 		{"FLEETD_WEBHOOK_SECRET_FILE = /w", func(c *Config) bool { return c.Git.WebhookSecretFile == "/w" }},
+		{"FLEETD_SLACK_WEBHOOK_FILE = /s", func(c *Config) bool { return c.SlackWebhookFile == "/s" }},
 		{"FLEET_RELEASE_KEYS = " + key + ", " + key, func(c *Config) bool { return len(c.Keys()) == 2 }},
 		{"FLEETD_APPROVAL_LIFETIME = 72h", func(c *Config) bool { return c.Enrollment.ApprovalLifetime.D() == 3*day }},
 		{"FLEETD_AUDIT_KEEP_ROUTINE = 2h\nFLEETD_AUDIT_KEEP_PEOPLE = 3h\nFLEETD_AUDIT_KEEP_MACHINES = 90m",

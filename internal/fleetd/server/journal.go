@@ -17,6 +17,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/notify"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
@@ -51,7 +52,9 @@ func journalPath(dataDir string) string {
 	return filepath.Join(dataDir, "audit", audit.FileName("FLEETD"))
 }
 
-func openJournal(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*journaler, error) {
+// openJournal opens the journal. If it was cut short or replaced, the audit
+// log says so and staff are told.
+func openJournal(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger, tell *notify.Notifier) (*journaler, error) {
 	path := journalPath(cfg.DataDir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -79,6 +82,7 @@ func openJournal(ctx context.Context, cfg *config.Config, st *store.Store, log *
 			store.Fields{"LastEntry": mark.Entry, "Stream": mark.Stream, "Seq": mark.Seq, "FoundStream": stats.StreamID, "FoundSeq": stats.Seq}); err != nil {
 			return nil, errors.Join(err, j.Close())
 		}
+		tell.Notify(notify.Notice{Kind: notify.JournalCut, Detail: "It was cut short or replaced. The audit log still has every entry."})
 		k.mark.Seq = 0
 	}
 	return k, nil

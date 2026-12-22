@@ -70,6 +70,9 @@ type Config struct {
 	// PublicLeaderboard serves the leaderboard to anybody, without signing
 	// in. Set only by the HTCondor form.
 	PublicLeaderboard bool `json:"-"`
+	// SlackWebhookFile holds the address of a Slack incoming webhook that
+	// staff are told through. Set only by the HTCondor form.
+	SlackWebhookFile string `json:"-"`
 
 	// AllowPlainHTTP permits an http public URL that is not loopback. Only
 	// the demo sets it.

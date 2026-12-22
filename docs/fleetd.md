@@ -707,6 +707,34 @@ for a minute. Off, its page and its API answer 404.
 `GET /web/v1/public/leaderboard/hours?unit=teams|institutions&by=` are its
 API; `GET /web/v1/leaderboard/hours` takes `unit` too.
 
+## Slack notifications
+
+| Setting | Default | |
+|---|---|---|
+| `FLEETD_SLACK_WEBHOOK_FILE` | off | File with the https address of a Slack incoming webhook |
+
+htc-fleetd posts to the webhook when a machine waits for staff approval, an
+update of htc-zygote stops, a commit of the repository is refused, a Windows
+PC reports a problem after reporting none, a person who is not staff creates
+a team, the audit journal is found cut short or replaced, and a machine's
+audit trail is found broken, at most once a day for each machine. Each message says what happened and links to the page where
+staff act; nothing can be done from Slack. Notices of one kind within 30
+seconds are one message, which lists 10 and counts the rest, and messages of
+one kind are at least 5 minutes apart. A post that fails is tried again for
+15 minutes. What was pending when htc-fleetd starts is not posted. The
+Configuration page shows whether notifications are on and the last delivery.
+
+To make the webhook, create a Slack app at <https://api.slack.com/apps>, turn
+on Incoming Webhooks, add a webhook to the channel, and copy its address into
+a file that only htc-fleetd can read:
+
+```
+FLEETD_SLACK_WEBHOOK_FILE = /etc/htc-fleetd/slack-webhook
+```
+
+The file is read for each message, so a new address takes effect without a
+restart.
+
 ## Reading from the command line
 
 A person can read what they see on the pages from a command line, with

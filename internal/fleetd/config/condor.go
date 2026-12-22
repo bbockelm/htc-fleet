@@ -204,6 +204,7 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 			PerMachineMB: r.mb(knobActivityMachineMB),
 		},
 		PublicLeaderboard: knobPublicLeaderboard.Get(cc),
+		SlackWebhookFile:  knobSlackWebhookFile.Get(cc),
 		condor:            cc,
 	}
 	r.poolTokens(c)
