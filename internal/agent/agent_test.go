@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -631,6 +634,49 @@ func TestRemoveLabelledKeepsComponents(t *testing.T) {
 	n, err := removeLabelled(t.Context(), &session{fakeDocker: d, dead: make(chan struct{})}, "job")
 	if n != 1 || err != nil || len(d.containers) != 1 || len(d.problems) > 0 {
 		t.Errorf("removed %d, %v, %v", n, err, d.problems)
+	}
+}
+
+// Components get a copy of the machine's time zone: empty where it has none.
+func TestLocaltime(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "host"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	zone := filepath.Join(dir, "zone")
+	r := &shared{run: dir, localtime: zone}
+	copied := filepath.Join(dir, "host", "localtime")
+	for _, c := range []struct {
+		data []byte
+		ok   bool
+	}{
+		{[]byte("TZif2 a zone"), true},
+		{nil, true}, // no file
+		{bytes.Repeat([]byte("x"), maxLocaltime+1), false},
+		{[]byte("link"), false}, // to a zone that is not there
+	} {
+		if string(c.data) == "link" {
+			if err := os.Remove(zone); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(dir, "missing"), zone); err != nil {
+				t.Fatal(err)
+			}
+		} else if c.data != nil {
+			if err := os.WriteFile(zone, c.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.Remove(zone); err != nil {
+			t.Fatal(err)
+		}
+		err := r.setLocaltime()
+		got, readErr := os.ReadFile(copied) //nolint:gosec // below t.TempDir
+		switch {
+		case c.ok && (err != nil || readErr != nil || !bytes.Equal(got, c.data)):
+			t.Errorf("%d bytes: %v, %v, copied %d bytes", len(c.data), err, readErr, len(got))
+		case !c.ok && (err == nil || !errors.Is(readErr, fs.ErrNotExist)):
+			t.Errorf("%d bytes: %v, and the copy is %v", len(c.data), err, readErr)
+		}
 	}
 }
 

@@ -304,6 +304,9 @@ line, each with the hash of the one before. Older files are compressed.
   broadband modem) and `False` otherwise, without NetworkManager too. In
   htc-wsl's distribution it is always `False`. Mount the directory, not the
   file.
+- `/run/htc-zygote/host/localtime` is a copy of the machine's
+  `/etc/localtime`, made when htc-zygote starts; it is empty if the machine
+  has none, which is UTC, and missing if it cannot be read.
 - A component is replaced together with every component that comes `after` it,
   and with the networks it provides the driver for. Those that depend on it are
   drained and stopped first. If it stops while they drain, its new version
@@ -392,9 +395,10 @@ line, each with the hash of the one before. Older files are compressed.
   `Name = Value`: `CpusBusy` and `GpusBusy` (what running jobs have),
   `JobsDone`, `JobsCut`, `BytesIn` and `BytesOut` (whole numbers since the
   container started), `JobsBlockedBy` (why no job may start: any of `owner`,
-  `memory`, `disk`, `load`, `metered`, `draining`, `starting`, `fault`,
-  `unseen`, `selftest` and `vpn`, and `other` stands for any other; empty when jobs may
-  start), `JobsReason` (the same for people; control characters are removed
+  `memory`, `disk`, `load`, `metered`, `schedule`, `draining`, `starting`,
+  `fault`, `unseen`, `selftest` and `vpn`, and `other` stands for any other;
+  empty when jobs may start; `schedule`, outside the hours the machine is lent,
+  makes it paused), `JobsReason` (the same for people; control characters are removed
   and it is cut at 300 bytes) and `Jobs` (the last jobs that ended, newest
   first: a JSON array of objects with `ap`, the access point's name, `id`, the
   job's `cluster.proc`, `project`, `start` and `end`, in seconds since 1970,

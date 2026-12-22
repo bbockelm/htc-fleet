@@ -7,11 +7,12 @@
 # htc-wsl imports it with wsl --import. The link installs htc-zygote from
 # /usr/lib/htc-wsl/htc-zygote once the settings from Windows arrive in
 # /etc/htc-zygote/config.d. With libpam-systemd, root's systemd session starts,
-# which WSL waits 10 seconds for.
+# which WSL waits 10 seconds for. WSL links /etc/localtime to Windows' time
+# zone in tzdata.
 FROM docker.io/library/debian:trixie
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd systemd-sysv systemd-resolved libpam-systemd dbus dbus-user-session ca-certificates \
-        docker.io nftables iproute2 procps unattended-upgrades \
+        docker.io nftables iproute2 procps tzdata unattended-upgrades \
     && rm -rf /var/lib/apt/lists/* \
     && systemctl enable docker.service \
     && systemctl mask systemd-networkd-wait-online.service \

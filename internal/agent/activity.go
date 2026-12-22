@@ -50,6 +50,7 @@ var blockedBy = map[string]struct{ state, why string }{
 	"disk":             {StateOwner, "too little disk space is free"},
 	"load":             {StateOwner, "other programs keep the processors busy"},
 	"metered":          {StateOwner, "the network is metered"},
+	"schedule":         {StatePaused, "outside the hours this machine is lent"},
 	"draining":         {StateUpdating, "no more jobs start before the update"},
 	"starting":         {StateUpdating, "the machine is getting ready for jobs"},
 	"fault":            {StateProblem, "something is wrong with the machine"},
@@ -309,7 +310,7 @@ func classify(f facts, reports []release.Report) (state, why string) {
 	}
 	// The reason is that of the report whose category decides the state.
 	state, why = StateReady, "jobs may start; none is running"
-	rank := []string{StateProblem, StateUpdating, StateOwner, StateReady}
+	rank := []string{StateProblem, StateUpdating, StatePaused, StateOwner, StateReady}
 	for _, r := range reports {
 		for _, c := range r.JobsBlockedBy {
 			b, ok := blockedBy[c]

@@ -258,6 +258,9 @@ func (a *Agent) build(opts Options) error {
 			return err
 		}
 	}
+	if err := a.files.setLocaltime(); err != nil {
+		a.log.Warn("components cannot tell the machine's time zone", "error", err)
+	}
 	return a.files.setOwner(a.store.get().Paused)
 }
 
