@@ -130,7 +130,7 @@ public struct ConnectFlow: Equatable {
     }
 
     private mutating func follow(_ glance: Glance) {
-        step = .following(service: glance.service ?? "")
+        step = .following(service: glance.waitingFleet ?? glance.service ?? "")
         connecting = glance.connecting
         waitingForStaff = glance.state == Glance.waiting
         ignored = nil
@@ -138,13 +138,23 @@ public struct ConnectFlow: Equatable {
 
     /// startOver asks again, whatever went before.
     public mutating func startOver(glance: Glance?) {
-        ask(glance?.service.flatMap(fleetAddress), glance: glance)
+        ask((glance?.waitingFleet ?? glance?.service).flatMap(fleetAddress), glance: glance)
     }
 
     private mutating func ask(_ service: String?, glance: Glance?) {
         connecting = nil
         waitingForStaff = false
         ignored = nil
+        // A Mac that waits for a fleet's staff is not connected again: the
+        // window follows the wait, or says that it waits for another fleet.
+        if let glance, let at = glance.waitingFleet {
+            if service == nil || service == fleetAddress(at) {
+                follow(glance)
+            } else {
+                step = .failed("This Mac waits for approval at \(hostOf(at)). To connect it to another fleet, try again once staff there have answered.")
+            }
+            return
+        }
         if let glance, let was = glance.enrolledElsewhere {
             step = .failed("This Mac is connected to \(hostOf(was)), and waits for \(hostOf(glance.service ?? "")) to answer. Try again once it has.")
             return

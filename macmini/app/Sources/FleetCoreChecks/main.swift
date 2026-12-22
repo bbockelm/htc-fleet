@@ -230,6 +230,39 @@ if case .failed(let text) = flow.step {
 }
 check((try? Glance.decode(Data("{\"connected\":false,\"state\":\"not-connected\",\"reason\":\"\",\"enrolled_elsewhere\":\"https://a.org\"}".utf8)))?.enrolledElsewhere == "https://a.org", "enrolled_elsewhere")
 
+// A link while the Mac waits for staff does not ask: it follows the wait for
+// that fleet, and says that the Mac waits for another.
+let waits = Glance(service: "https://fleet.example.org", state: Glance.waiting, reason: "Waiting for staff to approve this machine.",
+                   waitsAt: "https://fleet.example.org")
+check(!waits.offersConnect && waits.waitingFleet == "https://fleet.example.org", "waits: \(waits)")
+flow = ConnectFlow()
+flow.open(link: link("htc-fleet://connect?service=https://other.example.org"), glance: waits)
+check(flow.step == .failed("This Mac waits for approval at fleet.example.org. To connect it to another fleet, try again once staff there have answered."),
+      "link to another fleet while waiting: \(flow.step)")
+flow.startOver(glance: waits)
+check(flow.step == .following(service: "https://fleet.example.org") && flow.waitingForStaff, "start over while waiting: \(flow)")
+flow = ConnectFlow()
+flow.open(link: link("htc-fleet://connect?service=https://fleet.example.org/"), glance: waits)
+check(flow.step == .following(service: "https://fleet.example.org") && flow.waitingForStaff, "link to the same fleet while waiting: \(flow)")
+// The settings moved to another fleet while the Mac waits for the first.
+let waitsBefore = Glance(service: "https://new.example.org", state: Glance.waiting, waitsAt: "https://old.example.org")
+flow = ConnectFlow()
+flow.open(link: link("htc-fleet://connect?service=https://new.example.org"), glance: waitsBefore)
+if case .failed(let text) = flow.step {
+    check(text.contains("approval at old.example.org"), text)
+} else {
+    check(false, "waits for the fleet before: \(flow.step)")
+}
+flow = ConnectFlow()
+flow.open(glance: waitsBefore)
+check(flow.step == .following(service: "https://old.example.org"), "menu while waiting for the fleet before: \(flow.step)")
+// A Mac whose agent does not say where it waits, waits for its service.
+flow = ConnectFlow()
+flow.open(link: link("htc-fleet://connect?service=https://other.example.org"), glance: Glance(service: "https://fleet.example.org", state: Glance.waiting))
+check(flow.step == .failed("This Mac waits for approval at fleet.example.org. To connect it to another fleet, try again once staff there have answered."),
+      "without waits_at: \(flow.step)")
+check((try? Glance.decode(Data("{\"connected\":false,\"state\":\"waiting\",\"reason\":\"\",\"waits_at\":\"https://a.org\"}".utf8)))?.waitingFleet == "https://a.org", "waits_at")
+
 // What the agent says.
 let json = """
 {"service":"https://fleet.example.org","connected":false,"state":"not-connected","reason":"This machine is not connected to a fleet.",

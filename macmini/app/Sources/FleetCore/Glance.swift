@@ -15,10 +15,12 @@ public struct Glance: Decodable, Equatable {
     /// The fleet that this Mac is connected to while the one that its
     /// settings name has yet to say that it knows the Mac.
     public var enrolledElsewhere: String?
+    /// The fleet whose staff this Mac waits for, while it waits.
+    public var waitsAt: String?
 
     public init(service: String? = nil, connected: Bool = false, state: String = Glance.notConnected, reason: String = "",
                 note: String? = nil, machinePage: String? = nil, connecting: Connecting? = nil, pausedBy: String? = nil,
-                enrolledElsewhere: String? = nil) {
+                enrolledElsewhere: String? = nil, waitsAt: String? = nil) {
         self.service = service
         self.connected = connected
         self.state = state
@@ -28,6 +30,7 @@ public struct Glance: Decodable, Equatable {
         self.connecting = connecting
         self.pausedBy = pausedBy
         self.enrolledElsewhere = enrolledElsewhere
+        self.waitsAt = waitsAt
     }
 
     enum CodingKeys: String, CodingKey {
@@ -35,6 +38,7 @@ public struct Glance: Decodable, Equatable {
         case machinePage = "machine_page"
         case pausedBy = "paused_by"
         case enrolledElsewhere = "enrolled_elsewhere"
+        case waitsAt = "waits_at"
     }
 
     public static let pausedByYou = "you"
@@ -48,7 +52,13 @@ public struct Glance: Decodable, Equatable {
 
     /// Whether the menu offers Connect: not on a Mac that is connected, that
     /// waits for staff, or that waits for the fleet in its settings to answer.
-    public var offersConnect: Bool { !connected && state != Glance.waiting && enrolledElsewhere == nil }
+    public var offersConnect: Bool { !connected && !waits && enrolledElsewhere == nil }
+
+    /// Whether this Mac waits for a fleet's staff to approve it.
+    public var waits: Bool { !connected && state == Glance.waiting }
+
+    /// The fleet whose staff this Mac waits for, while it waits.
+    public var waitingFleet: String? { waits ? (waitsAt ?? service) : nil }
 
     /// The switch that the menu offers: none on a Mac that is not connected,
     /// or that an administrator paused.

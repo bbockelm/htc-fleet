@@ -8,7 +8,7 @@ final class ConnectWindow {
     private let model: ConnectModel
     private var window: NSWindow?
 
-    init(agent: AgentClient) {
+    init(agent: AgentCalls) {
         model = ConnectModel(agent: agent)
     }
 
@@ -45,7 +45,7 @@ final class ConnectWindow {
 final class ConnectModel: ObservableObject {
     @Published private(set) var flow = ConnectFlow()
     @Published var typed = ""
-    private let agent: AgentClient
+    private let agent: AgentCalls
     private var timer: Timer?
     private var shown = false
     /// The process that asks for an administrator, and whether the person
@@ -53,7 +53,7 @@ final class ConnectModel: ObservableObject {
     private var asking: Process?
     private var cancelled = false
 
-    init(agent: AgentClient) {
+    init(agent: AgentCalls) {
         self.agent = agent
     }
 
@@ -119,9 +119,16 @@ final class ConnectModel: ObservableObject {
                 guard let self else { return }
                 let result = self.cancelled ? .cancelled : adminResult(status: p.terminationStatus, stderr: text)
                 self.asking = nil
-                self.flow.authorized(result, glance: result == .cancelled ? try? self.agent.glance() : nil)
-                self.poll()
-                self.follow()
+                let finish = { (glance: Glance?) in
+                    self.flow.authorized(result, glance: glance)
+                    self.poll()
+                    self.follow()
+                }
+                if result == .cancelled {
+                    self.agent.glance { finish(try? $0.get()) }
+                } else {
+                    finish(nil)
+                }
             }
         }
     }
@@ -136,11 +143,13 @@ final class ConnectModel: ObservableObject {
     }
 
     func tryAgain() {
-        flow.cancel()
-        let glance = try? agent.glance()
-        flow.startOver(glance: glance)
-        typed = ""
-        follow()
+        agent.glance { [weak self] result in
+            guard let self else { return }
+            self.flow.cancel()
+            self.flow.startOver(glance: try? result.get())
+            self.typed = ""
+            self.follow()
+        }
     }
 
     func cancel() {
@@ -151,7 +160,7 @@ final class ConnectModel: ObservableObject {
 
     /// stop ends the enrollment that this window follows.
     func stop() {
-        try? agent.stopConnecting()
+        agent.run { try $0.stopConnecting() }
         flow.cancel()
         follow()
     }
@@ -170,9 +179,11 @@ final class ConnectModel: ObservableObject {
     }
 
     private func poll() {
-        guard let glance = try? agent.glance() else { return }
-        flow.update(glance)
-        follow()
+        agent.glance { [weak self] result in
+            guard let self, case .success(let glance) = result else { return }
+            self.flow.update(glance)
+            self.follow()
+        }
     }
 }
 

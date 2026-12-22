@@ -5,11 +5,13 @@ import ServiceManagement
 /// The menu bar item: how this Mac lends its time, and what the person at
 /// the screen may do about it.
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let agent = AgentClient()
+    private let agent = AgentCalls()
     private var statusItem: NSStatusItem!
     private var timer: Timer?
     private var last: Result<Glance, AgentError> = .failure(.notRunning)
     private lazy var connect = ConnectWindow(agent: agent)
+    /// The menu while it is open.
+    private var shownMenu: NSMenu?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -17,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         statusItem.menu = menu
-        refresh()
+        updateIcon()
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refresh() }
 
         let defaults = UserDefaults.standard
@@ -25,35 +27,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             defaults.set(true, forKey: "openedBefore")
             try? SMAppService.mainApp.register()
         }
-        // The package opens the app after it installs: straight to Connect.
-        if CommandLine.arguments.contains("--installed"), !connected {
-            connect.show(glance: glance)
+        refresh { [weak self] in
+            guard let self else { return }
+            // The package opens the app after it installs: straight to Connect.
+            if CommandLine.arguments.contains("--installed"), !self.connected {
+                self.connect.show(glance: self.glance)
+            }
         }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first else { return }
-        refresh()
-        connect.show(link: url, glance: glance)
+        refresh { [weak self] in
+            guard let self else { return }
+            self.connect.show(link: url, glance: self.glance)
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !connected { connect.show(glance: glance) }
+        refresh { [weak self] in
+            guard let self else { return }
+            if !self.connected { self.connect.show(glance: self.glance) }
+        }
         return false
     }
 
     private var glance: Glance? { try? last.get() }
     private var connected: Bool { glance?.connected ?? false }
 
-    func refresh() {
-        do {
-            last = .success(try agent.glance())
-        } catch let e as AgentError {
-            last = .failure(e)
-        } catch {
-            last = .failure(.broken(error.localizedDescription))
+    /// refresh asks the agent how this Mac stands, and shows its answer when
+    /// it comes, in the menu too if it is open. then runs after.
+    func refresh(then: (() -> Void)? = nil) {
+        agent.glance { [weak self] result in
+            guard let self else { return }
+            let changed = result != self.last
+            self.last = result
+            self.updateIcon()
+            if changed, let menu = self.shownMenu { self.build(menu) }
+            then?()
         }
-        updateIcon()
     }
 
     private func updateIcon() {
@@ -71,9 +83,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.toolTip = "HTC Fleet: " + (glance.map { "\($0.title). \($0.reason)" } ?? "not connected")
     }
 
-    // The menu is made anew each time it opens, from what the agent says then.
+    // The menu opens at once with what the agent said last, and is made anew
+    // when the agent answers again.
     func menuNeedsUpdate(_ menu: NSMenu) {
+        shownMenu = menu
+        build(menu)
         refresh()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        shownMenu = nil
+    }
+
+    private func build(_ menu: NSMenu) {
         menu.removeAllItems()
         func line(_ title: String, bold: Bool = false) {
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -123,17 +145,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func pause() { change { try $0.pause() } }
     @objc private func resume() { change { try $0.resume() } }
 
-    private func change(_ f: (AgentClient) throws -> Void) {
-        do {
-            try f(agent)
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "That did not work"
-            alert.informativeText = (error as? AgentError)?.message ?? error.localizedDescription
-            NSApp.activate()
-            alert.runModal()
+    private func change(_ f: @escaping (AgentClient) throws -> Void) {
+        agent.run(f) { [weak self] result in
+            if case .failure(let error) = result {
+                let alert = NSAlert()
+                alert.messageText = "That did not work"
+                alert.informativeText = error.message
+                NSApp.activate()
+                alert.runModal()
+            }
+            self?.refresh()
         }
-        refresh()
     }
 
     @objc private func openMachinePage() {
