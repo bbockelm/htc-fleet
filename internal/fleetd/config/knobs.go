@@ -144,6 +144,8 @@ var (
 		"A connected app's access ends this long after its last use.")
 	knobMCPAppLifetime = condorconfig.DefineDuration("FLEETD_MCP_APP_LIFETIME", 90*day, condorconfig.Startup,
 		"A connected app's access ends at the latest this long after the person allowed it.")
+	knobSlackWebhookFile = condorconfig.DefineString("FLEETD_SLACK_WEBHOOK_FILE", "", condorconfig.Startup,
+		"File with the address of a Slack incoming webhook, to tell staff what needs them. Off if empty.")
 )
 
 // knob is what every typed knob has.
@@ -169,4 +171,5 @@ var knobs = []knob{
 	knobActivityKeep, knobActivityMachineMB,
 	knobPublicLeaderboard,
 	knobMCP, knobMCPClientDomains, knobMCPAppIdle, knobMCPAppLifetime,
+	knobSlackWebhookFile,
 }

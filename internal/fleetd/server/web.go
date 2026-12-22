@@ -589,6 +589,7 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 	state := "joined"
 	if h.State == store.StateAwaiting {
 		state = "awaiting"
+		s.notifyWaiting(h)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"state": state, "machine_id": h.ID})
 }
@@ -783,14 +784,15 @@ func webSnapshot(snap *fleetrepo.Snapshot, hosts []*store.Host, defaultProfile s
 // of the repository went. The members after DefaultProfile are there once a
 // commit was accepted.
 type webConfigurationInfo struct {
-	Repository     string     `json:"repository"`
-	Branch         string     `json:"branch"`
-	CheckedAt      *time.Time `json:"checked_at"`
-	CheckError     string     `json:"check_error"`
-	RefusedCommit  string     `json:"refused_commit"`
-	RefusedReason  string     `json:"refused_reason"`
-	Keys           []string   `json:"keys"`
-	DefaultProfile string     `json:"default_profile"`
+	Repository     string           `json:"repository"`
+	Branch         string           `json:"branch"`
+	CheckedAt      *time.Time       `json:"checked_at"`
+	CheckError     string           `json:"check_error"`
+	RefusedCommit  string           `json:"refused_commit"`
+	RefusedReason  string           `json:"refused_reason"`
+	Keys           []string         `json:"keys"`
+	DefaultProfile string           `json:"default_profile"`
+	Notifications  webNotifications `json:"notifications"`
 
 	Commit   string       `json:"commit,omitzero"`
 	Since    *time.Time   `json:"since,omitzero"`
@@ -817,7 +819,7 @@ func (s *Server) configuration(ctx context.Context) (*webConfigurationInfo, erro
 	info := s.syncState()
 	out := &webConfigurationInfo{Repository: s.repositoryName(), Branch: s.cfg.Git.Branch, CheckedAt: timeOrNil(info.Checked),
 		CheckError: info.Failed, RefusedCommit: info.BadCommit, RefusedReason: info.BadReason, Keys: []string{},
-		DefaultProfile: s.defaultProfile(s.snapshot())}
+		DefaultProfile: s.defaultProfile(s.snapshot()), Notifications: s.notifications()}
 	for _, k := range s.cfg.Keys() {
 		out.Keys = append(out.Keys, release.KeyID(k))
 	}

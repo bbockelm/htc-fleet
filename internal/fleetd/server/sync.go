@@ -9,6 +9,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/notify"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 	"github.com/bbockelm/htc-fleet/release"
 )
@@ -187,7 +188,11 @@ func (s *Server) refuse(ctx context.Context, commit string, reason error) error 
 		return err // noted before a restart
 	}
 	why := truncate(reason.Error(), maxMessage)
-	return s.store.Audit(ctx, store.Service, store.CommitRefused, "", commit+": "+why, store.Fields{"Commit": commit, "Reason": why})
+	if err := s.store.Audit(ctx, store.Service, store.CommitRefused, "", commit+": "+why, store.Fields{"Commit": commit, "Reason": why}); err != nil {
+		return err
+	}
+	s.notify.Notify(notify.Notice{Kind: notify.CommitRefused, Name: "Commit " + commit[:min(12, len(commit))], Detail: why})
+	return nil
 }
 
 func (s *Server) apply(ctx context.Context, snap *fleetrepo.Snapshot) error {

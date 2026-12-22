@@ -1,12 +1,12 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { CopyLine, Steps } from '@/components/CopyLine';
 import { Card, Notice, Page, SignedElsewhere, StaffOnly } from '@/components/ui';
 import type { MacPackage, Session, WindowsPackage, ZygotePackage } from '@/lib/api';
 import { useSession } from '@/lib/hooks';
-import { archNames, macSteps, packageSteps, quote, repositorySteps } from '@/lib/install';
+import { archNames, macSteps, ownPlatform, packageSteps, quote, repositorySteps } from '@/lib/install';
 
 const arches: Record<string, string> = { amd64: 'Intel or AMD', arm64: 'ARM' };
 
@@ -29,6 +29,11 @@ const methods: { id: Method; label: string; about: string; fromRepository?: stri
   { id: 'mac', label: 'macOS (.pkg)', about: 'For Macs with Apple silicon. To upgrade, install a newer package from this page.' },
   { id: 'windows', label: 'Windows 11', about: 'For Windows PCs, which run jobs while nobody uses them. To upgrade, run the same command again.' },
 ];
+
+// The visitor's system does not change while the page is open, and the
+// exported page knows none.
+const noChange = () => () => {};
+const serverPlatform = () => null;
 
 const unavailable = <p>Install the htc-zygote package on the machine and start it with this service&rsquo;s address.</p>;
 
@@ -164,8 +169,12 @@ function Install({ session }: { session: Session }) {
       if (m.id === 'windows' && !session.windows?.signed) return { ...m, label: 'Windows 11 (unsigned)' };
       return m;
     });
-  const [picked, setPicked] = useState<Method>('script');
-  const method = offered.find((m) => m.id === picked) ?? offered[0];
+  // Start on the visitor's own system, when it is offered, until they choose.
+  // Hydration renders with serverPlatform, so it matches the exported page.
+  const platform = useSyncExternalStore(noChange, ownPlatform, serverPlatform);
+  const [picked, setPicked] = useState<Method | null>(null);
+  const want = picked ?? platform ?? 'script';
+  const method = offered.find((m) => m.id === want) ?? offered.find((m) => m.id === 'script') ?? offered[0];
   if (!method) return unavailable;
   const repoFile = method.id === 'deb' || method.id === 'rpm' ? session.repository?.[method.id] : undefined;
   return (

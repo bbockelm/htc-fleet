@@ -73,6 +73,9 @@ type Config struct {
 	// MCP serves the MCP endpoint, for apps that read as a person. Set only
 	// by the HTCondor form; the JSON form has the defaults.
 	MCP MCP `json:"-"`
+	// SlackWebhookFile holds the address of a Slack incoming webhook that
+	// staff are told through. Set only by the HTCondor form.
+	SlackWebhookFile string `json:"-"`
 
 	// AllowPlainHTTP permits an http public URL that is not loopback. Only
 	// the demo sets it.

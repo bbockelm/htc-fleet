@@ -69,6 +69,7 @@ func (s *Server) apiDistress(w http.ResponseWriter, r *http.Request, _ *request)
 	for _, l := range report.Log {
 		d.Log = append(d.Log, cleanText(l, distress.MaxLine))
 	}
+	was := distressed(h)
 	switch err := s.store.SaveDistress(r.Context(), h.ID, u.Key(), d); {
 	case errors.Is(err, store.ErrNotNewer):
 		apiError(w, http.StatusConflict, "not_newer", "a report's time must be later than the last one's, and close to the present")
@@ -85,5 +86,8 @@ func (s *Server) apiDistress(w http.ResponseWriter, r *http.Request, _ *request)
 		return
 	}
 	s.log.Warn("a Windows PC reported a problem", "host", h.ID, "problem", d.Problem)
+	if was == nil {
+		s.notifyDistress(h, d.Problem)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

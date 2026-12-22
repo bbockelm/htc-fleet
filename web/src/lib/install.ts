@@ -127,3 +127,18 @@ export function upgradeOf(agent: Agent, machine: MachineFacts, session: Session)
   });
   return { version, ways };
 }
+
+// ownPlatform is the visitor's own system, where an installation method is
+// made for it: 'mac', 'windows', or null for anything else. iPads and iPhones
+// that call themselves Macs are not Macs.
+export function ownPlatform(): 'mac' | 'windows' | null {
+  if (typeof navigator === 'undefined') return null;
+  const hint = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform;
+  if (hint) return /^macos$/i.test(hint) ? 'mac' : /^windows$/i.test(hint) ? 'windows' : null;
+  const ua = navigator.userAgent ?? '';
+  const platform = navigator.platform ?? '';
+  if (/iPhone|iPad|iPod/.test(ua) || /iPhone|iPad|iPod/.test(platform)) return null;
+  if (/Windows/.test(ua) || /^Win/.test(platform)) return 'windows';
+  if (/Macintosh|Mac OS X/.test(ua) || /^Mac/.test(platform)) return navigator.maxTouchPoints > 1 ? null : 'mac';
+  return null;
+}

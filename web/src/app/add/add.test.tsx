@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, type MacPackage, type Session, type WindowsPackage, type ZygotePackage } from '@/lib/api';
 import { macSteps, packageSteps, quote, repositorySteps } from '@/lib/install';
 import AddMachine from './page';
@@ -36,6 +36,7 @@ const unsignedMac = mac('htc-mac-v1.2.3-arm64-unsigned.pkg', false);
 async function show(session: Session) {
   vi.spyOn(api, 'session').mockResolvedValue(session);
   const client = new QueryClient();
+  shown = client;
   render(
     <QueryClientProvider client={client}>
       <AddMachine />
@@ -43,6 +44,24 @@ async function show(session: Session) {
   );
   await waitFor(() => expect(client.getQueryState(['session'])?.status).toBe('success'));
 }
+
+let shown: QueryClient;
+
+// visit makes the browser say these things about itself, until the test ends.
+const said: string[] = [];
+function visit(values: { userAgent?: string; platform?: string; maxTouchPoints?: number; userAgentData?: { platform: string } }) {
+  for (const [key, value] of Object.entries(values)) {
+    Object.defineProperty(navigator, key, { value, configurable: true });
+    said.push(key);
+  }
+}
+afterEach(() => {
+  for (const key of said.splice(0)) delete (navigator as unknown as Record<string, unknown>)[key];
+});
+
+const macUA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+const windowsUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+const linuxUA = 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0';
 
 const commands = () => screen.queryAllByRole('listitem').map((li) => li.querySelector('pre')?.textContent);
 
@@ -187,6 +206,76 @@ describe('the Add a machine page', () => {
     await show(base);
     expect(await screen.findByText(/Install the htc-zygote package on the machine/)).toBeInTheDocument();
     expect(screen.queryAllByRole('radio')).toEqual([]);
+  });
+});
+
+describe("the way to install, on the visitor's own system", () => {
+  const windowsPC: WindowsPackage = { install: `irm ${service}/install.ps1 | iex`, name: 'w.msi', version: 'v1.2.3', sha256: sum('f'), url: `${releases}/w.msi`, signed: true };
+  const everything = { ...base, install: script, arches: ['amd64', 'arm64'], packages, mac: signedMac, windows: windowsPC };
+  const checked = () => screen.getAllByRole('radio', { checked: true }).map((r) => r.closest('label')?.textContent);
+
+  it('starts a Mac on the Mac package', async () => {
+    visit({ userAgent: macUA, platform: 'MacIntel', maxTouchPoints: 0 });
+    await show(everything);
+    expect(await screen.findByRole('radio', { name: 'macOS (.pkg)' })).toBeChecked();
+    expect(checked()).toEqual(['macOS (.pkg)']);
+  });
+
+  it('believes the client hints first', async () => {
+    visit({ userAgent: linuxUA, platform: 'Linux x86_64', userAgentData: { platform: 'macOS' } });
+    await show(everything);
+    expect(await screen.findByRole('radio', { name: 'macOS (.pkg)' })).toBeChecked();
+  });
+
+  it('starts a Windows PC on Windows', async () => {
+    visit({ userAgent: windowsUA, platform: 'Win32' });
+    await show(everything);
+    expect(await screen.findByRole('radio', { name: 'Windows 11' })).toBeChecked();
+  });
+
+  it('starts Linux on the installer', async () => {
+    visit({ userAgent: linuxUA, platform: 'Linux x86_64', userAgentData: { platform: 'Linux' } });
+    await show(everything);
+    expect(await screen.findByRole('radio', { name: 'One-line installer' })).toBeChecked();
+  });
+
+  it('starts an unknown system on the installer', async () => {
+    visit({ userAgent: '', platform: '' });
+    await show(everything);
+    expect(await screen.findByRole('radio', { name: 'One-line installer' })).toBeChecked();
+  });
+
+  it('does not take an iPad or iPhone for a Mac', async () => {
+    visit({ userAgent: macUA, platform: 'MacIntel', maxTouchPoints: 5 });
+    await show(everything);
+    expect(await screen.findByRole('radio', { name: 'One-line installer' })).toBeChecked();
+    cleanup();
+    visit({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148', platform: 'iPhone' });
+    await show(everything);
+    expect(await screen.findByRole('radio', { name: 'One-line installer' })).toBeChecked();
+  });
+
+  it("keeps the usual start when the visitor's system is not offered", async () => {
+    visit({ userAgent: macUA, platform: 'MacIntel', maxTouchPoints: 0 });
+    // No Mac package without the keys that the service trusts.
+    await show({ ...everything, release_keys: [] });
+    expect(await screen.findByRole('radio', { name: 'One-line installer' })).toBeChecked();
+    expect(screen.queryByRole('radio', { name: /macOS/ })).not.toBeInTheDocument();
+    cleanup();
+    visit({ userAgent: windowsUA, platform: 'Win32' });
+    await show({ ...everything, windows: undefined });
+    expect(await screen.findByRole('radio', { name: 'One-line installer' })).toBeChecked();
+  });
+
+  it('keeps what the person chose', async () => {
+    visit({ userAgent: macUA, platform: 'MacIntel', maxTouchPoints: 0 });
+    await show(everything);
+    fireEvent.click(await screen.findByRole('radio', { name: 'Debian or Ubuntu (.deb)' }));
+    expect(checked()[0]).toBe('Debian or Ubuntu (.deb)');
+    // A fresh session does not take it back.
+    await shown.refetchQueries({ queryKey: ['session'] });
+    expect(screen.getByRole('radio', { name: 'Debian or Ubuntu (.deb)' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'macOS (.pkg)' })).not.toBeChecked();
   });
 });
 

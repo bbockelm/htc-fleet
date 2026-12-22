@@ -31,6 +31,7 @@ import (
 	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/logstore"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/notify"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/webui"
 	"github.com/bbockelm/htc-fleet/keys"
@@ -66,6 +67,8 @@ type Options struct {
 	pages fs.FS
 	// appFetch replaces the client that fetches apps' metadata, in tests.
 	appFetch *http.Client
+	// notifyTransport carries the posts to Slack in tests.
+	notifyTransport http.RoundTripper
 }
 
 // These are fixed.
@@ -121,7 +124,8 @@ type Server struct {
 	https      bool
 	poll       time.Duration // between checks of the repository
 	enroll     enrollmentLimits
-	sendAds    sendAds // if not nil, replaces the advertiser's sending
+	sendAds    sendAds          // if not nil, replaces the advertiser's sending
+	notify     *notify.Notifier // nil if staff are not told
 
 	pkgRepo            atomic.Pointer[repository] // nil if there is none
 	repoWaiting        *repoBuilder               // if another process holds the repository
@@ -258,6 +262,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	if cfg.PoolTokens.Enabled {
 		s.minter = cfg.Minter()
 	}
+	s.notify = s.newNotifier(opts.notifyTransport)
 	// Left by a fetch that was cut short.
 	if err := os.RemoveAll(s.repo.TempDir); err != nil {
 		return nil, err
@@ -334,7 +339,7 @@ func (s *Server) open(ctx context.Context) error {
 		Total: int64(lim.TotalMB) << 20, Keep: lim.Keep.D()}, nil); err != nil {
 		return err
 	}
-	if s.journal, err = openJournal(ctx, s.cfg, s.store, s.log); err != nil {
+	if s.journal, err = openJournal(ctx, s.cfg, s.store, s.log, s.notify); err != nil {
 		return err
 	}
 	if s.cfg.Audit.ReadAddress != "" {
@@ -411,6 +416,10 @@ func (s *Server) Run(ctx context.Context, ln net.Listener) error {
 	if readers != nil {
 		s.log.Info("serving the audit journal", "address", readers.Addr().String())
 		wg.Go(func() { s.reader.serve(background, readers) })
+	}
+	if s.notify != nil {
+		s.log.Info("telling staff through Slack")
+		wg.Go(func() { s.notify.Run(background) })
 	}
 	if s.advertiser != nil {
 		s.log.Info("advertising machines", "collectors", strings.Join(s.cfg.Advertise.Collectors, ", "),
