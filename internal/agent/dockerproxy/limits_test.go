@@ -115,7 +115,16 @@ func TestConnectionsAreLimited(t *testing.T) {
 		t.Fatalf("Docker got %d waits", waits)
 	}
 	// Connections that send nothing hold the places of those whose requests
-	// are read.
+	// are read, once those before them have let theirs go.
+	r.m.mu.Lock()
+	s := r.m.servers["ep"]
+	r.m.mu.Unlock()
+	for deadline := time.Now().Add(20 * time.Second); s.conns.Load() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d connections still counted", s.conns.Load())
+		}
+		runtime.Gosched()
+	}
 	var idle []*net.UnixConn
 	for range 2 {
 		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: r.sock, Net: "unix"})
@@ -125,9 +134,6 @@ func TestConnectionsAreLimited(t *testing.T) {
 		defer func() { _ = c.Close() }()
 		idle = append(idle, c)
 	}
-	r.m.mu.Lock()
-	s := r.m.servers["ep"]
-	r.m.mu.Unlock()
 	for deadline := time.Now().Add(20 * time.Second); s.conns.Load() < 2; {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d connections counted", s.conns.Load())
