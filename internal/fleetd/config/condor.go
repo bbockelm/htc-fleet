@@ -185,7 +185,7 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 		},
 		ReleaseKeys: knobReleaseKeys.Get(cc),
 		Database:    Database{KEKFile: knobKEKFile.Get(cc)},
-		Enrollment:  Enrollment{ApprovalLifetime: r.duration(knobApprovalLifetime)},
+		Enrollment:  Enrollment{ApprovalLifetime: r.duration(knobApprovalLifetime), MaxAppointment: r.duration(knobMaxAppointment)},
 		Audit: Audit{
 			KeepRoutine:  r.duration(knobAuditKeepRoutine),
 			KeepPeople:   r.duration(knobAuditKeepPeople),
@@ -401,7 +401,7 @@ var knobNames = map[string]string{
 
 	"database.kek_file": knobKEKFile.Name(), "database.signing_key_files": knobPasswordDirectory.Name(),
 
-	"enrollment.approval_lifetime": knobApprovalLifetime.Name(),
+	"enrollment.approval_lifetime": knobApprovalLifetime.Name(), "enrollment.max_appointment": knobMaxAppointment.Name(),
 
 	"audit.keep_routine": knobAuditKeepRoutine.Name(), "audit.keep_people": knobAuditKeepPeople.Name(),
 	"audit.keep_machines": knobAuditKeepMachines.Name(), "audit.per_machine_mb": knobAuditMachineMB.Name(),

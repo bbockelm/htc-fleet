@@ -520,7 +520,10 @@
     "profiles": [
       "wsl"
     ],
-    "staff": true
+    "staff": true,
+    "asked": null,
+    "sponsors": [],
+    "sponsor_options": []
   },
   "/machines/wsl/activity": {
     "from": "1999-12-31T03:00:00Z",
@@ -897,6 +900,14 @@
         "text": "revoked the machine"
       },
       {
+        "name": "fleet.machine.unenrolled",
+        "text": "unenrolled the machine"
+      },
+      {
+        "name": "fleet.machine.sponsor",
+        "text": "asked a team or institution to approve the machine"
+      },
+      {
         "name": "fleet.machine.renamed",
         "text": "renamed the machine"
       },
@@ -1155,6 +1166,14 @@
       {
         "name": "fleet.institution.deleted",
         "text": "deleted an institution"
+      },
+      {
+        "name": "fleet.appointment.made",
+        "text": "appointed an admin or approver"
+      },
+      {
+        "name": "fleet.appointment.ended",
+        "text": "ended an appointment"
       },
       {
         "name": "fleet.leaderboard.named",

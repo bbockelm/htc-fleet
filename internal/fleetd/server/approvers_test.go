@@ -1,0 +1,152 @@
+package server
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+)
+
+type approvalsPage struct {
+	Machines  []webWaiting
+	Sponsored []webSponsored
+}
+
+func (p *browser) approvals() approvalsPage {
+	p.f.t.Helper()
+	var out approvalsPage
+	p.get("/approvals", &out)
+	return out
+}
+
+// claimFor accepts a host's request, asking sp, and returns the state.
+func (p *browser) claimFor(code string, sp map[string]any) (string, string) {
+	p.f.t.Helper()
+	var out struct {
+		State string `json:"state"`
+		ID    string `json:"machine_id"`
+	}
+	p.expect(200, "POST", "/enrollments/"+code, map[string]any{"accept": true, "sponsor": sp}, &out)
+	return out.State, out.ID
+}
+
+func TestDelegatedApproval(t *testing.T) {
+	f := newFleet(t)
+	ctx := t.Context()
+	stan, mei, olive, ana, pat, dan := f.staff(), f.signIn("mei"), f.signIn("olive"), f.signIn("ana"), f.signIn("pat"), f.signIn("dan")
+	chen := mei.createTeam("Chen Lab")
+	solo := mei.createTeam("Solo")
+	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": true})
+	join(olive, mei, chen)
+	var made struct{ Institution webRef }
+	stan.expect(200, "POST", "/institutions", map[string]any{"title": "UW", "people": []string{ana.who.Principal}}, &made)
+	uw := made.Institution.ID
+	mei.post("/teams/"+chen+"/institution", map[string]any{"institution": uw})
+	ana.post("/institutions/"+uw+"/decide", map[string]any{"team": chen, "accept": true})
+
+	// An institution's admins appoint approvers of its teams, not of others;
+	// only staff appoint admins.
+	approver := func(team string) map[string]any {
+		return map[string]any{"role": "approver", "scope_kind": "team", "scope_id": team, "kind": "person", "value": pat.who.Principal}
+	}
+	ana.expect(403, "POST", "/appointments", approver(solo), nil)
+	ana.expect(403, "POST", "/appointments", map[string]any{"role": "admin", "scope_kind": "institution", "scope_id": uw,
+		"kind": "person", "value": pat.who.Principal}, nil)
+	mei.expect(403, "POST", "/appointments", approver(chen), nil)
+	tooLong := approver(chen)
+	tooLong["ends"] = time.Now().Add(2 * 365 * 24 * time.Hour)
+	ana.expect(422, "POST", "/appointments", tooLong, nil)
+	ana.post("/appointments", approver(chen))
+	dan.expect(403, "GET", "/appointments", nil, nil)
+	var appts webAppointments
+	ana.get("/appointments", &appts)
+	if len(appts.Institutions) != 1 || len(appts.Institutions[0].Teams) != 1 || len(appts.Institutions[0].Teams[0].Approvers) != 1 ||
+		len(appts.Teams) != 0 || !appts.Institutions[0].Teams[0].Approvers[0].Live {
+		t.Fatalf("%+v", appts)
+	}
+	stan.get("/appointments", &appts)
+	if len(appts.Teams) != 1 || appts.Teams[0].ID != solo {
+		t.Errorf("staff see the teams in no institution: %+v", appts.Teams)
+	}
+
+	// The owner asks the team, and those who approve for it see the machine.
+	h := f.host("one")
+	var info webEnrollmentInfo
+	olive.get("/enrollments/"+h.Enrolled.UserCode, &info)
+	if len(info.Sponsors) != 2 || slices.ContainsFunc(info.Sponsors, func(o webSponsorOption) bool { return o.Approves }) {
+		t.Fatalf("%+v", info.Sponsors)
+	}
+	olive.expect(409, "POST", "/enrollments/"+h.Enrolled.UserCode, map[string]any{"accept": true, "sponsor": map[string]any{"kind": "team", "id": solo}}, nil)
+	if state, _ := olive.claimFor(h.Enrolled.UserCode, map[string]any{"kind": "team", "id": chen}); state != "awaiting" {
+		t.Fatal(state)
+	}
+	must(t, h.Poll(ctx))
+	other := f.awaiting("two") // asks staff
+	dan.expect(403, "GET", "/approvals", nil, nil)
+	page := pat.approvals()
+	if len(page.Machines) != 1 || page.Machines[0].ID != h.Token.HostID || page.Machines[0].Sponsor == nil || page.Machines[0].Sponsor.ID != chen ||
+		page.Machines[0].Principal != "" {
+		t.Fatalf("%+v", page.Machines)
+	}
+	if len(stan.approvals().Machines) != 2 {
+		t.Error("staff see every machine that waits")
+	}
+	var s webSessionInfo
+	pat.get("/session", &s)
+	if !s.Approves || s.Awaiting != 1 || s.Admin {
+		t.Errorf("%+v", s)
+	}
+	pat.expect(404, "POST", "/approvals/"+other.Token.HostID, map[string]any{"approve": true}, nil)
+	pat.post("/approvals/"+h.Token.HostID, map[string]any{"approve": true})
+	if got := mustHost(f, h); got.State != store.StateActive {
+		t.Fatal(got.State)
+	}
+	m := olive.machine(h.Token.HostID)
+	if len(m.Sponsors) != 2 || m.Asked != nil {
+		t.Errorf("%+v %+v", m.Sponsors, m.Asked)
+	}
+	if page := pat.approvals(); len(page.Sponsored) != 1 || page.Sponsored[0].Team == nil || page.Sponsored[0].Team.ID != chen {
+		t.Errorf("%+v", page.Sponsored)
+	}
+
+	// The owner cannot take it out of the team; staff can.
+	olive.expect(409, "POST", "/machines/"+h.Token.HostID+"/team", map[string]any{"team": ""}, nil)
+
+	// Those who approve for it unenroll it; others are not told it is there.
+	dan.expect(404, "POST", "/machines/"+h.Token.HostID+"/unenroll", map[string]any{}, nil)
+	pat.post("/machines/"+h.Token.HostID+"/unenroll", map[string]any{})
+	if got := mustHost(f, h); got.State != store.StateAwaiting || !got.Sponsor.IsZero() {
+		t.Fatalf("%s %+v", got.State, got.Sponsor)
+	}
+	pat.expect(404, "POST", "/machines/"+h.Token.HostID+"/unenroll", map[string]any{}, nil) // no longer theirs
+	olive.expect(409, "POST", "/machines/"+h.Token.HostID+"/unenroll", map[string]any{}, nil)
+
+	// The owner asks again from the machine's page.
+	if m := olive.machine(h.Token.HostID); len(m.SponsorOptions) != 2 {
+		t.Errorf("%+v", m.SponsorOptions)
+	}
+	dan.expect(404, "POST", "/machines/"+h.Token.HostID+"/sponsor", map[string]any{"sponsor": map[string]any{"kind": "institution", "id": uw}}, nil)
+	olive.post("/machines/"+h.Token.HostID+"/sponsor", map[string]any{"sponsor": map[string]any{"kind": "institution", "id": uw}})
+	if got := mustHost(f, h); got.Sponsor != (store.Sponsor{Kind: store.SponsorInstitution, ID: uw}) {
+		t.Errorf("%+v", got.Sponsor)
+	}
+	if len(pat.approvals().Machines) != 0 {
+		t.Error("an approver of a team approves for the team only")
+	}
+
+	// An owner who approves for the team has their machine join at once.
+	join(pat, mei, chen)
+	mine := f.host("three")
+	pat.get("/enrollments/"+mine.Enrolled.UserCode, &info)
+	if i := slices.IndexFunc(info.Sponsors, func(o webSponsorOption) bool { return o.ID == chen }); i < 0 || !info.Sponsors[i].Approves {
+		t.Errorf("%+v", info.Sponsors)
+	}
+	if state, _ := pat.claimFor(mine.Enrolled.UserCode, map[string]any{"kind": "team", "id": chen}); state != "joined" {
+		t.Errorf("an approver's own machine: %s", state)
+	}
+
+	// An ended appointment approves nothing.
+	ana.post("/appointments/end", approver(chen))
+	pat.expect(403, "GET", "/approvals", nil, nil)
+}

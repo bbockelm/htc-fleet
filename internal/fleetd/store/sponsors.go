@@ -573,3 +573,17 @@ func staffMoved(ctx context.Context, t *sql.Tx, hostID, teamID string, now int64
 	}
 	return addSponsors(ctx, t, hostID, Sponsor{Kind: SponsorTeam, ID: teamID}, now)
 }
+
+// HostsSponsoredBy returns the approved machines that any of scopes vouched
+// for, or holds now.
+func (s *Store) HostsSponsoredBy(ctx context.Context, scopes []Sponsor) ([]*Host, error) {
+	if len(scopes) == 0 {
+		return nil, nil
+	}
+	pairs := make([][2]string, len(scopes))
+	for i, sp := range scopes {
+		pairs[i] = [2]string{sp.Kind, sp.ID}
+	}
+	return hostsWhere(ctx, s.read, `state = 'active' AND id IN (SELECT m.host_id FROM machine_sponsors m, json_each(?) j
+		WHERE m.kind = json_extract(j.value, '$[0]') AND m.scope_id = json_extract(j.value, '$[1]'))`, toJSON(pairs))
+}

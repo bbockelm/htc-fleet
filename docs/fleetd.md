@@ -410,7 +410,8 @@ version has used, so nobody can sign in to it.
 
 | Setting | Default | |
 |---|---|---|
-| `FLEETD_APPROVAL_LIFETIME` | `336h` | How long a machine waits for staff |
+| `FLEETD_APPROVAL_LIFETIME` | `336h` | How long a machine waits for approval |
+| `FLEETD_MAX_APPOINTMENT` | `8760h` | The longest that an institution's admin, or an approver of a team or institution, is appointed for at once |
 | `FLEETD_AUDIT_KEEP_ROUTINE` | `2160h` | Sign-ins, refusals, tokens and offers. Entries about changes are kept for good |
 | `FLEETD_AUDIT_KEEP_PEOPLE` | `9600h` | Name, `email` and `eppn` of a person who has not signed in since, unless they own a machine or have or gave a grant. The audit log keeps the principal |
 | `FLEETD_AUDIT_KEEP_MACHINES` | `9600h` | Machines' audit trails |

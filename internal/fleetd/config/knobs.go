@@ -97,7 +97,9 @@ var (
 		"A key that you make, from which the database's key is derived.")
 
 	knobApprovalLifetime = condorconfig.DefineDuration("FLEETD_APPROVAL_LIFETIME", 14*day, condorconfig.Startup,
-		"How long a machine waits for staff.")
+		"How long a machine waits for approval.")
+	knobMaxAppointment = condorconfig.DefineDuration("FLEETD_MAX_APPOINTMENT", 365*day, condorconfig.Startup,
+		"The longest that an institution's admin, or an approver of a team or institution, is appointed for at once.")
 
 	knobAuditKeepRoutine = condorconfig.DefineDuration("FLEETD_AUDIT_KEEP_ROUTINE", 90*day, condorconfig.Startup,
 		"Sign-ins, refusals, tokens and offers.")
@@ -164,7 +166,7 @@ var knobs = []knob{
 	knobPoolTokens, knobPasswordDirectory, knobIssuerKey, knobTrustDomain, knobPoolTokenIdentity, knobPoolTokenAuthz,
 	knobTokenLifetime,
 	knobKEKFile,
-	knobApprovalLifetime,
+	knobApprovalLifetime, knobMaxAppointment,
 	knobAuditKeepRoutine, knobAuditKeepPeople, knobAuditKeepMachines, knobAuditMachineMB, knobAuditTotalMB, knobCommandListen,
 	knobAdvertise, knobCollectorHost, knobUpdateInterval, knobTokenDirectory,
 	knobLogsKeep, knobLogsMachineMB, knobLogsTotalMB,

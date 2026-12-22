@@ -422,7 +422,7 @@ func (s *Server) mcpPendingApprovals(ctx context.Context, c *mcpCall, _ mcpNone)
 	out := mcpApprovalsOut{Total: len(list), URL: s.cfg.PublicURL + "/approvals", Machines: []mcpWaiting{}}
 	for _, m := range list[:min(len(list), maxMCPItems)] {
 		out.Machines = append(out.Machines, mcpWaiting{ID: m.ID, Label: m.Label, Owner: m.Owner, Principal: m.Principal,
-			Hostname: m.Machine.Hostname, Product: m.Machine.Product, Arch: m.Machine.Arch, SourceIP: m.SourceIP, AskedAt: m.CreatedAt,
+			Hostname: m.Machine.Hostname, Product: m.Machine.Product, Arch: m.Machine.Arch, SourceIP: m.SourceIP, AskedAt: m.AskedAt,
 			FirstSeen: m.FirstSeen, URL: s.machineURL(m.ID)})
 	}
 	return out, nil
