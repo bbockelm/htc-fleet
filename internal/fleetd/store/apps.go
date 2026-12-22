@@ -243,21 +243,79 @@ func (o *OAuth) RotateRefreshToken(ctx context.Context, requestID, signature str
 	return o.RevokeAccessToken(ctx, requestID)
 }
 
-// RevokeRefreshToken ends the refresh tokens of a grant. Rotated ones stay,
-// inactive, so that their reuse is still recognized.
+// RevokeRefreshToken ends a grant: its refresh tokens and the grant itself. It
+// is called when a rotated refresh token or a used code comes back, and when
+// the app gives up its access. Rotated refresh tokens stay, inactive, so that
+// their reuse is still recognized; the access tokens are revoked apart.
 func (o *OAuth) RevokeRefreshToken(ctx context.Context, requestID string) error {
-	_, err := o.s.conn(ctx).ExecContext(ctx, `DELETE FROM app_tokens WHERE request_id = ? AND kind = ? AND active = 1`, requestID, appRefresh)
-	return err
+	return o.s.InTx(ctx, func(ctx context.Context) error {
+		c := o.s.conn(ctx)
+		if _, err := c.ExecContext(ctx, `DELETE FROM app_tokens WHERE request_id = ? AND kind = ? AND active = 1`, requestID, appRefresh); err != nil {
+			return err
+		}
+		g, err := scanAppGrant(c.QueryRowContext(ctx, `SELECT `+appGrantColumns+` FROM app_grants WHERE request_id = ?`, requestID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := execOne(ctx, c, ErrNotFound, `DELETE FROM app_grants WHERE id = ?`, g.ID); err != nil {
+			return err
+		}
+		return o.s.auditAppGrantEnded(ctx, c, g, "a token or code of it was used again, or the app gave up its access")
+	})
 }
 
 // RevokeApp ends every grant and token of an app.
 func (o *OAuth) RevokeApp(ctx context.Context, clientID string) error {
-	c := o.s.conn(ctx)
-	_, err := c.ExecContext(ctx, `DELETE FROM app_tokens WHERE client_id = ? AND kind IN (?, ?)`, clientID, appAccess, appRefresh)
-	if err == nil {
-		_, err = c.ExecContext(ctx, `DELETE FROM app_grants WHERE client_id = ?`, clientID)
+	return o.s.InTx(ctx, func(ctx context.Context) error {
+		c := o.s.conn(ctx)
+		grants, err := appGrantsWhere(ctx, c, `client_id = ?`, clientID)
+		if err != nil {
+			return err
+		}
+		if _, err := c.ExecContext(ctx, `DELETE FROM app_tokens WHERE client_id = ? AND kind IN (?, ?)`, clientID, appAccess, appRefresh); err != nil {
+			return err
+		}
+		if _, err := c.ExecContext(ctx, `DELETE FROM app_grants WHERE client_id = ?`, clientID); err != nil {
+			return err
+		}
+		for _, g := range grants {
+			if err := o.s.auditAppGrantEnded(ctx, c, g, "the app's metadata now names another app"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// appGrantsWhere returns the grants that where admits.
+func appGrantsWhere(ctx context.Context, q querier, where string, args ...any) ([]*AppGrant, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+appGrantColumns+` FROM app_grants WHERE `+where, args...) //nolint:gosec // fixed conditions
+	if err != nil {
+		return nil, err
 	}
-	return err
+	defer func() { _ = rows.Close() }()
+	var out []*AppGrant
+	for rows.Next() {
+		g, err := scanAppGrant(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// auditAppGrantEnded notes that a grant ended without anybody asking.
+func (s *Store) auditAppGrantEnded(ctx context.Context, c conn, g *AppGrant, why string) error {
+	t, ok := c.(*sql.Tx)
+	if !ok {
+		return errors.New("a grant's end is audited inside a transaction")
+	}
+	return s.audit(ctx, t, Service, AppRevoked, "", fmt.Sprintf("%s (%s) may no longer read machines as %s (%s): %s.", quote(g.AppName), g.ClientID,
+		quote(g.Name), g.Principal, why), Fields{"Client": g.ClientID, "Person": g.Principal, "Name": g.Name, "Reason": why})
 }
 
 // AppGrant is a person's approval of an app.
@@ -314,6 +372,9 @@ func (s *Store) AddAppGrant(ctx context.Context, g *AppGrant, lifetime time.Dura
 	if g.Groups == nil {
 		g.Groups = []string{}
 	}
+	if err := s.latestGroups(ctx, g); err != nil {
+		return err
+	}
 	_, err := s.conn(ctx).ExecContext(ctx, `INSERT INTO app_grants (`+appGrantColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		g.ID, g.RequestID, g.Principal, g.Name, g.ClientID, g.AppName, toJSON(g.Groups), millis(g.GroupsAt), millis(now), millis(now),
 		millis(g.ExpiresAt))
@@ -333,7 +394,12 @@ func (s *Store) UseAppGrant(ctx context.Context, requestID string, idle time.Dur
 	}
 	now := s.now()
 	if !now.Before(g.Ends(idle)) {
-		return nil, errors.Join(ErrNotFound, s.InTx(ctx, func(ctx context.Context) error { return s.endAppGrant(ctx, g) }))
+		return nil, errors.Join(ErrNotFound, s.InTx(ctx, func(ctx context.Context) error {
+			if err := s.endAppGrant(ctx, g); err != nil {
+				return err
+			}
+			return s.auditAppGrantEnded(ctx, s.conn(ctx), g, appGrantLapsed(g, now))
+		}))
 	}
 	if now.Sub(g.UsedAt) >= time.Minute {
 		// It may have been revoked since it was read.
@@ -408,4 +474,66 @@ func signedInApps(ctx context.Context, t *sql.Tx, a Actor, groups []string, at t
 	_, err := t.ExecContext(ctx, `UPDATE app_grants SET name = ?, groups = ?, groups_at = ? WHERE principal = ?`,
 		a.Name, toJSON(groups), millis(at), a.Principal)
 	return err
+}
+
+// appGrantLapsed says why a grant past its end ended.
+func appGrantLapsed(g *AppGrant, now time.Time) string {
+	if !now.Before(g.ExpiresAt) {
+		return "it reached the end of its lifetime"
+	}
+	return "it was not used for too long"
+}
+
+// pruneAppGrants ends the grants past their end, or unused for idle if it is
+// not zero.
+func (s *Store) pruneAppGrants(ctx context.Context, t *sql.Tx, now time.Time, idle time.Duration) error {
+	where, args := `expires_at < ?`, []any{millis(now)}
+	if idle > 0 {
+		where, args = where+` OR used_at < ?`, append(args, millis(now.Add(-idle)))
+	}
+	grants, err := appGrantsWhere(ctx, t, where, args...)
+	if err != nil {
+		return err
+	}
+	for _, g := range grants {
+		if _, err := t.ExecContext(ctx, `DELETE FROM app_grants WHERE id = ?`, g.ID); err != nil {
+			return err
+		}
+		if err := s.auditAppGrantEnded(ctx, t, g, appGrantLapsed(g, now)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// latestGroups gives g the groups of its person's last sign-in, if that came
+// after the sign-in that g's groups are from: the person's other grants carry
+// them, and with none, g gets no groups.
+func (s *Store) latestGroups(ctx context.Context, g *AppGrant) error {
+	c := s.conn(ctx)
+	var last int64
+	err := c.QueryRowContext(ctx, `SELECT last_at FROM people WHERE principal = ?`, g.Principal).Scan(&last)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && last <= millis(g.GroupsAt) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var groups string
+	var at int64
+	err = c.QueryRowContext(ctx, `SELECT groups, groups_at FROM app_grants WHERE principal = ? AND groups_at >= ? ORDER BY groups_at DESC LIMIT 1`,
+		g.Principal, last).Scan(&groups, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		g.Groups, g.GroupsAt = []string{}, fromMillis(last)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	g.Groups = []string{}
+	if err := json.Unmarshal([]byte(groups), &g.Groups); err != nil {
+		return err
+	}
+	g.GroupsAt = fromMillis(at)
+	return nil
 }

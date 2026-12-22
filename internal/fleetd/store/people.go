@@ -19,8 +19,7 @@ type Person struct {
 }
 
 // signedIn records a sign-in.
-func (s *Store) signedIn(ctx context.Context, t *sql.Tx, a Actor, sent Sent) error {
-	now := millis(s.now())
+func (s *Store) signedIn(ctx context.Context, t *sql.Tx, a Actor, sent Sent, now int64) error {
 	_, err := t.ExecContext(ctx, `INSERT INTO people (principal, name, email, eppn, first_at, last_at) VALUES (?,?,?,?,?,?)
 		ON CONFLICT (principal) DO UPDATE SET name = excluded.name, email = excluded.email, eppn = excluded.eppn, last_at = excluded.last_at`,
 		a.Principal, a.Name, sent.Email, sent.EPPN, now, now)

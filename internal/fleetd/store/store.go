@@ -696,7 +696,6 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			{`DELETE FROM hosts WHERE state = 'awaiting' AND created_at < ?`, now.Add(-keep.Approval)},
 			{`DELETE FROM access_tokens WHERE expires_at < ?`, now},
 			{`DELETE FROM app_tokens WHERE expires_at < ?`, now},
-			{`DELETE FROM app_grants WHERE expires_at < ?`, now},
 			{`DELETE FROM used_assertions WHERE expires_at < ?`, now},
 			{`DELETE FROM clients WHERE created_at < ? AND id ` + withoutHost + ` AND id NOT IN (SELECT client_id FROM device_codes)`,
 				now.Add(-keepRequests)},
@@ -717,10 +716,8 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 				return err
 			}
 		}
-		if keep.AppIdle > 0 {
-			if _, err := t.ExecContext(ctx, `DELETE FROM app_grants WHERE used_at < ?`, millis(now.Add(-keep.AppIdle))); err != nil {
-				return err
-			}
+		if err := s.pruneAppGrants(ctx, t, now, keep.AppIdle); err != nil {
+			return err
 		}
 		if _, err := t.ExecContext(ctx, `DELETE FROM app_tokens WHERE request_id NOT IN (SELECT request_id FROM app_grants)`); err != nil {
 			return err

@@ -788,6 +788,106 @@ func TestAppAccessEnds(t *testing.T) {
 	if len(apps.Apps) != 0 {
 		t.Errorf("%+v", apps)
 	}
+	reasons := appRevokedReasons(f)
+	slices.Sort(reasons)
+	if want := []string{"it reached the end of its lifetime", "it was not used for too long"}; !slices.Equal(reasons, want) {
+		t.Errorf("audited %q, want %q", reasons, want)
+	}
+}
+
+// appRevokedReasons returns the reasons of the audited ends of grants.
+func appRevokedReasons(f *fleet) []string {
+	var out []string
+	for _, e := range f.audit(store.AuditFilter{Events: []string{store.AppRevoked.Name}}) {
+		var fields struct{ Reason string }
+		if err := json.Unmarshal(e.Fields, &fields); err != nil {
+			f.t.Fatal(err)
+		}
+		out = append(out, fields.Reason)
+	}
+	return out
+}
+
+// Using an app moves the end of its grant for being idle.
+func TestAppUseKeepsTheGrant(t *testing.T) {
+	f, _ := newAppFleet(t)
+	olive := f.owner()
+	tok := f.connectApp(olive)
+	idle := f.srv.cfg.MCP.AppIdle.D()
+	f.exec(`UPDATE app_grants SET used_at = used_at - ?`, (idle - time.Minute).Milliseconds())
+	if !f.mcpWorks(tok.Access) {
+		t.Fatal("the access token does not work")
+	}
+	var apps struct{ Apps []webAppGrant }
+	olive.expect(200, "GET", "/apps", nil, &apps)
+	if len(apps.Apps) != 1 || time.Until(apps.Apps[0].EndsAt) < idle-time.Hour {
+		t.Fatalf("after its use, %+v", apps)
+	}
+	f.exec(`UPDATE app_grants SET used_at = used_at - ?`, (idle - time.Minute).Milliseconds())
+	if _, ok := f.refreshes(tok.Refresh); !ok {
+		t.Fatal("the refresh token does not work")
+	}
+	olive.expect(200, "GET", "/apps", nil, &apps)
+	if len(apps.Apps) != 1 || time.Until(apps.Apps[0].EndsAt) < idle-time.Hour {
+		t.Fatalf("after a refresh, %+v", apps)
+	}
+}
+
+// A rotated refresh token that comes back after the grace ends the grant, as
+// people see it too, and the end is audited.
+func TestAppRefreshReuseEndsTheGrant(t *testing.T) {
+	f, _ := newAppFleet(t)
+	olive := f.owner()
+	tok := f.connectApp(olive)
+	again, ok := f.refreshes(tok.Refresh)
+	if !ok {
+		t.Fatal("the refresh token does not work")
+	}
+	f.ageRotated(time.Minute)
+	if _, ok := f.refreshes(tok.Refresh); ok {
+		t.Fatal("the rotated refresh token works")
+	}
+	if f.mcpWorks(again.Access) {
+		t.Error("the newest access token works")
+	}
+	if _, ok := f.refreshes(again.Refresh); ok {
+		t.Error("the newest refresh token works")
+	}
+	var apps struct{ Apps []webAppGrant }
+	olive.expect(200, "GET", "/apps", nil, &apps)
+	if len(apps.Apps) != 0 {
+		t.Errorf("still listed: %+v", apps)
+	}
+	if r := appRevokedReasons(f); len(r) != 1 || !strings.Contains(r[0], "used again") {
+		t.Errorf("audited %q", r)
+	}
+}
+
+// A grant approved in a browser signed in before the person's last sign-in
+// has the groups of the last sign-in.
+func TestAppApprovedFromAnOlderSignIn(t *testing.T) {
+	f, _ := newAppFleet(t)
+	old := f.staff()
+	f.signIn("stan", "members")
+	tok := f.connectApp(old)
+	var who mcpWhoamiOut
+	if e := call(t, f.mcpSession(tok.Access), "whoami", nil, &who); e != "" {
+		t.Fatal(e)
+	}
+	if who.Staff {
+		t.Error("the app has staff powers, which the last sign-in did not give")
+	}
+	// The other way round: the last sign-in gave staff, and a grant from it
+	// carries that, so an app approved in the older browser has it too.
+	member := f.signIn("sam", "members")
+	f.connectApp(f.signIn("sam", "staff"))
+	tok = f.connectApp(member)
+	if e := call(t, f.mcpSession(tok.Access), "whoami", nil, &who); e != "" {
+		t.Fatal(e)
+	}
+	if !who.Staff {
+		t.Error("the app lacks the staff powers of the last sign-in")
+	}
 }
 
 // A person sees and revokes their own apps; staff see and revoke anyone's.

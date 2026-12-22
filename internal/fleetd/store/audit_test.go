@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -393,5 +395,56 @@ func TestEventsAreDistinct(t *testing.T) {
 			t.Errorf("%+v", e)
 		}
 		seen[e.Name] = true
+	}
+}
+
+// Grants that pruning ends are audited, with why.
+func TestPruneEndsAppGrants(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	add := func(request string, lifetime time.Duration) {
+		t.Helper()
+		g := &AppGrant{RequestID: request, Principal: "olive", Name: "Olive", ClientID: "https://app.example.org/app", AppName: "App", GroupsAt: x.at}
+		if err := x.AddAppGrant(ctx, g, lifetime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("idle", 90*24*time.Hour)
+	add("short", 2*time.Hour)
+	x.at = x.at.Add(3 * time.Hour)
+	add("live", 90*24*time.Hour)
+	if err := x.Prune(ctx, Lifetimes{AppIdle: time.Hour, Approval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	rows, err := x.db.QueryContext(ctx, "SELECT request_id FROM app_grants")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, r)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil || !slices.Equal(left, []string{"live"}) {
+		t.Errorf("left %q, %v", left, err)
+	}
+	log, err := x.AuditLog(ctx, AuditFilter{Events: []string{AppRevoked.Name}, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	for _, e := range log {
+		var f struct{ Reason string }
+		if err := json.Unmarshal(e.Fields, &f); err != nil {
+			t.Fatal(err)
+		}
+		reasons = append(reasons, f.Reason)
+	}
+	slices.Sort(reasons)
+	if want := []string{"it reached the end of its lifetime", "it was not used for too long"}; !slices.Equal(reasons, want) {
+		t.Errorf("audited %q, want %q", reasons, want)
 	}
 }

@@ -69,7 +69,7 @@ func (s *Store) CreateSession(ctx context.Context, a Actor, groups []string, sen
 			hash, now, now, data, dek); err != nil {
 			return err
 		}
-		if err := s.signedIn(ctx, t, a, sent); err != nil {
+		if err := s.signedIn(ctx, t, a, sent, now); err != nil {
 			return err
 		}
 		if err := signedInApps(ctx, t, a, groups, fromMillis(now)); err != nil {

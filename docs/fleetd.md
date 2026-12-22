@@ -789,13 +789,15 @@ An app is named by the URL of its description, a Client ID Metadata Document,
 which the service fetches over https from a public address. A token works at
 `/mcp` only. Access tokens last an hour. The app's access ends
 `FLEETD_MCP_APP_IDLE` after its last use, `FLEETD_MCP_APP_LIFETIME` after the
-person allowed it, or when the person removes it on the Connected apps page;
-staff see and remove everyone's there. Signing out of the browser does not end
+person allowed it, when the person removes it on the Connected apps page
+(staff see and remove everyone's there), or when a refresh token or code of it
+is used a second time. Signing out of the browser does not end
 it. The app reads as staff only while the person's last sign-in, at the
 approval or since, said so and is no older than `FLEETD_SESSION_LIFETIME`.
 
 The audit log records each app that a person allows (`fleet.app.approved`),
-refuses (`fleet.app.refused`) or removes (`fleet.app.revoked`), and each access
+refuses (`fleet.app.refused`) or removes (`fleet.app.revoked`), each app's
+access that ends on its own, with why (`fleet.app.revoked`), and each access
 token it gets with a code (`fleet.app.token`).
 
 | Setting | Default | |
