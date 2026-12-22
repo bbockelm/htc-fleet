@@ -42,7 +42,7 @@ const chart = (by: BoardChart['by'] = 'gpu'): BoardChart => ({
     { kind: 'other', total: 2, values: last(2) },
   ],
 });
-const people: PeopleBoard = { period: '7d', by: 'gpu', you: { shown: false, name: 'Olive', public: false, hidden: false, machines: 0 }, entries: [] };
+const people: PeopleBoard = { period: '7d', by: 'gpu', you: { shown: false, name: 'Olive', public: false, machines: 0 }, entries: [] };
 
 describe('seriesOf', () => {
   it('colours the teams in order, and names the rest', () => {

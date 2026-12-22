@@ -12,7 +12,6 @@ import (
 func TestBoardNames(t *testing.T) {
 	x := openTimed(t)
 	olive := x.signedIn(Actor{Principal: "olive", Name: "Olive"})
-	stan := Actor{Principal: "stan", Name: "Stan"}
 	want := func(name string, n BoardName) {
 		t.Helper()
 		got, err := x.BoardNames(t.Context())
@@ -44,29 +43,12 @@ func TestBoardNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("not public", BoardName{Name: "Ollie", Shown: true})
-	if err := x.HideOnBoard(t.Context(), stan, "olive", true); err != nil {
-		t.Fatal(err)
-	}
-	want("hidden", BoardName{Name: "Ollie", Shown: true, Hidden: true})
-	// The person's own choice does not bring them back.
 	if err := x.SetBoardName(t.Context(), olive, "Ollie", false, false); err != nil {
 		t.Fatal(err)
 	}
-	want("still hidden", BoardName{Name: "Ollie", Hidden: true})
-	if err := x.HideOnBoard(t.Context(), stan, "olive", false); err != nil {
-		t.Fatal(err)
-	}
-	want("back", BoardName{Name: "Ollie"})
-	if err := x.HideOnBoard(t.Context(), stan, "nobody", true); !errors.Is(err, ErrNotFound) {
-		t.Errorf("nobody: %v", err)
-	}
-	for _, c := range []struct {
-		event Event
-		n     int
-	}{{BoardNamed, 4}, {BoardHidden, 1}, {BoardShown, 1}} {
-		if got := x.audited(c.event); len(got) != c.n {
-			t.Errorf("%s: %d entries, want %d", c.event.Name, len(got), c.n)
-		}
+	want("unshown", BoardName{Name: "Ollie"})
+	if got := x.audited(BoardNamed); len(got) != 4 {
+		t.Errorf("%s: %d entries, want 4", BoardNamed.Name, len(got))
 	}
 	// Who is forgotten leaves no name.
 	x.at = x.at.Add(1000 * 24 * time.Hour)

@@ -180,21 +180,16 @@ const otherGroups = "\x00other"
 // with a visible team, and Other, if there is any. Other is all else that
 // machines did: in teams that are not visible or are gone, toward no
 // institution or one that is not named, and in no team. Only visible teams
-// count toward an institution. The machines of people whom staff took off
-// the board count toward their teams, and not in no team.
+// count toward an institution.
 func (s *Server) publicGroups(ctx context.Context, byInstitution bool, period string) ([]publicGroup, error) {
 	teams, err := s.store.Teams(ctx)
 	var insts map[string]*store.Institution
 	var hosts []*store.Host
-	var names map[string]store.BoardName
 	if err == nil {
 		insts, err = s.institutionsByID(ctx)
 	}
 	if err == nil {
 		hosts, err = s.store.Hosts(ctx)
-	}
-	if err == nil {
-		names, err = s.store.BoardNames(ctx)
 	}
 	if err != nil {
 		return nil, err
@@ -225,7 +220,7 @@ func (s *Server) publicGroups(ctx context.Context, byInstitution bool, period st
 	// counted are the machines whose time in no team counts.
 	counted := map[string]bool{}
 	for _, h := range hosts {
-		counted[h.ID] = h.Owner != "" && !names[h.Owner].Hidden
+		counted[h.ID] = h.Owner != ""
 	}
 	now := time.Now()
 	spans, sums, err := s.spanParts(ctx, boardFrom(period, now), now, func(sp store.CountingSpan) bool { return sp.TeamID != "" || counted[sp.HostID] })
@@ -242,9 +237,6 @@ func (s *Server) publicGroups(ctx context.Context, byInstitution bool, period st
 	has, err := s.lentBy(ctx, func(m store.Lender) string {
 		if t := team[m.TeamID]; t != nil {
 			return groupOf(t.ID, t.InstitutionID)
-		}
-		if m.TeamID == "" && names[m.Owner].Hidden {
-			return ""
 		}
 		return otherGroups
 	})

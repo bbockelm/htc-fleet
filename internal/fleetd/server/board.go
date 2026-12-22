@@ -15,15 +15,12 @@ import (
 
 // webContributor is one person on the leaderboard.
 type webContributor struct {
-	Rank *int `json:"rank"` // nil if staff hid them
+	Rank *int `json:"rank"`
 	You  bool `json:"you"`
 	// Name is the one they chose to show, if they did.
 	Name string `json:"name,omitempty"`
 	// Person is who it is, for staff.
 	Person *webPerson `json:"person,omitempty"`
-	// Hidden says that staff took them off the board: only staff and they
-	// themselves see them.
-	Hidden bool `json:"hidden,omitempty"`
 	lent
 	webContribution
 
@@ -33,9 +30,8 @@ type webContributor struct {
 // webBoardSelf is how the person who reads the leaderboard appears on it.
 type webBoardSelf struct {
 	Shown    bool   `json:"shown"`
-	Name     string `json:"name"`   // what they chose, or else their own
-	Public   bool   `json:"public"` // chosen for the public leaderboard, which shows no person
-	Hidden   bool   `json:"hidden"`
+	Name     string `json:"name"`     // what they chose, or else their own
+	Public   bool   `json:"public"`   // chosen for the public leaderboard, which shows no person
 	Machines int    `json:"machines"` // that they have in the fleet
 }
 
@@ -72,10 +68,10 @@ func (s *Server) webBoard(w http.ResponseWriter, r *http.Request, q *request) {
 	entries := []webContributor{}
 	for p, sum := range sums {
 		n, you := names[p], p == me
-		if !sum.Any() || n.Hidden && !q.staff && !you {
+		if !sum.Any() {
 			continue
 		}
-		e := webContributor{You: you, Hidden: n.Hidden, lent: has[p].listed(), webContribution: contribution(sum), principal: p}
+		e := webContributor{You: you, lent: has[p].listed(), webContribution: contribution(sum), principal: p}
 		if n.Shown {
 			e.Name = n.Name
 		}
@@ -86,10 +82,10 @@ func (s *Server) webBoard(w http.ResponseWriter, r *http.Request, q *request) {
 		entries = append(entries, e)
 	}
 	rankBoard(entries, by, func(e *webContributor) ranked {
-		return ranked{e.webContribution, e.Name + "\x00" + e.principal, e.Hidden, &e.Rank}
+		return ranked{e.webContribution, e.Name + "\x00" + e.principal, false, &e.Rank}
 	})
 	mine := names[me]
-	self := webBoardSelf{Shown: mine.Shown, Name: cmp.Or(mine.Name, boardNameOf(q.session.Name)), Public: mine.Public, Hidden: mine.Hidden,
+	self := webBoardSelf{Shown: mine.Shown, Name: cmp.Or(mine.Name, boardNameOf(q.session.Name)), Public: mine.Public,
 		Machines: has[me].listed().Machines}
 	writeJSON(w, http.StatusOK, map[string]any{"period": period, "by": by, "entries": entries, "you": self})
 }
@@ -151,26 +147,6 @@ func (s *Server) webSetBoardName(w http.ResponseWriter, r *http.Request, q *requ
 	switch {
 	case errors.Is(err, store.ErrPublicUnshown):
 		webError(w, http.StatusUnprocessableEntity, "not_shown", "The public leaderboard shows your name only if the leaderboard shows it.")
-	case err != nil:
-		s.webFail(w, r, err)
-	default:
-		writeJSON(w, http.StatusOK, map[string]any{})
-	}
-}
-
-// webHideOnBoard takes a person off the leaderboard, or puts them back.
-func (s *Server) webHideOnBoard(w http.ResponseWriter, r *http.Request, q *request) {
-	var ask struct {
-		Person string `json:"person"`
-		Hidden bool   `json:"hidden"`
-	}
-	if !readJSON(w, r, 4096, &ask) {
-		return
-	}
-	err := s.store.HideOnBoard(r.Context(), q.actor(), ask.Person, ask.Hidden)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		webError(w, http.StatusNotFound, "not_found", "There is no such person.")
 	case err != nil:
 		s.webFail(w, r, err)
 	default:

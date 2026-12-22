@@ -123,7 +123,7 @@ describe('Leaderboard', () => {
   const people: PeopleBoard = {
     period: '7d',
     by: 'gpu',
-    you: { shown: false, name: 'Olive Ortiz', public: false, hidden: false, machines: 1 },
+    you: { shown: false, name: 'Olive Ortiz', public: false, machines: 1 },
     entries: [
       { rank: 1, you: false, name: 'Chen Lab GPU crew', gpu_hours: 40, core_hours: 400, hours: 90, ...lent, jobs: 12345 },
       { rank: 2, you: true, gpu_hours: 0, core_hours: 300, hours: 80, ...lent, gpus: false, products: ['Workstation'] },
@@ -143,7 +143,6 @@ describe('Leaderboard', () => {
     expect(within(rows()[0]).getByText((12345).toLocaleString())).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: /Jobs finished/ })).toBeInTheDocument();
     expect(rows()[1]).toHaveClass('bg-busy-bg');
-    expect(screen.queryByRole('button', { name: /^Hide/ })).toBeNull();
   });
   it('saves how the person appears', async () => {
     session(false);
@@ -182,16 +181,6 @@ describe('Leaderboard', () => {
     session.mockResolvedValue({ ...s, public_board: true });
     show(<Leaderboard />);
     expect(await screen.findByRole('link', { name: 'Public leaderboard' })).toHaveAttribute('href', '/public/leaderboard');
-  });
-  it('lets staff hide a person', async () => {
-    session(true);
-    const staffView = { ...people, entries: people.entries.map((e, i) => ({ ...e, you: false, person: { principal: `p${i}`, name: `Person ${i}` } })) };
-    vi.spyOn(api, 'peopleBoard').mockResolvedValue(staffView);
-    const hide = vi.spyOn(api, 'hideOnBoard').mockResolvedValue({});
-    show(<Leaderboard />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Hide Chen Lab GPU crew' }));
-    await waitFor(() => expect(hide).toHaveBeenCalledWith('p0', true));
-    expect(screen.getByText('· Person 2 (identifier p2)')).toBeInTheDocument();
   });
   it('ranks teams, and switches to institutions', async () => {
     session(false);

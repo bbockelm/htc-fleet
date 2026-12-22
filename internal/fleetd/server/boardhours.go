@@ -111,8 +111,7 @@ func readBoardUnit(w http.ResponseWriter, r *http.Request) (string, bool) {
 // the time, as on the leaderboard of teams, and toward the institution of
 // that team then, if the team is visible now. All else is Other: what
 // machines gave in teams that are not visible or are gone, toward no
-// institution, and in no team, except what the machines of people whom staff
-// took off the leaderboard gave in no team.
+// institution, and in no team.
 func (s *Server) boardHours(ctx context.Context, by, unit string) (*webBoardChart, error) {
 	now := time.Now()
 	first := boardFrom(boardHoursFor, now)
@@ -123,16 +122,12 @@ func (s *Server) boardHours(ctx context.Context, by, unit string) (*webBoardChar
 	spans, err := s.store.CountingSpans(ctx, first, now)
 	var teams []*store.Team
 	var insts []*store.Institution
-	var names map[string]store.BoardName
 	var hosts []*store.Host
 	if err == nil {
 		teams, err = s.store.Teams(ctx)
 	}
 	if err == nil && unit == "institutions" {
 		insts, err = s.store.Institutions(ctx)
-	}
-	if err == nil {
-		names, err = s.store.BoardNames(ctx)
 	}
 	if err == nil {
 		hosts, err = s.store.Hosts(ctx)
@@ -142,7 +137,7 @@ func (s *Server) boardHours(ctx context.Context, by, unit string) (*webBoardChar
 	}
 	var counted []string
 	for _, h := range hosts {
-		if h.Owner != "" && !names[h.Owner].Hidden {
+		if h.Owner != "" {
 			counted = append(counted, h.ID)
 		}
 	}

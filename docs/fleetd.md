@@ -720,8 +720,7 @@ which a machine changed teams is divided between them by time.
 Anybody signed in reads it. A person is "A contributor" to others until they
 choose a name to show, of at most 40 characters, on the Leaderboard page.
 Others see how many machines a person has and their products, and neither the
-machines' names nor the person's identifier. Staff see who each person is. They can take a
-person off the board: others then do not see the entry, and it has no rank.
+machines' names nor the person's identifier. Staff see who each person is.
 
 The leaderboard's chart shows the last 7 days, hour by hour, in GPU-hours or
 processor core-hours, by team or by institution: the 5 visible teams, or the
@@ -729,13 +728,10 @@ processor core-hours, by team or by institution: the 5 visible teams, or the
 Other. Machines count toward the team of their time, as on the leaderboard of
 teams, and toward its institution then if the team is visible. Other is what
 machines gave in all other teams, in teams that are not visible or are gone,
-toward no institution, and in no team. Of the machines in no team, those of
-people whom staff took off the board are left out. The chart names no team
-that is not visible, and nobody. It is the same for everybody, and kept for a
-minute.
+toward no institution, and in no team. The chart names no team that is not
+visible, and nobody. It is the same for everybody, and kept for a minute.
 
-The audit log records `fleet.leaderboard.named`, `fleet.leaderboard.hidden`
-and `fleet.leaderboard.shown`.
+The audit log records `fleet.leaderboard.named`.
 
 ### Public leaderboard
 
@@ -750,8 +746,7 @@ team, and every institution with a visible team. All else is one entry
 without a rank, Other teams or Other institutions: what machines did in teams
 that are not visible or are gone, toward no institution, and in no team. It
 has the number of its machines, and not their products. The totals are the
-sum of the entries. A person whom staff took off the board counts in their
-teams, and not in no team. It never shows who a person is, their machines'
+sum of the entries. It never shows who a person is, their machines'
 names, or a team's members. The landing page shows it too. An answer is kept
 for a minute. Off, its page and its API answer 404.
 

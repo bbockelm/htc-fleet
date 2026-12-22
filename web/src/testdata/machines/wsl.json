@@ -1178,14 +1178,6 @@
       {
         "name": "fleet.leaderboard.named",
         "text": "changed how they appear on the leaderboard"
-      },
-      {
-        "name": "fleet.leaderboard.hidden",
-        "text": "took a person off the leaderboard"
-      },
-      {
-        "name": "fleet.leaderboard.shown",
-        "text": "put a person back on the leaderboard"
       }
     ],
     "machine_events": []

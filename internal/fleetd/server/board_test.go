@@ -36,9 +36,6 @@ func (b boardPage) String() string {
 		if e.You {
 			s += " you"
 		}
-		if e.Hidden {
-			s += " hidden"
-		}
 		out = append(out, s)
 	}
 	return strings.Join(out, ", ")
@@ -105,27 +102,6 @@ func testBoard(t *testing.T) {
 	if you := olive.board("").You; you.Shown || you.Name != "Ollie" {
 		t.Errorf("%+v", you)
 	}
-
-	// Staff take somebody off: others move up, and only they and staff see
-	// them.
-	var who string
-	for _, e := range stan.board("").Entries {
-		if *e.Rank == 1 {
-			who = e.Person.Principal
-		}
-	}
-	hide := map[string]any{"person": who, "hidden": true}
-	olive.expect(http.StatusForbidden, "POST", "/leaderboard/people", hide, nil)
-	stan.post("/leaderboard/people", hide)
-	want("others", olive, "", `1 "" 1/4 you`)
-	want("the person", mei, "", `1 "" 1/4, - "" 1/9 you hidden`)
-	want("staff", stan, "period=all", `1 "" 1/4, - "" 1/9 hidden`)
-	if !mei.board("").You.Hidden {
-		t.Error("the person is not told")
-	}
-	stan.post("/leaderboard/people", map[string]any{"person": who, "hidden": false})
-	want("back", olive, "", `1 "" 1/9, 2 "" 1/4 you`)
-	stan.expect(http.StatusNotFound, "POST", "/leaderboard/people", map[string]any{"person": "nobody", "hidden": true}, nil)
 
 	// What a machine did stays with its owner after it leaves the fleet.
 	olive.post("/machines/"+a.Token.HostID+"/revoke", map[string]any{})
