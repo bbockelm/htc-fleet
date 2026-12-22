@@ -208,8 +208,8 @@ type Desired struct {
 	// Update is a signed release.Update. A host that a package manager looks
 	// after, or whose owner turned updates off, ignores it.
 	Update *release.Envelope `json:"update,omitempty"`
-	// AutoUpdate says that the host's owner lets a Mac install the package of
-	// an update itself. Packages, the signed release.PackageList of Update,
+	// AutoUpdate says that the host's owner lets a Mac, or a Linux machine
+	// whose htc-zygote is a package, install the package of an update itself. Packages, the signed release.PackageList of Update,
 	// goes with it.
 	AutoUpdate bool              `json:"auto_update,omitempty"`
 	Packages   *release.Envelope `json:"packages,omitempty"`
@@ -253,6 +253,10 @@ type Status struct {
 	// Updated is the last package of an update that the host installed
 	// itself. Others send none.
 	Updated *Updated `json:"updated,omitempty"`
+	// PackageUpdates says that the host installs the packages of updates
+	// itself where SelfUpdate says so: a Mac, or a Linux machine whose
+	// htc-zygote is a package. Earlier versions send none.
+	PackageUpdates bool `json:"package_updates,omitempty"`
 
 	// Settings are the host's own. An older host sends none.
 	Settings *Settings `json:"settings,omitempty"`
@@ -300,11 +304,11 @@ const (
 	SelfUpdatePackage = "package" // a package manager owns the binary
 	SelfUpdateOff     = "off"     // the owner turned it off
 	// SelfUpdatePackageOn is a package that owns the binary, and that the host
-	// replaces with a newer one itself, as its owner chose. Only a Mac does.
+	// replaces with a newer one itself, as its owner chose: a Mac, or a Linux
+	// machine whose htc-zygote is a deb or an RPM.
 	SelfUpdatePackageOn = "package-on"
 	// SelfUpdatePackageLocal is a package that the host replaces with a newer
 	// one itself because its own settings say so, whatever the service says.
-	// Only a Mac does.
 	SelfUpdatePackageLocal = "package-local"
 )
 

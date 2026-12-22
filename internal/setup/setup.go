@@ -75,6 +75,7 @@ type host struct {
 	root      string
 	self      func() (string, error)
 	owned     func(ctx context.Context, path string) bool
+	format    func(ctx context.Context, path string) string // the kind of package that owns a file, or ""
 	systemctl func(ctx context.Context, args ...string) error
 
 	// On a Mac launchd runs the agent, and only root may be able to change
@@ -84,7 +85,7 @@ type host struct {
 	rootOnly  func(path string) error
 }
 
-var machine = &host{self: os.Executable, owned: ownedByPackage, systemctl: systemctl,
+var machine = &host{self: os.Executable, owned: ownedByPackage, format: packageFormatOf, systemctl: systemctl,
 	mac: onMac, launchctl: launchctl, rootOnly: agent.CheckOwnedByRoot}
 
 func (h *host) path(p string) string { return filepath.Join(h.root, p) }
@@ -113,14 +114,18 @@ func (h *host) local() bool {
 }
 
 // SelfUpdate says whether this program may replace itself. On a Mac only a
-// package replaces it: the agent installs one if the machine's owner turns
-// that on in the service, or ZYGOTE_SELF_UPDATE is True here, unless it is
-// False here.
+// package replaces it, and on Linux a package that looks after it: the agent
+// installs one if the machine's owner turns that on in the service, or
+// ZYGOTE_SELF_UPDATE is True here, unless it is False here. Where the agent
+// cannot install the package, the package manager is left to upgrade it.
 func SelfUpdate(ctx context.Context, cfg *agent.Config) string {
 	if onMac {
-		return macSelfUpdate(cfg)
+		return packageSelfUpdate(cfg)
 	}
 	if Packaged(ctx) {
+		if PackageFormat(ctx) != "" {
+			return packageSelfUpdate(cfg)
+		}
 		return api.SelfUpdatePackage
 	}
 	self, err := os.Executable()
@@ -132,18 +137,6 @@ func SelfUpdate(ctx context.Context, cfg *agent.Config) string {
 		return api.SelfUpdateOff
 	}
 	return api.SelfUpdateOn
-}
-
-// macSelfUpdate is SelfUpdate on a Mac. ZYGOTE_SELF_UPDATE = Auto leaves the
-// choice to the service; True and False make it here.
-func macSelfUpdate(cfg *agent.Config) string {
-	switch {
-	case cfg.SelfUpdate == nil:
-		return api.SelfUpdatePackage
-	case *cfg.SelfUpdate:
-		return api.SelfUpdatePackageLocal
-	}
-	return api.SelfUpdateOff
 }
 
 // Stale says what to do if an update of the program needs files around it that

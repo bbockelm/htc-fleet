@@ -33,20 +33,34 @@ const (
 	installLimit = time.Hour
 )
 
-// Installer replaces the program on a Mac by installing the Mac package of an
-// update, once the machine's owner lets it.
+// Installer replaces the program by installing the package of an update, once
+// the machine's owner lets it: on a Mac the Mac package, which it downloads
+// from the service; on Linux the deb or RPM of the update's version, which the
+// package manager takes from the service's repository.
 type Installer struct {
 	// Version is that of the running program.
 	Version string
 	// Dir holds the package while it is installed, and what is known of the
 	// installation. Only root may change it.
 	Dir string
-	// Check verifies the package's signature. Start starts installing it
-	// apart from this program, which the package replaces, and returns the
-	// ID of the process, which Alive asks about.
+	// Format is release.Deb or release.RPM on Linux, and empty on a Mac.
+	// Arch is the architecture, as Go names it, of the Linux package.
+	Format, Arch string
+	// Check verifies the Mac package's signature. Start starts installing,
+	// apart from this program, which the package replaces: the Mac package
+	// at a path, or the version of the Linux package that
+	// release.PackageVersion gives. It returns the ID of the process, or 0 if
+	// it is not known, which Alive asks about.
 	Check func(ctx context.Context, path string) error
-	Start func(pkg, log, status string) (int, error)
+	Start func(what, log, status string) (int, error)
 	Alive func(pid int) bool
+	// Limit is how long the installation may take; 0 is installLimit.
+	Limit time.Duration
+	// Grace is how long the program may go on after the installation
+	// reported success, until the package's script starts the new version.
+	Grace time.Duration
+
+	succeeded time.Time // when the installation was seen to succeed while this version ran
 
 	pending *installing // the installation that was started, if any
 	loaded  bool        // pending has been read from Dir
@@ -69,28 +83,50 @@ func NewInstaller(version, dir string) *Installer {
 
 func (in *Installer) file(name string) string { return filepath.Join(in.Dir, name) }
 
-// choosePackage decides about an update for a Mac that runs version running
-// and has installed updates up to epoch had. It returns the name and SHA-256
-// of the package to install; nothing if the update is the version that runs;
-// or why the update is refused.
-func choosePackage(u *release.Update, l *release.PackageList, running string, had int) (name, sum, refusal string) {
+func (in *Installer) limit() time.Duration { return cmp.Or(in.Limit, installLimit) }
+
+// installer names what installs the package, for reasons.
+func (in *Installer) installer() string {
+	if in.Format != "" {
+		return "the package manager"
+	}
+	return "the installer"
+}
+
+// choose decides about an update for a machine that has installed updates up
+// to epoch had. It returns the name and SHA-256 of the package to install;
+// nothing if the update is the version that runs; or why the update is
+// refused.
+func (in *Installer) choose(u *release.Update, l *release.PackageList, had int) (name, sum, refusal string) {
 	switch {
-	case u.Version == running:
+	case u.Version == in.Version:
 		return "", "", ""
 	case u.Epoch < had:
 		return "", "", fmt.Sprintf("update %s was withdrawn: its epoch is %d, and this machine has had epoch %d", u.Version, u.Epoch, had)
 	}
-	name = release.MacPackage(u.Version)
-	if l != nil {
+	what := "Mac package"
+	if in.Format == "" {
+		name = release.MacPackage(u.Version)
+	} else {
+		if err := release.CheckPackageVersion(release.PackageVersion(u.Version)); err != nil {
+			return "", "", fmt.Sprintf("update %s has no package that this machine installs: %v", u.Version, err)
+		}
+		name = release.LinuxPackage(in.Format, u.Version, in.Arch)
+		what = "package for this machine"
+		if name != "" {
+			what = "package " + name
+		}
+	}
+	if l != nil && name != "" {
 		if sum, ok := l.Packages[name]; ok {
 			return name, sum, ""
 		}
 	}
-	return "", "", fmt.Sprintf("update %s has no Mac package", u.Version)
+	return "", "", fmt.Sprintf("update %s has no %s", u.Version, what)
 }
 
-// selfUpdate is how the program is updated, as it reports it: on a Mac whose
-// owner lets it, it installs packages itself.
+// selfUpdate is how the program is updated, as it reports it: with an
+// Installer, once the owner lets it, it installs packages itself.
 func (e *engine) selfUpdate(s *State) string {
 	p := e.program
 	switch {
@@ -102,11 +138,11 @@ func (e *engine) selfUpdate(s *State) string {
 	return p.mode
 }
 
-// keepPackage installs, on a Mac whose owner lets it, the package of a signed
+// keepPackage installs, where the owner lets it, the package of a signed
 // update that names another version. It returns why that has not happened.
 func (e *engine) keepPackage(ctx context.Context, d *decision, s *State, v *view) string {
 	p, in := e.program, e.program.Installer
-	if busy, about, why := e.settleInstall(); busy || why != "" {
+	if busy, about, why := e.settleInstall(v); busy || why != "" {
 		if s.Desired == nil || s.Desired.Update == nil || s.Desired.Update.Digest() != about {
 			return "" // the reason is about another update
 		}
@@ -133,7 +169,7 @@ func (e *engine) keepPackage(ctx context.Context, d *decision, s *State, v *view
 			return refuse(err.Error())
 		}
 	}
-	name, sum, why := choosePackage(u, l, in.Version, s.UpdateEpoch)
+	name, sum, why := in.choose(u, l, s.UpdateEpoch)
 	switch {
 	case why != "":
 		return refuse(why)
@@ -184,8 +220,8 @@ func (e *engine) keepPackage(ctx context.Context, d *decision, s *State, v *view
 	return p.err
 }
 
-// install downloads the package, checks it, and starts installing it. If it
-// does not start the installer, it leaves nothing behind.
+// install downloads the Mac package and checks it, and starts installing the
+// package. If it does not start the installer, it leaves nothing behind.
 func (in *Installer) install(ctx context.Context, f *fleet, name string, r *installing, allowed func(context.Context) string) (err error) {
 	if err := in.clear(); err != nil {
 		return err
@@ -198,24 +234,11 @@ func (in *Installer) install(ctx context.Context, f *fleet, name string, r *inst
 	if err := makeDir(in.Dir, 0o700); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(in.Dir, ".download-") // mode 0600
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(file.Name()) }()
-	h := sha256.New()
-	if err := f.download(ctx, api.PackagesPath+name, maxPackageSize, io.MultiWriter(file, h)); err != nil {
-		return errors.Join(err, file.Close())
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != r.SHA256 {
-		return errors.Join(fmt.Errorf("the download is not what was signed: its SHA-256 is %s, not %s", got, r.SHA256), file.Close())
-	}
-	pkg := in.file(name)
-	if err := errors.Join(syncFile(file), file.Close(), os.Rename(file.Name(), pkg)); err != nil {
-		return err
-	}
-	if err := in.Check(ctx, pkg); err != nil {
-		return errBadProgram{err}
+	what := release.PackageVersion(r.Version)
+	if in.Format == "" {
+		if what, err = in.download(ctx, f, name, r); err != nil {
+			return err
+		}
 	}
 	if mode := allowed(ctx); !api.InstallsPackages(mode) {
 		return modeError(mode)
@@ -224,9 +247,9 @@ func (in *Installer) install(ctx context.Context, f *fleet, name string, r *inst
 	if err := writeJSON(in.file("installing.json"), r); err != nil {
 		return err
 	}
-	pid, err := in.Start(pkg, in.file("installer.log"), in.file("installer.status"))
+	pid, err := in.Start(what, in.file("installer.log"), in.file("installer.status"))
 	if err != nil {
-		return fmt.Errorf("could not start the installer: %w", err)
+		return fmt.Errorf("could not start %s: %w", in.installer(), err)
 	}
 	// The installer runs now, whatever happens here. Without its process ID
 	// on disk, a restart waits for its status alone.
@@ -235,10 +258,35 @@ func (in *Installer) install(ctx context.Context, f *fleet, name string, r *inst
 	return nil
 }
 
+// download downloads the Mac package into Dir and checks it. It returns the
+// file.
+func (in *Installer) download(ctx context.Context, f *fleet, name string, r *installing) (string, error) {
+	file, err := os.CreateTemp(in.Dir, ".download-") // mode 0600
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(file.Name()) }()
+	h := sha256.New()
+	if err := f.download(ctx, api.PackagesPath+name, maxPackageSize, io.MultiWriter(file, h)); err != nil {
+		return "", errors.Join(err, file.Close())
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != r.SHA256 {
+		return "", errors.Join(fmt.Errorf("the download is not what was signed: its SHA-256 is %s, not %s", got, r.SHA256), file.Close())
+	}
+	pkg := in.file(name)
+	if err := errors.Join(syncFile(file), file.Close(), os.Rename(file.Name(), pkg)); err != nil {
+		return "", err
+	}
+	if err := in.Check(ctx, pkg); err != nil {
+		return "", errBadProgram{err}
+	}
+	return pkg, nil
+}
+
 // settleInstall finds out how an installation that was started has ended.
 // It reports whether it still runs, or why it did not work, and the digest
 // of the update.
-func (e *engine) settleInstall() (busy bool, about, why string) {
+func (e *engine) settleInstall(v *view) (busy bool, about, why string) {
 	in := e.program.Installer
 	if !in.loaded {
 		in.loaded = true
@@ -255,6 +303,11 @@ func (e *engine) settleInstall() (busy bool, about, why string) {
 		return false, "", ""
 	}
 	code, done := in.exitCode()
+	if !done || code != 0 || r.Version == in.Version {
+		in.succeeded = time.Time{}
+	} else if in.succeeded.IsZero() {
+		in.succeeded = time.Now()
+	}
 	switch {
 	case r.Version == in.Version:
 		e.save(func(s *State) {
@@ -263,13 +316,17 @@ func (e *engine) settleInstall() (busy bool, about, why string) {
 		})
 		e.trail.record(auditUpdateInstalled, audit.AppEvent{Subject: r.Digest, Details: map[string]any{"Version": r.Version, "Epoch": r.Epoch, "SHA256": r.SHA256}})
 		e.log.Info("the package of an update is installed", "version", r.Version)
-	case !done && (r.PID == 0 || in.Alive(r.PID)) && time.Since(r.Started) < installLimit:
+	case !done && (r.PID == 0 || in.Alive(r.PID)) && time.Since(r.Started) < in.limit():
+		v.again(in.limit() - time.Since(r.Started))
 		return true, r.Digest, ""
 	case !done:
-		why = "the installer did not finish"
+		why = in.installer() + " did not finish"
 	case code != 0:
 		log, _ := os.ReadFile(in.file("installer.log"))
-		why = "the installer failed" + cmp.Or(lastLine(string(log)), fmt.Sprintf(" with status %d", code))
+		why = in.installer() + " failed" + cmp.Or(lastLine(string(log)), fmt.Sprintf(" with status %d", code))
+	case time.Since(in.succeeded) < in.Grace:
+		v.again(in.Grace - time.Since(in.succeeded))
+		return true, r.Digest, ""
 	default:
 		why = "it was installed, but version " + in.Version + " still runs"
 	}

@@ -138,3 +138,32 @@ func TestPackageListValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestPackageVersionForm(t *testing.T) {
+	for _, v := range []string{"v1.2.3", "v1.2.3-rc1", "v0.1.0-rc.19", "v1.2.3-5-gabc1234-dirty", "abc1234"} {
+		if err := CheckPackageVersion(PackageVersion(v)); err != nil {
+			t.Errorf("%s: %v", v, err)
+		}
+	}
+	for _, v := range []string{"", "1.2.3", "-1.2.3-1", "1.2.3-1 x", "1.2.3-1;x", "1.2.3-1\n", "1:1.2.3-1", "1.2.3-1~rc1", "1.2.3-1+b1",
+		"1.2.3-$(id)", "1.2.3-1*", "a.2.3-1", "1.2.3--1", "1.2.3-.1", "1.2.3.4.5-1", "1.2.3-" + strings.Repeat("1", 101), PackageVersion("v1.2.3+meta")} {
+		if err := CheckPackageVersion(v); err == nil {
+			t.Errorf("%q passes", v)
+		}
+	}
+}
+
+func TestLinuxPackage(t *testing.T) {
+	for _, c := range []struct{ format, version, arch, want string }{
+		{Deb, "v1.2.3", "amd64", "htc-zygote_1.2.3-1_amd64.deb"},
+		{Deb, "v1.2.3-rc.1", "arm64", "htc-zygote_1.2.3-0.rc.1_arm64.deb"},
+		{RPM, "v1.2.3", "amd64", "htc-zygote-1.2.3-1.x86_64.rpm"},
+		{RPM, "v1.2.3", "arm64", "htc-zygote-1.2.3-1.aarch64.rpm"},
+		{RPM, "v1.2.3", "riscv64", ""},
+		{"pkg", "v1.2.3", "arm64", ""},
+	} {
+		if got := LinuxPackage(c.format, c.version, c.arch); got != c.want {
+			t.Errorf("%+v: got %q", c, got)
+		}
+	}
+}

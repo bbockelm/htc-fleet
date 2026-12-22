@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 // UpdateFile is update.json: the signed update, which hosts are sent as it
@@ -57,6 +58,62 @@ func (l *PackageList) Validate() error {
 
 // MacPackage is the file name of the Mac package of a version.
 func MacPackage(version string) string { return "htc-mac-" + version + ".pkg" }
+
+// The kinds of Linux package.
+const (
+	Deb = "deb"
+	RPM = "rpm"
+)
+
+// PackageVersion is the version and release that packaging/version.sh gives
+// the packages built from a git describe: v1.2.3 is 1.2.3-1, v1.2.3-rc1 is
+// 1.2.3-0.rc1, and abc1234 is 0.0.0-0.abc1234.
+func PackageVersion(describe string) string {
+	v := strings.TrimPrefix(describe, "v")
+	tag, rest, _ := strings.Cut(v, "-")
+	if rest != "" {
+		rest = "-" + rest
+	}
+	if tag == "" || strings.Trim(tag, "0123456789.") != "" {
+		tag, rest = "0.0.0", "-"+v
+	}
+	if rest == "" {
+		return tag + "-1"
+	}
+	return tag + "-0" + strings.ReplaceAll(rest, "-", ".")
+}
+
+// packageVersion is the form of PackageVersion that a host passes to its
+// package manager.
+var packageVersion = regexp.MustCompile(`^[0-9]{1,9}(\.[0-9]{1,9}){0,3}-[0-9][0-9A-Za-z.]{0,99}$`)
+
+// CheckPackageVersion reports whether a package's version and release, as
+// PackageVersion gives them, are of the form that hosts install.
+func CheckPackageVersion(v string) error {
+	if !packageVersion.MatchString(v) {
+		return fmt.Errorf("%q is not a version of a package of htc-zygote", v)
+	}
+	return nil
+}
+
+// rpmArch is how RPMs name the architectures that Go calls amd64 and arm64.
+var rpmArch = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}
+
+// LinuxPackage is the file name of the package of htc-zygote of a version,
+// for a kind of package and an architecture as Go names it, as nfpm writes
+// it. It is empty for any other kind or architecture.
+func LinuxPackage(format, version, arch string) string {
+	v := PackageVersion(version)
+	switch {
+	case rpmArch[arch] == "":
+		return ""
+	case format == Deb:
+		return "htc-zygote_" + v + "_" + arch + ".deb"
+	case format == RPM:
+		return "htc-zygote-" + v + "." + rpmArch[arch] + ".rpm"
+	}
+	return ""
+}
 
 // SignUpdateFile signs u and, if there are any, the packages that belong to
 // it, by file name and SHA-256.

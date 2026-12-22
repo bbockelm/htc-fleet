@@ -51,9 +51,10 @@ type Program struct {
 	Mode func(context.Context) string
 	// Notice is what is wrong with the installation, for the service.
 	Notice string
-	// Installer, on a Mac, installs packages of updates once the owner lets
-	// it. Mode is then api.SelfUpdatePackage, or api.SelfUpdateOff if this
-	// machine forbids it.
+	// Installer, on a Mac or where htc-zygote is a Linux package, installs
+	// packages of updates once the owner lets it. Mode is then
+	// api.SelfUpdatePackage, api.SelfUpdatePackageLocal if this machine turns
+	// it on, or api.SelfUpdateOff if this machine forbids it.
 	Installer *Installer
 
 	mode     string

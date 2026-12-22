@@ -12,6 +12,19 @@ import (
 	"github.com/bbockelm/htc-fleet/release"
 )
 
+// The names that hosts look for in the list of an update are those that the
+// service reads.
+func TestLinuxPackageNames(t *testing.T) {
+	for _, format := range []string{Deb, RPM} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			name := release.LinuxPackage(format, "v1.2.3-rc.4", arch)
+			if p := ParsePackageName(name); p == nil || p.Format != format || p.Arch != arch || p.Version != "1.2.3-0.rc.4" {
+				t.Errorf("%s: %+v", name, p)
+			}
+		}
+	}
+}
+
 func TestParsePackageName(t *testing.T) {
 	for name, want := range map[string]*Package{
 		"htc-zygote_1.2.3-1_amd64.deb":                    {Format: Deb, Arch: "amd64", Version: "1.2.3-1"},

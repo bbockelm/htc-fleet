@@ -26,8 +26,8 @@ const PackagesDir = "packages"
 
 // The kinds of package.
 const (
-	Deb = "deb"
-	RPM = "rpm"
+	Deb = release.Deb
+	RPM = release.RPM
 	Pkg = "pkg"
 	MSI = "msi"
 )
@@ -63,23 +63,8 @@ func ParsePackageName(name string) *Package {
 	return nil
 }
 
-// PackageVersion is the version and release that packaging/version.sh gives
-// the packages built from a git describe: v1.2.3 is 1.2.3-1, v1.2.3-rc1 is
-// 1.2.3-0.rc1, and abc1234 is 0.0.0-0.abc1234.
-func PackageVersion(describe string) string {
-	v := strings.TrimPrefix(describe, "v")
-	tag, rest, _ := strings.Cut(v, "-")
-	if rest != "" {
-		rest = "-" + rest
-	}
-	if tag == "" || strings.Trim(tag, "0123456789.") != "" {
-		tag, rest = "0.0.0", "-"+v
-	}
-	if rest == "" {
-		return tag + "-1"
-	}
-	return tag + "-0" + strings.ReplaceAll(rest, "-", ".")
-}
+// PackageVersion is release.PackageVersion.
+func PackageVersion(describe string) string { return release.PackageVersion(describe) }
 
 // Packages returns the packages in the directory PackagesDir beside the
 // builds, sorted by format and architecture: those of the version that the

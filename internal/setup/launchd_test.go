@@ -26,7 +26,7 @@ func TestMacSelfUpdate(t *testing.T) {
 		"true":  {&yes, api.SelfUpdatePackageLocal},
 		"false": {&no, api.SelfUpdateOff},
 	} {
-		if got := macSelfUpdate(&agent.Config{SelfUpdate: c.set}); got != c.want {
+		if got := packageSelfUpdate(&agent.Config{SelfUpdate: c.set}); got != c.want {
 			t.Errorf("%s: got %q, want %q", name, got, c.want)
 		}
 	}
