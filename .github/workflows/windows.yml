@@ -97,8 +97,6 @@ jobs:
           dotnet tool install --global wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
-          wix extension add -g WixToolset.Bal.wixext/5.0.2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           windows/msi/build.ps1 -Version 0.0.1 -Setup -Out bin/packages
           Get-ChildItem bin/packages | Format-Table Name, Length
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,10 +1,10 @@
 # Builds htc-fleet-wsl-VERSION-x64-unsigned.msi from what "make windows" put in
 # bin\windows: htc-wsl.exe and htc-fleet-wsl.tar.gz. With -Setup it also builds
 # the setup program around it, htc-fleet-setup-VERSION-x64-unsigned.exe, with
-# the release keys of keys\ci.pub and keys\offline.pub. Needs WiX 5, and for
-# -Setup its extension for bundles:
+# the release keys of keys\ci.pub and keys\offline.pub. Needs WiX 5.0.2:
 #   dotnet tool install --global wix --version 5.0.2
-#   wix extension add -g WixToolset.Bal.wixext/5.0.2
+# For -Setup it adds WiX's extension for bundles, of the same version, to the
+# user's cache of extensions.
 #
 #   windows\msi\build.ps1 -Version 1.2.3 [-Setup] [-BinDir bin\windows] [-Out DIR]
 param(
@@ -16,6 +16,12 @@ param(
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Join-Path $here '..\..'
+
+$wixVersion = '5.0.2'
+$wix = "$(wix --version)"
+if ($LASTEXITCODE -ne 0 -or $wix -notmatch "^$([regex]::Escape($wixVersion))(\+|$)") {
+    throw "this needs WiX $wixVersion, not $wix`: dotnet tool install --global wix --version $wixVersion"
+}
 
 # An MSI's version is three numbers: the first two below 256, the third below 65536.
 $found = [regex]::Match($Version, '^v?(\d+)\.(\d+)\.(\d+)')
@@ -42,8 +48,17 @@ if (-not $Setup) { return }
 
 $keys = @(Get-Content (Join-Path $root 'keys\ci.pub'), (Join-Path $root 'keys\offline.pub') |
     ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ','
+# WiX's extension for bundles. Its file is not named after its package, so
+# wix build cannot find it by the package's name: it gets the file's path.
+wix extension add -g "WixToolset.Bal.wixext/$wixVersion"
+if ($LASTEXITCODE -ne 0) { throw "wix extension add failed with $LASTEXITCODE" }
+$cache = if ($env:WIX_EXTENSIONS) { $env:WIX_EXTENSIONS } else { $env:USERPROFILE }
+$balDir = Join-Path $cache ".wix\extensions\WixToolset.Bal.wixext\$wixVersion\wixext5"
+$bal = @(Get-ChildItem $balDir -Filter '*.wixext.dll')
+if ($bal.Count -ne 1) { throw "$balDir has $($bal.Count) extensions, not one" }
+
 $exe = Join-Path $Out "htc-fleet-setup-$Version-x64-unsigned.exe"
-wix build -arch x64 -ext WixToolset.Bal.wixext -d "Version=$msiVersion" -d "BinDir=$BinDir" -d "Msi=$msi" -d "ReleaseKeys=$keys" `
+wix build -arch x64 -ext $bal[0].FullName -d "Version=$msiVersion" -d "BinDir=$BinDir" -d "Msi=$msi" -d "ReleaseKeys=$keys" `
     -d "Theme=$(Join-Path $here 'setup-theme.xml')" `
     -o $exe (Join-Path $here 'htc-fleet-setup.wxs')
 if ($LASTEXITCODE -ne 0) { throw "wix build of the setup program failed with $LASTEXITCODE" }

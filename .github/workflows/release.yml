@@ -494,8 +494,6 @@ jobs:
           dotnet tool install --global wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
-          wix extension add -g WixToolset.Bal.wixext/5.0.2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           windows/msi/build.ps1 -Version $env:VERSION -Setup -Out windows-msi
       - name: Sign (not yet)
         shell: pwsh
