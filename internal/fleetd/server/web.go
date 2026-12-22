@@ -139,7 +139,8 @@ type webMacPackage struct {
 	Signed  bool   `json:"signed"`
 }
 
-// webWindows is htc-fleet for Windows, and the command that installs it.
+// webWindows is htc-fleet for Windows: the MSI, the command that installs
+// it, and the setup program around it.
 type webWindows struct {
 	Install string `json:"install"`
 	Name    string `json:"name"`
@@ -147,6 +148,15 @@ type webWindows struct {
 	SHA256  string `json:"sha256"`
 	URL     string `json:"url"`
 	Signed  bool   `json:"signed"`
+	// Setup is nil if the service has no setup program.
+	Setup *webSetup `json:"setup,omitempty"`
+}
+
+// webSetup is the setup program for Windows.
+type webSetup struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	URL    string `json:"url"`
 }
 
 // webPackage is a package of htc-zygote that machines may install.
@@ -197,6 +207,9 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 		if msi, _, why := s.windowsScript(); why == "" {
 			out.Windows = &webWindows{Install: "irm " + s.cfg.PublicURL + "/install.ps1 | iex", Name: msi.Name, Version: version.Version,
 				SHA256: msi.SHA256, URL: s.cfg.PublicURL + packagesPath + msi.Name, Signed: m.Signed}
+			if setup := s.windowsSetup(); setup != nil {
+				out.Windows.Setup = &webSetup{Name: setup.Name, SHA256: setup.SHA256, URL: s.cfg.PublicURL + packagesPath + setup.Name}
+			}
 		}
 	}
 	if q.staff {

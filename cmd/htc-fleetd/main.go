@@ -379,12 +379,15 @@ func checkBuilds(cfg *config.Config) error {
 	}
 	if w := builds.Windows(); w != nil {
 		checkInstaller(set, "MSI", w.Name, w.SHA256)
+		if w.Setup != nil {
+			checkInstaller(set, "setup program", w.Setup.Name, w.Setup.SHA256)
+		}
 	}
 	return nil
 }
 
-// checkInstaller says whether the Mac package or the MSI that this program
-// was built with is beside the builds.
+// checkInstaller says whether the Mac package, the MSI or the setup program
+// that this program was built with is beside the builds.
 func checkInstaller(set *builds.Set, what, name, sum string) {
 	p, err := set.Installer(name, sum)
 	switch {

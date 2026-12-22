@@ -104,6 +104,24 @@ func (s *Server) windowsPackage() (*builds.Package, string) {
 	return msi, ""
 }
 
+// windowsSetup returns the setup program that this program was built with,
+// if it is beside the builds and the MSI is offered.
+func (s *Server) windowsSetup() *builds.Package {
+	if s.windows == nil || s.windows.Setup == nil {
+		return nil
+	}
+	if msi, _ := s.windowsPackage(); msi == nil {
+		return nil
+	}
+	name := s.windows.Setup.Name
+	p, err := s.builds.Installer(name, s.windows.Setup.SHA256)
+	if p == nil && err == nil {
+		err = errors.New("it is not beside the builds")
+	}
+	s.installerProblem(builds.Exe, "the setup program for Windows is not offered", name, err)
+	return p
+}
+
 // macPackage returns the Mac package that this service serves, and whether
 // it is signed: the one that the update lists, or else the one that this
 // program was built with. It is nil if neither is beside the builds.
@@ -130,8 +148,8 @@ func (s *Server) listedMacPackage() *builds.Package {
 	return p
 }
 
-// installerProblem logs a problem with the Mac package or the MSI when it is
-// not the one it logged last for that kind.
+// installerProblem logs a problem with the Mac package, the MSI or the setup
+// program when it is not the one it logged last for that kind.
 func (s *Server) installerProblem(kind, what, name string, err error) {
 	problem := ""
 	if err != nil {
@@ -156,8 +174,8 @@ func (s *Server) installerProblem(kind, what, name string, err error) {
 	}
 }
 
-// installerFile returns the Mac package or the MSI of that name that this
-// service serves, or nil.
+// installerFile returns the Mac package, the MSI or the setup program of
+// that name that this service serves, or nil.
 func (s *Server) installerFile(name string) *builds.Package {
 	if p := s.listedMacPackage(); p != nil && p.Name == name {
 		return p
@@ -166,6 +184,9 @@ func (s *Server) installerFile(name string) *builds.Package {
 		return p
 	}
 	if p, _ := s.windowsPackage(); p != nil && p.Name == name {
+		return p
+	}
+	if p := s.windowsSetup(); p != nil && p.Name == name {
 		return p
 	}
 	return nil
@@ -251,14 +272,14 @@ func (s *Server) packages() []*builds.Package {
 }
 
 // downloadPackage serves the packages and their digests. It serves only the
-// files that Packages names, and the Mac package and the MSI that
-// installerFile finds.
+// files that Packages names, and the Mac package, the MSI and the setup
+// program that installerFile finds.
 func (s *Server) downloadPackage(w http.ResponseWriter, r *http.Request, _ *request) {
 	if !s.downloadAllowed(w, r) {
 		return
 	}
 	w = newMoving(w, s)
-	if file := r.PathValue("file"); strings.HasSuffix(file, ".pkg") || strings.HasSuffix(file, ".msi") {
+	if file := r.PathValue("file"); strings.HasSuffix(file, ".pkg") || strings.HasSuffix(file, ".msi") || strings.HasSuffix(file, ".exe") {
 		p := s.installerFile(file)
 		if p == nil {
 			http.Error(w, "This service offers no such package.", http.StatusNotFound)

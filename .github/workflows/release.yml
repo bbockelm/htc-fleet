@@ -478,6 +478,8 @@ jobs:
     outputs:
       name: ${{ steps.digest.outputs.name }}
       sha256: ${{ steps.digest.outputs.sha256 }}
+      setup-name: ${{ steps.digest.outputs.setup-name }}
+      setup-sha256: ${{ steps.digest.outputs.setup-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -511,6 +513,7 @@ jobs:
           if ($exe.Count -ne 1) { throw "$($exe.Count) setup programs" }
           $exeSum = (Get-FileHash -Algorithm SHA256 $exe[0].FullName).Hash.ToLowerInvariant()
           "$exeSum  $($exe[0].Name)`n" | Set-Content -NoNewline -Encoding ascii ($exe[0].FullName + '.sha256')
+          "setup-name=$($exe[0].Name)", "setup-sha256=$exeSum" | Add-Content -Encoding utf8 $env:GITHUB_OUTPUT
           $files = foreach ($f in 'htc-wsl.exe', 'htc-fleet-wsl.tar.gz') {
             "$((Get-FileHash -Algorithm SHA256 "bin/windows/$f").Hash.ToLowerInvariant())  $f"
           }
@@ -661,9 +664,9 @@ jobs:
           retention-days: 30
 
   # htc-fleetd serves the release's Mac package, the signed one or, until
-  # MACOS_SIGNING is true, the unsigned one, and the MSI: the single files
-  # embed them, and the packages and the image hold them. publish attaches
-  # them to the release too.
+  # MACOS_SIGNING is true, the unsigned one, and the MSI and the setup
+  # program: the single files embed them, and the packages and the image hold
+  # them. publish attaches them to the release too.
   package:
     name: Build and package
     needs: [build, web, sign, rehearse-sign, mac-stage, mac-sign, windows-msi]
@@ -773,11 +776,13 @@ jobs:
             echo "INSTALLERS=$NAME=$SHA256"
           } >> "$GITHUB_ENV"
       - id: windows
-        name: Choose the Windows MSI
+        name: Choose the Windows MSI and setup program
         env:
           RESULT: ${{ needs.windows-msi.result }}
           NAME: ${{ needs.windows-msi.outputs.name }}
           SHA256: ${{ needs.windows-msi.outputs.sha256 }}
+          SETUP_NAME: ${{ needs.windows-msi.outputs.setup-name }}
+          SETUP_SHA256: ${{ needs.windows-msi.outputs.setup-sha256 }}
         run: |
           set -euo pipefail
           if [ "$RESULT" != success ]; then
@@ -786,28 +791,34 @@ jobs:
           fi
           [ "$NAME" = "htc-fleet-wsl-$VERSION-x64-unsigned.msi" ]
           [[ $SHA256 =~ ^[0-9a-f]{64}$ ]]
+          [ "$SETUP_NAME" = "htc-fleet-setup-$VERSION-x64-unsigned.exe" ]
+          [[ $SETUP_SHA256 =~ ^[0-9a-f]{64}$ ]]
           echo "artifact=windows-msi" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.windows.outputs.artifact != ''
         with:
           name: windows-msi
           path: dist/installers/windows
-      - name: Check the Windows MSI
+      - name: Check the Windows MSI and setup program
         if: steps.windows.outputs.artifact != ''
         env:
           NAME: ${{ needs.windows-msi.outputs.name }}
           SHA256: ${{ needs.windows-msi.outputs.sha256 }}
+          SETUP_NAME: ${{ needs.windows-msi.outputs.setup-name }}
+          SETUP_SHA256: ${{ needs.windows-msi.outputs.setup-sha256 }}
         run: |
           set -euo pipefail
           echo "$SHA256  dist/installers/windows/$NAME" | sha256sum -c -
+          echo "$SETUP_SHA256  dist/installers/windows/$SETUP_NAME" | sha256sum -c -
           {
             echo "WINDOWS_PACKAGE=dist/installers/windows/$NAME"
             echo "WINDOWS_PACKAGE_SIGNED=false"
-            echo "INSTALLERS=${INSTALLERS:+$INSTALLERS }$NAME=$SHA256"
+            echo "WINDOWS_SETUP=dist/installers/windows/$SETUP_NAME"
+            echo "INSTALLERS=${INSTALLERS:+$INSTALLERS }$NAME=$SHA256 $SETUP_NAME=$SETUP_SHA256"
           } >> "$GITHUB_ENV"
       # The tests require exactly these in what is built.
       - id: installers
-        name: Name the Mac package and the MSI
+        name: Name the Mac package, the MSI and the setup program
         run: echo "installers=${INSTALLERS:-}" >> "$GITHUB_OUTPUT"
       - name: Build
         run: |

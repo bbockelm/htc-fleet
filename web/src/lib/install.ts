@@ -1,4 +1,4 @@
-import type { Agent, MacPackage, MachineFacts, Session, ZygotePackage } from './api';
+import type { Agent, MacPackage, MachineFacts, Session, WindowsPackage, WindowsSetup, ZygotePackage } from './api';
 
 // packagedProgram is where the package puts htc-zygote. The installer's
 // program may come first in root's PATH.
@@ -96,6 +96,20 @@ export function macConnectLink(service: string): string {
 // macSteps download the Mac package, install it and connect it.
 export function macSteps(service: string, mac: MacPackage): Step[] {
   return [...macInstall(mac), ...connectSteps(service, macProgram, macProgram)];
+}
+
+// windowsSilent is the command line that installs the setup program without
+// a window, for IT's tools, which run it as an administrator. It exits with
+// 3010 when Windows must restart to finish.
+export function windowsSilent(service: string, setup: WindowsSetup): string {
+  return `${setup.name} SERVICE=${service} /quiet /norestart`;
+}
+
+// windowsMSI is the command line that installs the MSI alone, with this
+// service's address and the release keys that it trusts. It needs WSL
+// installed for every account first.
+export function windowsMSI(service: string, keys: string[], windows: WindowsPackage): string {
+  return `msiexec /i ${windows.name} /qn FLEETD_URL=${service} FLEET_RELEASE_KEYS="${keys.join(',')}"`;
 }
 
 // Upgrade is how a person brings a machine's htc-zygote to the version that

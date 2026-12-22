@@ -58,8 +58,8 @@ type Options struct {
 	tools              *repoTools
 	releasePackageKeys []keys.PackageKey
 	repoKeyBits        int
-	// mac and windows replace the Mac package and the MSI that the program
-	// was built with, in tests.
+	// mac and windows replace the Mac package, and the MSI and the setup
+	// program, that the program was built with, in tests.
 	mac     *builds.MacPackage
 	windows *builds.WindowsPackage
 	// pages replace the web interface that the program was built with, in
@@ -150,8 +150,8 @@ type Server struct {
 	update   atomic.Pointer[updateState]
 	updating sync.Mutex // held while the update is read or offered
 	// packagesProblem is the last problem with the packages that was
-	// logged, and installerProblems those with the Mac package and the MSI,
-	// by kind.
+	// logged, and installerProblems those with the Mac package, the MSI and
+	// the setup program, by kind.
 	packagesMu        sync.Mutex
 	packagesProblem   string
 	installerProblems map[string]string
@@ -294,6 +294,9 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 			s.log.Info("Windows PCs are not offered an installation", "reason", why)
 		} else {
 			s.log.Info("Windows PCs are offered an installation", "package", s.windows.Name, "signed", s.windows.Signed)
+		}
+		if setup := s.windowsSetup(); setup != nil {
+			s.log.Info("Windows PCs are offered the setup program", "package", setup.Name)
 		}
 	}
 	files, err := webui.Export()

@@ -142,10 +142,11 @@ func TestEmbedded_Packages(t *testing.T) {
 	}
 }
 
-// FLEETD_TEST_INSTALLERS names the Mac package and the MSI that must be
-// compiled in, as NAME=SHA256 separated by spaces, or is "none". They must be
-// served, nothing else may be compiled in with them, and the files of
-// FLEETD_TEST_ZYGOTE_DIR's PackagesDir, if it is set, must hold them too.
+// FLEETD_TEST_INSTALLERS names the Mac package, the MSI and the setup program
+// that must be compiled in, as NAME=SHA256 separated by spaces, or is "none".
+// They must be served, nothing else may be compiled in with them, and the
+// files of FLEETD_TEST_ZYGOTE_DIR's PackagesDir, if it is set, must hold them
+// too.
 func TestEmbedded_Installers(t *testing.T) {
 	spec := os.Getenv("FLEETD_TEST_INSTALLERS")
 	if spec == "" {
@@ -155,8 +156,8 @@ func TestEmbedded_Installers(t *testing.T) {
 	if spec != "none" {
 		for _, f := range strings.Fields(spec) {
 			name, digest, ok := strings.Cut(f, "=")
-			if !ok || ParseMac(name, digest, false) == nil && ParseWindows(name, digest, false) == nil {
-				t.Fatalf("FLEETD_TEST_INSTALLERS: %q is not NAME=SHA256 of a Mac package or an MSI", f)
+			if !ok || ParseMac(name, digest, false) == nil && ParseWindows(name, digest, false) == nil && ParseWindowsSetup(name, digest) == nil {
+				t.Fatalf("FLEETD_TEST_INSTALLERS: %q is not NAME=SHA256 of a Mac package, an MSI or a setup program", f)
 			}
 			want[name] = digest
 		}

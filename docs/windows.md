@@ -8,10 +8,11 @@ distribution of its own, `htc-fleet`, and leave when somebody comes back.
 This needs Windows 11, version 22H2 or later, x64, with virtualization on in
 the firmware ([how](https://aka.ms/enablevirtualization)).
 
-Run the setup program, `htc-fleet-setup-VERSION-x64-unsigned.exe`, which
-each release of htc-fleet has. It is not signed yet, so Windows may warn
-before it runs it: click More info, then Run anyway. Windows asks for an
-administrator. Type the fleet's address, such as
+Download the setup program, `htc-fleet-setup-VERSION-x64-unsigned.exe`, from
+the fleet's Add a machine page, which shows the fleet's address too; each
+release of htc-fleet has it as well. It is not signed yet, so Windows may
+warn before it runs it: click More info, then Run anyway. Windows asks for an
+administrator. Paste or type the fleet's address, such as
 `https://fleet.example.org`, and click Install. Setup installs WSL if it is missing, or if it is
 installed only for you from the Microsoft Store, and turns on Virtual Machine
 Platform; if Windows must restart, setup carries on after you sign in again.
@@ -26,7 +27,8 @@ Or, in PowerShell, run as administrator:
 irm https://fleet.example.org/install.ps1 | iex
 ```
 
-The Add a machine page shows the line with its own address. The script does
+The Add a machine page shows the line with its own address, under Use
+PowerShell instead. The script does
 what setup does, then shows an address and a code: open the address on any
 device, sign in, and check that the code and the PC are yours. Run the same
 line again to upgrade.
@@ -93,7 +95,9 @@ htc-fleet-setup-1.2.3-x64-unsigned.exe /uninstall /quiet
 
 It exits with 3010 when Windows must restart for WSL, and carries on after
 the restart, once an administrator signs in. For Intune or Configuration
-Manager, the package inside it installs silently too, once WSL is there:
+Manager, the package inside it installs silently too, once WSL is there. The
+Add a machine page shows both command lines, with the fleet's address and
+keys, under For IT:
 
 ```
 msiexec /i htc-fleet-wsl-1.2.3-x64-unsigned.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...

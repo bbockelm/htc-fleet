@@ -14,7 +14,8 @@ import (
 )
 
 // staged holds htc-zygote-linux-<arch>.gz files and update.json, and in
-// PackagesDir the Mac package and the MSI, if they are there.
+// PackagesDir the Mac package, the MSI and the setup program, if they are
+// there.
 //
 //go:embed staged
 var staged embed.FS

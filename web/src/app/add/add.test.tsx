@@ -69,6 +69,8 @@ const commands = () =>
     .queryAllByRole('listitem')
     .map((li) => li.querySelector('pre')?.textContent)
     .filter((c) => c !== undefined);
+// lines are all the lines with a Copy button, in order.
+const lines = () => Array.from(document.querySelectorAll('pre'), (p) => p.textContent);
 
 describe('the Add a machine page', () => {
   it('offers the installer first, and the packages beside it', async () => {
@@ -217,10 +219,50 @@ describe('the Add a machine page', () => {
     expect(screen.queryByRole('radio', { name: /macOS/ })).not.toBeInTheDocument();
   });
 
-  const windows = (signed: boolean): WindowsPackage => {
+  const windows = (signed: boolean, withSetup = false): WindowsPackage => {
     const name = `htc-fleet-wsl-v1.2.3-x64${signed ? '' : '-unsigned'}.msi`;
-    return { install: `irm ${service}/install.ps1 | iex`, name, version: 'v1.2.3', sha256: sum('f'), url: `${releases}/${name}`, signed };
+    const setup = `htc-fleet-setup-v1.2.3-x64${signed ? '' : '-unsigned'}.exe`;
+    return {
+      install: `irm ${service}/install.ps1 | iex`,
+      name,
+      version: 'v1.2.3',
+      sha256: sum('f'),
+      url: `${releases}/${name}`,
+      signed,
+      ...(withSetup && { setup: { name: setup, sha256: sum('9'), url: `${releases}/${setup}` } }),
+    };
   };
+
+  it('offers Windows PCs the setup program, with the address to paste into it', async () => {
+    await show({ ...base, install: script, arches: ['amd64'], windows: windows(true, true) });
+    fireEvent.click(await screen.findByRole('radio', { name: 'Windows 11' }));
+    expect(screen.getByText(/To upgrade, run a newer setup program from this page/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Download for Windows' })).toHaveAttribute('href', `${releases}/htc-fleet-setup-v1.2.3-x64.exe`);
+    expect(lines()).toEqual([
+      service,
+      `irm ${service}/install.ps1 | iex`,
+      `htc-fleet-setup-v1.2.3-x64.exe SERVICE=${service} /quiet /norestart`,
+      `msiexec /i htc-fleet-wsl-v1.2.3-x64.msi /qn FLEETD_URL=${service} FLEET_RELEASE_KEYS="${keys.join(',')}"`,
+    ]);
+    expect(screen.getByRole('link', { name: 'htc-fleet-wsl-v1.2.3-x64.msi' })).toHaveAttribute('href', `${releases}/htc-fleet-wsl-v1.2.3-x64.msi`);
+    expect(screen.getByText(/Requires Windows 11, version 22H2 or later/)).toBeInTheDocument();
+    expect(screen.queryByText(/unsigned|More info/i)).not.toBeInTheDocument();
+  });
+
+  it('tells staff how to run an unsigned setup program', async () => {
+    await show({ ...base, staff: true, install: script, arches: ['amd64'], windows: windows(false, true) });
+    fireEvent.click(await screen.findByRole('radio', { name: 'Windows 11 (unsigned)' }));
+    expect(screen.getByText('Staff only')).toBeInTheDocument();
+    expect(screen.getByText(/click More info, then Run anyway/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Download for Windows' })).toHaveAttribute('href', `${releases}/htc-fleet-setup-v1.2.3-x64-unsigned.exe`);
+  });
+
+  it('offers the MSI alone only with the keys that the service trusts', async () => {
+    await show({ ...base, release_keys: [], install: script, arches: ['amd64'], windows: windows(true, true) });
+    fireEvent.click(await screen.findByRole('radio', { name: 'Windows 11' }));
+    expect(lines().some((c) => c.startsWith('msiexec'))).toBe(false);
+    expect(screen.queryByRole('link', { name: 'htc-fleet-wsl-v1.2.3-x64.msi' })).not.toBeInTheDocument();
+  });
 
   it('offers Windows PCs one command', async () => {
     await show({ ...base, install: script, arches: ['amd64'], windows: windows(true) });

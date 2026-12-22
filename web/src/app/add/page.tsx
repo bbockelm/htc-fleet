@@ -6,7 +6,7 @@ import { CopyLine, Steps } from '@/components/CopyLine';
 import { Card, Notice, Page, SignedElsewhere, StaffOnly } from '@/components/ui';
 import type { MacPackage, Session, WindowsPackage, ZygotePackage } from '@/lib/api';
 import { useSession } from '@/lib/hooks';
-import { archNames, macConnectLink, macSteps, ownPlatform, packageSteps, quote, repositorySteps } from '@/lib/install';
+import { archNames, macConnectLink, macSteps, ownPlatform, packageSteps, quote, repositorySteps, windowsMSI, windowsSilent } from '@/lib/install';
 
 const arches: Record<string, string> = { amd64: 'Intel or AMD', arm64: 'ARM' };
 
@@ -29,6 +29,8 @@ const methods: { id: Method; label: string; about: string; fromRepository?: stri
   { id: 'mac', label: 'macOS (.pkg)', about: 'For Macs with Apple silicon. To upgrade, install a newer package from this page.' },
   { id: 'windows', label: 'Windows 11', about: 'For Windows PCs, which run jobs while nobody uses them. To upgrade, run the same command again.' },
 ];
+
+const windowsSetupAbout = 'For Windows PCs, which run jobs while nobody uses them. To upgrade, run a newer setup program from this page.';
 
 // The visitor's system does not change while the page is open, and the
 // exported page knows none.
@@ -155,22 +157,88 @@ function Mac({ service, mac }: { service: string; mac: MacPackage }) {
   );
 }
 
-function Windows({ windows }: { windows: WindowsPackage }) {
+// windowsNeeds is what a Windows PC must have.
+const windowsNeeds = 'Requires Windows 11, version 22H2 or later, on a 64-bit Intel or AMD processor.';
+
+// WindowsScript is the line that installs a Windows PC in PowerShell.
+function WindowsScript({ windows }: { windows: WindowsPackage }) {
+  return (
+    <div className="space-y-3">
+      <p>Run this on the PC, in PowerShell opened with Run as administrator:</p>
+      <CopyLine text={windows.install} />
+    </div>
+  );
+}
+
+function Windows({ service, keys, windows }: { service: string; keys: string[]; windows: WindowsPackage }) {
+  const setup = windows.setup;
   return (
     <div className="space-y-3">
       {!windows.signed && (
         <Notice tone="busy" title="Unsigned, for testing">
-          <p className="mt-1 flex flex-wrap items-center gap-2">
-            Install it only on PCs that you test with. <StaffOnly />
-          </p>
+          <div className="mt-1 space-y-2">
+            <p className="flex flex-wrap items-center gap-2">
+              Install it only on PCs that you test with. <StaffOnly />
+            </p>
+            {setup && <p>Windows may warn that it does not know the setup program. To run it, click More info, then Run anyway.</p>}
+          </div>
         </Notice>
       )}
-      <p>Run this on the PC, in PowerShell opened with Run as administrator:</p>
-      <CopyLine text={windows.install} />
-      <p className="text-sm text-muted">
-        htc-fleet {windows.version}. Requires Windows 11, version 22H2 or later, on a 64-bit Intel or AMD processor. It installs Windows Subsystem for Linux
-        if the PC lacks it, and then Windows may have to restart.
-      </p>
+      {setup ? (
+        <>
+          <p className="text-sm text-muted">htc-fleet {windows.version}. {windowsNeeds}</p>
+          <div>
+            <a className="btn btn-primary" href={setup.url} download>
+              Download for Windows
+            </a>
+          </div>
+          <ol className="list-decimal space-y-3 pl-5">
+            <li>Open the downloaded setup program, and let it make changes as an administrator.</li>
+            <li className="space-y-1">
+              <p>When it asks for the fleet&rsquo;s address, paste this one, and click Install:</p>
+              <CopyLine text={service} />
+            </li>
+            <li>
+              Setup installs Windows Subsystem for Linux if the PC lacks it. If Windows has to restart, setup carries on after you sign in again.
+            </li>
+            <li>Click Connect this PC. Your browser opens this fleet: sign in, and check that the page shows the code that the PC shows.</li>
+          </ol>
+          <p className="text-sm text-muted">Is HTC Fleet installed already? To upgrade, run the setup program and leave the address empty.</p>
+          <details>
+            <summary className="cursor-pointer text-sm font-medium">Use PowerShell instead</summary>
+            <div className="mt-3">
+              <WindowsScript windows={windows} />
+            </div>
+          </details>
+          <details>
+            <summary className="cursor-pointer text-sm font-medium">For IT</summary>
+            <div className="mt-3 space-y-3">
+              <p>To install without a window, as with Intune, run the setup program as an administrator with:</p>
+              <CopyLine text={windowsSilent(service, setup)} />
+              <p className="text-sm text-muted">It exits with 3010 when Windows has to restart to finish.</p>
+              {keys.length > 0 && (
+                <>
+                  <p>
+                    Tools that take an MSI can install{' '}
+                    <a className="link" href={windows.url} download>
+                      {windows.name}
+                    </a>{' '}
+                    instead, once Windows Subsystem for Linux is installed for every account:
+                  </p>
+                  <CopyLine text={windowsMSI(service, keys, windows)} scroll />
+                </>
+              )}
+            </div>
+          </details>
+        </>
+      ) : (
+        <>
+          <WindowsScript windows={windows} />
+          <p className="text-sm text-muted">
+            htc-fleet {windows.version}. {windowsNeeds} It installs Windows Subsystem for Linux if the PC lacks it, and then Windows may have to restart.
+          </p>
+        </>
+      )}
     </div>
   );
 }
@@ -187,7 +255,10 @@ function Install({ session }: { session: Session }) {
     })
     .map((m) => {
       if (m.id === 'mac' && !session.mac?.signed) return { ...m, label: 'macOS (.pkg, unsigned)' };
-      if (m.id === 'windows' && !session.windows?.signed) return { ...m, label: 'Windows 11 (unsigned)' };
+      if (m.id === 'windows') {
+        const about = session.windows?.setup ? windowsSetupAbout : m.about;
+        return { ...m, about, label: session.windows?.signed ? m.label : 'Windows 11 (unsigned)' };
+      }
       return m;
     });
   // Start on the visitor's own system, when it is offered, until they choose;
@@ -209,7 +280,7 @@ function Install({ session }: { session: Session }) {
       ) : method.id === 'mac' && session.mac ? (
         <Mac service={session.service ?? ''} mac={session.mac} />
       ) : method.id === 'windows' && session.windows ? (
-        <Windows windows={session.windows} />
+        <Windows service={session.service ?? ''} keys={keys} windows={session.windows} />
       ) : (
         <Package key={method.id} service={session.service ?? ''} packages={packages(method.id)} repoFile={repoFile} />
       )}

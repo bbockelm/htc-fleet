@@ -1051,13 +1051,14 @@ Endorsed keys are not among them: machines get the endorsements with what
 they are told to run, and check them against these keys.
 
 The container holds the packages of its release in
-`/usr/share/htc-fleet/zygote/packages`, with the release's Mac package and
-MSI. The `htc-fleetd` packages hold the Mac package and the MSI there, and the
-single-file build holds them inside; neither holds packages of `htc-zygote`.
+`/usr/share/htc-fleet/zygote/packages`, with the release's Mac package, MSI
+and setup program for Windows. The `htc-fleetd` packages hold those three
+there, and the single-file build holds them inside; neither holds packages of
+`htc-zygote`.
 To offer those, put them in `FLEETD_ZYGOTE_DIR/packages`.
 
-The service serves the Mac package and the MSI that it was built with at
-`/download/packages/NAME`, from beside the builds it offers, if they have the
+The service serves the Mac package, the MSI and the setup program that it
+was built with at `/download/packages/NAME`, from beside the builds it offers, if they have the
 SHA-256 that it was built with. With builds in `FLEETD_ZYGOTE_DIR`, they must
 be in `FLEETD_ZYGOTE_DIR/packages`. `htc-fleetd check` lists them.
 
@@ -1138,12 +1139,19 @@ release without `platform` runs on Linux. A new Mac gets
 
 ### Windows PCs
 
-With a Windows package, the service serves `/install.ps1` without a sign-in,
-and the Add a machine page shows the line that runs it,
-`irm https://fleet.example.org/install.ps1 | iex`. The script holds the
-service's address, its release keys, and the address and SHA-256 of the MSI
-that the service serves. The page shows an unsigned package to staff alone.
-See [Windows PCs](windows.md).
+With a Windows package, the Add a machine page offers the setup program for
+download, with the service's address to paste into its first page. The setup
+program is the same file for every fleet. The page also shows the command
+line that installs it silently, for IT's tools, and the one for the MSI
+alone.
+
+The service serves `/install.ps1` without a sign-in too, and the page shows
+the line that runs it, `irm https://fleet.example.org/install.ps1 | iex`. The
+script holds the service's address, its release keys, and the address and
+SHA-256 of the MSI that the service serves.
+
+The page shows an unsigned package to staff alone. It offers the setup
+program only when the MSI is offered too. See [Windows PCs](windows.md).
 
 A Windows PC is offered only profiles whose release is for Windows PCs
 (`host` `wsl`), and other machines only the others. A new PC gets

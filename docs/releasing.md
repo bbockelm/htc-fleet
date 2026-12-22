@@ -105,9 +105,9 @@ publishing job fails. The secrets:
 `htc-fleet-wsl-VERSION-x64-unsigned.msi`, and the setup program around it,
 `htc-fleet-setup-VERSION-x64-unsigned.exe`, with the release keys of `keys/`;
 its summary shows the SHA-256 of the MSI, of the two files and of the setup
-program. Neither is signed; the release gets both. `htc-fleetd` is built with the MSI
-(`WINDOWS_PACKAGE` and `WINDOWS_PACKAGE_SIGNED` of the Makefile) and serves
-it, and the install page shows it to staff alone. If the MSI fails, `htc-fleetd` is built without it, the rest is
+program. Neither is signed; the release gets both. `htc-fleetd` is built with
+both (`WINDOWS_PACKAGE`, `WINDOWS_PACKAGE_SIGNED` and `WINDOWS_SETUP` of the
+Makefile) and serves them, and the install page shows them to staff alone. If the MSI fails, `htc-fleetd` is built without it, the rest is
 attached to the release, and the publishing job fails.
 
 The workflow `Windows` installs an MSI built from the branch on a runner,
@@ -210,11 +210,12 @@ make rpm deb PKG_NAMES=htc-fleetd              # dist/packages
 make stage-packages                            # bin/zygote/packages, for the container
 ```
 
-With `MAC_PACKAGE=FILE` or `WINDOWS_PACKAGE=FILE`, `fleetd` embeds the file,
+With `MAC_PACKAGE=FILE`, `WINDOWS_PACKAGE=FILE` or `WINDOWS_SETUP=FILE`,
+`fleetd` embeds the file,
 `rpm`, `deb` and `stage-packages` put it in the packages directory, and
 `htc-fleetd` is built with its name and SHA-256. `MAC_PACKAGE_SIGNED=true`
-and `WINDOWS_PACKAGE_SIGNED=true` say that they are signed. Give the same to
-every one of them.
+and `WINDOWS_PACKAGE_SIGNED=true` say that they are signed; the setup program
+is signed with the MSI. Give the same to every one of them.
 
 `zygote-packages` makes the `htc-zygote` packages for both architectures;
 `stage-packages` wants them all. `dev-update` signs with a key made on the

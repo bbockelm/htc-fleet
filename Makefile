@@ -7,8 +7,9 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 MODULE  := $(shell $(GO) list -m)
 LDFLAGS := -s -w -X $(MODULE)/version.Version=$(VERSION) -X $(MODULE)/version.Commit=$(COMMIT)
 GOBUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)"
-# The release's Mac package and its MSI for Windows, which htc-fleetd serves:
-# their files, and true if they are signed. The release workflow sets them.
+# The release's Mac package, and its MSI and setup program for Windows, which
+# htc-fleetd serves: their files, and true if they are signed. The MSI and
+# the setup program are signed together. The release workflow sets them.
 # make fleetd embeds them, and make rpm, make deb and make stage-packages put
 # them in the packages directory. htc-fleetd is built with their names and
 # SHA-256.
@@ -16,14 +17,17 @@ MAC_PACKAGE            ?=
 MAC_PACKAGE_SIGNED     ?=
 WINDOWS_PACKAGE        ?=
 WINDOWS_PACKAGE_SIGNED ?=
-INSTALLERS := $(MAC_PACKAGE) $(WINDOWS_PACKAGE)
+WINDOWS_SETUP          ?=
+INSTALLERS := $(MAC_PACKAGE) $(WINDOWS_PACKAGE) $(WINDOWS_SETUP)
 SHA256SUM  := $(shell command -v sha256sum 2>/dev/null || echo shasum -a 256)
 sha256of    = $(firstword $(shell $(SHA256SUM) "$(1)"))
 MAC_LDFLAGS = $(if $(MAC_PACKAGE),-X $(MODULE)/internal/fleetd/builds.MacName=$(notdir $(MAC_PACKAGE)) \
 	-X $(MODULE)/internal/fleetd/builds.MacSHA256=$(call sha256of,$(MAC_PACKAGE)) -X $(MODULE)/internal/fleetd/builds.MacSigned=$(MAC_PACKAGE_SIGNED))
 WINDOWS_LDFLAGS = $(if $(WINDOWS_PACKAGE),-X $(MODULE)/internal/fleetd/builds.WindowsName=$(notdir $(WINDOWS_PACKAGE)) \
 	-X $(MODULE)/internal/fleetd/builds.WindowsSHA256=$(call sha256of,$(WINDOWS_PACKAGE)) -X $(MODULE)/internal/fleetd/builds.WindowsSigned=$(WINDOWS_PACKAGE_SIGNED))
-FLEETD_BUILD = CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS) $(MAC_LDFLAGS) $(WINDOWS_LDFLAGS)"
+SETUP_LDFLAGS = $(if $(WINDOWS_SETUP),-X $(MODULE)/internal/fleetd/builds.WindowsSetupName=$(notdir $(WINDOWS_SETUP)) \
+	-X $(MODULE)/internal/fleetd/builds.WindowsSetupSHA256=$(call sha256of,$(WINDOWS_SETUP)))
+FLEETD_BUILD = CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS) $(MAC_LDFLAGS) $(WINDOWS_LDFLAGS) $(SETUP_LDFLAGS)"
 # For programs that run during the build, whatever GOOS and GOARCH say.
 HOSTGO  := env -u GOOS -u GOARCH
 
@@ -152,7 +156,8 @@ zygote-packages:
 
 # htc-fleetd offers the packages of htc-zygote in $(ZYGOTE_DIR)/packages to
 # machines, the Mac package of $(VERSION) if it is in $(PKG_DIR), and
-# $(MAC_PACKAGE) and $(WINDOWS_PACKAGE). Run it after "make zygote-packages".
+# $(MAC_PACKAGE), $(WINDOWS_PACKAGE) and $(WINDOWS_SETUP). Run it after
+# "make zygote-packages".
 stage-packages: check-installers
 	rm -rf $(ZYGOTE_DIR)/packages && mkdir -p $(ZYGOTE_DIR)/packages
 	set -e; for arch in $(ZYGOTE_ARCHES); do \
