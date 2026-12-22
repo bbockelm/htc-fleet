@@ -53,6 +53,11 @@ ProtectControlGroups=yes
 ProtectHostname=yes
 ProtectKernelLogs=yes
 ProtectKernelModules=yes
+# Of /proc/sys and /sys, only AppArmor's files may be written: profiles are loaded there.
+ProtectKernelTunables=yes
+# systemd 259 leaves /sys writable with ProtectKernelTunables= alone.
+BindReadOnlyPaths=/sys
+ReadWritePaths=-/sys/kernel/security
 ProtectProc=invisible
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
@@ -67,7 +72,6 @@ SystemCallErrorNumber=EPERM
 #   User=                  Docker's socket and AppArmor need root.
 #   ProtectSystem=strict   a release may ask for a directory, such as one under
 #                          /var, that does not exist yet.
-#   ProtectKernelTunables= loading an AppArmor profile writes below /sys.
 
 [Install]
 WantedBy=multi-user.target

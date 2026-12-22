@@ -183,6 +183,44 @@ func TestUnitSuitsTheIsolationProcess(t *testing.T) {
 	}
 }
 
+// The installer's unit and the package's narrow the agent alike, and only the
+// installer's may write where the program is.
+func TestUnitNarrowsTheAgent(t *testing.T) {
+	narrow := []string{
+		"NoNewPrivileges=yes", "CapabilityBoundingSet=CAP_MAC_ADMIN CAP_NET_ADMIN", "ProtectHome=read-only",
+		"ProtectSystem=full", "PrivateTmp=yes", "PrivateDevices=yes", "ProtectClock=yes", "ProtectControlGroups=yes",
+		"ProtectHostname=yes", "ProtectKernelLogs=yes", "ProtectKernelModules=yes", "ProtectKernelTunables=yes",
+		"BindReadOnlyPaths=/sys", "ReadWritePaths=-/sys/kernel/security", "ProtectProc=invisible", "LockPersonality=yes",
+		"MemoryDenyWriteExecute=yes", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
+		"RestrictNamespaces=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes", "SystemCallArchitectures=native",
+		"SystemCallFilter=@system-service", "UMask=0077",
+	}
+	for name, c := range map[string]struct {
+		unit     string
+		writable bool
+	}{
+		"installer": {localFiles(false)[filepath.Join(localUnits, serviceUnit)], true},
+		"package":   {units(PackagedBinary, "", "")[serviceUnit], false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines := strings.Split(c.unit, "\n")
+			for _, want := range narrow {
+				if !slices.Contains(lines, want) {
+					t.Errorf("no %s", want)
+				}
+			}
+			for _, line := range lines {
+				if strings.HasPrefix(line, "User=") || strings.HasPrefix(line, "AmbientCapabilities=") {
+					t.Errorf("%s", line)
+				}
+			}
+			if got := slices.Contains(lines, "ReadWritePaths="+localDir); got != c.writable {
+				t.Errorf("ReadWritePaths=%s: %v", localDir, got)
+			}
+		})
+	}
+}
+
 // After every stop, systemd runs stop-jobs, which counts an end without a
 // clean exit; an older program, without the command, does not fail the unit,
 // and an update on trial is not run.
