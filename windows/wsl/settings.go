@@ -428,6 +428,8 @@ func emptyZero(n int) string {
 func InstallConf(fleetd, keys string) (string, error) {
 	var b strings.Builder
 	b.WriteString("# Written by the installer from its properties; it writes this file again on each install.\n")
+	// The setup program passes on what a person typed.
+	fleetd = strings.TrimRight(strings.TrimSpace(fleetd), "/")
 	if fleetd != "" {
 		u, err := url.Parse(fleetd)
 		if err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(fleetd, " \t\r\n\\$") {

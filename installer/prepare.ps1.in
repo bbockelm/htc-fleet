@@ -1,0 +1,29 @@
+# What the setup program runs, as an administrator, before it installs
+# htc-fleet: the checks and steps of install.ps1 that come before the MSI.
+# It exits with 0 when WSL is ready, with 3010 when Windows must restart
+# first, and with 1 when it cannot go on; the last line then says why.
+
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+
+    function Say([string]$text) { Write-Host $text }
+    function Warn([string]$text) { Write-Host "Warning: $text" }
+    function Fail([string]$text) { throw "htc-fleet: $text" }
+
+@WSL@
+    try {
+        $restart = Initialize-Wsl
+    } catch {
+        $text = "$($_.Exception.Message)"
+        if ($text -notmatch '^htc-fleet: ') { $text = "htc-fleet: $text (line $($_.InvocationInfo.ScriptLineNumber))" }
+        Write-Host $text
+        exit 1
+    }
+    if ($restart) {
+        Say "$restart Windows must restart to finish. Setup carries on after you sign in again."
+        exit 3010
+    }
+    Say "WSL is ready."
+    exit 0
+}

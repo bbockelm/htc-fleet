@@ -14,6 +14,23 @@ import (
 //go:embed install.ps1.in
 var windowsScript string
 
+// wslScript is what install.ps1 and the setup program both run: the checks
+// of Windows, and WSL's installation.
+//
+//go:embed wsl.ps1
+var wslScript string
+
+//go:embed prepare.ps1.in
+var prepareScript string
+
+// PrepareScript returns what the setup program runs before it installs the
+// MSI: the steps of install.ps1 that come before it. It exits with 0 when
+// WSL is ready, 3010 when Windows must restart first, and 1 when it cannot
+// go on, with why on its last line.
+func PrepareScript() string {
+	return strings.ReplaceAll(prepareScript, "@WSL@\n", wslScript)
+}
+
 // WindowsParams says what install.ps1 installs.
 type WindowsParams struct {
 	ServiceURL  string   // https://fleet.example.org, no trailing slash
@@ -59,6 +76,7 @@ func RenderWindows(p WindowsParams) ([]byte, error) {
 		return nil, fmt.Errorf("MSI: %q is not a SHA-256 in lowercase hex", p.MSI.SHA256)
 	}
 	return []byte(strings.NewReplacer(
+		"@WSL@\n", wslScript,
 		"@SERVICE@", p.ServiceURL,
 		"@SERVICE_QUOTED@", p.ServiceURL,
 		"@KEYS@", strings.Join(keys, ","),
