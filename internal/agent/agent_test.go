@@ -1091,6 +1091,36 @@ func TestNoPoolToken(t *testing.T) {
 	})
 }
 
+// A pool token that is due while the service restarts comes soon after; the
+// proxy's 404 does not mean that the service issues none.
+func TestPoolTokenThroughARestart(t *testing.T) {
+	inWorld(t, func(_ *testing.T, w *world) {
+		n := 0
+		w.fleet.PoolTokens(func() *api.PoolToken {
+			n++
+			return &api.PoolToken{Token: strings.Repeat("x", n), Expires: time.Now().Add(10 * time.Hour)}
+		})
+		r := sample("1")
+		r.Components[1].TokenFile = "/tokens/pool"
+		w.want(r)
+		w.start(0)
+		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+		file := filepath.Join(w.cfg.stateDir, "components/ep/token/pool")
+		w.until("the first token", time.Minute, func() bool {
+			data, _ := os.ReadFile(file) //nolint:gosec // below t.TempDir
+			return string(data) == "x\n"
+		})
+		time.Sleep(5*time.Hour - 2*time.Minute)
+		w.fleet.Proxy("404 page not found")
+		time.Sleep(4 * time.Minute)
+		w.fleet.Proxy("")
+		w.until("the next token", 10*time.Minute, func() bool {
+			data, _ := os.ReadFile(file) //nolint:gosec // below t.TempDir
+			return string(data) == "xx\n"
+		})
+	})
+}
+
 func TestDockerRestarts(t *testing.T) {
 	inWorld(t, func(_ *testing.T, w *world) {
 		running(w)

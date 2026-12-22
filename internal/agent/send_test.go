@@ -288,6 +288,78 @@ func TestSendTrouble(t *testing.T) {
 	})
 }
 
+// While the service restarts, the proxy in front of it answers 404 for a few
+// seconds. What waits goes soon after, not an hour later; a 404 of the service
+// itself still holds it for an hour.
+func TestSendThroughARestart(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		time.Sleep(time.Minute)
+		w.fleet.Proxy("default backend - 404")
+		w.docker.say("ep", "during")
+		time.Sleep(10 * time.Second)
+		w.fleet.Proxy("")
+		w.until("the line", 10*time.Minute, func() bool { return slices.Equal(w.sentLogs("ep"), []string{"during"}) })
+		if _, _, p := w.agent.sender.state(); p != "" {
+			t.Errorf("the problem is %q", p)
+		}
+	})
+}
+
+func TestSendHoldsOnlyForTheService(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		least time.Duration
+		most  time.Duration
+	}{
+		{"the service has no such thing", &apiError{status: http.StatusNotFound, ErrorResponse: api.ErrorResponse{Error: "not_found"}}, time.Hour, time.Hour},
+		{"a proxy's page", &apiError{status: http.StatusNotFound}, 0, 2 * time.Second},
+		{"a proxy's page, often", &apiError{status: http.StatusNotFound}, 0, 5 * time.Minute},
+	} {
+		s := &sender{audit: lane{limit: maxBatch}, logs: lane{limit: maxBatch}, acts: lane{limit: maxBatch}}
+		if tc.name == "a proxy's page, often" {
+			for range 30 {
+				s.failed(&s.logs, tc.err)
+			}
+		}
+		before := time.Now()
+		if !s.failed(&s.logs, tc.err) {
+			t.Errorf("%s: tried again at once", tc.name)
+		}
+		if d := s.logs.hold.Sub(before); d < tc.least || d > tc.most+time.Second {
+			t.Errorf("%s: held for %v", tc.name, d)
+		}
+		if asked := !s.logs.asked.IsZero(); asked != (tc.least == time.Hour) {
+			t.Errorf("%s: asked until %v", tc.name, s.logs.asked)
+		}
+	}
+}
+
+// Only the service's own 404 says that it has no such thing.
+func TestNotTaken(t *testing.T) {
+	theService := &apiError{status: http.StatusNotFound, ErrorResponse: api.ErrorResponse{Error: "not_found", Description: "there is nothing here"}}
+	aProxy := &apiError{status: http.StatusNotFound}
+	for _, tc := range []struct {
+		err                 error
+		notTaken, isPassing bool
+	}{
+		{theService, true, false},
+		{fmt.Errorf("sending: %w", theService), true, false},
+		{aProxy, false, true},
+		{&apiError{status: http.StatusBadRequest, ErrorResponse: api.ErrorResponse{Error: "invalid_request"}}, false, false},
+		{&apiError{status: http.StatusBadGateway}, false, true},
+		{errors.New("cannot reach https://fleet.test: connection refused"), false, true},
+	} {
+		if notTaken(tc.err) != tc.notTaken {
+			t.Errorf("%v: notTaken is %v", tc.err, !tc.notTaken)
+		}
+		if passing(tc.err) != tc.isPassing {
+			t.Errorf("%v: passing is %v", tc.err, !tc.isPassing)
+		}
+	}
+}
+
 func TestSendGathers(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)

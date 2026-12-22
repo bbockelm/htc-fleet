@@ -257,11 +257,12 @@ func (s *sender) failed(l *lane, err error) bool {
 	case status == http.StatusRequestEntityTooLarge && l.limit > 1:
 		l.limit /= 4
 		return false
-	case status == http.StatusNotFound:
+	case notTaken(err):
 		// It may learn to take this.
 		l.hold = time.Now().Add(time.Hour)
 		l.asked = l.hold
-	case e == nil && !errors.Is(err, errStuck) && !errors.Is(err, errLocal), errorCode(err) == errUnauthorized, status >= 500, status == http.StatusTooManyRequests, status == http.StatusUnauthorized:
+	case e == nil && !errors.Is(err, errStuck) && !errors.Is(err, errLocal), errorCode(err) == errUnauthorized, status >= 500, status == http.StatusTooManyRequests, status == http.StatusUnauthorized,
+		status == http.StatusNotFound: // from a proxy, while the service restarts
 		l.tries.max = 0
 		if l == &s.acts {
 			hold(l) // the others find out for themselves

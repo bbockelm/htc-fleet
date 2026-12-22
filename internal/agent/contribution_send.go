@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -180,8 +179,7 @@ func (s *sender) activityFailed(err error) {
 	if err != nil {
 		text = err.Error()
 	}
-	var e *apiError
-	if errors.As(err, &e) && e.status == http.StatusNotFound {
+	if notTaken(err) {
 		text = "the service does not take it yet"
 	}
 	if text != "" && text != s.actsProblem {

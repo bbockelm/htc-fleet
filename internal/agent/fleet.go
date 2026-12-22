@@ -120,6 +120,14 @@ func errorCode(err error) string {
 
 func isRevoked(err error) bool { return errorCode(err) == api.ErrHostRevoked }
 
+// notTaken reports whether the service itself answered that it has no such
+// thing. Its answers name an error; the 404 of a proxy in front of it, while
+// it restarts, does not.
+func notTaken(err error) bool {
+	var e *apiError
+	return errors.As(err, &e) && e.status == http.StatusNotFound && e.ErrorResponse.Error != ""
+}
+
 // fleet is the service as seen from this host.
 type fleet struct {
 	base string
@@ -328,8 +336,8 @@ func (f *fleet) poolToken(ctx context.Context) (*api.PoolToken, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var t api.PoolToken
-	status, err := f.call(ctx, http.MethodPost, api.PoolTokenPath, nil, &t)
-	if status == http.StatusNotFound && !isRevoked(err) {
+	_, err := f.call(ctx, http.MethodPost, api.PoolTokenPath, nil, &t)
+	if notTaken(err) && !isRevoked(err) {
 		return nil, nil
 	}
 	if err != nil {
