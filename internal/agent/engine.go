@@ -3,7 +3,6 @@ package agent
 import (
 	"cmp"
 	"context"
-	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -171,13 +170,22 @@ type engine struct {
 	holdWhy string
 	began   time.Time
 	// makePlan is makePlan, or what tests have in its place.
-	makePlan func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform, kind string) (*plan, error)
+	makePlan func(d *api.Desired, trust *release.Trust, allow *Policy, epochs map[string]int, platform, kind string) (*plan, error)
+
+	// keys is what the machine trusts to sign releases.
+	keys *keyring
 
 	wakeup  chan struct{}
 	results chan func()
 	ended   chan struct{}
 
 	// The rest belongs to the goroutine in run.
+	// trust is what keys trusted at the last step; effect says what it
+	// accepted, and learned are the desired states whose endorsements keys
+	// has taken.
+	trust     *release.Trust
+	effect    string
+	learned   map[*api.Desired]bool
 	plans     map[*api.Desired]planned
 	goal      goal
 	goalAt    time.Time
@@ -224,7 +232,7 @@ func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, file
 		plans: map[*api.Desired]planned{}, busy: map[string]*work{}, records: map[string]*record{},
 		leaving:  map[string]time.Time{},
 		troubles: map[string]*trouble{}, since: map[string]api.ComponentStatus{},
-		tokens: openTokens(cfg.stateDir), makePlan: makePlan,
+		tokens: openTokens(cfg.stateDir), makePlan: makePlan, keys: openKeyring(cfg, log), learned: map[*api.Desired]bool{},
 	}
 	e.iso = newIsoGuard(files, log, e.wake)
 	return e
@@ -364,7 +372,7 @@ func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
 	var p *plan
 	// A release that this program cannot read is refused, even if it panics.
 	err := panics.Catch("reading a release", func() (err error) {
-		p, err = e.makePlan(d, e.cfg.keys, e.cfg.Allow, s.MaxEpoch, e.cfg.hostPlatform(), e.cfg.hostKind())
+		p, err = e.makePlan(d, e.trust, e.cfg.Allow, s.Epochs, e.cfg.hostPlatform(), e.cfg.hostKind())
 		return err
 	})
 	e.panics.Log(e.log, err)
@@ -383,6 +391,36 @@ func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
 	return p, err
 }
 
+// learn takes the endorsements that the service sent, and forgets the
+// verdicts on releases if what the machine trusts has changed, also by the
+// passing of time.
+func (e *engine) learn(s *State) {
+	now := time.Now()
+	for _, d := range []*api.Desired{s.Desired, s.Good} {
+		if d == nil || e.learned[d] {
+			continue
+		}
+		e.learned[d] = true
+		changed, err := e.keys.take(d.Endorsements, now)
+		if err != nil {
+			e.log.Warn("some endorsements of release keys were not taken", "generation", d.Generation, "error", err)
+		}
+		for _, en := range changed {
+			e.trail.endorsement(en)
+		}
+	}
+	for d := range e.learned {
+		if d != s.Desired && d != s.Good {
+			delete(e.learned, d)
+		}
+	}
+	e.trust = e.keys.at(now)
+	if effect := e.trust.Effect(); effect != e.effect {
+		e.effect = effect
+		clear(e.plans)
+	}
+}
+
 // decision is what the stored state leads to.
 type decision struct {
 	goal       goal
@@ -395,6 +433,7 @@ type decision struct {
 }
 
 func (e *engine) decide(s *State) (d decision) {
+	e.learn(s)
 	if s.Desired != nil && s.Desired.Release != nil {
 		var err error
 		if d.want, err = e.planFor(s.Desired, s); err != nil {
@@ -1527,7 +1566,10 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 		good := s.Desired
 		e.save(func(s *State) {
 			s.Good, s.Trial, s.Failed = good, nil, nil
-			s.MaxEpoch = max(s.MaxEpoch, p.rel.Epoch)
+			s.Epochs = epochRan(s.Epochs, p.rel.Name, p.rel.Epoch)
+			if !p.endorsed {
+				s.MaxEpoch = max(s.MaxEpoch, p.rel.Epoch)
+			}
 		})
 		v.again(0)
 	}

@@ -114,7 +114,7 @@ ZYGOTE_SEND_LOGS = False
 | Setting | Default | |
 |---|---|---|
 | `FLEETD_URL` | none | The service, `https` |
-| `FLEET_RELEASE_KEYS` | none | Keys that may sign a release: each entry a key, `ml-dsa-87:...`, or the absolute path of a file with a key on each line |
+| `FLEET_RELEASE_KEYS` | none | Keys that may sign a release or an update: each entry a key, `ml-dsa-87:...`, or the absolute path of a file with a key on each line |
 | `AUTH_SSL_CLIENT_CAFILE` | none | The absolute path of a file of certificate authorities, in PEM, trusted for the service besides the system's; root's alone, like the configuration. On a Windows PC, a file on Windows that only SYSTEM and the administrators may change ([Windows PCs](windows.md#for-it)) |
 | `ZYGOTE_ALLOWED_IMAGES` | `ghcr.io/bbockelm/htc-ep`, `ghcr.io/bbockelm/chtc-spark` | Repositories; an entry that ends in `/` allows every repository below it |
 | `ZYGOTE_ALLOW_DOCKER_SOCKET` | `True` | Control of Docker |
@@ -139,6 +139,29 @@ ZYGOTE_SEND_LOGS = False
 | `ZYGOTE_SELF_UPDATE` | `Auto` | Take updates of htc-zygote from the service: `True`, `False` or `Auto`. On a Mac, `Auto` leaves the choice to the machine's page; elsewhere it is `True` |
 | `ZYGOTE_SEND_LOGS` | `True` | Send logs to the service |
 | `ZYGOTE_LOG_BUFFER_MB` | `64` | Logs kept until the service has them, 4 to 65536 |
+
+### Keys endorsed for a fleet
+
+The service may send endorsements: documents signed by a key of
+`FLEET_RELEASE_KEYS` that let another key sign releases of some names, such as
+`example-*`, until a date, for some services or all. The machine keeps those
+that a key of `FLEET_RELEASE_KEYS` signed in
+`/var/lib/htc-zygote/endorsements.json`, and checks them against
+`FLEET_RELEASE_KEYS` at every start. Of the endorsements of one key, the one
+issued last is in effect; a revocation ends it. An endorsed key signs no update
+of `htc-zygote` and endorses no other key. An endorsement or revocation of a
+key of `FLEET_RELEASE_KEYS` itself has no effect. An endorsement issued more
+than a day ahead of the machine's clock is refused; a
+revocation is taken whenever it was issued, and what was taken is kept if the
+clock goes back. The machine reads at most 256 endorsements of what the
+service sends at once, revocations first, and logs a warning if it drops
+some. Epochs are counted for each release name: a release is refused if the
+machine has run a higher epoch of the same name. A release signed by a key that is not
+endorsed, whose endorsement expired or was revoked, or whose name the
+endorsement does not cover, is refused, and the machine's page says why.
+`status` lists each key the machine trusts, where it came from, and what it may
+sign. To trust only keys of your own, leave the service's keys out of
+`FLEET_RELEASE_KEYS`.
 
 Lists are separated by commas or spaces. A boolean is `True` or `False`, in any
 case, and nothing else. Each setting of the policy replaces only its own

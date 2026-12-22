@@ -48,7 +48,7 @@ func TestDesiredCommit(t *testing.T) {
 		{&api.Desired{Suspended: true}, "F", "E"},
 	}
 	for i, s := range steps {
-		if err := x.SaveDesired(ctx, id, s.d, s.commit); err != nil {
+		if err := x.SaveDesired(ctx, id, s.d, s.commit, ""); err != nil {
 			t.Fatal(err)
 		}
 		if c, err := x.DesiredCommit(ctx, id); err != nil || c != s.want {
@@ -88,17 +88,52 @@ func TestDesiredCommitAdded(t *testing.T) {
 		t.Errorf("%q %v", c, err)
 	}
 	// Told the same again, as after every restart, it is still not known.
-	if err := s.SaveDesired(t.Context(), "h", &api.Desired{Suspended: true}, "live"); err != nil {
+	if err := s.SaveDesired(t.Context(), "h", &api.Desired{Suspended: true}, "live", ""); err != nil {
 		t.Fatal(err)
 	}
 	if c, err := s.DesiredCommit(t.Context(), "h"); err != nil || c != "" {
 		t.Errorf("told the same: %q %v", c, err)
 	}
 	// Told something else, it has the commit in force.
-	if err := s.SaveDesired(t.Context(), "h", &api.Desired{Values: map[string]string{"a": "1"}}, "live"); err != nil {
+	if err := s.SaveDesired(t.Context(), "h", &api.Desired{Values: map[string]string{"a": "1"}}, "live", ""); err != nil {
 		t.Fatal(err)
 	}
 	if c, err := s.DesiredCommit(t.Context(), "h"); err != nil || c != "live" {
 		t.Errorf("told something else: %q %v", c, err)
+	}
+}
+
+// Why a host was told to stop what it ran is kept with what it was told.
+func TestDesiredStopped(t *testing.T) {
+	x := openTimed(t)
+	id := x.host("one")
+	ctx := t.Context()
+	stopped := func() string {
+		h, err := x.Host(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.Stopped
+	}
+	if got := stopped(); got != "" {
+		t.Errorf("before anything: %q", got)
+	}
+	if err := x.SaveDesired(ctx, id, &api.Desired{Release: signed(t, "1")}, "A", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.SaveDesired(ctx, id, &api.Desired{}, "", "r 1 is no longer trusted"); err != nil {
+		t.Fatal(err)
+	}
+	if got := stopped(); got != "r 1 is no longer trusted" {
+		t.Errorf("stopped: %q", got)
+	}
+	if hosts, err := x.Hosts(ctx); err != nil || len(hosts) != 1 || hosts[0].Stopped != "r 1 is no longer trusted" {
+		t.Errorf("hosts: %v", err)
+	}
+	if err := x.SaveDesired(ctx, id, &api.Desired{Release: signed(t, "2")}, "B", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := stopped(); got != "" {
+		t.Errorf("told to run something: %q", got)
 	}
 }

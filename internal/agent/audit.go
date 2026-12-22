@@ -22,6 +22,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/bbockelm/htc-fleet/release"
 	"github.com/bbockelm/htc-fleet/version"
 )
 
@@ -40,6 +41,7 @@ const (
 	auditPaused            = "zygote.owner.paused"
 	auditResumed           = "zygote.owner.resumed"
 	auditInstructions      = "zygote.instructions.received"
+	auditReleaseKey        = "zygote.release.key"
 	auditReleaseAccepted   = "zygote.release.accepted"
 	auditReleaseRefused    = "zygote.release.refused"
 	auditReleaseSwitched   = "zygote.release.switched"
@@ -241,6 +243,15 @@ func (t *trail) instructions(before, now *api.Desired) {
 		details["ChangedValues"] = names
 	}
 	t.record(auditInstructions, audit.AppEvent{Subject: now.Generation, Details: details})
+}
+
+// endorsement records an endorsement of a release key that the machine took.
+func (t *trail) endorsement(d *release.Endorsed) {
+	details := map[string]any{"Key": d.KeyID, "EndorsedBy": d.By, "Issued": d.Issued.UTC().Format(time.RFC3339), "Signs": d.Scope()}
+	if d.Revoked {
+		details["Revoked"] = true
+	}
+	t.record(auditReleaseKey, audit.AppEvent{Subject: d.KeyID, Reason: "endorsement taken", Details: details})
 }
 
 // verdict records what became of a release that the service asked for.

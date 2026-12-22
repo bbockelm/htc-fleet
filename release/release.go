@@ -39,11 +39,14 @@ var Formats = []int{Format, FormatConf}
 const (
 	FeatureReport = "report" // the report command of a component
 	FeatureDNS    = "dns"    // the name servers of a container
+	// FeatureEndorsed is a release signed by an endorsed key (Endorsement).
+	// Needs does not report it: it is about the signature.
+	FeatureEndorsed = "endorsed"
 )
 
 // Features are what a release of these formats may use that hosts from before
 // it refuse. Those hosts do not report it.
-var Features = []string{FeatureReport, FeatureDNS}
+var Features = []string{FeatureReport, FeatureDNS, FeatureEndorsed}
 
 // Needs returns which of Features the release uses.
 func (r *Release) Needs() []string {

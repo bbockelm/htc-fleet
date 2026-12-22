@@ -1,10 +1,12 @@
 // Package fleetrepo reads releases and profiles from a git repository.
 //
-//	releases/*.json   signed release.Envelope files
-//	profiles/*.conf   profiles in HTCondor's configuration language (conf.go);
-//	                  the file's name is the profile's
-//	profiles/*.json   profiles in the JSON form of earlier releases
-//	fleet.conf        Fleet, optional; or fleet.json in the JSON form
+//	releases/*.json      signed release.Envelope files
+//	endorsements/*.json  signed release.Endorsement files: keys that may
+//	                     sign releases besides the service's own
+//	profiles/*.conf      profiles in HTCondor's configuration language (conf.go);
+//	                     the file's name is the profile's
+//	profiles/*.json      profiles in the JSON form of earlier releases
+//	fleet.conf           Fleet, optional; or fleet.json in the JSON form
 //
 // A profile in both forms, or both fleet.conf and fleet.json, refuses the
 // commit. A commit is taken whole or not at all.
@@ -138,6 +140,10 @@ type Release struct {
 	Envelope *release.Envelope
 	Digest   string
 	File     string
+	// Endorsed is the endorsement of the key that signed it, or nil if one
+	// of the service's own keys did. It may have expired, or be a
+	// revocation: see Snapshot.Untrusted.
+	Endorsed *release.Endorsed
 }
 
 // Snapshot is the content of one good commit.
@@ -147,6 +153,60 @@ type Snapshot struct {
 	Releases map[string]*Release // by "name/version"
 	Profiles map[string]*Profile
 	Fleet    Fleet
+	// Trust is the service's keys and the endorsements of the commit, as
+	// they were when it was read.
+	Trust *release.Trust
+	// notes are what is wrong in the commit that does not refuse it.
+	notes []string
+	fleet string
+}
+
+// Endorsements are those that hosts are sent at now: the endorsements in
+// effect that have not expired, and the revocations.
+func (s *Snapshot) Endorsements(now time.Time) []*release.Envelope {
+	if s.Trust == nil {
+		return nil
+	}
+	return s.Trust.At(now).Current()
+}
+
+// Untrusted says why the release cannot be sent to a host at now: the
+// endorsement of the key that signed it expired, was withdrawn, or is for
+// other fleets. It is empty if the release can be sent.
+func (s *Snapshot) Untrusted(r *Release, now time.Time) string {
+	if r.Endorsed == nil {
+		return ""
+	}
+	if why := r.Endorsed.Problem(s.fleet, now); why != "" {
+		return "the endorsement of key " + r.Endorsed.KeyID + " " + why
+	}
+	return ""
+}
+
+// ExpiresSoon is how long before an endorsement that a release uses expires
+// that Notes warns of it.
+const ExpiresSoon = 30 * 24 * time.Hour
+
+// Notes are what is wrong in the commit at now that does not refuse it: an
+// endorsement of one of the service's own keys, a release that cannot be sent
+// to hosts, and an endorsement that a release uses that expires within
+// ExpiresSoon.
+func (s *Snapshot) Notes(now time.Time) []string {
+	out := slices.Clone(s.notes)
+	soon := map[*release.Endorsed][]string{}
+	for _, n := range s.ReleaseNames() {
+		r := s.Releases[n]
+		if why := s.Untrusted(r, now); why != "" {
+			out = append(out, fmt.Sprintf("%s: release %s %s cannot be sent to machines: %s", r.File, r.Name, r.Version, why))
+		} else if d := r.Endorsed; d != nil && d.Expires.Sub(now) < ExpiresSoon {
+			soon[d] = append(soon[d], r.Name+" "+r.Version)
+		}
+	}
+	for _, d := range slices.SortedFunc(maps.Keys(soon), func(a, b *release.Endorsed) int { return strings.Compare(a.KeyID, b.KeyID) }) {
+		out = append(out, fmt.Sprintf("the endorsement of key %s expires on %s, in %d days; renew it, or machines stop taking %s",
+			d.KeyID, d.Expires.UTC().Format(time.DateOnly), int(d.Expires.Sub(now).Hours()/24), strings.Join(soon[d], ", ")))
+	}
+	return out
 }
 
 // ReleaseNames returns the releases' names in order.
@@ -157,13 +217,50 @@ func (s *Snapshot) ProfileNames() []string { return slices.Sorted(maps.Keys(s.Pr
 
 var profileRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
-// Parse checks a commit's files and returns what they hold. The error lists
-// every problem.
+// Parse checks a commit's files and returns what they hold, for a service
+// whose address is not known. The error lists every problem.
 func Parse(commit string, files map[string][]byte, trusted []*mldsa.PublicKey) (*Snapshot, error) {
-	s := &Snapshot{Commit: commit, Files: files, Releases: map[string]*Release{}, Profiles: map[string]*Profile{}, Fleet: defaultFleet()}
+	return ParseFor(commit, files, trusted, "", time.Now())
+}
+
+// ParseFor checks a commit's files and returns what they hold, for the
+// service at the address, at now: each release is signed by one of trusted,
+// or by a key that an endorsement of the commit endorses for its name. The
+// error lists every problem. A release whose key's endorsement has expired,
+// was withdrawn or is for other fleets does not refuse the commit: it cannot
+// be sent to hosts, and Notes says so.
+func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey, fleet string, now time.Time) (*Snapshot, error) {
+	s := &Snapshot{Commit: commit, Files: files, Releases: map[string]*Release{}, Profiles: map[string]*Profile{}, Fleet: defaultFleet(),
+		fleet: fleet}
 	var errs []error
 	bad := func(file string, err error) { errs = append(errs, fmt.Errorf("%s: %w", file, err)) }
 	names := slices.Sorted(maps.Keys(files))
+	var endorsed []*release.Endorsed
+	for _, file := range names {
+		if !strings.HasPrefix(file, endorsementDir) {
+			continue
+		}
+		var e release.Envelope
+		if err := strict(files[file], &e); err != nil {
+			bad(file, err)
+			continue
+		}
+		d, err := release.OpenEndorsement(&e, trusted, now)
+		if err != nil {
+			bad(file, err)
+			continue
+		}
+		endorsed = append(endorsed, d)
+		if release.Keys(trusted).IsRoot(d.KeyID) {
+			what := "an endorsement"
+			if d.Revoked {
+				what = "a revocation"
+			}
+			s.notes = append(s.notes, fmt.Sprintf("%s: %s of key %s has no effect: it is one of the service's own keys (FLEET_RELEASE_KEYS), "+
+				"which signs any release for as long as it is one of them, and of the machines' own", file, what, d.KeyID))
+		}
+	}
+	s.Trust = release.NewTrust(trusted, fleet, now, endorsed...)
 	for _, file := range names {
 		if !strings.HasPrefix(file, releaseDir) {
 			continue
@@ -173,7 +270,7 @@ func Parse(commit string, files map[string][]byte, trusted []*mldsa.PublicKey) (
 			bad(file, err)
 			continue
 		}
-		r, err := release.Open(&e, trusted)
+		r, d, _, err := s.Trust.Check(&e)
 		if err != nil {
 			bad(file, err)
 			continue
@@ -183,7 +280,7 @@ func Parse(commit string, files map[string][]byte, trusted []*mldsa.PublicKey) (
 			bad(file, fmt.Errorf("release %s is also in %s", key, other.File))
 			continue
 		}
-		s.Releases[key] = &Release{Release: r, Envelope: &e, Digest: e.Digest(), File: file}
+		s.Releases[key] = &Release{Release: r, Envelope: &e, Digest: e.Digest(), File: file, Endorsed: d}
 	}
 	forms := map[string]string{} // the file of each profile
 	for _, file := range names {

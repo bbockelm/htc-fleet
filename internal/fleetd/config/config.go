@@ -410,17 +410,28 @@ func (c *Config) checkWeb() error {
 }
 
 // Origin returns raw's origin as a browser writes it: scheme and host in
-// lower case, without the scheme's own port. raw must have nothing more.
+// lower case, without a "." at the end of the host or the scheme's own port.
+// raw must have nothing more. An https origin is the service's address as
+// release.FleetAddress writes it, which endorsements are compared with.
 func Origin(raw string) (string, error) {
+	bad := fmt.Errorf("want a scheme and host only, like https://fleet.example.org, not %q", raw)
 	u, err := url.Parse(strings.TrimRight(raw, "/"))
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("want a scheme and host only, like https://fleet.example.org, not %q", raw)
+	if err != nil {
+		return "", bad
 	}
-	scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
-	if scheme != "https" && scheme != "http" {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return "", bad
+	}
+	scheme, port := strings.ToLower(u.Scheme), u.Port()
+	switch scheme {
+	case "https":
+		return release.FleetAddress(u.String())
+	case "http":
+	default:
 		return "", fmt.Errorf("want https, not %q", raw)
 	}
-	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+	if port == "80" {
 		port = ""
 	}
 	if port != "" {

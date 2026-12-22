@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
@@ -53,6 +54,12 @@ type assignment struct {
 	// Lacks are the features of the release that the host did not report that
 	// it knows.
 	Lacks []string
+	// Untrusted says why the release cannot be sent to any host: the
+	// endorsement of the key that signed it no longer lets it sign.
+	Untrusted string
+	// Endorsements are those of the configuration, which go with what the
+	// host is sent.
+	Endorsements []*release.Envelope
 }
 
 // fits reports whether the profile, the release and the values go together.
@@ -60,7 +67,7 @@ func (a *assignment) fits() bool { return !a.ProfileGone && len(a.Problems) == 0
 
 // ok reports whether the assignment can be sent to the host.
 func (a *assignment) ok() bool {
-	return a.fits() && a.OtherKind == "" && !a.Unreadable && len(a.Lacks) == 0 && len(a.Refusals) == 0
+	return a.fits() && a.Untrusted == "" && a.OtherKind == "" && !a.Unreadable && len(a.Lacks) == 0 && len(a.Refusals) == 0
 }
 
 // why says what is wrong, in one sentence.
@@ -78,10 +85,13 @@ func (a *assignment) why() string {
 	return strings.Join(parts, "; ")
 }
 
-// refusal says why the host refuses the release, called what: it is for
-// another kind of machine, the host cannot read it, is too old for it, or its
-// settings do not allow it.
+// refusal says why the host refuses the release, called what: it is no
+// longer trusted, it is for another kind of machine, the host cannot read it,
+// is too old for it, or its settings do not allow it.
 func (a *assignment) refusal(what string) string {
+	if a.Untrusted != "" {
+		return what + " is not trusted: " + a.Untrusted
+	}
 	if a.OtherKind != "" {
 		return what + " " + a.OtherKind
 	}
@@ -150,8 +160,12 @@ func formats(st *api.Status) []int {
 }
 
 // lacks returns the features that r uses and a host did not report.
-func lacks(r *release.Release, st *api.Status) []string {
-	return slices.DeleteFunc(r.Needs(), func(f string) bool { return st != nil && slices.Contains(st.ReleaseFeatures, f) })
+func lacks(r *fleetrepo.Release, st *api.Status) []string {
+	needs := r.Needs()
+	if r.Endorsed != nil {
+		needs = append(needs, release.FeatureEndorsed)
+	}
+	return slices.DeleteFunc(needs, func(f string) bool { return st != nil && slices.Contains(st.ReleaseFeatures, f) })
 }
 
 // assign applies a profile to a host's values, and checks the release against
@@ -159,7 +173,8 @@ func lacks(r *release.Release, st *api.Status) []string {
 // reads, the features it knows, and its settings.
 func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value, h *store.Host) *assignment {
 	st := h.Status
-	a := &assignment{Values: map[string]string{}}
+	now := time.Now()
+	a := &assignment{Values: map[string]string{}, Endorsements: snap.Endorsements(now)}
 	if profile == "" {
 		return a
 	}
@@ -169,6 +184,7 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 		return a
 	}
 	a.Release = snap.Releases[a.Profile.Release]
+	a.Untrusted = snap.Untrusted(a.Release, now)
 	a.OtherKind = otherKind(a.Release.Release, &h.Machine)
 	maps.Copy(a.Values, a.Profile.Values)
 	for _, name := range slices.Sorted(maps.Keys(own)) {
@@ -204,7 +220,7 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 	if len(a.Problems) == 0 {
 		a.Formats = formats(st)
 		a.Unreadable = !slices.Contains(a.Formats, a.Release.Format)
-		a.Lacks = lacks(a.Release.Release, st)
+		a.Lacks = lacks(a.Release, st)
 		var settings *api.Settings
 		if st != nil {
 			settings = st.Settings
@@ -266,7 +282,7 @@ func (a *assignment) render() (*release.Release, error) {
 
 // desired is the assignment as the host receives it.
 func (a *assignment) desired(suspended bool, u hostUpdate) *api.Desired {
-	d := &api.Desired{Suspended: suspended}
+	d := &api.Desired{Suspended: suspended, Endorsements: a.Endorsements}
 	u.fill(d)
 	if a.Release != nil {
 		d.Release = a.Release.Envelope
@@ -305,33 +321,78 @@ func Generation(d *api.Desired) string {
 // host carries on with what it has.
 var errUnavailable = errors.New("no usable configuration")
 
-// desiredFor returns what a host should run, and the commit in force. If its
-// assignment has a problem, that is what it was last told, so that a mistake
-// does not stop it, and the commit is "": the one in force did not assign it.
-func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, string, error) {
+// desiredFor returns what a host should run, the commit in force, and why
+// the host must stop what it ran before, if it must. If its assignment has a
+// problem, that is what it was last told, so that a mistake does not stop it,
+// and the commit is "": the one in force did not assign it. But if the
+// release it was last told is no longer trusted, it is told to run nothing.
+// Either way it is sent the endorsements in effect, so that it learns of a
+// revocation.
+func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, string, string, error) {
 	snap := s.snapshot()
 	if snap == nil {
-		return nil, "", errUnavailable
+		return nil, "", "", errUnavailable
 	}
 	if a := assign(snap, h.Profile, h.Values, h); a.ok() {
-		return a.desired(h.Suspended, s.updateFor(h)), snap.Commit, nil
+		return a.desired(h.Suspended, s.updateFor(h)), snap.Commit, "", nil
 	}
 	last, err := s.store.LastDesired(ctx, h.ID)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if last == nil {
 		last = &api.Desired{}
 	}
+	trust := s.trustWith(snap, last.Endorsements)
+	stopped := h.Stopped
 	if last.Release != nil {
-		if _, err := release.Open(last.Release, s.cfg.Keys()); err != nil {
-			return nil, "", fmt.Errorf("%w: the release that %s last ran: %w", errUnavailable, h.ID, err)
+		stopped = ""
+		r, _, why, err := trust.Check(last.Release)
+		switch {
+		case err == nil && why == "":
+		case err == nil:
+			stopped = fmt.Sprintf("release %s %s is no longer trusted: %s", r.Name, r.Version, why)
+		case errors.Is(err, release.ErrUntrusted):
+			stopped = "the release that it ran is no longer trusted: " + err.Error()
+		default:
+			return nil, "", "", fmt.Errorf("%w: the release that %s last ran: %w", errUnavailable, h.ID, err)
+		}
+		if stopped != "" {
+			last = &api.Desired{}
 		}
 	}
-	last.Suspended = h.Suspended
+	last.Suspended, last.Endorsements = h.Suspended, trust.Current()
 	s.updateFor(h).fill(last)
 	last.Generation = Generation(last)
-	return last, "", nil // what it was told before keeps its commit
+	return last, "", stopped, nil // what it was told before keeps its commit
+}
+
+// trustWith is the trust of the configuration in force, with endorsements
+// that a host was sent before as well. Those that no key of the service's
+// signed are left out.
+func (s *Server) trustWith(snap *fleetrepo.Snapshot, sent []*release.Envelope) *release.Trust {
+	now := time.Now()
+	var all []*release.Endorsed
+	if snap.Trust != nil {
+		all = snap.Trust.Endorsed()
+	}
+	if len(sent) > 0 {
+		more, err := release.OpenEndorsements(sent, s.cfg.Keys(), now)
+		if err != nil {
+			s.log.Warn("an endorsement that was sent before is no longer good", "err", err)
+		}
+		all = append(all, more...)
+	}
+	return release.NewTrust(s.cfg.Keys(), s.cfg.PublicURL, now, all...)
+}
+
+// trust is trustWith of the configuration in force, if there is one.
+func (s *Server) trust(sent []*release.Envelope) *release.Trust {
+	snap := s.snapshot()
+	if snap == nil {
+		snap = &fleetrepo.Snapshot{}
+	}
+	return s.trustWith(snap, sent)
 }
 
 // impact is how a new snapshot would change one host.
@@ -359,6 +420,7 @@ func impacts(old, next *fleetrepo.Snapshot, hosts []*store.Host) (out []impact) 
 			was = assign(old, h.Profile, h.Values, h)
 			i.From = was.releaseName()
 			if was.ok() {
+				was.Endorsements = nil // what runs is what counts
 				before = was.desired(false, hostUpdate{}).Generation
 			}
 		}
@@ -366,6 +428,7 @@ func impacts(old, next *fleetrepo.Snapshot, hosts []*store.Host) (out []impact) 
 		i.To = a.releaseName()
 		i.Limited = newlyLimited(was, a)
 		if a.ok() {
+			a.Endorsements = nil
 			i.Changed = a.desired(false, hostUpdate{}).Generation != before
 		} else {
 			i.Problem = a.why()

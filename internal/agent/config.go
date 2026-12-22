@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -154,10 +153,17 @@ func DefaultPaths() *Config {
 	return &Config{stateDir: stateDir, runDir: runDir, containerPrefix: containerPrefix}
 }
 
+// fleetAddress is the service's address as endorsements name it.
+func (c *Config) fleetAddress() string {
+	if a, err := release.FleetAddress(c.Service); err == nil {
+		return a
+	}
+	return c.Service
+}
+
 // complete checks the settings and fills in defaults.
 func (c *Config) complete() error {
-	u, err := url.Parse(c.Service)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if _, err := release.FleetAddress(c.Service); err != nil {
 		return fmt.Errorf("the service (FLEETD_URL) %q is not an https address", c.Service)
 	}
 	c.Service = strings.TrimRight(c.Service, "/")

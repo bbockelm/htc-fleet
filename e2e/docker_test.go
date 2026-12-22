@@ -200,6 +200,7 @@ func TestDocker(t *testing.T) {
 	h.checkCrashes(t)
 	h.checkUpgrade(t)
 	h.checkSent(t)
+	h.checkEndorsed(t)
 	h.checkRefusals(t)
 	h.checkPause(t)
 	h.checkRevocation(t)
@@ -336,6 +337,52 @@ func (h *agentHost) checkSent(t *testing.T) {
 	}
 	got := h.s.Received()
 	t.Logf("%d records and %d lines in %d batches", len(got.Audit), len(got.Logs["app"])+len(got.Logs["agent"]), got.Batches)
+}
+
+// checkEndorsed sends version 2 signed by a key of the fleet's: refused
+// alone, taken with an endorsement by the service's key, and still taken
+// after the agent restarts without being sent the endorsement again.
+func (h *agentHost) checkEndorsed(t *testing.T) {
+	t.Helper()
+	key, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := func(r *release.Release) *release.Envelope {
+		e, err := release.Sign(r, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	endorsement, err := release.SignEndorsement(&release.Endorsement{
+		Format: release.EndorsementFormat, Key: release.FormatPublicKey(key.PublicKey()), Names: []string{"test"},
+		Fleets: []string{h.s.URL}, Issued: now.Add(-time.Minute), Expires: now.Add(24 * time.Hour), Note: "e2e",
+	}, h.s.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := h.s.Want(api.Desired{Release: signed(h.rel("2"))})
+	eventually(t, "refusal without the endorsement", func() bool {
+		st := h.status()
+		return strings.Contains(st.Refused, "not signed by a trusted key") && st.Generation != refused
+	})
+	g := h.s.Want(api.Desired{Release: signed(h.rel("2")), Endorsements: []*release.Envelope{endorsement}})
+	eventually(t, "the release of the endorsed key", h.settled(g))
+	if h.version() != "2" {
+		t.Errorf("runs version %s", h.version())
+	}
+	out, err := h.zygote("status")
+	if err != nil || !strings.Contains(out, "endorsed by "+release.KeyID(h.s.key.PublicKey())) || !strings.Contains(out, "releases named test until") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	docker(t, "kill", h.ctl)
+	docker(t, "start", h.ctl)
+	g = h.s.Want(api.Desired{Release: signed(h.rel("2")), Values: map[string]string{"cores": "2"}})
+	eventually(t, "the endorsement kept", h.settled(g))
+	g = h.want(h.rel("2"), nil)
+	eventually(t, "version 2 of the service's key", h.settled(g))
 }
 
 // checkRefusals sends a release that does not work, and one that the policy

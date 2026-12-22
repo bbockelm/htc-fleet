@@ -21,11 +21,12 @@ import (
 )
 
 const (
-	releaseDir = "releases/"
-	profileDir = "profiles/"
-	fleetFile  = "fleet.json"
-	fleetConf  = "fleet.conf"
-	confExt    = ".conf"
+	releaseDir     = "releases/"
+	endorsementDir = "endorsements/"
+	profileDir     = "profiles/"
+	fleetFile      = "fleet.json"
+	fleetConf      = "fleet.conf"
+	confExt        = ".conf"
 )
 
 // Limits on what is taken from a repository.
@@ -97,10 +98,10 @@ func (r *Repo) Files(ctx context.Context, branch string) (commit string, files m
 	return commit, files, err
 }
 
-// read returns the JSON files under releases/, the JSON and .conf files under
-// profiles/, and fleet.json and fleet.conf.
+// read returns the JSON files under releases/ and endorsements/, the JSON and
+// .conf files under profiles/, and fleet.json and fleet.conf.
 func (g *git) read(ctx context.Context, commit string) (map[string][]byte, error) {
-	out, err := g.run(ctx, "ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--", releaseDir, profileDir, fleetFile, fleetConf)
+	out, err := g.run(ctx, "ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--", releaseDir, endorsementDir, profileDir, fleetFile, fleetConf)
 	if err != nil {
 		return nil, err
 	}
@@ -121,10 +122,10 @@ func (g *git) read(ctx context.Context, commit string) (map[string][]byte, error
 			continue
 		}
 		dir, _ := path.Split(name)
-		if ext := path.Ext(name); ext != ".json" && (ext != confExt || dir == releaseDir) {
+		if ext := path.Ext(name); ext != ".json" && (ext != confExt || dir == releaseDir || dir == endorsementDir) {
 			continue
 		}
-		if dir != releaseDir && dir != profileDir && name != fleetFile && name != fleetConf {
+		if dir != releaseDir && dir != endorsementDir && dir != profileDir && name != fleetFile && name != fleetConf {
 			errs = append(errs, fmt.Errorf("%s: files in subdirectories are not read; move it up", name))
 			continue
 		}

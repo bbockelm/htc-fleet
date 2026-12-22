@@ -63,6 +63,8 @@ type Overview struct {
 	AllowLacks string `json:"allow_lacks,omitempty"`
 	// Activity is what the machine does at the moment, if that is known.
 	Activity *Activity `json:"activity,omitempty"`
+	// ReleaseKeys are the keys that the machine trusts to sign releases.
+	ReleaseKeys []ReleaseKey `json:"release_keys,omitempty"`
 }
 
 func (a *Agent) overview() Overview {
@@ -80,6 +82,7 @@ func (a *Agent) overview() Overview {
 	if s.Paused {
 		o.ScreenPause = s.ScreenPause
 	}
+	o.ReleaseKeys = a.engine.keys.keys(a.cfg.origins[knobReleaseKeys], time.Now())
 	if !a.contact.IsZero() {
 		o.LastContact = &a.contact
 	}

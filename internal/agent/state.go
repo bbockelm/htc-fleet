@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"encoding/json"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -27,8 +29,15 @@ type State struct {
 	// writes the state, and the pause is then root's.
 	ScreenPause int `json:"screen_pause,omitempty"`
 
-	// MaxEpoch is the highest epoch of any release that has run here.
+	// MaxEpoch is the highest epoch of a release signed by one of the
+	// machine's own keys that has run here. Before Epochs it was of any
+	// release, and an older version of this program still applies it to
+	// every release.
 	MaxEpoch int `json:"max_epoch"`
+	// Epochs are the highest epoch of each release name that has run here: a
+	// release of that name with a lower one is refused. It is nil in a state
+	// from before it, until openStore fills it in.
+	Epochs map[string]int `json:"epochs"`
 
 	// Desired is what the service last asked for, Good the last of those that
 	// ran well. Both are verified again whenever they are read.
@@ -173,7 +182,50 @@ type store struct {
 
 func openStore(dir string) (*store, error) {
 	st := &store{path: filepath.Join(dir, "state.json")}
-	return st, readJSON(st.path, &st.s)
+	err := readJSON(st.path, &st.s)
+	if st.s.Epochs == nil {
+		st.s.Epochs = epochsBefore(&st.s)
+	}
+	return st, err
+}
+
+// epochsBefore are the Epochs of a state from before there were any: its
+// MaxEpoch for the releases that it ran, the last that ran well and the one
+// last put into effect.
+func epochsBefore(s *State) map[string]int {
+	out := map[string]int{}
+	if s.MaxEpoch == 0 {
+		return out
+	}
+	ran := []*api.Desired{s.Good}
+	if s.Desired != nil && s.Applied == s.Desired.Generation {
+		ran = append(ran, s.Desired)
+	}
+	for _, d := range ran {
+		if d == nil || d.Release == nil {
+			continue
+		}
+		// Only its name is read, to keep the protection that the machine
+		// had; the release is verified when it is used.
+		var r struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(d.Release.Payload, &r) == nil && r.Name != "" {
+			out[r.Name] = s.MaxEpoch
+		}
+	}
+	return out
+}
+
+// epochRan returns epochs with the epoch of a release of the name that ran.
+// The map is never changed in place.
+func epochRan(epochs map[string]int, name string, epoch int) map[string]int {
+	out := maps.Clone(epochs)
+	if out == nil {
+		out = map[string]int{}
+	}
+	out[name] = max(out[name], epoch)
+	return out
 }
 
 func (st *store) get() State {

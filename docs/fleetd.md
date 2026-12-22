@@ -130,7 +130,7 @@ setting that the pool has. htc-fleetd reads its signing key's name only from
 | `FLEETD_TRUSTED_PROXIES` | `127.0.0.1, ::1` | Addresses or prefixes of proxies |
 | `FLEETD_DATA_DIR` | required | Where the database is |
 | `SPOOL` | none | Where the database is if `FLEETD_DATA_DIR` is not set. HTCondor's default is not used |
-| `FLEET_RELEASE_KEYS` | required | Public keys that may sign: file names, or the keys themselves |
+| `FLEET_RELEASE_KEYS` | required | Public keys that may sign releases, updates and endorsements: file names, or the keys themselves |
 | `FLEETD_ZYGOTE_DIR` | see [Installing htc-zygote](#installing-htc-zygote) | Builds and packages of `htc-zygote` to offer |
 
 ### The JSON form
@@ -770,6 +770,7 @@ log records each tool that a person allows (`fleet.tool.approved`) or refuses
 
 ```
 releases/sample-1.0.json     from: htc-release sign -key KEYFILE DIR
+endorsements/example.json    optional; from: htc-release endorse
 profiles/default.conf        a profile named "default"
 profiles/canary.conf
 fleet.conf                   optional
@@ -854,10 +855,31 @@ read as well; see [Profiles in JSON](#profiles-in-json). A profile in both
 forms, or both `fleet.conf` and `fleet.json`, refuses the commit.
 
 A commit is used only if everything in it is valid: each release is signed by
-one of `FLEET_RELEASE_KEYS`, and each profile names a release here and gives it
-values it accepts. Otherwise the last good commit stays in force, and the
-Configuration page says what is wrong. Links, submodules and files over 4 MiB
-are refused.
+one of `FLEET_RELEASE_KEYS` or by a key that an endorsement here endorses for
+its name, each endorsement is signed by one of `FLEET_RELEASE_KEYS`, and each
+profile names a release here and gives it values it accepts. Otherwise the
+last good commit stays in force, and the Configuration page says what is
+wrong. Links, submodules and files over 4 MiB are refused.
+
+An endorsement in `endorsements/` lets a key of the fleet's own sign releases
+of the names it gives; see [Releasing](releasing.md#a-fleets-own-key).
+Every machine is sent the endorsements in effect, one for each key: the one
+issued last, unless it has expired. Revocations are always sent, also to a
+machine that keeps its previous configuration. A machine takes those signed by
+a key it trusts. A release signed by an endorsed key goes only to machines
+whose `htc-zygote` reports that it reads endorsements; the others keep what
+they run, and their page says that their `htc-zygote` is too old for it.
+
+A release whose key's endorsement has expired, was revoked, or is for other
+services does not refuse the commit: it is sent to no machine, and the
+Configuration page and `htc-fleetd check` say so. A machine whose profile names
+it keeps its previous configuration if that is still trusted. A machine that
+last ran a release that is no longer trusted is told to run nothing, and its
+page says why. The Configuration page and `htc-fleetd check` also warn 30
+days before an endorsement that a release uses expires. To revoke a key, add its revocation beside the endorsement, and
+point the profiles that name its releases to other releases in the same
+commit. An endorsement or revocation of one of `FLEET_RELEASE_KEYS` has no
+effect, and the Configuration page and `htc-fleetd check` say so.
 
 Check a commit before it is merged:
 
@@ -980,6 +1002,8 @@ update.
 `/download/packages/SHA256SUMS` lists their SHA-256 sums, which the service
 computes when it starts and again when a file changes.
 `/release-keys` lists the release keys of `FLEET_RELEASE_KEYS`, one per line.
+Endorsed keys are not among them: machines get the endorsements with what
+they are told to run, and check them against these keys.
 
 The container holds the packages of its release in
 `/usr/share/htc-fleet/zygote/packages`, the signed Mac package among them. The `htc-fleetd` packages and the

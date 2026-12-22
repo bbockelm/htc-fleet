@@ -153,7 +153,8 @@ CREATE TABLE IF NOT EXISTS host_values (
 CREATE TABLE IF NOT EXISTS host_desired (
 	host_id   TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
 	desired   TEXT NOT NULL,
-	commit_id TEXT NOT NULL DEFAULT ''
+	commit_id TEXT NOT NULL DEFAULT '',
+	stopped   TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS host_events (
 	id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -435,6 +436,8 @@ var addedColumns = []struct{ table, column string }{
 	// The commit that assigned what a host was told is not known for what
 	// it was told before.
 	{"host_desired", "commit_id TEXT NOT NULL DEFAULT ''"},
+	// Nothing was stopped for a reason before there was one.
+	{"host_desired", "stopped TEXT NOT NULL DEFAULT ''"},
 	// Nobody chose the public leaderboard before there was one.
 	{"leaderboard_names", "public INTEGER NOT NULL DEFAULT 0"},
 	// Nor to let a Mac update itself.
