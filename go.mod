@@ -13,6 +13,7 @@ require (
 	authelia.com/provider/oauth2 v0.4.7
 	github.com/PelicanPlatform/classad v0.55.0
 	github.com/ProtonMail/go-crypto v1.5.2
+	github.com/godbus/dbus/v5 v5.2.2
 	github.com/google/nftables v0.3.0
 	github.com/hashicorp/go-retryablehttp v0.7.8
 	github.com/htcondor/cedar v0.7.27

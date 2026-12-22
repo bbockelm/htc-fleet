@@ -33,6 +33,10 @@ import (
 type shared struct {
 	run, state string
 	recordsMu  sync.Mutex // the record files, which makers and the engine write
+
+	ownerMu sync.Mutex // RUN/host/owner
+	paused  bool
+	metered bool
 }
 
 func openShared(cfg *Config) (*shared, error) {
@@ -103,12 +107,29 @@ func (r *shared) updateRecord(name string, rec *record) (bool, error) {
 
 // setOwner tells components what the owner wants.
 func (r *shared) setOwner(paused bool) error {
-	word := "False"
-	if paused {
-		word = "True"
+	r.ownerMu.Lock()
+	defer r.ownerMu.Unlock()
+	r.paused = paused
+	return r.writeOwner()
+}
+
+// setMetered tells components whether the machine's network is metered.
+func (r *shared) setMetered(metered bool) error {
+	r.ownerMu.Lock()
+	defer r.ownerMu.Unlock()
+	r.metered = metered
+	return r.writeOwner()
+}
+
+func (r *shared) writeOwner() error {
+	word := func(b bool) string {
+		if b {
+			return "True"
+		}
+		return "False"
 	}
 	return writeFile(r.run, filepath.Join(r.run, "host", "owner"),
-		[]byte("OwnerPaused = "+word+"\n"), 0o644)
+		[]byte("OwnerPaused = "+word(r.paused)+"\nNetworkMetered = "+word(r.metered)+"\n"), 0o644)
 }
 
 // reloadHash covers the files that can change under a running component.

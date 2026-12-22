@@ -44,8 +44,9 @@ type Agent struct {
 	secrets *secrets
 	sender  *sender
 	engine  *engine
-	logs    *collector // nil if the owner forbids it
-	sampler *sampler   // nil if it has nowhere to keep anything
+	logs    *collector    // nil if the owner forbids it
+	sampler *sampler      // nil if it has nowhere to keep anything
+	metered meteredSource // nil where the agent does not tell
 	// settings are reported with each status. They change only when the
 	// agent starts again.
 	settings *api.Settings
@@ -90,6 +91,8 @@ type Options struct {
 	isolationLaunch isolatechild.Launch
 	// hasGPU replaces the look for the host's GPUs, for tests.
 	hasGPU func() bool
+	// metered replaces the question whether the network is metered, for tests.
+	metered meteredSource
 	// boot replaces bootID, for tests.
 	boot func() string
 	// invocation replaces systemd's ID of this run of the unit, for tests.
@@ -154,8 +157,11 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	}
 	hidden := &secrets{}
 	a := &Agent{
-		cfg: cfg, log: opts.Log, secrets: hidden, settings: cfg.Report(),
+		cfg: cfg, log: opts.Log, secrets: hidden, settings: cfg.Report(), metered: opts.metered,
 		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), problems: make(chan struct{}, 1), updated: make(chan struct{}),
+	}
+	if a.metered == nil {
+		a.metered = cfg.defaultMetered()
 	}
 	transport := opts.Transport
 	if transport == nil {
@@ -304,6 +310,7 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	wg.Go(func() { a.keepUp(side, "reporting", a.log, a.reportLoop) })
 	wg.Go(func() { a.keepUp(side, "judging an update", a.log, a.judgeUpdate) })
 	wg.Go(func() { a.keepUp(side, "measuring", a.log, a.sampler.run) })
+	wg.Go(func() { a.keepUp(side, "watching the network", a.log, a.watchMetered) })
 	// Sending goes on while everything is being stopped.
 	sending, cancelSending := context.WithCancel(context.WithoutCancel(ctx))
 	sent := make(chan struct{})

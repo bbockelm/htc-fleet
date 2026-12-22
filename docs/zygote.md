@@ -299,7 +299,11 @@ line, each with the hash of the one before. Older files are compressed.
   `--cgroup-parent htc.slice`. Those it starts through its socket for jobs are.
 - `command` replaces the image's command, not its entrypoint.
 - `/run/htc-zygote/host/owner` contains `OwnerPaused = False` or
-  `OwnerPaused = True`. Mount the directory, not the file.
+  `OwnerPaused = True`, and `NetworkMetered = True` when NetworkManager's
+  `Metered` property is yes or guess-yes (as for a phone's hotspot or a mobile
+  broadband modem) and `False` otherwise, without NetworkManager too. In
+  htc-wsl's distribution it is always `False`. Mount the directory, not the
+  file.
 - A component is replaced together with every component that comes `after` it,
   and with the networks it provides the driver for. Those that depend on it are
   drained and stopped first. If it stops while they drain, its new version
@@ -388,8 +392,8 @@ line, each with the hash of the one before. Older files are compressed.
   `Name = Value`: `CpusBusy` and `GpusBusy` (what running jobs have),
   `JobsDone`, `JobsCut`, `BytesIn` and `BytesOut` (whole numbers since the
   container started), `JobsBlockedBy` (why no job may start: any of `owner`,
-  `memory`, `disk`, `load`, `draining`, `starting`, `fault`, `unseen`,
-  `selftest` and `vpn`, and `other` stands for any other; empty when jobs may
+  `memory`, `disk`, `load`, `metered`, `draining`, `starting`, `fault`,
+  `unseen`, `selftest` and `vpn`, and `other` stands for any other; empty when jobs may
   start), `JobsReason` (the same for people; control characters are removed
   and it is cut at 300 bytes) and `Jobs` (the last jobs that ended, newest
   first: a JSON array of objects with `ap`, the access point's name, `id`, the

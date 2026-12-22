@@ -641,7 +641,7 @@ func TestPause(t *testing.T) {
 		if err := w.agent.setPaused(true, "uid:1000"); err != nil {
 			t.Fatal(err)
 		}
-		if data, err := os.ReadFile(filepath.Join(w.cfg.runDir, "host/owner")); err != nil || string(data) != "OwnerPaused = True\n" {
+		if data, err := os.ReadFile(filepath.Join(w.cfg.runDir, "host/owner")); err != nil || string(data) != "OwnerPaused = True\nNetworkMetered = False\n" {
 			t.Errorf("%q, %v", data, err)
 		}
 		w.until("draining", 2*time.Second, func() bool { return w.docker.running("ep").drained })
