@@ -58,6 +58,11 @@ type fakeDocker struct {
 	// done, until it is closed; netCreating counts the creations held so.
 	netCreateHangs chan struct{}
 	netCreating    int
+	// stopHangs, if it has a component, holds each stop of its containers,
+	// before it is done, until the channel is closed; stopsHeld counts the
+	// stops held so.
+	stopHangs map[string]chan struct{}
+	stopsHeld int
 	log            []string // every change, in order
 	problems       []string
 	// panics counts the calls, by name, that are to panic.
@@ -355,6 +360,18 @@ func (s *session) Start(_ context.Context, id string) error {
 }
 
 func (s *session) Stop(_ context.Context, id string, _ time.Duration) error {
+	s.mu.Lock()
+	var hang chan struct{}
+	if c := s.containers[id]; c != nil {
+		hang = s.stopHangs[c.Labels[labelComponent]]
+	}
+	if hang != nil {
+		s.stopsHeld++
+	}
+	s.mu.Unlock()
+	if hang != nil {
+		<-hang
+	}
 	return s.change(func() error {
 		c := s.containers[id]
 		if c == nil {

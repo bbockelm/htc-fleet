@@ -1341,10 +1341,8 @@ func (e *engine) ensureNetwork(ctx context.Context, n *release.Network, v *view)
 	if ok, _ := e.isolated(); !ok {
 		return
 	}
-	if n.After != "" {
-		if b := v.box(n.After); b == nil || !b.Running() || !e.keep(b) {
-			return
-		}
+	if n.After != "" && !e.serves(n.After, v) {
+		return
 	}
 	if t := e.troubles[about]; t != nil && time.Now().Before(t.next) {
 		v.again(time.Until(t.next))
@@ -1446,13 +1444,25 @@ func (e *engine) ensureComponent(ctx context.Context, p *part, v *view) {
 	})
 }
 
+// serves reports whether a component runs as the goal wants it and is not
+// being stopped. A stop begun for an earlier goal goes on when the goal wants
+// the container again.
+func (e *engine) serves(name string, v *view) bool {
+	b := v.box(name)
+	if b == nil || !b.Running() || !e.keep(b) {
+		return false
+	}
+	w := e.busy[name]
+	return w == nil || w.what != "stop"
+}
+
 // waitsFor says what keeps a component from starting.
 func (e *engine) waitsFor(p *part, v *view) string {
 	if ok, why := e.isolated(); !ok {
 		return why
 	}
 	for _, a := range p.c.After {
-		if b := v.box(a); b == nil || !b.Running() || !e.keep(b) {
+		if !e.serves(a, v) {
 			return "waiting for " + a
 		}
 	}
