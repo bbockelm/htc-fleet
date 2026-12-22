@@ -3,9 +3,16 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -68,6 +75,7 @@ func newFake(t *testing.T, conf string) *fake {
 		Run:       filepath.Join(dir, "run"),
 		WSLConf:   filepath.Join(dir, "etc", "wsl.conf"),
 		ZygoteDir: filepath.Join(dir, "etc", "htc-zygote", "config.d"),
+		CA:        filepath.Join(dir, "etc", "htc-zygote", "windows-ca.pem"),
 		Jobs:      filepath.Join(dir, "jobs"),
 		Uptime:    filepath.Join(dir, "uptime"),
 	}
@@ -803,6 +811,62 @@ func TestDistresser(t *testing.T) {
 	if err != nil || !again.PublicKey().Equal(key.PublicKey()) {
 		t.Fatalf("the key changed: %v", err)
 	}
+}
+
+// Distress reports trust the certificate authorities of
+// AUTH_SSL_CLIENT_CAFILE, besides Windows'.
+func TestDistresserCA(t *testing.T) {
+	key, err := ReportingKey(filepath.Join(t.TempDir(), "reporting.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	d := &Distresser{Key: key, Machine: func() wsl.Machine { return wsl.Machine{} }, Client: &http.Client{Timeout: time.Minute}}
+	if err := d.Send(t.Context(), &wsl.Settings{URL: srv.URL}, "down"); err == nil {
+		t.Fatal("trusted a certificate authority that nothing names")
+	}
+	if err := d.Send(t.Context(), &wsl.Settings{URL: srv.URL, CAFile: "ca.pem", CA: ca}, "down"); err != nil {
+		t.Fatal(err)
+	}
+	if d.Client.Transport != nil {
+		t.Error("the client given was changed")
+	}
+}
+
+// The certificate authorities of AUTH_SSL_CLIENT_CAFILE reach the
+// distribution, and follow changes to the file.
+func TestServiceCA(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "ca.pem")
+	first := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: testCert(t)})
+	write(t, file, string(first))
+	f := newFake(t, baseConf+"AUTH_SSL_CLIENT_CAFILE = "+file+"\n")
+	start(t, f)
+	eventually(t, "the certificates", fileHas(f.lp.CA, string(first)))
+	eventually(t, "the setting that names them",
+		fileHas(filepath.Join(f.lp.ZygoteDir, "20-windows-90-ca.conf"), "AUTH_SSL_CLIENT_CAFILE = "+wsl.ZygoteCA))
+	second := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: testCert(t)})
+	write(t, file, string(second))
+	eventually(t, "the new certificates", fileHas(f.lp.CA, string(second)))
+}
+
+// testCert is a new certificate authority, in DER.
+func testCert(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
 }
 
 func TestOnlyFleetd(t *testing.T) {

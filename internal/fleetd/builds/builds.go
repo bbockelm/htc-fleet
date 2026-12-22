@@ -118,8 +118,10 @@ type Update struct {
 	Envelope *release.Envelope
 	Digest   string
 	// Packages are the SHA-256 sums of the update's packages, by file name,
-	// from its signed package list; nil if update.json has none.
-	Packages map[string]string
+	// from its signed package list, which PackageList is; nil if update.json
+	// has none.
+	Packages    map[string]string
+	PackageList *release.Envelope
 }
 
 // Update reads the update and checks it against the trusted keys and the
@@ -142,7 +144,7 @@ func (s *Set) Update(trusted []*mldsa.PublicKey) (*Update, error) {
 	}
 	out := &Update{Update: u, Envelope: &e.Envelope, Digest: e.Digest()}
 	if l != nil {
-		out.Packages = l.Packages
+		out.Packages, out.PackageList = l.Packages, e.Packages
 	}
 	return out, nil
 }

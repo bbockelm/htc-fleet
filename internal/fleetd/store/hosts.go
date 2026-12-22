@@ -33,6 +33,9 @@ type Host struct {
 	OwnerName  string
 	Profile    string // "" for none
 	Suspended  bool
+	// AutoUpdate says that the owner lets a Mac install the packages of
+	// updates itself.
+	AutoUpdate bool
 	Machine    api.Machine // what the host last said about itself
 	Status     *api.Status // its last report, or nil
 	StatusAt   time.Time
@@ -58,7 +61,7 @@ type Value struct {
 	SetByPrincipal string
 }
 
-const hostColumns = `id, label, (SELECT public_key FROM clients WHERE clients.id = client_id), client_id, state, owner, owner_name, profile, suspended, machine, status,
+const hostColumns = `id, label, (SELECT public_key FROM clients WHERE clients.id = client_id), client_id, state, owner, owner_name, profile, suspended, auto_update, machine, status,
 	status_at, seen_at, source_ip, offered, offered_at, created_at, revoked_at,
 	(SELECT json_group_array(json_object('name', name, 'value', value, 'by_staff', by_staff, 'by', set_by, 'at', set_at, 'principal', set_by_principal))
 		FROM host_values WHERE host_id = hosts.id),
@@ -69,7 +72,7 @@ func scanHost(scan func(...any) error) (*Host, error) {
 	var pub []byte
 	var machine, status, values, distress string
 	var statusAt, seen, offered, created, revoked int64
-	if err := scan(&h.ID, &h.Label, &pub, &h.Thumbprint, &h.State, &h.Owner, &h.OwnerName, &h.Profile, &h.Suspended,
+	if err := scan(&h.ID, &h.Label, &pub, &h.Thumbprint, &h.State, &h.Owner, &h.OwnerName, &h.Profile, &h.Suspended, &h.AutoUpdate,
 		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked, &values, &distress); err != nil {
 		return nil, err
 	}
@@ -248,6 +251,22 @@ func (s *Store) SetSuspended(ctx context.Context, a Actor, id string, suspended 
 	return s.tx(ctx, func(t *sql.Tx) error {
 		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET suspended = ? WHERE id = ? AND state = 'active' AND suspended != ?`,
 			suspended, id, suspended); err != nil {
+			return err
+		}
+		return s.audit(ctx, t, a, event, id, "", nil)
+	})
+}
+
+// SetAutoUpdate lets a host install the packages of updates itself, or stops
+// it from doing so.
+func (s *Store) SetAutoUpdate(ctx context.Context, a Actor, id string, on bool) error {
+	event := MachineAutoUpdateOff
+	if on {
+		event = MachineAutoUpdateOn
+	}
+	return s.tx(ctx, func(t *sql.Tx) error {
+		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET auto_update = ? WHERE id = ? AND state = 'active' AND auto_update != ?`,
+			on, id, on); err != nil {
 			return err
 		}
 		return s.audit(ctx, t, a, event, id, "", nil)

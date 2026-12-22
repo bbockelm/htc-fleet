@@ -3,21 +3,25 @@
 package winsvc
 
 import (
-	"fmt"
 	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/bbockelm/htc-fleet/windows/wsl"
 )
 
 // trustedInstaller is NT SERVICE\TrustedInstaller.
 const trustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 
 // writeRights are the rights that let somebody change a file or directory,
-// or what is in it.
+// or what is in it. wsl.WriteRights is the same, without Windows.
 const writeRights = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA |
 	windows.FILE_WRITE_ATTRIBUTES | fileDeleteChild | windows.DELETE | windows.WRITE_DAC |
 	windows.WRITE_OWNER | windows.GENERIC_WRITE | windows.GENERIC_ALL
+
+// It does not compile unless wsl.WriteRights is writeRights.
+var _ = [1]struct{}{}[writeRights^wsl.WriteRights]
 
 const (
 	inheritOnly     = 0x08
@@ -61,49 +65,69 @@ func administrator(sid *windows.SID) bool {
 
 // CheckAdminOnly refuses a file or directory that is not owned by the
 // system or the administrators, that anybody else may change, or that is a
-// link.
+// link. wsl.FileSecurity.AdminOnly decides, from what Windows says here.
 func CheckAdminOnly(path string, _ bool) error {
-	attrs, err := windows.GetFileAttributes(windows.StringToUTF16Ptr(path))
+	f, err := fileSecurity(path)
 	if err != nil {
 		return err
 	}
-	if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return fmt.Errorf("%s is a link", path)
+	return f.AdminOnly(path, trustedSID, accountOf)
+}
+
+// fileSecurity reads what CheckAdminOnly decides on.
+func fileSecurity(path string) (wsl.FileSecurity, error) {
+	var f wsl.FileSecurity
+	attrs, err := windows.GetFileAttributes(windows.StringToUTF16Ptr(path))
+	if err != nil {
+		return f, err
 	}
+	f.Link = attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
 		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
-		return err
+		return f, err
 	}
 	owner, _, err := sd.Owner()
 	if err != nil {
-		return err
+		return f, err
 	}
-	if !trusted(owner) {
-		return fmt.Errorf("%s belongs to %s, not to the system or the administrators", path, account(owner))
-	}
+	f.Owner = owner.String()
 	dacl, _, err := sd.DACL()
 	if err != nil {
-		return err
+		return f, err
 	}
 	if dacl == nil {
-		return fmt.Errorf("%s has no access control list, so anybody may change it", path)
+		return f, nil
 	}
+	f.HasDACL = true
 	for i := range uint32(dacl.AceCount) {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
-			return err
+			return f, err
 		}
-		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || ace.Header.AceFlags&inheritOnly != 0 ||
-			ace.Mask&writeRights == 0 {
-			continue
-		}
-		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		if !trusted(sid) {
-			return fmt.Errorf("%s may change %s", account(sid), path)
-		}
+		f.Entries = append(f.Entries, wsl.AccessEntry{
+			Allow:       ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE,
+			InheritOnly: ace.Header.AceFlags&inheritOnly != 0,
+			Mask:        uint32(ace.Mask),
+			SID:         (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String(),
+		})
 	}
-	return nil
+	return f, nil
+}
+
+// trustedSID is trusted, for a SID as a string.
+func trustedSID(s string) bool {
+	sid, err := windows.StringToSid(s)
+	return err == nil && trusted(sid)
+}
+
+// accountOf names the account of a SID as a string.
+func accountOf(s string) string {
+	sid, err := windows.StringToSid(s)
+	if err != nil {
+		return s
+	}
+	return account(sid)
 }
 
 func account(sid *windows.SID) string {

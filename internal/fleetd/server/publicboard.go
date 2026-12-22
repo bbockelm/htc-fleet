@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -13,9 +12,10 @@ import (
 	"github.com/bbockelm/htc-fleet/internal/fleetd/webui"
 )
 
-// The public leaderboard is the leaderboard for anybody, without signing in,
-// if FLEETD_PUBLIC_LEADERBOARD is set. It names only the people who chose to
-// show their name there, and nothing else of who anybody is.
+// The public leaderboard is the leaderboard of teams and institutions for
+// anybody, without signing in, if FLEETD_PUBLIC_LEADERBOARD is set. It shows
+// no person. It names every visible team, and every institution with a
+// visible team; all else that machines did is summed as one, Other.
 
 // publicBoardFor is how long an answer of the public leaderboard is kept.
 const publicBoardFor = time.Minute
@@ -24,40 +24,32 @@ const publicBoardFor = time.Minute
 // network may make in a minute.
 const publicPerMinute = 120
 
-// publicContributor is one person on the public leaderboard.
-type publicContributor struct {
-	Rank *int `json:"rank"`
-	// Name is the one they chose, if they chose to show it here.
-	Name string `json:"name,omitempty"`
-	lent
-	webContribution
-
-	principal string
-}
-
-// publicGroup is a team or an institution on the public leaderboard.
+// publicGroup is a team or an institution on the public leaderboard, or
+// all the others, which it does not name.
 type publicGroup struct {
-	Rank        *int   `json:"rank"`
-	Title       string `json:"title"`
+	Rank  *int   `json:"rank"`
+	Title string `json:"title"`
+	// Other is all the others, without a title, a rank, products or GPUs.
+	Other       bool   `json:"other,omitempty"`
 	Institution string `json:"institution,omitempty"` // of a team
 	Teams       int    `json:"teams,omitempty"`       // of an institution: its visible teams
 	lent
 	webContribution
 }
 
-// publicTotals add up the people on the public leaderboard, and the machines
-// that they have in the fleet now.
+// publicTotals add up the entries of the public leaderboard: what machines
+// did in the period, and the machines in the fleet now.
 type publicTotals struct {
 	Machines int `json:"machines"`
 	webContribution
 }
 
 type publicBoard struct {
-	Unit    string       `json:"unit"`
-	Period  string       `json:"period"`
-	By      string       `json:"by"`
-	Totals  publicTotals `json:"totals"`
-	Entries any          `json:"entries"`
+	Unit    string        `json:"unit"`
+	Period  string        `json:"period"`
+	By      string        `json:"by"`
+	Totals  publicTotals  `json:"totals"`
+	Entries []publicGroup `json:"entries"`
 }
 
 // publicAnswers keeps the answers of the public leaderboard, by unit, period
@@ -85,16 +77,15 @@ func (s *Server) pagesOfPublicBoard(w http.ResponseWriter, r *http.Request, q *r
 	s.servePages(w, r, func(w http.ResponseWriter, r *http.Request) { webui.NotFound(s.pages, w, r) })
 }
 
-// webPublicBoard ranks people, visible teams or institutions as webBoard and
-// webTeamBoard do for somebody signed in who is not staff, without anything
-// of who anybody is but the names that people chose to show here.
+// webPublicBoard ranks the teams or the institutions that the public
+// leaderboard names, as webTeamBoard does, and adds up all others as one
+// entry without a rank.
 func (s *Server) webPublicBoard(w http.ResponseWriter, r *http.Request, q *request) {
 	if !s.publicOK(w, r, q) {
 		return
 	}
-	unit := cmp.Or(r.URL.Query().Get("unit"), "people")
-	if unit != "people" && unit != "teams" && unit != "institutions" {
-		badFilter(w)
+	unit, ok := readBoardUnit(w, r)
+	if !ok {
 		return
 	}
 	by, period, ok := readBoard(w, r)
@@ -165,74 +156,139 @@ func (s *Server) keptAnswer(ctx context.Context, key string, build func(context.
 }
 
 func (s *Server) makePublicBoard(ctx context.Context, unit, period, by string) (*publicBoard, error) {
-	people, totals, err := s.publicPeople(ctx, period)
+	entries, err := s.publicGroups(ctx, unit == "institutions", period)
 	if err != nil {
 		return nil, err
 	}
-	out := &publicBoard{Unit: unit, Period: period, By: by, Totals: totals}
-	if unit == "people" {
-		rankBoard(people, by, func(e *publicContributor) ranked {
-			return ranked{e.webContribution, e.Name + "\x00" + e.principal, false, &e.Rank}
-		})
-		out.Entries = people
-		return out, nil
-	}
-	// As somebody who is not staff and in no team sees them.
-	entries, err := s.teamEntries(ctx, "", false, unit == "institutions", period)
-	if err != nil {
-		return nil, err
-	}
-	rankBoard(entries, by, func(e *webBoardEntry) ranked {
-		return ranked{e.webContribution, e.Title, !e.Visible, &e.Rank}
+	rankBoard(entries, by, func(e *publicGroup) ranked {
+		return ranked{e.webContribution, e.Title, e.Other, &e.Rank}
 	})
-	groups := make([]publicGroup, 0, len(entries))
+	// In the order of the entries, so that the sum is always the same.
+	var totals publicTotals
 	for _, e := range entries {
-		g := publicGroup{Rank: e.Rank, Title: e.Title, Teams: e.Teams, lent: e.lent, webContribution: e.webContribution}
-		if e.Institution != nil {
-			g.Institution = e.Institution.Title
-		}
-		groups = append(groups, g)
+		totals.Machines += e.Machines
+		totals.add(e.webContribution)
 	}
-	out.Entries = groups
-	return out, nil
+	return &publicBoard{Unit: unit, Period: period, By: by, Totals: totals, Entries: entries}, nil
 }
 
-// publicPeople are the people on the public leaderboard, without ranks, and
-// their totals. Staff's choice to take somebody off the board leaves them out
-// of both.
-func (s *Server) publicPeople(ctx context.Context, period string) ([]publicContributor, publicTotals, error) {
-	var totals publicTotals
-	sums, err := s.ownerSums(ctx, period)
+// otherGroups is the key of what the public leaderboard does not name.
+const otherGroups = "\x00other"
+
+// publicGroups are the entries of the public leaderboard of teams or of
+// institutions, without ranks: every visible team, or every institution
+// with a visible team, and Other, if there is any. Other is all else that
+// machines did: in teams that are not visible or are gone, toward no
+// institution or one that is not named, and in no team. Only visible teams
+// count toward an institution. The machines of people whom staff took off
+// the board count toward their teams, and not in no team.
+func (s *Server) publicGroups(ctx context.Context, byInstitution bool, period string) ([]publicGroup, error) {
+	teams, err := s.store.Teams(ctx)
+	var insts map[string]*store.Institution
+	var hosts []*store.Host
 	var names map[string]store.BoardName
-	var has map[string]*lent
+	if err == nil {
+		insts, err = s.institutionsByID(ctx)
+	}
+	if err == nil {
+		hosts, err = s.store.Hosts(ctx)
+	}
 	if err == nil {
 		names, err = s.store.BoardNames(ctx)
 	}
-	if err == nil {
-		has, err = s.lentBy(ctx, func(m store.Lender) string { return m.Owner })
-	}
 	if err != nil {
-		return nil, totals, err
+		return nil, err
 	}
-	for p, l := range has {
-		if !names[p].Hidden {
-			totals.Machines += l.Machines
+	team, named := map[string]*store.Team{}, map[string]bool{}
+	for _, t := range teams {
+		team[t.ID] = t
+		switch {
+		case !t.Visible:
+		case !byInstitution:
+			named[t.ID] = true
+		case insts[t.InstitutionID] != nil:
+			named[t.InstitutionID] = true
 		}
 	}
-	var sum store.Contribution
-	entries := []publicContributor{}
-	for p, c := range sums {
-		n := names[p]
-		if !c.Any() || n.Hidden {
-			continue
+	// groupOf is what a machine counts toward in a team and an institution;
+	// in no team, Other.
+	groupOf := func(teamID, institutionID string) string {
+		g := teamID
+		if byInstitution {
+			g = institutionID
 		}
-		sum.Add(c)
-		e := publicContributor{lent: has[p].listed(), webContribution: contribution(c), principal: p}
-		if n.Shown && n.Public {
-			e.Name = n.Name
+		if t := team[teamID]; t != nil && t.Visible && named[g] {
+			return g
 		}
-		entries = append(entries, e)
+		return otherGroups
 	}
-	totals.webContribution = contribution(sum)
-	return entries, totals, nil
+	// counted are the machines whose time in no team counts.
+	counted := map[string]bool{}
+	for _, h := range hosts {
+		counted[h.ID] = h.Owner != "" && !names[h.Owner].Hidden
+	}
+	now := time.Now()
+	spans, sums, err := s.spanParts(ctx, boardFrom(period, now), now, func(sp store.CountingSpan) bool { return sp.TeamID != "" || counted[sp.HostID] })
+	if err != nil {
+		return nil, err
+	}
+	did := map[string]store.Contribution{}
+	for i, sp := range spans {
+		g := groupOf(sp.TeamID, sp.InstitutionID)
+		sum := did[g]
+		sum.Add(sums[i])
+		did[g] = sum
+	}
+	has, err := s.lentBy(ctx, func(m store.Lender) string {
+		if t := team[m.TeamID]; t != nil {
+			return groupOf(t.ID, t.InstitutionID)
+		}
+		if m.TeamID == "" && names[m.Owner].Hidden {
+			return ""
+		}
+		return otherGroups
+	})
+	if err != nil {
+		return nil, err
+	}
+	entries := []publicGroup{}
+	ids, all := publicTitles(teams, insts, byInstitution)
+	for i, id := range ids {
+		if e := all[i]; named[id] {
+			e.lent, e.webContribution = has[id].listed(), contribution(did[id])
+			entries = append(entries, e)
+		}
+	}
+	// Of Other, how many machines, and not which.
+	if rest, n := did[otherGroups], has[otherGroups].listed().Machines; rest.Any() || n > 0 {
+		entries = append(entries, publicGroup{Other: true, lent: lent{Machines: n, Products: []string{}}, webContribution: contribution(rest)})
+	}
+	return entries, nil
+}
+
+// publicTitles are the teams, with the titles of their institutions, or the
+// institutions, with the number of their visible teams, and their ids.
+func publicTitles(teams []*store.Team, insts map[string]*store.Institution, byInstitution bool) ([]string, []publicGroup) {
+	var ids []string
+	var out []publicGroup
+	if !byInstitution {
+		for _, t := range teams {
+			e := publicGroup{Title: t.Title}
+			if x := insts[t.InstitutionID]; x != nil {
+				e.Institution = x.Title
+			}
+			ids, out = append(ids, t.ID), append(out, e)
+		}
+		return ids, out
+	}
+	for _, x := range insts {
+		e := publicGroup{Title: x.Title}
+		for _, t := range teams {
+			if t.InstitutionID == x.ID && t.Visible {
+				e.Teams++
+			}
+		}
+		ids, out = append(ids, x.ID), append(out, e)
+	}
+	return ids, out
 }

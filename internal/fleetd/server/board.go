@@ -34,7 +34,7 @@ type webContributor struct {
 type webBoardSelf struct {
 	Shown    bool   `json:"shown"`
 	Name     string `json:"name"`   // what they chose, or else their own
-	Public   bool   `json:"public"` // whether the public leaderboard shows it too
+	Public   bool   `json:"public"` // chosen for the public leaderboard, which shows no person
 	Hidden   bool   `json:"hidden"`
 	Machines int    `json:"machines"` // that they have in the fleet
 }

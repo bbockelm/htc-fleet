@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/mldsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -57,6 +58,27 @@ func ReportingKey(path string) (*mldsa.PrivateKey, error) {
 	return key, nil
 }
 
+// clientFor is client, trusting the certificate authorities of the
+// settings' AUTH_SSL_CLIENT_CAFILE besides Windows'.
+func clientFor(client *http.Client, s *wsl.Settings) (*http.Client, error) {
+	roots, err := s.Roots()
+	if err != nil || roots == nil {
+		return client, err
+	}
+	base, ok := client.Transport.(*http.Transport)
+	if client.Transport == nil {
+		base, ok = http.DefaultTransport.(*http.Transport)
+	}
+	if !ok {
+		return nil, errors.New("the client's transport cannot take certificate authorities")
+	}
+	t := base.Clone()
+	t.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	c := *client
+	c.Transport = t
+	return &c, nil
+}
+
 // Distresser sends distress reports.
 type Distresser struct {
 	Key     *mldsa.PrivateKey
@@ -83,7 +105,11 @@ func (d *Distresser) Send(ctx context.Context, s *wsl.Settings, problem string) 
 		return err
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
-	resp, err := d.Client.Do(req)
+	client, err := clientFor(d.Client, s)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

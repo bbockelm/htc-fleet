@@ -45,6 +45,11 @@ describe('upgradeOf', () => {
     ]);
   });
 
+  it('shows the steps for a Mac whose own settings keep it from updating itself', () => {
+    const up = upgradeOf(behind('off'), aMac, { ...session, mac: signedMac });
+    expect(up?.ways).toHaveLength(1);
+  });
+
   it('says that there is no Mac package of the offered version', () => {
     expect(upgradeOf(behind('package'), aMac, session)).toEqual({ version: 'v1.2.3', ways: [] });
     expect(upgradeOf(behind('package'), aMac, { ...session, mac: mac('htc-mac-v1.2.4.pkg', true, 'v1.2.4') })).toEqual({ version: 'v1.2.3', ways: [] });
@@ -94,7 +99,7 @@ describe('upgradeOf', () => {
     const all = { ...session, packages, mac: signedMac, install: script, arches: ['amd64', 'arm64'] };
     expect(upgradeOf(behind('on'), linux('arm64'), all)).toBeNull();
     expect(upgradeOf(behind('off'), linux('arm64'), all)).toBeNull();
-    expect(upgradeOf(behind('off'), aMac, all)).toBeNull();
+    expect(upgradeOf(behind('package-on'), aMac, all)).toBeNull();
     expect(upgradeOf(behind(''), linux('arm64'), all)).toBeNull();
     expect(upgradeOf({ ...behind('package'), current: true, offered: undefined }, aMac, all)).toBeNull();
     expect(upgradeOf({ ...behind('package'), current: null, offered: undefined }, linux('arm64'), all)).toBeNull();

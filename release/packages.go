@@ -8,7 +8,7 @@ import (
 )
 
 // UpdateFile is update.json: the signed update, which hosts are sent as it
-// is, and beside it the signed list of the update's Linux packages. The list
+// is, and beside it the signed list of the update's packages. The list
 // is a signature of its own so that the update's payload stays one that hosts
 // of earlier versions read.
 type UpdateFile struct {
@@ -16,8 +16,8 @@ type UpdateFile struct {
 	Packages *Envelope `json:"packages,omitempty"`
 }
 
-// PackageList names the Linux packages of htc-zygote that belong to an
-// update, with the SHA-256 of each.
+// PackageList names the packages of htc-zygote that belong to an update, with
+// the SHA-256 of each: those for Linux, and the Mac package.
 type PackageList struct {
 	Format int `json:"format"`
 	// Update is the Digest of the update's envelope.
@@ -29,7 +29,7 @@ type PackageList struct {
 const packagesContext = "htc-zygote-packages-v1"
 
 var (
-	packageFile    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+~-]{0,200}\.(deb|rpm)$`)
+	packageFile    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+~-]{0,200}\.(deb|rpm|pkg)$`)
 	envelopeDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
 
@@ -54,6 +54,9 @@ func (l *PackageList) Validate() error {
 	}
 	return nil
 }
+
+// MacPackage is the file name of the Mac package of a version.
+func MacPackage(version string) string { return "htc-mac-" + version + ".pkg" }
 
 // SignUpdateFile signs u and, if there are any, the packages that belong to
 // it, by file name and SHA-256.

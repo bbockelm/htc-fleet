@@ -263,7 +263,7 @@ func (s *Server) describe(h *store.Host, a *assignment) webState {
 		return webState{"paused", "idle", "Paused by the owner."}
 	case a.Release == nil:
 		return webState{"unassigned", "idle", "No profile assigned. Nothing runs."}
-	case st.Generation != a.desired(h.Suspended, s.offer(h)).Generation && st.Generation != a.desired(h.Suspended, nil).Generation:
+	case st.Generation != a.desired(h.Suspended, s.updateFor(h)).Generation && st.Generation != a.desired(h.Suspended, hostUpdate{auto: h.AutoUpdate}).Generation:
 		return webState{"updating", "busy", "Not yet running the latest configuration."}
 	}
 	return webState{"running", "good", "Running the latest configuration."}
@@ -607,6 +607,27 @@ func (s *Server) webRevoke(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	s.hub.changed(q.host.ID)
 	s.log.Info("a machine was revoked", "host", q.host.ID, "by", q.session.Principal)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// webAutoUpdate lets a Mac install the packages of updates itself, or stops
+// it.
+func (s *Server) webAutoUpdate(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		On bool `json:"on"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	if !isMac(q.host) {
+		webError(w, http.StatusConflict, "not_mac", "Only a Mac can be set to update itself here.")
+		return
+	}
+	if err := s.store.SetAutoUpdate(r.Context(), q.actor(), q.host.ID, in.On); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	s.hub.changed(q.host.ID)
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 

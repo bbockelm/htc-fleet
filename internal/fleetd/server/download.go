@@ -163,9 +163,24 @@ func (s *Server) packages() []*builds.Package {
 }
 
 // downloadPackage serves the packages and their digests. It serves only the
-// files that Packages names.
+// files that Packages names, and the Mac package that MacPackage finds.
 func (s *Server) downloadPackage(w http.ResponseWriter, r *http.Request, _ *request) {
 	if !s.downloadAllowed(w, r) {
+		return
+	}
+	if file := r.PathValue("file"); strings.HasSuffix(file, ".pkg") {
+		mac, err := s.builds.MacPackage(s.cfg.Keys())
+		if err != nil {
+			s.log.Warn("the Mac package is not offered", "err", err)
+		}
+		if mac == nil || mac.Name != file {
+			http.Error(w, "This service offers no such package.", http.StatusNotFound)
+			return
+		}
+		if err := mac.Serve(w, r); err != nil {
+			s.log.Error("serving a package", "file", file, "err", err)
+			http.Error(w, "The file could not be read.", http.StatusInternalServerError)
+		}
 		return
 	}
 	all := s.packages()

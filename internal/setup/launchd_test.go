@@ -9,7 +9,28 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent"
 )
+
+// On a Mac ZYGOTE_SELF_UPDATE = Auto (unset) leaves it to the owner's choice
+// in the service; True and False decide here.
+func TestMacSelfUpdate(t *testing.T) {
+	yes, no := true, false
+	for name, c := range map[string]struct {
+		set  *bool
+		want string
+	}{
+		"unset": {nil, api.SelfUpdatePackage},
+		"true":  {&yes, api.SelfUpdatePackageLocal},
+		"false": {&no, api.SelfUpdateOff},
+	} {
+		if got := macSelfUpdate(&agent.Config{SelfUpdate: c.set}); got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+	}
+}
 
 func TestHasPkgID(t *testing.T) {
 	owned := "volume: /\npath: /opt/htc-zygote/htc-zygote\n\npkgid: edu.wisc.chtc.htc-mac\npkg-version: 1.2.3\n"

@@ -50,7 +50,7 @@ const columns: Column<MachineSummary>[] = [
     cell: (m) => (
       <>
         <AgentVersion agent={m.agent} />
-        {m.agent.updates !== 'on' && m.agent.text && <div className="text-muted">{m.agent.text}</div>}
+        {m.agent.updates !== 'on' && m.agent.updates !== 'package-on' && m.agent.text && <div className="text-muted">{m.agent.text}</div>}
       </>
     ),
   },
@@ -63,6 +63,7 @@ const updates: Record<string, string> = {
   failing: 'Update failing',
   on: 'Updates automatically',
   package: 'Updated by a package manager',
+  'package-on': 'Updates itself from a package',
   off: 'Turned off by the owner',
 };
 
