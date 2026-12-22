@@ -55,6 +55,8 @@ ProtectKernelLogs=yes
 ProtectKernelModules=yes
 # Of /proc/sys and /sys, only AppArmor's files may be written: profiles are loaded there.
 ProtectKernelTunables=yes
+# systemd 259 leaves /sys writable with ProtectKernelTunables= alone.
+BindReadOnlyPaths=/sys
 ReadWritePaths=-/sys/kernel/security
 ProtectProc=invisible
 LockPersonality=yes

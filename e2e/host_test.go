@@ -228,8 +228,12 @@ func TestHost(t *testing.T) {
 	}
 	eventually(t, "release in effect", func() bool { return status().Generation != "" })
 	// Of /proc/sys and /sys, the agent may write AppArmor's files alone.
-	if out, err := m.try(`nsenter -t "$(systemctl show -p MainPID --value htc-zygote)" -m sh -c ` +
-		`'! test -w /proc/sys/vm/swappiness && ! test -w /sys/kernel/mm && { ! test -d /sys/kernel/security || test -w /sys/kernel/security; }'`); err != nil {
+	if out, err := m.try(`nsenter -t "$(systemctl show -p MainPID --value htc-zygote)" -m sh -c '` +
+		`ok=0; ` +
+		`test -w /proc/sys/vm/swappiness && { echo "/proc/sys is writable"; ok=1; }; ` +
+		`test -w /sys/kernel/mm && { echo "/sys/kernel/mm is writable"; ok=1; }; ` +
+		`test -d /sys/kernel/security && ! test -w /sys/kernel/security && { echo "/sys/kernel/security is not writable"; ok=1; }; ` +
+		`grep -E " /(proc/sys|sys|sys/kernel/security) " /proc/self/mountinfo; exit $ok'`); err != nil {
 		t.Errorf("what the agent may write: %v\n%s", err, out)
 	}
 	if st := status(); st.SelfUpdate != api.SelfUpdateOn || st.Machine.Zygote != "v1" || st.UpdateError != "" {

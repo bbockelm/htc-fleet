@@ -190,7 +190,7 @@ func TestUnitNarrowsTheAgent(t *testing.T) {
 		"NoNewPrivileges=yes", "CapabilityBoundingSet=CAP_MAC_ADMIN CAP_NET_ADMIN", "ProtectHome=read-only",
 		"ProtectSystem=full", "PrivateTmp=yes", "PrivateDevices=yes", "ProtectClock=yes", "ProtectControlGroups=yes",
 		"ProtectHostname=yes", "ProtectKernelLogs=yes", "ProtectKernelModules=yes", "ProtectKernelTunables=yes",
-		"ReadWritePaths=-/sys/kernel/security", "ProtectProc=invisible", "LockPersonality=yes",
+		"BindReadOnlyPaths=/sys", "ReadWritePaths=-/sys/kernel/security", "ProtectProc=invisible", "LockPersonality=yes",
 		"MemoryDenyWriteExecute=yes", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
 		"RestrictNamespaces=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes", "SystemCallArchitectures=native",
 		"SystemCallFilter=@system-service", "UMask=0077",
