@@ -365,7 +365,7 @@ docker exec spark-ep readlink /var/run/docker.sock | has -x /run/htc-zygote-dock
 docker exec -u condor spark-ep docker info >/dev/null || die "the condor user cannot reach Docker"
 in_ep() { # method, path, [JSON body]: the status of a request on the socket, from inside the execution point
     docker exec spark-ep curl -s -o /dev/null -w '%{http_code}' --unix-socket /var/run/docker.sock -X "$1" \
-        ${3:+-H 'Content-Type: application/json' -d "$3"} "http://docker$2"
+        ${3:+-H 'Content-Type: application/json' -d "$3"} "http://docker/v1.45$2"
 }
 for body in '{"Image":"chtc-job/x","HostConfig":{"Privileged":true}}' \
             '{"Image":"chtc-job/x","User":"1900000001:1900000001","HostConfig":{"NetworkMode":"none","Binds":["/:/host"]}}' \
