@@ -835,6 +835,54 @@ func TestPausedWhileStarting(t *testing.T) {
 	})
 }
 
+// A resume while vpn is being stopped makes nothing that needs vpn, neither
+// the network whose driver it provides nor ep, until vpn runs again.
+func TestResumedWhileStopping(t *testing.T) {
+	for _, network := range []bool{true, false} {
+		t.Run(fmt.Sprintf("network=%t", network), func(t *testing.T) {
+			inWorld(t, func(t *testing.T, w *world) {
+				r := sample("1")
+				if !network {
+					r.Networks = nil
+				}
+				w.want(r)
+				w.start(0)
+				w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+				stop, create := make(chan struct{}), make(chan struct{})
+				w.docker.mu.Lock()
+				w.docker.stopHangs = map[string]chan struct{}{"vpn": stop}
+				w.docker.netCreateHangs = create
+				w.docker.mu.Unlock()
+				if err := w.agent.setPaused(true, "uid:1000"); err != nil {
+					t.Fatal(err)
+				}
+				w.until("vpn being stopped", time.Minute, func() bool { return w.docker.stopsHeld == 1 })
+				w.docker.mu.Lock()
+				before := len(w.docker.log)
+				w.docker.mu.Unlock()
+				if err := w.agent.setPaused(false, "uid:1000"); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				w.docker.mu.Lock()
+				if w.docker.netCreating > 0 {
+					t.Error("the network of jobs was made while vpn was being stopped")
+				}
+				for _, l := range w.docker.log[before:] {
+					if strings.HasPrefix(l, "start ep") {
+						t.Error("ep started while vpn was being stopped")
+					}
+				}
+				w.docker.mu.Unlock()
+				close(stop)
+				close(create)
+				w.until("version 1 again", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+			})
+		})
+	}
+}
+
 func grep(t *testing.T, dir, text string) (found string) {
 	t.Helper()
 	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
