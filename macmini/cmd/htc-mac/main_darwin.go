@@ -6,6 +6,7 @@
 //	htc-mac settings  print HTCondor's share of the settings as its configuration
 //	htc-mac report    say what the Mac does, for htc-zygote
 //	htc-mac profile   print the sandbox that jobs run in
+//	htc-mac follow-logs  copy HTCondor's logs to the output; start-condor starts it
 //
 // Under the name job-wrapper it is HTCondor's USER_JOB_WRAPPER, and under the
 // name prepare-job its hook, because HTCondor gives neither any arguments.
@@ -33,10 +34,18 @@ func main() {
 		command = "prepare"
 	default:
 		if len(args) != 1 {
-			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|settings|report|profile")
+			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|settings|report|profile|follow-logs")
 			os.Exit(2)
 		}
 		command = args[0]
+	}
+	// Also with settings that cannot be read: then the logs are needed most.
+	if command == "follow-logs" {
+		if err := followLogs(); err != nil {
+			fmt.Fprintln(os.Stderr, "htc-mac follow-logs:", err)
+			os.Exit(1)
+		}
+		return
 	}
 	c, err := loadConfig()
 	if command == "report" {
