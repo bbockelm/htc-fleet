@@ -7,20 +7,23 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 MODULE  := $(shell $(GO) list -m)
 LDFLAGS := -s -w -X $(MODULE)/version.Version=$(VERSION) -X $(MODULE)/version.Commit=$(COMMIT)
 GOBUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)"
-# The release's Mac package and its MSI for Windows, which htc-fleetd's install
-# page offers: their addresses, their SHA-256, and true if they are signed. The
-# release workflow sets them.
-MAC_PACKAGE_URL    ?=
-MAC_PACKAGE_SHA256 ?=
-MAC_PACKAGE_SIGNED ?=
-MAC_LDFLAGS := $(if $(MAC_PACKAGE_URL),-X $(MODULE)/internal/fleetd/builds.MacURL=$(MAC_PACKAGE_URL) \
-	-X $(MODULE)/internal/fleetd/builds.MacSHA256=$(MAC_PACKAGE_SHA256) -X $(MODULE)/internal/fleetd/builds.MacSigned=$(MAC_PACKAGE_SIGNED))
-WINDOWS_PACKAGE_URL    ?=
-WINDOWS_PACKAGE_SHA256 ?=
+# The release's Mac package and its MSI for Windows, which htc-fleetd serves:
+# their files, and true if they are signed. The release workflow sets them.
+# make fleetd embeds them, and make rpm, make deb and make stage-packages put
+# them in the packages directory. htc-fleetd is built with their names and
+# SHA-256.
+MAC_PACKAGE            ?=
+MAC_PACKAGE_SIGNED     ?=
+WINDOWS_PACKAGE        ?=
 WINDOWS_PACKAGE_SIGNED ?=
-WINDOWS_LDFLAGS := $(if $(WINDOWS_PACKAGE_URL),-X $(MODULE)/internal/fleetd/builds.WindowsURL=$(WINDOWS_PACKAGE_URL) \
-	-X $(MODULE)/internal/fleetd/builds.WindowsSHA256=$(WINDOWS_PACKAGE_SHA256) -X $(MODULE)/internal/fleetd/builds.WindowsSigned=$(WINDOWS_PACKAGE_SIGNED))
-FLEETD_BUILD := CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS) $(MAC_LDFLAGS) $(WINDOWS_LDFLAGS)"
+INSTALLERS := $(MAC_PACKAGE) $(WINDOWS_PACKAGE)
+SHA256SUM  := $(shell command -v sha256sum 2>/dev/null || echo shasum -a 256)
+sha256of    = $(firstword $(shell $(SHA256SUM) "$(1)"))
+MAC_LDFLAGS = $(if $(MAC_PACKAGE),-X $(MODULE)/internal/fleetd/builds.MacName=$(notdir $(MAC_PACKAGE)) \
+	-X $(MODULE)/internal/fleetd/builds.MacSHA256=$(call sha256of,$(MAC_PACKAGE)) -X $(MODULE)/internal/fleetd/builds.MacSigned=$(MAC_PACKAGE_SIGNED))
+WINDOWS_LDFLAGS = $(if $(WINDOWS_PACKAGE),-X $(MODULE)/internal/fleetd/builds.WindowsName=$(notdir $(WINDOWS_PACKAGE)) \
+	-X $(MODULE)/internal/fleetd/builds.WindowsSHA256=$(call sha256of,$(WINDOWS_PACKAGE)) -X $(MODULE)/internal/fleetd/builds.WindowsSigned=$(WINDOWS_PACKAGE_SIGNED))
+FLEETD_BUILD = CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS) $(MAC_LDFLAGS) $(WINDOWS_LDFLAGS)"
 # For programs that run during the build, whatever GOOS and GOARCH say.
 HOSTGO  := env -u GOOS -u GOARCH
 
@@ -38,7 +41,7 @@ WEB_OUT  := web/out
 WEB_DIST := internal/fleetd/webui/dist
 BUILDS   := internal/fleetd/builds/staged
 
-.PHONY: all build tools zygote dev-update web stage-web stage-zygote fleetd fleetd-files \
+.PHONY: all build tools zygote dev-update web stage-web stage-zygote check-installers fleetd fleetd-files \
 	test race e2e rpm deb zygote-packages stage-packages mac-pkg windows clean
 
 all: build
@@ -73,20 +76,24 @@ stage-web:
 	@test -f $(WEB_OUT)/index.html || { echo "no $(WEB_OUT); run make web"; exit 1; }
 	rm -rf $(WEB_DIST) && cp -R $(WEB_OUT) $(WEB_DIST)
 
-stage-zygote:
+stage-zygote: check-installers
 	@test -s $(UPDATE) || { echo "no $(UPDATE); run make dev-update"; exit 1; }
-	rm -f $(BUILDS)/*.gz $(BUILDS)/update.json
+	rm -rf $(BUILDS)/*.gz $(BUILDS)/update.json $(BUILDS)/packages
 	set -e; for arch in $(ZYGOTE_ARCHES); do \
 		gzip -9 -n -c $(ZYGOTE_DIR)/htc-zygote-linux-$$arch > $(BUILDS)/htc-zygote-linux-$$arch.gz; \
 	done
 	cp $(UPDATE) $(BUILDS)/update.json
+	$(if $(strip $(INSTALLERS)),mkdir -p $(BUILDS)/packages && cp $(INSTALLERS) $(BUILDS)/packages/)
+
+check-installers:
+	@for f in $(INSTALLERS); do test -s "$$f" || { echo "no $$f"; exit 1; }; done
 
 # One file with everything in it, for the tarball.
 fleetd: stage-web stage-zygote
 	$(FLEETD_BUILD) -tags "embed_frontend embed_zygote" -o dist/single/$(GOOS)-$(GOARCH)/htc-fleetd ./cmd/htc-fleetd
 
 # The host builds are files beside this one, for packages and the container.
-fleetd-files: stage-web
+fleetd-files: stage-web check-installers
 	$(FLEETD_BUILD) -tags "embed_frontend package_files" -o dist/files/$(GOOS)-$(GOARCH)/htc-fleetd ./cmd/htc-fleetd
 
 test:
@@ -115,9 +122,11 @@ PKG_STAGE      := packaging/staging
 define package
 	@command -v $(NFPM) >/dev/null || { echo "no nfpm; see the Makefile"; exit 1; }
 	rm -rf $(PKG_STAGE) && mkdir -p $(PKG_STAGE)/share $(PKG_DIR)
+	install -d -m 755 $(PKG_STAGE)/share/packages
 	cp $(ZYGOTE_DIR)/htc-zygote-linux-$(PKG_ARCH) $(PKG_STAGE)/htc-zygote
 	$(if $(filter htc-fleetd,$(PKG_NAMES)),cp dist/files/linux-$(PKG_ARCH)/htc-fleetd $(PKG_STAGE)/ && \
 		cp $(ZYGOTE_DIR)/htc-zygote-linux-* $(UPDATE) $(PKG_STAGE)/share/)
+	$(if $(and $(filter htc-fleetd,$(PKG_NAMES)),$(strip $(INSTALLERS))),install -m 644 $(INSTALLERS) $(PKG_STAGE)/share/packages/)
 	cat keys/ci.pub keys/offline.pub > $(PKG_STAGE)/release-keys
 	$(HOSTGO) $(GO) run ./cmd/htc-zygote package-files $(PKG_STAGE)/units
 	set -e; set -- $$(packaging/version.sh "$(VERSION)"); \
@@ -128,10 +137,10 @@ define package
 	done
 endef
 
-rpm:
+rpm: check-installers
 	$(call package,rpm)
 
-deb:
+deb: check-installers
 	$(call package,deb)
 
 # The htc-zygote packages for each of $(ZYGOTE_ARCHES), which a release signs
@@ -142,9 +151,9 @@ zygote-packages:
 	done
 
 # htc-fleetd offers the packages of htc-zygote in $(ZYGOTE_DIR)/packages to
-# machines, and the Mac package of $(VERSION) if it is in $(PKG_DIR). Run it
-# after "make zygote-packages".
-stage-packages:
+# machines, the Mac package of $(VERSION) if it is in $(PKG_DIR), and
+# $(MAC_PACKAGE) and $(WINDOWS_PACKAGE). Run it after "make zygote-packages".
+stage-packages: check-installers
 	rm -rf $(ZYGOTE_DIR)/packages && mkdir -p $(ZYGOTE_DIR)/packages
 	set -e; for arch in $(ZYGOTE_ARCHES); do \
 		case $$arch in amd64) rpm=x86_64 ;; arm64) rpm=aarch64 ;; *) rpm=$$arch ;; esac; \
@@ -154,6 +163,7 @@ stage-packages:
 		done; \
 	done
 	if [ -f $(PKG_DIR)/htc-mac-$(VERSION).pkg ]; then cp $(PKG_DIR)/htc-mac-$(VERSION).pkg $(ZYGOTE_DIR)/packages/; fi
+	$(if $(strip $(INSTALLERS)),cp $(INSTALLERS) $(ZYGOTE_DIR)/packages/)
 
 # The installer package for arm64 Macs, unsigned unless the settings that
 # macmini/package/make-pkg names are set. HTCONDOR is a release directory of
@@ -182,4 +192,4 @@ windows:
 
 clean:
 	rm -rf bin dist $(PKG_STAGE) $(WEB_DIST)
-	rm -f $(BUILDS)/*.gz $(BUILDS)/update.json
+	rm -rf $(BUILDS)/*.gz $(BUILDS)/update.json $(BUILDS)/packages

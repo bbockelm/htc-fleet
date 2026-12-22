@@ -26,7 +26,8 @@ const packages = [
 const keys = ['ml-dsa-87:AAAA+/b=', 'ml-dsa-87:BBBB'];
 const base: Session = { signed_in: true, name: 'Olive', staff: false, may_enroll: true, provider: 'idp', version: 'v1', service, release_keys: keys };
 const script = `curl -fsSL ${service}/install.sh | sh`;
-const releases = 'https://github.com/o/r/releases/download/v1.2.3';
+// The service serves the Mac package and the MSI itself.
+const releases = `${service}/download/packages`;
 const mac = (name: string, signed: boolean): MacPackage => ({ name, version: 'v1.2.3', sha256: sum('e'), url: `${releases}/${name}`, signed });
 const signedMac = mac('htc-mac-v1.2.3.pkg', true);
 const unsignedMac = mac('htc-mac-v1.2.3-arm64-unsigned.pkg', false);

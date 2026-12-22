@@ -21,7 +21,8 @@ const packages = [
   pkg('rpm', 'amd64', 'htc-zygote-1.2.3-1.x86_64.rpm', 'c'),
   pkg('rpm', 'arm64', 'htc-zygote-1.2.3-1.aarch64.rpm', 'd'),
 ];
-const releases = 'https://github.com/o/r/releases/download/v1.2.3';
+// The service serves the Mac package and the MSI itself.
+const releases = `${service}/download/packages`;
 const mac = (name: string, signed: boolean, version = 'v1.2.3'): MacPackage => ({ name, version, sha256: sum('e'), url: `${releases}/${name}`, signed });
 const signedMac = mac('htc-mac-v1.2.3.pkg', true);
 const script = `curl -fsSL ${service}/install.sh | sh`;

@@ -37,6 +37,14 @@ for f in /usr/share/htc-fleet/zygote/htc-zygote-linux-amd64 /usr/share/htc-fleet
 	test -s "$f"
 	test "$(stat -c "%U %a" "$f")" = "root 644"
 done
+test "$(stat -c "%U %a" /usr/share/htc-fleet/zygote/packages)" = "root 755"
+# The Mac package and the MSI, if the package has them, are the ones that
+# htc-fleetd offers.
+for f in /usr/share/htc-fleet/zygote/packages/*; do
+	[ -e "$f" ] || continue
+	test "$(stat -c "%U %a" "$f")" = "root 644"
+	grep -qE "^(Mac package|MSI) $(basename "$f")  [0-9a-f]{64}\$" /tmp/check.out
+done
 test "$(wc -l < /usr/share/htc-zygote/release-keys)" = 2
 test "$(sha256sum < /usr/sbin/htc-zygote)" = "$(sha256sum < "/usr/share/htc-fleet/zygote/htc-zygote-linux-$ARCH")"
 systemd-analyze verify /usr/lib/systemd/system/htc-fleetd.service

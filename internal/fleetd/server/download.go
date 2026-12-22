@@ -68,20 +68,94 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request, _ *reques
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(script))
 }
 
-// windowsScript is the script that installs a Windows PC, or why there is none.
-func (s *Server) windowsScript() (script []byte, why string) {
-	if s.windows == nil {
-		return nil, "This service was set up without a package for Windows."
+// windowsScript is the script that installs a Windows PC, with the MSI that
+// it downloads from this service, or why there is none.
+func (s *Server) windowsScript() (msi *builds.Package, script []byte, why string) {
+	if msi = s.windowsPackage(); msi == nil {
+		return nil, nil, "This service was set up without a package for Windows."
 	}
-	p := installer.WindowsParams{ServiceURL: s.cfg.PublicURL, MSI: installer.Build{URL: s.windows.URL, SHA256: s.windows.SHA256}}
+	p := installer.WindowsParams{ServiceURL: s.cfg.PublicURL, MSI: installer.Build{URL: s.cfg.PublicURL + packagesPath + msi.Name, SHA256: msi.SHA256}}
 	for _, k := range s.cfg.Keys() {
 		p.ReleaseKeys = append(p.ReleaseKeys, release.FormatPublicKey(k))
 	}
 	script, err := installer.RenderWindows(p)
 	if err != nil {
-		return nil, "An install script cannot be made with this service's settings: " + err.Error()
+		return nil, nil, "An install script cannot be made with this service's settings: " + err.Error()
 	}
-	return script, ""
+	return msi, script, ""
+}
+
+// windowsPackage returns the MSI that this program was built with, if it is
+// beside the builds.
+func (s *Server) windowsPackage() *builds.Package {
+	if s.windows == nil {
+		return nil
+	}
+	msi, err := s.builds.Installer(s.windows.Name, s.windows.SHA256)
+	s.installerProblem(builds.MSI, err)
+	return msi
+}
+
+// macPackage returns the Mac package that this service serves, and whether
+// it is signed: the one that the update lists, or else the one that this
+// program was built with. It is nil if neither is beside the builds.
+func (s *Server) macPackage() (*builds.Package, bool) {
+	if p := s.listedMacPackage(); p != nil {
+		return p, true
+	}
+	if s.mac == nil {
+		return nil, false
+	}
+	p, err := s.builds.Installer(s.mac.Name, s.mac.SHA256)
+	s.installerProblem(builds.Pkg, err)
+	if p == nil {
+		return nil, false
+	}
+	return p, s.mac.Signed
+}
+
+// listedMacPackage returns the Mac package that the update lists, which Macs
+// install themselves.
+func (s *Server) listedMacPackage() *builds.Package {
+	p, err := s.builds.MacPackage(s.cfg.Keys())
+	s.installerProblem("listed "+builds.Pkg, err)
+	return p
+}
+
+// installerProblem logs a problem with the Mac package or the MSI when it is
+// not the one it logged last for that kind.
+func (s *Server) installerProblem(kind string, err error) {
+	problem := ""
+	if err != nil {
+		problem = err.Error()
+	}
+	s.packagesMu.Lock()
+	defer s.packagesMu.Unlock()
+	if problem == s.installerProblems[kind] {
+		return
+	}
+	if s.installerProblems == nil {
+		s.installerProblems = map[string]string{}
+	}
+	s.installerProblems[kind] = problem
+	if problem != "" {
+		s.log.Warn("a package for Macs or Windows is not offered", "err", err)
+	}
+}
+
+// installerFile returns the Mac package or the MSI of that name that this
+// service serves, or nil.
+func (s *Server) installerFile(name string) *builds.Package {
+	if p := s.listedMacPackage(); p != nil && p.Name == name {
+		return p
+	}
+	if p, _ := s.macPackage(); p != nil && p.Name == name {
+		return p
+	}
+	if p := s.windowsPackage(); p != nil && p.Name == name {
+		return p
+	}
+	return nil
 }
 
 // installWindows serves the script that a person pipes into PowerShell.
@@ -89,7 +163,7 @@ func (s *Server) installWindows(w http.ResponseWriter, r *http.Request, _ *reque
 	if !s.downloadAllowed(w, r) {
 		return
 	}
-	script, why := s.windowsScript()
+	_, script, why := s.windowsScript()
 	if why != "" {
 		http.Error(w, why, http.StatusNotFound)
 		return
@@ -103,6 +177,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, _ *request) {
 	if !s.downloadAllowed(w, r) {
 		return
 	}
+	w = &moving{ResponseWriter: w, s: s}
 	all, _, why := s.distribution()
 	if len(all) == 0 {
 		http.Error(w, why, http.StatusNotFound)
@@ -163,21 +238,20 @@ func (s *Server) packages() []*builds.Package {
 }
 
 // downloadPackage serves the packages and their digests. It serves only the
-// files that Packages names, and the Mac package that MacPackage finds.
+// files that Packages names, and the Mac package and the MSI that
+// installerFile finds.
 func (s *Server) downloadPackage(w http.ResponseWriter, r *http.Request, _ *request) {
 	if !s.downloadAllowed(w, r) {
 		return
 	}
-	if file := r.PathValue("file"); strings.HasSuffix(file, ".pkg") {
-		mac, err := s.builds.MacPackage(s.cfg.Keys())
-		if err != nil {
-			s.log.Warn("the Mac package is not offered", "err", err)
-		}
-		if mac == nil || mac.Name != file {
+	w = &moving{ResponseWriter: w, s: s}
+	if file := r.PathValue("file"); strings.HasSuffix(file, ".pkg") || strings.HasSuffix(file, ".msi") {
+		p := s.installerFile(file)
+		if p == nil {
 			http.Error(w, "This service offers no such package.", http.StatusNotFound)
 			return
 		}
-		if err := mac.Serve(w, r); err != nil {
+		if err := p.Serve(w, r); err != nil {
 			s.log.Error("serving a package", "file", file, "err", err)
 			http.Error(w, "The file could not be read.", http.StatusInternalServerError)
 		}
@@ -211,3 +285,19 @@ func (s *Server) downloadPackage(w http.ResponseWriter, r *http.Request, _ *requ
 	}
 	http.Error(w, "There is no such file. There is "+strings.Join(have, ", ")+" and SHA256SUMS.", http.StatusNotFound)
 }
+
+// moving gives a download more time for as long as it moves.
+type moving struct {
+	http.ResponseWriter
+	s *Server
+}
+
+func (m *moving) Write(b []byte) (int, error) {
+	if err := m.s.moreTime(m.ResponseWriter); err != nil {
+		return 0, err
+	}
+	return m.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the connection.
+func (m *moving) Unwrap() http.ResponseWriter { return m.ResponseWriter }

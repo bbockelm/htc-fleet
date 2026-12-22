@@ -7,7 +7,9 @@ import (
 	"crypto/mldsa"
 	"debug/elf"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +24,9 @@ func embeddedSet(t *testing.T) *Set {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newSet(files)
+	s := newSet(files)
+	s.files = embeddedPackages()
+	return s
 }
 
 func TestEmbedded_ZygoteBuilds(t *testing.T) {
@@ -134,6 +138,55 @@ func TestEmbedded_Packages(t *testing.T) {
 			if !have[format+" "+arch] {
 				t.Errorf("there is no %s package for %s", format, arch)
 			}
+		}
+	}
+}
+
+// The Mac package and the MSI that are compiled in, if there are any, are
+// served, and are the files of FLEETD_TEST_ZYGOTE_DIR's PackagesDir, if it is
+// set.
+func TestEmbedded_Installers(t *testing.T) {
+	s := embeddedSet(t)
+	entries, err := fs.ReadDir(embeddedPackages(), ".")
+	if errors.Is(err, fs.ErrNotExist) || err == nil && len(entries) == 0 {
+		t.Log("no Mac package or MSI is compiled in")
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := os.Getenv("FLEETD_TEST_ZYGOTE_DIR")
+	for _, e := range entries {
+		name := e.Name()
+		if ParseMac(name, strings.Repeat("0", 64), false) == nil && ParseWindows(name, strings.Repeat("0", 64), false) == nil {
+			t.Errorf("%s is neither a Mac package nor an MSI", name)
+			continue
+		}
+		want, err := s.sumEmbedded(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dir != "" {
+			data, err := os.ReadFile(filepath.Join(dir, PackagesDir, name)) //nolint:gosec // the test's own directory
+			if err != nil {
+				t.Errorf("%s is compiled in but not in %s: %v", name, dir, err)
+			} else if got := sum(string(data)); got != want {
+				t.Errorf("%s differs from the one in %s", name, dir)
+			}
+		}
+		p, err := s.Installer(name, want)
+		if err != nil || p == nil {
+			t.Errorf("%s: %+v %v", name, p, err)
+			continue
+		}
+		f, err := p.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := f.Seek(0, io.SeekEnd)
+		_ = f.Close()
+		if err != nil || n == 0 {
+			t.Errorf("%s: %d bytes, %v", name, n, err)
 		}
 	}
 }

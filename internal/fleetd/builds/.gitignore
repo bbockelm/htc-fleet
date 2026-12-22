@@ -1,2 +1,3 @@
 /staged/*.gz
 /staged/update.json
+/staged/packages/

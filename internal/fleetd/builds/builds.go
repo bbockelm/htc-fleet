@@ -5,7 +5,8 @@
 // beside them. They all come from the first of these places that has a build:
 // the configured directory, the directory a package installs (build tag
 // package_files), and what is compiled in (build tag embed_zygote). Packages of
-// htc-zygote are in the directory PackagesDir beside builds on disk.
+// htc-zygote are in the directory PackagesDir beside builds on disk; the Mac
+// package and the MSI are there too, or compiled in with the builds.
 package builds
 
 import (
@@ -17,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -51,6 +53,7 @@ func (b *Build) Name() string { return Prefix + b.Arch }
 type Set struct {
 	dirs     []string
 	embedded map[string][]byte // by file name
+	files    fs.FS             // PackagesDir, compiled in; nil if it is not
 
 	mu      sync.Mutex
 	digests map[string]digest
@@ -66,7 +69,9 @@ type digest struct {
 // program carries or was packaged with.
 func New(dir string) (*Set, error) {
 	files, err := embedded()
-	return newSet(files, dir, packageDir), err
+	s := newSet(files, dir, packageDir)
+	s.files = embeddedPackages()
+	return s, err
 }
 
 func newSet(files map[string][]byte, dirs ...string) *Set {

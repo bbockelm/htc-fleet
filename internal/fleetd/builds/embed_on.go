@@ -13,7 +13,8 @@ import (
 	"sync"
 )
 
-// staged holds htc-zygote-linux-<arch>.gz files and update.json.
+// staged holds htc-zygote-linux-<arch>.gz files and update.json, and in
+// PackagesDir the Mac package and the MSI, if they are there.
 //
 //go:embed staged
 var staged embed.FS
@@ -46,3 +47,12 @@ var embedded = sync.OnceValues(func() (map[string][]byte, error) {
 	}
 	return out, nil
 })
+
+// embeddedPackages returns the files in staged/PackagesDir, as they are.
+func embeddedPackages() fs.FS {
+	sub, err := fs.Sub(staged, "staged/"+PackagesDir)
+	if err != nil {
+		panic(err) // a constant name
+	}
+	return sub
+}

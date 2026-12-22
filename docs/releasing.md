@@ -21,8 +21,8 @@
 
 | | |
 |---|---|
-| `htc-fleetd-VERSION-OS-ARCH.tar.gz` | One program, with the web interface and `htc-zygote` for hosts inside |
-| `htc-fleetd` RPM and deb | The same, with `htc-zygote` for hosts in `/usr/share/htc-fleet/zygote` |
+| `htc-fleetd-VERSION-OS-ARCH.tar.gz` | One program, with the web interface, `htc-zygote` for hosts, the Mac package and the MSI inside |
+| `htc-fleetd` RPM and deb | The same, with `htc-zygote` for hosts, the Mac package and the MSI in `/usr/share/htc-fleet/zygote` |
 | `htc-zygote` RPM and deb | For hosts that a package manager looks after; the RPMs are signed |
 | `chtc-spark-VERSION.json`, `chtc-spark-vpn-VERSION.json` | Signed releases for a fleet's configuration repository |
 | `chtc-wsl-VERSION.json`, `chtc-wsl-vpn-VERSION.json` | The same for Windows PCs |
@@ -31,7 +31,7 @@
 | `htc-mac-VERSION-arm64-unsigned.pkg` | The same, not signed, in place of it until signing is set up |
 | `htc-fleet-wsl-VERSION-x64-unsigned.msi` | For Windows PCs: `htc-wsl` and its WSL distribution, not signed; with its checksum |
 | `SHA256SUMS` | Checksums |
-| `ghcr.io/bbockelm/htc-fleetd` | The web service as a container, with `htc-zygote` and its RPM and deb packages for hosts in `/usr/share/htc-fleet/zygote` |
+| `ghcr.io/bbockelm/htc-fleetd` | The web service as a container, with `htc-zygote`, its RPM and deb packages, the Mac package and the MSI in `/usr/share/htc-fleet/zygote` |
 | `ghcr.io/bbockelm/htc-ep` | The execution point that the Spark releases run |
 
 ## Signing
@@ -69,7 +69,9 @@ HTCondor build.
 Until then the release gets the package that `mac-stage` made, unsigned, as
 `htc-mac-VERSION-arm64-unsigned.pkg`, and the install page of `htc-fleetd`
 shows it to staff alone. With signing set up, the release gets the signed
-package and not the unsigned one.
+package and not the unsigned one. `package` builds `htc-fleetd` with the one
+that the release gets (`MAC_PACKAGE` and `MAC_PACKAGE_SIGNED` of the
+Makefile), and `htc-fleetd` serves it.
 
 `mac-sign` runs in `release-signing` too, and waits for an approval. `sign`
 waits for it, so that the update lists the signed Mac package, which Macs
@@ -98,10 +100,9 @@ publishing job fails. The secrets:
 `windows-stage` builds `htc-wsl.exe` and the distribution with `make windows`.
 `windows-msi` builds the MSI from them on Windows with WiX 5, as
 `htc-fleet-wsl-VERSION-x64-unsigned.msi`; its summary shows the SHA-256 of the
-MSI and of the two files. It is not signed. `htc-fleetd` is built with its
-address and SHA-256 (`WINDOWS_PACKAGE_URL`, `WINDOWS_PACKAGE_SHA256` and
-`WINDOWS_PACKAGE_SIGNED` of the Makefile), and the install page shows it to
-staff alone. If the MSI fails, `htc-fleetd` is built without it, the rest is
+MSI and of the two files. It is not signed. `htc-fleetd` is built with it
+(`WINDOWS_PACKAGE` and `WINDOWS_PACKAGE_SIGNED` of the Makefile) and serves
+it, and the install page shows it to staff alone. If the MSI fails, `htc-fleetd` is built without it, the rest is
 attached to the release, and the publishing job fails.
 
 The workflow `Windows` installs an MSI built from the branch on a runner,
@@ -202,6 +203,12 @@ make fleetd-files GOOS=linux                   # for packages: dist/files
 make rpm deb PKG_NAMES=htc-fleetd              # dist/packages
 make stage-packages                            # bin/zygote/packages, for the container
 ```
+
+With `MAC_PACKAGE=FILE` or `WINDOWS_PACKAGE=FILE`, `fleetd` embeds the file,
+`rpm`, `deb` and `stage-packages` put it in the packages directory, and
+`htc-fleetd` is built with its name and SHA-256. `MAC_PACKAGE_SIGNED=true`
+and `WINDOWS_PACKAGE_SIGNED=true` say that they are signed. Give the same to
+every one of them.
 
 `zygote-packages` makes the `htc-zygote` packages for both architectures;
 `stage-packages` wants them all. `dev-update` signs with a key made on the

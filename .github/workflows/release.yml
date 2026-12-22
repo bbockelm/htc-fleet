@@ -652,9 +652,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # htc-fleetd's install page links to the release's Mac package: the signed
-  # one, or, until MACOS_SIGNING is true, the unsigned one. publish attaches
-  # the one that it names.
+  # htc-fleetd serves the release's Mac package, the signed one or, until
+  # MACOS_SIGNING is true, the unsigned one, and the MSI: the single files
+  # embed them, and the packages and the image hold them. publish attaches
+  # them to the release too.
   package:
     name: Build and package
     needs: [build, web, sign, rehearse-sign, mac-stage, mac-sign, windows-msi]
@@ -721,7 +722,6 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - id: mac
         name: Choose the Mac package
-        if: github.event_name == 'release'
         env:
           SIGNING: ${{ vars.MACOS_SIGNING }}
           STAGE: ${{ needs.mac-stage.result }}
@@ -743,15 +743,24 @@ jobs:
             exit 0
           fi
           [[ $sum =~ ^[0-9a-f]{64}$ ]]
-          {
-            echo "MAC_PACKAGE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$VERSION/$name"
-            echo "MAC_PACKAGE_SHA256=$sum"
-            echo "MAC_PACKAGE_SIGNED=$signed"
-          } >> "$GITHUB_ENV"
-          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+          { echo "artifact=$artifact"; echo "name=$name"; echo "sha256=$sum"; echo "signed=$signed"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.mac.outputs.artifact != ''
+        with:
+          name: ${{ steps.mac.outputs.artifact }}
+          path: dist/installers/mac
+      - name: Check the Mac package
+        if: steps.mac.outputs.artifact != ''
+        env:
+          NAME: ${{ steps.mac.outputs.name }}
+          SHA256: ${{ steps.mac.outputs.sha256 }}
+          SIGNED: ${{ steps.mac.outputs.signed }}
+        run: |
+          set -euo pipefail
+          echo "$SHA256  dist/installers/mac/$NAME" | sha256sum -c -
+          { echo "MAC_PACKAGE=dist/installers/mac/$NAME"; echo "MAC_PACKAGE_SIGNED=$SIGNED"; } >> "$GITHUB_ENV"
       - id: windows
         name: Choose the Windows MSI
-        if: github.event_name == 'release'
         env:
           RESULT: ${{ needs.windows-msi.result }}
           NAME: ${{ needs.windows-msi.outputs.name }}
@@ -764,12 +773,21 @@ jobs:
           fi
           [ "$NAME" = "htc-fleet-wsl-$VERSION-x64-unsigned.msi" ]
           [[ $SHA256 =~ ^[0-9a-f]{64}$ ]]
-          {
-            echo "WINDOWS_PACKAGE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$VERSION/$NAME"
-            echo "WINDOWS_PACKAGE_SHA256=$SHA256"
-            echo "WINDOWS_PACKAGE_SIGNED=false"
-          } >> "$GITHUB_ENV"
           echo "artifact=windows-msi" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.windows.outputs.artifact != ''
+        with:
+          name: windows-msi
+          path: dist/installers/windows
+      - name: Check the Windows MSI
+        if: steps.windows.outputs.artifact != ''
+        env:
+          NAME: ${{ needs.windows-msi.outputs.name }}
+          SHA256: ${{ needs.windows-msi.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          echo "$SHA256  dist/installers/windows/$NAME" | sha256sum -c -
+          { echo "WINDOWS_PACKAGE=dist/installers/windows/$NAME"; echo "WINDOWS_PACKAGE_SIGNED=false"; } >> "$GITHUB_ENV"
       - name: Build
         run: |
           make fleetd GOOS=linux GOARCH=amd64
@@ -880,7 +898,7 @@ jobs:
         with:
           name: artifacts
           path: artifacts
-      # The Mac package that htc-fleetd links to: signed, or, until
+      # The Mac package that htc-fleetd serves: signed, or, until
       # MACOS_SIGNING is true, unsigned.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.package.outputs.mac-artifact != ''

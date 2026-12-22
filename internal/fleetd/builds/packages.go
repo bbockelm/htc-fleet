@@ -3,8 +3,12 @@ package builds
 import (
 	"cmp"
 	"crypto/mldsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,7 +21,7 @@ import (
 )
 
 // PackagesDir is the directory beside the builds that holds packages of
-// htc-zygote.
+// htc-zygote, the Mac package and the MSI.
 const PackagesDir = "packages"
 
 // The kinds of package.
@@ -25,6 +29,7 @@ const (
 	Deb = "deb"
 	RPM = "rpm"
 	Pkg = "pkg"
+	MSI = "msi"
 )
 
 // Names as nfpm writes them: htc-zygote_1.2.3-1_amd64.deb and
@@ -42,7 +47,8 @@ type Package struct {
 	Arch    string // as Go names it
 	Version string // as the package manager shows it: 1.2.3-1
 	SHA256  string
-	path    string
+	path    string // on disk, or
+	fsys    fs.FS  // in fsys, by Name
 }
 
 // ParsePackageName reads what a package's file name says, or returns nil if it
@@ -147,10 +153,6 @@ func (s *Set) Packages(trusted []*mldsa.PublicKey) ([]*Package, error) {
 // builds: the one of the version that the update names, if the update lists
 // it with the same SHA-256. It is nil if there is none.
 func (s *Set) MacPackage(trusted []*mldsa.PublicKey) (*Package, error) {
-	all, dir, err := s.find()
-	if len(all) == 0 || dir == "" {
-		return nil, err
-	}
 	u, err := s.Update(trusted)
 	if err != nil || u == nil {
 		return nil, err
@@ -160,22 +162,111 @@ func (s *Set) MacPackage(trusted []*mldsa.PublicKey) (*Package, error) {
 	if !ok {
 		return nil, nil
 	}
-	p := &Package{Name: name, Format: Pkg, Arch: "arm64", Version: u.Version, path: filepath.Join(dir, PackagesDir, name)}
-	sum, err := s.sumFile(p.path, false)
+	p, err := s.besideBuilds(name)
 	switch {
-	case err != nil:
+	case err != nil || p == nil:
 		return nil, err
-	case sum == "":
-		return nil, nil
-	case sum != listed:
+	case p.SHA256 != listed:
 		return nil, fmt.Errorf("%s is not offered: its SHA-256 is not the one that %s lists", name, UpdateFile)
+	}
+	p.Format, p.Arch, p.Version = Pkg, "arm64", u.Version
+	return p, nil
+}
+
+// Installer returns the Mac package or the MSI of that file name in the
+// directory PackagesDir beside the builds, if its SHA-256 is sum. It is nil
+// if there is none.
+func (s *Set) Installer(name, sum string) (*Package, error) {
+	format, arch := Pkg, "arm64"
+	if strings.HasSuffix(name, ".msi") {
+		format, arch = MSI, "amd64"
+	}
+	p, err := s.besideBuilds(name)
+	switch {
+	case err != nil || p == nil:
+		return nil, err
+	case p.SHA256 != sum:
+		return nil, fmt.Errorf("%s is not offered: its SHA-256 is not the one that this program was built with", name)
+	}
+	p.Format, p.Arch = format, arch
+	return p, nil
+}
+
+// besideBuilds returns the file of that name in the directory PackagesDir
+// beside the builds, with its SHA-256, or nil if there is none. The builds
+// that are compiled in have the files compiled in with them.
+func (s *Set) besideBuilds(name string) (*Package, error) {
+	all, dir, err := s.find()
+	if len(all) == 0 {
+		return nil, err
+	}
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		return nil, nil
+	}
+	p := &Package{Name: name}
+	var sum string
+	if dir == "" {
+		if s.files == nil {
+			return nil, nil
+		}
+		p.fsys = s.files
+		sum, err = s.sumEmbedded(name)
+	} else {
+		p.path = filepath.Join(dir, PackagesDir, name)
+		sum, err = s.sumFile(p.path, false)
+	}
+	if err != nil || sum == "" {
+		return nil, err
 	}
 	p.SHA256 = sum
 	return p, nil
 }
 
-// Open opens the package's file, which must not be a symbolic link.
-func (p *Package) Open() (*os.File, error) { return openRegular(p.path) }
+// sumEmbedded returns the SHA-256 of a file that is compiled in, or "" if
+// there is none.
+func (s *Set) sumEmbedded(name string) (string, error) {
+	key := "embedded " + PackagesDir + "/" + name
+	s.mu.Lock()
+	d, ok := s.digests[key]
+	s.mu.Unlock()
+	if ok {
+		return d.sum, nil
+	}
+	f, err := s.files.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	d.sum = hex.EncodeToString(h.Sum(nil))
+	s.mu.Lock()
+	s.digests[key] = d
+	s.mu.Unlock()
+	return d.sum, nil
+}
+
+// Open opens the package's file. One on disk must not be a symbolic link.
+func (p *Package) Open() (io.ReadSeekCloser, error) {
+	if p.fsys == nil {
+		return openRegular(p.path)
+	}
+	f, err := p.fsys.Open(p.Name)
+	if err != nil {
+		return nil, err
+	}
+	rs, ok := f.(io.ReadSeekCloser)
+	if !ok {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s cannot be read from where it is", p.Name)
+	}
+	return rs, nil
+}
 
 // ContentType is the media type of the package.
 func (p *Package) ContentType() string {
@@ -184,13 +275,15 @@ func (p *Package) ContentType() string {
 		return "application/vnd.debian.binary-package"
 	case Pkg:
 		return "application/octet-stream"
+	case MSI:
+		return "application/x-msi"
 	}
 	return "application/x-rpm"
 }
 
 // Serve answers a GET or HEAD with the package.
 func (p *Package) Serve(w http.ResponseWriter, r *http.Request) error {
-	f, err := openRegular(p.path)
+	f, err := p.Open()
 	if err != nil {
 		return err
 	}
