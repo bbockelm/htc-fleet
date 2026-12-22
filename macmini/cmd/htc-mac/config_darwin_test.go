@@ -62,7 +62,7 @@ func shipped(t *testing.T) config {
 		t.Fatal(err)
 	}
 	const v = "/private/var/htc-mac"
-	return config{Execute: v + "/execute", JobUser: "_htcjob1", GPU: true, MemoryMB: int(memory >> 20 * 5 / 8), MaxProcesses: 512, //nolint:gosec // a Mac's
+	return config{Execute: v + "/execute/execute", JobUser: "_htcjob1", GPU: true, MemoryMB: int(memory >> 20 * 5 / 8), MaxProcesses: 512, //nolint:gosec // a Mac's
 		GuardSocket: v + "/run/guard", OwnerFile: v + "/run/owner", IdleSeconds: 900, LeaveSeconds: 10, FreeDiskMB: 10000}
 }
 
