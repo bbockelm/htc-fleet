@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"syscall"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/bbockelm/htc-fleet/windows/wsl"
 )
 
 // WinRT answers through the method tables and GUIDs in cost.go. A machine
@@ -24,6 +27,60 @@ func TestConnectionCost(t *testing.T) {
 		t.Log("no connection to the internet")
 	} else {
 		t.Logf("cost %#x", cost)
+	}
+}
+
+// Slots of INetworkInformationStatics and of IVectorView<T>
+// (windows.foundation.collections.idl), for the test only.
+const (
+	slotGetConnectionProfiles = 6
+	slotVectorGetAt           = 6
+	slotVectorSize            = 7
+)
+
+// Every connection profile, whether or not it reaches the internet, answers
+// what it costs.
+func TestEveryConnectionCost(t *testing.T) {
+	err := withCOM(windows.COINIT_MULTITHREADED, func() error {
+		info, err := activationFactory(networkInformationClassName, &iidNetworkInformationStatics)
+		if err != nil {
+			return err
+		}
+		defer info.release()
+		profiles, err := info.getObject(slotGetConnectionProfiles)
+		if err == nil && profiles == nil {
+			err = errors.New("no list")
+		}
+		if err != nil {
+			return fmt.Errorf("the connection profiles: %w", err)
+		}
+		defer profiles.release()
+		var n uint32
+		if err := profiles.call(slotVectorSize, uintptr(unsafe.Pointer(&n))); err != nil {
+			return fmt.Errorf("how many profiles: %w", err)
+		}
+		if n == 0 {
+			return errors.New("no connection profiles")
+		}
+		for i := range n {
+			p, err := profiles.getObject(slotVectorGetAt, uintptr(i))
+			if err == nil && p == nil {
+				err = errors.New("none")
+			}
+			if err != nil {
+				return fmt.Errorf("profile %d: %w", i, err)
+			}
+			cost, err := profileCost(p)
+			p.release()
+			if err != nil {
+				return fmt.Errorf("profile %d: %w", i, err)
+			}
+			t.Logf("profile %d of %d: cost %#x, metered %v", i, n, cost, wsl.MeteredCost(cost))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

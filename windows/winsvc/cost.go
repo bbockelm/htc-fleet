@@ -166,26 +166,32 @@ func connectionCost() (cost uint32, err error) {
 			return nil
 		}
 		defer profile.release()
-		c, err := profile.getObject(slotGetConnectionCost)
-		if err == nil && c == nil {
-			err = errors.New("none")
-		}
-		if err != nil {
-			return fmt.Errorf("the connection's cost: %w", err)
-		}
-		defer c.release()
-		var kind uint32
-		err = c.call(slotNetworkCostType, uintptr(unsafe.Pointer(&kind)))
-		roaming, rerr := c.getBool(slotRoaming)
-		over, oerr := c.getBool(slotOverDataLimit)
-		near, nerr := c.getBool(slotApproachingDataLimit)
-		if err = errors.Join(err, rerr, oerr, nerr); err != nil {
-			return fmt.Errorf("the connection's cost: %w", err)
-		}
-		cost = wsl.ConnectionCost(kind, roaming, over, near)
-		return nil
+		cost, err = profileCost(profile)
+		return err
 	})
 	return cost, err
+}
+
+// profileCost is the cost of a WinRT IConnectionProfile, as
+// NLM_CONNECTION_COST flags.
+func profileCost(profile *comObject) (uint32, error) {
+	c, err := profile.getObject(slotGetConnectionCost)
+	if err == nil && c == nil {
+		err = errors.New("none")
+	}
+	if err != nil {
+		return 0, fmt.Errorf("the connection's cost: %w", err)
+	}
+	defer c.release()
+	var kind uint32
+	err = c.call(slotNetworkCostType, uintptr(unsafe.Pointer(&kind)))
+	roaming, rerr := c.getBool(slotRoaming)
+	over, oerr := c.getBool(slotOverDataLimit)
+	near, nerr := c.getBool(slotApproachingDataLimit)
+	if err = errors.Join(err, rerr, oerr, nerr); err != nil {
+		return 0, fmt.Errorf("the connection's cost: %w", err)
+	}
+	return wsl.ConnectionCost(kind, roaming, over, near), nil
 }
 
 // costManager makes a Network List Manager and asks it for its
