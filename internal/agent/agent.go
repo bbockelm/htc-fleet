@@ -734,27 +734,37 @@ var errPausedByRoot = errors.New("an administrator paused this machine, and only
 // pauseFromScreen is the switch of uid, the user at the screen. A pause
 // made by root stays root's. A resume lifts only a pause made at the screen,
 // by whichever user, and leaves a release that was given up on as it is.
+// The switch changes only if the components can be told of it.
 func (a *Agent) pauseFromScreen(paused bool, uid int) error {
 	refused, changed := false, false
+	var told error
 	err := a.store.update(func(s *State) {
 		switch {
 		case paused == s.Paused:
+			return
 		case !paused && s.ScreenPause == 0:
 			refused = true
-		case paused:
-			s.Paused, s.ScreenPause, changed = true, uid, true
-		default:
-			s.Paused, s.ScreenPause, changed = false, 0, true
+			return
+		}
+		if told = a.files.setOwner(paused); told != nil {
+			return
+		}
+		changed = true
+		if paused {
+			s.Paused, s.ScreenPause = true, uid
+		} else {
+			s.Paused, s.ScreenPause = false, 0
 		}
 	})
-	if refused {
+	switch {
+	case refused:
 		return errPausedByRoot
-	}
-	if !changed {
+	case told != nil:
+		return told
+	case !changed:
 		return err
 	}
 	a.trail.owner(paused, "uid:"+strconv.Itoa(uid))
-	err = errors.Join(err, a.files.setOwner(paused))
 	a.engine.wake()
 	a.log.Info("the user at the screen changed the switch", "paused", paused, "uid", uid)
 	return err

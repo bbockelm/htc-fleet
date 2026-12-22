@@ -225,6 +225,9 @@ type Glance struct {
 	// EnrolledElsewhere is the service that the machine is connected to
 	// while Service has yet to say that it knows the machine.
 	EnrolledElsewhere string `json:"enrolled_elsewhere,omitempty"`
+	// WaitsAt is the service whose staff the machine waits for, if it
+	// waits.
+	WaitsAt string `json:"waits_at,omitempty"`
 	// PausedBy says who made the owner's pause, if there is one:
 	// PausedByYou, PausedByOther or PausedByAdministrator.
 	PausedBy string `json:"paused_by,omitempty"`
@@ -255,7 +258,7 @@ type Connecting struct {
 
 // glance makes an Overview plain, for uid at the screen.
 func glance(o *Overview, uid int) Glance {
-	g := Glance{Service: o.Service, Connected: o.Enrolled && !o.Revoked, EnrolledElsewhere: o.EnrolledElsewhere}
+	g := Glance{Service: o.Service, Connected: o.Enrolled && !o.Revoked, EnrolledElsewhere: o.EnrolledElsewhere, WaitsAt: o.WaitsAt}
 	if g.Connected && o.HostID != "" && strings.HasPrefix(o.Service, "https://") {
 		g.MachinePage = strings.TrimRight(o.Service, "/") + "/machines/" + o.HostID
 	}

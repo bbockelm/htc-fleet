@@ -47,21 +47,25 @@ func serviceAddress(s string) (string, error) {
 // connector connects a machine to a fleet service: it sets htc-zygote up
 // for the service if it is not, and starts an enrollment that a user at the
 // screen follows. It changes nothing on a machine that is connected to
-// another fleet, whose settings an administrator wrote for another fleet, or
-// when the service does not answer as a fleet.
+// another fleet or waits for a fleet's staff to approve it, whose settings an
+// administrator wrote for another fleet, or when the service does not answer
+// as a fleet.
 type connector struct {
 	lock func(ctx context.Context) (func(), error)
 	load func() (settingsNow, error)
 	// enrolled reads this machine's state without the agent.
 	enrolled func() (service string, enrolled bool, err error)
-	probe    func(ctx context.Context, service string) error
-	keys     func(ctx context.Context, service string) ([]string, error)
-	install  func(ctx context.Context, service string, keys []string) error
-	status   func(ctx context.Context) (*agent.Overview, error)
-	connect  func(ctx context.Context, uid int) (io.ReadCloser, error)
-	out      io.Writer
-	wait     time.Duration // for the agent to start with the service
-	follow   time.Duration // for the enrollment's first word
+	// waiting reads, without the agent, the service whose staff this
+	// machine waits for, or "" if it waits for none.
+	waiting func() (service string, err error)
+	probe   func(ctx context.Context, service string) error
+	keys    func(ctx context.Context, service string) ([]string, error)
+	install func(ctx context.Context, service string, keys []string) error
+	status  func(ctx context.Context) (*agent.Overview, error)
+	connect func(ctx context.Context, uid int) (io.ReadCloser, error)
+	out     io.Writer
+	wait    time.Duration // for the agent to start with the service
+	follow  time.Duration // for the enrollment's first word
 }
 
 // settingsNow is what connect needs of the machine's settings.
@@ -74,6 +78,25 @@ type settingsNow struct {
 // install, names the service.
 func (s settingsNow) administered() bool {
 	return s.from != "" && s.from != agent.FromState && s.from != agent.FromDefault && !strings.HasPrefix(s.from, agent.InstallConf+":")
+}
+
+// hostOf returns the host of a service's address, or the address if it has
+// none.
+func hostOf(service string) string {
+	if u, err := url.Parse(service); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return service
+}
+
+// waitsFor is what connect says of a machine that waits for the staff of
+// waits to approve it: that it waits already, if waits is service, and
+// otherwise an error.
+func waitsFor(waits, service string) (string, error) {
+	if waits == service {
+		return fmt.Sprintf("This machine already waits for approval at %s. It connects by itself once staff approve it.", hostOf(waits)), nil
+	}
+	return "", fmt.Errorf("this machine waits for approval at %s; to connect it elsewhere, try again once staff there have answered", hostOf(waits))
 }
 
 // connectedElsewhere is the answer for a machine that is connected to
@@ -101,9 +124,9 @@ func (c *connector) run(ctx context.Context, address string, uid int) error {
 	if loadErr == nil && !setUp && now.administered() {
 		return fmt.Errorf("this machine's settings name another fleet, which they keep: %s, in %s", now.service, now.from)
 	}
-	if connected, err := c.connected(ctx, service, setUp); err != nil || connected {
-		if connected {
-			say("This machine is connected to %s.", service)
+	if note, err := c.standing(ctx, service, setUp); err != nil || note != "" {
+		if note != "" {
+			say("%s", note)
 		}
 		return err
 	}
@@ -136,33 +159,50 @@ func (c *connector) run(ctx context.Context, address string, uid int) error {
 	return c.begin(ctx, service, uid)
 }
 
-// connected reports whether this machine is connected to service already,
-// which is set up if the settings name it, and refuses if it is connected
-// to another: by the agent's word or, if it does not answer, by its state.
-func (c *connector) connected(ctx context.Context, service string, setUp bool) (bool, error) {
+// standing says how this machine stands with service, which is set up if
+// the settings name it, by the agent's word or, if it does not answer, by
+// its state. It refuses if the machine is connected to another fleet or
+// waits for another's staff, and returns what to say if there is nothing to
+// do: the machine is connected to service, or waits for its staff.
+func (c *connector) standing(ctx context.Context, service string, setUp bool) (string, error) {
 	o, err := c.status(ctx)
 	if err != nil {
+		waits, err := c.waiting()
+		if err != nil {
+			return "", err
+		}
+		if waits != "" {
+			return waitsFor(waits, service)
+		}
 		was, enrolled, err := c.enrolled()
 		switch {
 		case err != nil:
-			return false, err
+			return "", err
 		case enrolled && was != service:
-			return false, connectedElsewhere(was)
+			return "", connectedElsewhere(was)
 		}
-		return false, nil
+		return "", nil
+	}
+	waits := o.WaitsAt
+	if waits == "" && o.HostID == "" && !o.Revoked && o.Awaiting != nil && o.Awaiting.Ended == "" {
+		waits = o.Service // an agent that does not say where it waits
 	}
 	switch {
+	case waits != "":
+		return waitsFor(waits, service)
 	case o.Enrolled && !o.Revoked && o.Service != service:
-		return false, connectedElsewhere(o.Service)
+		return "", connectedElsewhere(o.Service)
 	case o.EnrolledElsewhere != "" && o.Service == service:
-		return false, fmt.Errorf("this machine waits for %s to answer, and stays connected to %s until it does; try again later",
+		return "", fmt.Errorf("this machine waits for %s to answer, and stays connected to %s until it does; try again later",
 			service, o.EnrolledElsewhere)
 	case o.EnrolledElsewhere != "" && o.EnrolledElsewhere != service:
 		// The settings name another service, which has yet to say that it
 		// knows this machine.
-		return false, connectedElsewhere(o.EnrolledElsewhere)
+		return "", connectedElsewhere(o.EnrolledElsewhere)
+	case o.Enrolled && !o.Revoked && setUp:
+		return "This machine is connected to " + service + ".", nil
 	}
-	return o.Enrolled && !o.Revoked && setUp, nil
+	return "", nil
 }
 
 // begin starts the enrollment, which goes on by itself, and says how it
@@ -299,6 +339,13 @@ func connectCommand(ctx context.Context, f flags) error {
 				cfg = agent.DefaultPaths()
 			}
 			return agent.EnrolledWith(cfg)
+		},
+		waiting: func() (string, error) {
+			cfg, err := agent.LoadConfig(f.config)
+			if err != nil {
+				cfg = agent.DefaultPaths()
+			}
+			return agent.WaitingAt(cfg)
 		},
 		probe: func(ctx context.Context, service string) error {
 			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)

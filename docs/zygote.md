@@ -582,9 +582,10 @@ says who paused.
 
 `htc-zygote connect -service URL -for UID`, as root, changes nothing if the
 Mac is connected to another fleet, by the agent's word or, if it does not
-answer, by its state; if an administrator's settings name another fleet; if
-the Mac waits for the service of its settings to answer; or if the service does
-not answer as a fleet. Otherwise it runs `install` with the
+answer, by its state; if it waits for a fleet's staff to approve it; if an
+administrator's settings name another fleet; if the Mac waits for the service
+of its settings to answer; or if the service does not answer as a fleet. For
+the fleet whose staff it waits for, it says so. Otherwise it runs `install` with the
 package's release keys unless the agent is set up for that service, starts an
 enrollment that goes on by itself, and returns once the enrollment has begun,
 or after 20 seconds. `console.sock` shows its code to user `UID` alone.
@@ -627,7 +628,8 @@ opens it only to restart a copy that ran before. The menu shows the fleet,
 whether the Mac lends, is paused or does not work and why, and offers
 Connect, Pause Lending, Resume Lending, Open Machine Page and Open at Login.
 Resume Lending is not offered for a pause that an administrator made, nor
-Connect while the Mac waits for the fleet of its settings to answer.
+Connect while the Mac waits for the fleet of its settings to answer or for a
+fleet's staff to approve it.
 Quitting the app leaves the Mac lending. Pause and resume need no
 administrator. `remove` turns Open at Login off, and clears the app's
 settings, for the user at the screen; other accounts keep theirs.
@@ -637,7 +639,9 @@ and do nothing until the person clicks Connect. macOS then asks for an
 administrator's name and password, and runs `htc-zygote connect` as root.
 The app shows the code, with Open in Browser, until the Mac is connected;
 until then Cancel stops it. A link to another fleet while the app asks about
-one is left aside, and the app says so.
+one is left aside, and the app says so. While the Mac waits for a fleet's
+staff, a link to that fleet shows the wait, and a link to another says that
+the Mac waits for approval at the first.
 
 macOS (13 and later) shows a notice "Background Items Added" for the
 LaunchDaemon `edu.wisc.chtc.htc-zygote` when it starts, and for HTC Fleet

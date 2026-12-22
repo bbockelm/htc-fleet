@@ -483,6 +483,53 @@ func TestScreenPause(t *testing.T) {
 	})
 }
 
+// A switch at the screen that the components cannot be told of does not
+// change, and the user at the screen hears why.
+func TestScreenPauseUntold(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.want(sample("1"))
+		w.start(0)
+		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+		h := consoleHandler(w.agent, func() (int, error) { return 501, nil })
+		ask := func(uid int, path string) int {
+			ctx := context.WithValue(t.Context(), peerKey{}, uid)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil))
+			return rec.Code
+		}
+		paused := func() State { return w.agent.store.get() }
+		owner := filepath.Join(w.agent.files.run, "host", "owner")
+		untold := func() {
+			t.Helper()
+			if err := errors.Join(os.Remove(owner), os.Mkdir(owner, 0o755)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		told := func() {
+			t.Helper()
+			if err := os.Remove(owner); err != nil {
+				t.Fatal(err)
+			}
+		}
+		untold()
+		if code := ask(501, "/pause"); code != http.StatusInternalServerError || paused().Paused {
+			t.Errorf("pause that the components were not told of: %d %+v", code, paused())
+		}
+		told()
+		if code := ask(501, "/pause"); code != http.StatusNoContent || !paused().Paused {
+			t.Fatalf("pause: %d %+v", code, paused())
+		}
+		untold()
+		if code := ask(501, "/resume"); code != http.StatusInternalServerError || !paused().Paused || paused().ScreenPause != 501 {
+			t.Errorf("resume that the components were not told of: %d %+v", code, paused())
+		}
+		told()
+		if code := ask(501, "/resume"); code != http.StatusNoContent || paused().Paused {
+			t.Fatalf("resume: %d %+v", code, paused())
+		}
+	})
+}
+
 // moved runs w until version 1 runs, ends the agent, and makes its state
 // that of another service, as a change of the service in the settings would
 // leave it. It returns the state before.
@@ -603,6 +650,9 @@ func TestAwaitingAnotherFleet(t *testing.T) {
 		if s := w.agent.store.get(); s.Awaiting == nil || s.Service != "https://old.test" {
 			t.Errorf("before an answer: %+v", s)
 		}
+		if g := w.agent.glanceFor(501); g.State != GlanceWaiting || g.WaitsAt != "https://old.test" {
+			t.Errorf("before an answer: %+v", g)
+		}
 		w.setOffline(false)
 		notify(w.agent.kick)
 		w.until("dropped", 2*time.Hour, func() bool { s := w.agent.store.get(); return s.Awaiting == nil && s.Service == w.cfg.Service })
@@ -628,6 +678,34 @@ func TestStateWithoutService(t *testing.T) {
 			t.Errorf("%+v", o)
 		}
 	})
+}
+
+func TestWaitingAt(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &Config{Service: "https://fleet.test", stateDir: dir}
+	for _, c := range []struct {
+		name string
+		s    State
+		at   string
+	}{
+		{"none", State{}, ""},
+		{"here", State{Service: "https://fleet.test", Awaiting: &Awaiting{HostID: "h"}}, "https://fleet.test"},
+		{"elsewhere", State{Service: "https://old.test", Awaiting: &Awaiting{HostID: "h"}}, "https://old.test"},
+		{"unnamed", State{Awaiting: &Awaiting{HostID: "h"}}, "https://fleet.test"},
+		{"turned down", State{Awaiting: &Awaiting{HostID: "h", Ended: api.HostRefused}}, ""},
+		{"out of time", State{Awaiting: &Awaiting{HostID: "h", Until: time.Now().Add(-time.Minute)}}, ""},
+		{"approved", State{Service: "https://fleet.test", HostID: "h"}, ""},
+		{"removed", State{Revoked: true, Awaiting: &Awaiting{HostID: "h"}}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := writeJSON(filepath.Join(dir, "state.json"), c.s); err != nil {
+				t.Fatal(err)
+			}
+			if at, err := WaitingAt(cfg); err != nil || at != c.at {
+				t.Errorf("%q %v", at, err)
+			}
+		})
+	}
 }
 
 func TestEnrolledWith(t *testing.T) {

@@ -110,6 +110,31 @@ func EnrolledWith(cfg *Config) (service string, enrolled bool, err error) {
 	return s.Service, true, nil
 }
 
+// WaitingAt reads the state that cfg names, without the agent, and returns
+// the service whose staff this machine waits for, or "" if it waits for none.
+func WaitingAt(cfg *Config) (string, error) {
+	var s State
+	if err := readJSON(filepath.Join(cfg.stateDir, "state.json"), &s); err != nil {
+		return "", err
+	}
+	if s.Awaiting != nil && s.Awaiting.lapsed() {
+		return "", nil // the agent ends the wait when it next runs
+	}
+	return s.waitsAt(cfg.Service), nil
+}
+
+// waitsAt returns the service whose staff the machine waits for, or "" if
+// it waits for none. A state that names no service is of service.
+func (s *State) waitsAt(service string) string {
+	switch {
+	case !s.waiting():
+		return ""
+	case s.Service != "":
+		return s.Service
+	}
+	return service
+}
+
 // waiting reports whether the machine waits for staff.
 func (s *State) waiting() bool {
 	return s.HostID == "" && !s.Revoked && s.Awaiting != nil && s.Awaiting.Ended == ""

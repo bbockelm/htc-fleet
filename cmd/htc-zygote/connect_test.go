@@ -46,6 +46,8 @@ type fakeMachine struct {
 	enrolled  bool
 	state     string // the service of the state, if it is not that of the settings
 	elsewhere string // what the agent says it is enrolled with, while the settings name a service that has yet to answer
+	waits     string // the service whose staff the machine waits for
+	unsaid    bool   // the agent does not say where it waits
 	unreached bool   // the service does not answer
 	connected []int
 	events    []agent.EnrollEvent
@@ -64,6 +66,7 @@ func (m *fakeMachine) connector(out io.Writer) *connector {
 		enrolled: func() (string, bool, error) {
 			return cmp.Or(m.state, m.service), m.enrolled, nil
 		},
+		waiting: func() (string, error) { return m.waits, nil },
 		probe: func(_ context.Context, service string) error {
 			if m.unreached {
 				return errors.New("cannot reach " + service + ": no such host")
@@ -81,7 +84,11 @@ func (m *fakeMachine) connector(out io.Writer) *connector {
 			if m.running == "" {
 				return nil, errors.New("not running")
 			}
-			return &agent.Overview{Service: m.running, Enrolled: m.enrolled && m.elsewhere == "", EnrolledElsewhere: m.elsewhere}, nil
+			o := &agent.Overview{Service: m.running, Enrolled: m.enrolled && m.elsewhere == "", EnrolledElsewhere: m.elsewhere, WaitsAt: m.waits}
+			if m.waits != "" && m.unsaid {
+				o.WaitsAt, o.Awaiting = "", &agent.Awaiting{HostID: "h"}
+			}
+			return o, nil
 		},
 		connect: func(ctx context.Context, uid int) (io.ReadCloser, error) {
 			m.connected = append(m.connected, uid)
@@ -141,6 +148,18 @@ func TestConnect(t *testing.T) {
 			"https://new.test", 0, false, "", "waits for https://new.test to answer, and stays connected to https://old.test"},
 		{"enrolled with a fleet that cannot be told", fakeMachine{state: "", enrolled: true},
 			"https://fleet.test", 0, false, "", "connected to a fleet"},
+		{"waits for another's staff", fakeMachine{service: "https://old.test", running: "https://old.test", waits: "https://old.test"},
+			"https://fleet.test", 0, false, "", "waits for approval at old.test"},
+		{"waits for another's staff, agent not running", fakeMachine{service: "https://old.test", waits: "https://old.test"},
+			"https://fleet.test", 0, false, "", "waits for approval at old.test"},
+		{"waits for staff of its state's service", fakeMachine{service: "https://fleet.test", running: "https://fleet.test", waits: "https://old.test"},
+			"https://fleet.test", 0, false, "", "waits for approval at old.test"},
+		{"waits for another's staff, by an agent that does not say where", fakeMachine{service: "https://old.test", running: "https://old.test",
+			waits: "https://old.test", unsaid: true}, "https://fleet.test", 0, false, "", "waits for approval at old.test"},
+		{"waits for this fleet's staff", fakeMachine{service: "https://fleet.test", running: "https://fleet.test", waits: "https://fleet.test"},
+			"https://fleet.test", 0, false, "already waits for approval at fleet.test", ""},
+		{"waits for this fleet's staff, agent not running", fakeMachine{service: "https://fleet.test", waits: "https://fleet.test"},
+			"https://fleet.test", 0, false, "already waits for approval at fleet.test", ""},
 		{"the administrator's", fakeMachine{service: "https://admin.test", from: "/etc/htc-zygote/config.d/50-site.conf:2", running: "https://admin.test"},
 			"https://fleet.test", 0, false, "", "settings name another fleet, which they keep: https://admin.test, in /etc/htc-zygote/config.d/50-site.conf:2"},
 		{"the administrator's, the same", fakeMachine{service: "https://fleet.test", from: "/etc/htc-zygote/config.d/50-site.conf:2", running: "https://fleet.test",
@@ -194,6 +213,7 @@ func TestConnectChangesNothingWhenItRefuses(t *testing.T) {
 	for name, m := range map[string]*fakeMachine{
 		"administrator": {service: "https://admin.test", from: "/etc/htc-zygote/htc-zygote.conf:1"},
 		"elsewhere":     {service: "https://old.test", enrolled: true},
+		"waits":         {service: "https://old.test", waits: "https://old.test"},
 		"unreached":     {service: "https://old.test", unreached: true},
 	} {
 		t.Run(name, func(t *testing.T) {
