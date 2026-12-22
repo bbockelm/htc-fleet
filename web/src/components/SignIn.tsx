@@ -1,6 +1,8 @@
 'use client';
 
 import type { Session } from '@/lib/api';
+import { useLocalView } from '@/lib/useView';
+import { PublicStats, UnitSwitch } from './PublicLeaderboard';
 import { Notice } from './ui';
 
 const reasons: Record<string, string> = {
@@ -148,8 +150,32 @@ export function SignIn({ session, returnTo, reason }: { session: Session; return
           ))}
         </ul>
 
+        {session.public_board && <FleetStats />}
+
         <p className="mt-10 text-center text-xs text-muted">Version {session.version}</p>
       </section>
     </main>
+  );
+}
+
+// FleetStats is what the fleet's machines gave to research, by team and by
+// institution, as on the public leaderboard.
+function FleetStats() {
+  const view = useLocalView();
+  return (
+    <section aria-labelledby="fleet-title" className="mt-12 space-y-4 text-left">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="fleet-title" className="text-2xl font-bold tracking-tight text-strong">
+          What the fleet gave to research
+        </h2>
+        <UnitSwitch view={view} />
+      </div>
+      <PublicStats view={view} />
+      <p className="text-sm">
+        <a href="/public/leaderboard" className="link">
+          The leaderboard, to share
+        </a>
+      </p>
+    </section>
   );
 }

@@ -42,8 +42,8 @@ export function DataTable<T>({
     // empty says what having no rows means.
     empty?: string;
   }) {
-  const { columns, filters = [], words, sort } = rest;
-  const shown = choose(rows, { columns, filters, words, sort }, view, pageSize);
+  const { columns, filters = [], words, sort, last } = rest;
+  const shown = choose(rows, { columns, filters, words, sort, last }, view, pageSize);
   const picks = filters.map((f) => ({ f, options: choices(rows, f, view.get(f.key)) })).filter(({ f, options }) => options.length > 1 || view.get(f.key));
   const active = [...(words ? ['q'] : []), ...filters.map((f) => f.key)].filter((k) => view.get(k) !== '');
   const tools = rows.length > small || active.length > 0;

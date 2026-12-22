@@ -47,6 +47,15 @@ type webContribution struct {
 	Jobs         int64   `json:"jobs"`
 }
 
+// add adds b to a.
+func (a *webContribution) add(b webContribution) {
+	a.GPUHours += b.GPUHours
+	a.CoreHours += b.CoreHours
+	a.Hours += b.Hours
+	a.OfferedHours += b.OfferedHours
+	a.Jobs += b.Jobs
+}
+
 func contribution(c store.Contribution) webContribution {
 	return webContribution{GPUHours: c.GPUSeconds / 3600, CoreHours: c.CPUCoreSeconds / 3600, Hours: c.WorkingSeconds / 3600,
 		OfferedHours: (c.WorkingSeconds + c.ReadySeconds) / 3600, Jobs: int64(math.Round(c.JobsDone))}
@@ -209,27 +218,12 @@ func (s *Server) teamEntries(ctx context.Context, reader string, staff, byInstit
 // institution, for the teams that are shown now. A team that staff hide
 // takes all it did off the board, and brings it back when shown again.
 func (s *Server) spanSums(ctx context.Context, from, to time.Time, byInstitution bool, shown map[string]bool) (map[string]store.Contribution, error) {
-	spans, err := s.store.CountingSpans(ctx, from, to)
-	if err != nil {
-		return nil, err
-	}
-	kept := to.Add(-s.activityLimits().Keep)
-	var sums []store.Contribution
-	if from.IsZero() {
-		// Of all spans, so that boards that show other teams keep the same.
-		sums, err = s.store.SpanTotals(ctx, spans, kept)
-	} else {
-		spans = slices.DeleteFunc(spans, func(sp store.CountingSpan) bool { return !shown[sp.TeamID] })
-		sums, err = s.store.SpanSums(ctx, spans, kept)
-	}
+	spans, sums, err := s.spanParts(ctx, from, to, func(sp store.CountingSpan) bool { return shown[sp.TeamID] })
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]store.Contribution{}
 	for i, sp := range spans {
-		if !shown[sp.TeamID] {
-			continue
-		}
 		key := sp.TeamID
 		if byInstitution {
 			key = sp.InstitutionID
@@ -242,6 +236,78 @@ func (s *Server) spanSums(ctx context.Context, from, to time.Time, byInstitution
 		out[key] = total
 	}
 	return out, nil
+}
+
+// spanParts are the spans between from and to in which machines counted
+// toward teams, and those in which the machines in the fleet counted toward
+// none, with no TeamID, and what the machine did in each: those that keep
+// keeps, or all if it is nil.
+func (s *Server) spanParts(ctx context.Context, from, to time.Time, keep func(store.CountingSpan) bool) ([]store.CountingSpan, []store.Contribution, error) {
+	spans, err := s.store.CountingSpans(ctx, from, to)
+	var hosts []*store.Host
+	if err == nil {
+		hosts, err = s.store.Hosts(ctx)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	ids := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		ids = append(ids, h.ID)
+	}
+	spans = append(spans, noTeamSpans(ids, spans, from, to)...)
+	drop := func(sp store.CountingSpan) bool { return keep != nil && !keep(sp) }
+	kept := to.Add(-s.activityLimits().Keep)
+	var sums []store.Contribution
+	if from.IsZero() {
+		// Of all spans, so that boards that keep others keep the same.
+		sums, err = s.store.SpanTotals(ctx, spans, kept)
+	} else {
+		spans = slices.DeleteFunc(spans, drop)
+		sums, err = s.store.SpanSums(ctx, spans, kept)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if from.IsZero() && keep != nil {
+		var keptSpans []store.CountingSpan
+		var keptSums []store.Contribution
+		for i, sp := range spans {
+			if !drop(sp) {
+				keptSpans, keptSums = append(keptSpans, sp), append(keptSums, sums[i])
+			}
+		}
+		spans, sums = keptSpans, keptSums
+	}
+	return spans, sums, nil
+}
+
+// noTeamSpans are the times between from and to in which each of hosts
+// counted toward no team: what spans, those in which machines counted toward
+// teams, leave.
+func noTeamSpans(hosts []string, spans []store.CountingSpan, from, to time.Time) []store.CountingSpan {
+	in := map[string][]store.CountingSpan{}
+	for _, sp := range spans {
+		in[sp.HostID] = append(in[sp.HostID], sp)
+	}
+	var out []store.CountingSpan
+	for _, h := range hosts {
+		list := in[h]
+		slices.SortFunc(list, func(x, y store.CountingSpan) int { return x.From.Compare(y.From) })
+		at := from
+		for _, sp := range list {
+			if at.Before(sp.From) {
+				out = append(out, store.CountingSpan{HostID: h, From: at, To: sp.From})
+			}
+			if sp.To.After(at) {
+				at = sp.To
+			}
+		}
+		if at.Before(to) {
+			out = append(out, store.CountingSpan{HostID: h, From: at, To: to})
+		}
+	}
+	return out
 }
 
 // ranked is what rankBoard reads of an entry: its totals, its name, whether it

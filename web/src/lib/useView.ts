@@ -1,7 +1,7 @@
 'use client';
 
 import { useSearchParams } from 'next/navigation';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { View } from './table';
 
 // useView keeps how a table is sorted and filtered in the page's address, so
@@ -25,5 +25,18 @@ export function useView(prefix = ''): View {
       },
     }),
     [params, name],
+  );
+}
+
+// useLocalView keeps how a table is sorted and filtered in the page itself,
+// for a table on a page whose address is not its own.
+export function useLocalView(): View {
+  const [state, setState] = useState<Record<string, string>>({});
+  return useMemo(
+    () => ({
+      get: (key) => state[key] ?? '',
+      set: (changes) => setState((old) => ({ ...old, page: '', ...changes })),
+    }),
+    [state],
   );
 }
