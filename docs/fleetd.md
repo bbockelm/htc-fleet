@@ -678,9 +678,9 @@ Other. Machines count toward the team of their time, as on the leaderboard of
 teams, and toward its institution then if the team is visible. Other is what
 machines gave in all other teams, in teams that are not visible or are gone,
 toward no institution, and in no team. Of the machines in no team, those of
-people whom staff took off the board are left out. Other is shown only if at
-least 2 machines gave to it. The chart names no team that is not visible, and
-nobody. It is the same for everybody, and kept for a minute.
+people whom staff took off the board are left out. The chart names no team
+that is not visible, and nobody. It is the same for everybody, and kept for a
+minute.
 
 The audit log records `fleet.leaderboard.named`, `fleet.leaderboard.hidden`
 and `fleet.leaderboard.shown`.

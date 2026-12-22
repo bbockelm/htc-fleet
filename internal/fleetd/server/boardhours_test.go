@@ -74,9 +74,9 @@ func TestBoardSeries(t *testing.T) {
 	if got := boardSeries("gpu", seriesTeam, first, 2, nil, nil); len(got) != 0 {
 		t.Errorf("nothing: %+v", got)
 	}
-	// Other of one machine is left out, as are machines that gave nothing.
+	// Other of one machine is shown; machines that gave nothing add nothing.
 	one := []groupHour{part("a", "a1", 0, 1, 0), part("s", "s1", 0, 100, 0), part("s", "s2", 0, 0, 3), part("", "n1", 1, 0, 0)}
-	if s, want := seriesText(boardSeries("gpu", seriesTeam, first, 2, teams, one)), "team Alpha 1 [1 0]"; s != want {
+	if s, want := seriesText(boardSeries("gpu", seriesTeam, first, 2, teams, one)), "team Alpha 1 [1 0]; other 100 [100 0]"; s != want {
 		t.Errorf("one machine:\n got %s\nwant %s", s, want)
 	}
 	if s, want := seriesText(boardSeries("gpu", seriesTeam, first, 2, teams, append(one, part("", "n1", 1, 1, 0)))), "team Alpha 1 [1 0]; other 101 [100 1]"; s != want {
@@ -192,8 +192,8 @@ func testBoardHours(t *testing.T) {
 	time.Sleep(publicBoardFor)
 	pat.expect(http.StatusOK, "GET", "/leaderboard/hours?by=cpu", nil, &got)
 	// A minute later, the chart has begun another hour. Other is only Pat's
-	// machine now: it is left out.
-	if s, want := seriesText(got.Series), "team Quiet Team 2 ["+end+"2 0]; team Olive Lab 1 ["+end+"1 0]"; s != want {
+	// machine now, and is shown all the same.
+	if s, want := seriesText(got.Series), "team Quiet Team 2 ["+end+"2 0]; team Olive Lab 1 ["+end+"1 0]; other 4 ["+end+"4 0]"; s != want {
 		t.Errorf("shown: got %s\nwant %s", s, want)
 	}
 }
@@ -202,15 +202,15 @@ func TestPublicBoardHours(t *testing.T) { synctest.Test(t, testPublicBoardHours)
 
 // The chart of the public leaderboard names visible teams and institutions,
 // and nobody. Other, here only the machine of the team that is not visible,
-// is left out: it would be what one machine did.
+// is shown without a name.
 func testPublicBoardHours(t *testing.T) {
 	p := newPublicFleet(t)
 	nobody := &browser{f: p.f}
 	end := strings.Repeat("0 ", 7*24-1)
 	for path, want := range map[string]string{
-		"by=cpu":                   "team Olive Lab 4 [" + end + "4]; team Small Lab 4 [" + end + "4]",
-		"by=cpu&unit=institutions": "institution Example University 4 [" + end + "4]; institution Tiny College 4 [" + end + "4]",
-		"unit=institutions":        "institution Example University 2 [" + end + "2]; institution Tiny College 1 [" + end + "1]",
+		"by=cpu":                   "team Olive Lab 4 [" + end + "4]; team Small Lab 4 [" + end + "4]; other 8 [" + end + "8]",
+		"by=cpu&unit=institutions": "institution Example University 4 [" + end + "4]; institution Tiny College 4 [" + end + "4]; other 8 [" + end + "8]",
+		"unit=institutions":        "institution Example University 2 [" + end + "2]; institution Tiny College 1 [" + end + "1]; other 1 [" + end + "1]",
 	} {
 		var got boardChart
 		raw := nobody.expect(http.StatusOK, "GET", "/public/leaderboard/hours?"+path, nil, &got)
@@ -231,7 +231,7 @@ func testPublicBoardHours(t *testing.T) {
 			t.Errorf("%s: signed in %s", path, again)
 		}
 	}
-	// Once Pat's other machine runs jobs in no team, Other has two.
+	// Once Pat's other machine runs jobs in no team, Other has both.
 	p.works(p.hosts[5], 0, 1, 1)
 	time.Sleep(publicBoardFor)
 	for path, want := range map[string]string{
