@@ -100,13 +100,16 @@ func TestWindowsPackage(t *testing.T) {
 
 	// The program names an MSI that the service does not have, or has
 	// another file of that name.
-	for what, files := range map[string]map[string]string{
-		"not beside the builds": {},
-		"another file":          {"htc-fleet-wsl-v1.2.3-x64.msi": "another MSI"},
+	for what, c := range map[string]struct {
+		files map[string]string
+		why   string
+	}{
+		"not beside the builds": {map[string]string{}, "built with htc-fleet-wsl-v1.2.3-x64.msi, but does not have the file"},
+		"another file":          {map[string]string{"htc-fleet-wsl-v1.2.3-x64.msi": "another MSI"}, "built with htc-fleet-wsl-v1.2.3-x64.msi, but cannot offer its copy"},
 	} {
 		t.Run(what, func(t *testing.T) {
-			f := newFleet(t, append(with("htc-fleet-wsl-v1.2.3-x64.msi", true, files), withHTTPS)...)
-			none(t, f, "without a package for Windows")
+			f := newFleet(t, append(with("htc-fleet-wsl-v1.2.3-x64.msi", true, c.files), withHTTPS)...)
+			none(t, f, c.why)
 			if resp, _ := fetch(t, f, "GET", api.PackagesPath+"htc-fleet-wsl-v1.2.3-x64.msi", ""); resp.StatusCode != 404 {
 				t.Errorf("download: %d", resp.StatusCode)
 			}

@@ -142,41 +142,40 @@ func TestEmbedded_Packages(t *testing.T) {
 	}
 }
 
-// The Mac package and the MSI that are compiled in, if there are any, are
-// served, and are the files of FLEETD_TEST_ZYGOTE_DIR's PackagesDir, if it is
-// set.
+// FLEETD_TEST_INSTALLERS names the Mac package and the MSI that must be
+// compiled in, as NAME=SHA256 separated by spaces, or is "none". They must be
+// served, nothing else may be compiled in with them, and the files of
+// FLEETD_TEST_ZYGOTE_DIR's PackagesDir, if it is set, must hold them too.
 func TestEmbedded_Installers(t *testing.T) {
+	spec := os.Getenv("FLEETD_TEST_INSTALLERS")
+	if spec == "" {
+		t.Fatal(`FLEETD_TEST_INSTALLERS is not set: name the files that must be compiled in, or say "none"`)
+	}
+	want := map[string]string{}
+	if spec != "none" {
+		for _, f := range strings.Fields(spec) {
+			name, digest, ok := strings.Cut(f, "=")
+			if !ok || ParseMac(name, digest, false) == nil && ParseWindows(name, digest, false) == nil {
+				t.Fatalf("FLEETD_TEST_INSTALLERS: %q is not NAME=SHA256 of a Mac package or an MSI", f)
+			}
+			want[name] = digest
+		}
+	}
 	s := embeddedSet(t)
 	entries, err := fs.ReadDir(embeddedPackages(), ".")
-	if errors.Is(err, fs.ErrNotExist) || err == nil && len(entries) == 0 {
-		t.Log("no Mac package or MSI is compiled in")
-		return
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
-	dir := os.Getenv("FLEETD_TEST_ZYGOTE_DIR")
 	for _, e := range entries {
-		name := e.Name()
-		if ParseMac(name, strings.Repeat("0", 64), false) == nil && ParseWindows(name, strings.Repeat("0", 64), false) == nil {
-			t.Errorf("%s is neither a Mac package nor an MSI", name)
-			continue
+		if _, ok := want[e.Name()]; !ok {
+			t.Errorf("%s is compiled in, but FLEETD_TEST_INSTALLERS does not name it", e.Name())
 		}
-		want, err := s.sumEmbedded(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if dir != "" {
-			data, err := os.ReadFile(filepath.Join(dir, PackagesDir, name)) //nolint:gosec // the test's own directory
-			if err != nil {
-				t.Errorf("%s is compiled in but not in %s: %v", name, dir, err)
-			} else if got := sum(string(data)); got != want {
-				t.Errorf("%s differs from the one in %s", name, dir)
-			}
-		}
-		p, err := s.Installer(name, want)
+	}
+	dir := os.Getenv("FLEETD_TEST_ZYGOTE_DIR")
+	for name, digest := range want {
+		p, err := s.Installer(name, digest)
 		if err != nil || p == nil {
-			t.Errorf("%s: %+v %v", name, p, err)
+			t.Errorf("%s with SHA-256 %s is not served: %+v %v", name, digest, p, err)
 			continue
 		}
 		f, err := p.Open()
@@ -187,6 +186,15 @@ func TestEmbedded_Installers(t *testing.T) {
 		_ = f.Close()
 		if err != nil || n == 0 {
 			t.Errorf("%s: %d bytes, %v", name, n, err)
+		}
+		if dir == "" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, PackagesDir, name)) //nolint:gosec // the test's own directory
+		if err != nil {
+			t.Errorf("%s is compiled in but not in %s: %v", name, dir, err)
+		} else if sum(string(data)) != p.SHA256 {
+			t.Errorf("%s differs from the one in %s", name, dir)
 		}
 	}
 }

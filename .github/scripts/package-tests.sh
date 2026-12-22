@@ -6,6 +6,9 @@
 #     DIR        the directory with the .rpm and .deb files
 #     PREVIOUS   one with those of an earlier release (previous-packages.sh)
 #
+# INSTALLERS names the Mac package and the MSI that htc-fleetd must hold and
+# serve, as NAME=SHA256 separated by spaces; it must hold nothing else there.
+#
 # It tests the packages for this machine's architecture.
 set -euo pipefail
 dir=$(cd "$1" && pwd)
@@ -38,13 +41,18 @@ for f in /usr/share/htc-fleet/zygote/htc-zygote-linux-amd64 /usr/share/htc-fleet
 	test "$(stat -c "%U %a" "$f")" = "root 644"
 done
 test "$(stat -c "%U %a" /usr/share/htc-fleet/zygote/packages)" = "root 755"
-# The Mac package and the MSI, if the package has them, are the ones that
-# htc-fleetd offers.
-for f in /usr/share/htc-fleet/zygote/packages/*; do
-	[ -e "$f" ] || continue
+# The Mac package and the MSI that INSTALLERS names, and that htc-fleetd
+# serves, and nothing else.
+n=0
+for want in ${INSTALLERS:-}; do
+	n=$((n + 1))
+	f=/usr/share/htc-fleet/zygote/packages/${want%%=*}
 	test "$(stat -c "%U %a" "$f")" = "root 644"
-	grep -qE "^(Mac package|MSI) $(basename "$f")  [0-9a-f]{64}\$" /tmp/check.out
+	test "$(sha256sum < "$f" | cut -d " " -f 1)" = "${want#*=}"
+	grep -qxE "(Mac package|MSI) ${want%%=*}  ${want#*=}" /tmp/check.out
 done
+test "$(ls /usr/share/htc-fleet/zygote/packages | wc -l)" = "$n"
+test "$(grep -cE "^(Mac package|MSI) " /tmp/check.out || true)" = "$n"
 test "$(wc -l < /usr/share/htc-zygote/release-keys)" = 2
 test "$(sha256sum < /usr/sbin/htc-zygote)" = "$(sha256sum < "/usr/share/htc-fleet/zygote/htc-zygote-linux-$ARCH")"
 systemd-analyze verify /usr/lib/systemd/system/htc-fleetd.service
@@ -80,7 +88,7 @@ grep -q "htc-fleetd.json is in the JSON form" /tmp/check.out
 
 for image in debian:trixie-slim ubuntu:24.04; do
 	echo "== $image"
-	docker run --rm --platform "linux/$deb" -e ARCH="$deb" -v "$dir:/packages:ro" "docker.io/library/$image" sh -euc "
+	docker run --rm --platform "linux/$deb" -e ARCH="$deb" -e INSTALLERS="${INSTALLERS:-}" -v "$dir:/packages:ro" "docker.io/library/$image" sh -euc "
 		export DEBIAN_FRONTEND=noninteractive
 		apt-get update -qq
 		apt-get install -y -qq /packages/htc-fleetd_*_$deb.deb /packages/htc-zygote_*_$deb.deb > /dev/null
@@ -108,7 +116,7 @@ done
 dnfconf="printf '%s\\n' fastestmirror=True minrate=100k timeout=15 >> /etc/dnf/dnf.conf"
 for image in rockylinux/rockylinux:9 fedora:latest; do
 	echo "== $image"
-	docker run --rm --platform "linux/$deb" -e ARCH="$deb" -v "$dir:/packages:ro" "docker.io/$image" sh -euc "
+	docker run --rm --platform "linux/$deb" -e ARCH="$deb" -e INSTALLERS="${INSTALLERS:-}" -v "$dir:/packages:ro" "docker.io/$image" sh -euc "
 		$dnfconf
 		dnf install -y -q /packages/htc-fleetd-*.$rpm.rpm /packages/htc-zygote-*.$rpm.rpm > /dev/null
 		$check

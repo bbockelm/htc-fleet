@@ -151,11 +151,13 @@ func (s *Set) Packages(trusted []*mldsa.PublicKey) ([]*Package, error) {
 
 // MacPackage returns the Mac package in the directory PackagesDir beside the
 // builds: the one of the version that the update names, if the update lists
-// it with the same SHA-256. It is nil if there is none.
+// it with the same SHA-256. It is nil if there is none, or no update that
+// the trusted keys signed for these builds; Update says why. Errors are about
+// the Mac package alone.
 func (s *Set) MacPackage(trusted []*mldsa.PublicKey) (*Package, error) {
 	u, err := s.Update(trusted)
 	if err != nil || u == nil {
-		return nil, err
+		return nil, nil //nolint:nilerr // Update reports its own errors
 	}
 	name := release.MacPackage(u.Version)
 	listed, ok := u.Packages[name]

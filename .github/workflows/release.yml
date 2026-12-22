@@ -335,7 +335,7 @@ jobs:
 
   # This job builds the Mac package's programs; mac-sign takes them alone from
   # it. Until MACOS_SIGNING is true, it keeps the unsigned package for the
-  # release.
+  # release; a rehearsal keeps it always, and builds htc-fleetd with it.
   mac-stage:
     name: Build the Mac programs
     needs: [build, mac-htcondor]
@@ -392,7 +392,7 @@ jobs:
           retention-days: 30
       - id: unsigned
         name: Keep the unsigned package
-        if: vars.MACOS_SIGNING != 'true'
+        if: vars.MACOS_SIGNING != 'true' || github.event_name != 'release'
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
@@ -422,7 +422,9 @@ jobs:
           {
             echo "## The Mac package"
             echo
-            if [ -n "$UNSIGNED_NAME" ]; then
+            if [ -n "$UNSIGNED_NAME" ] && [ "$GITHUB_EVENT_NAME" != release ]; then
+              echo "This rehearsal builds htc-fleetd with \`$UNSIGNED_NAME\`, not signed, SHA-256 \`$UNSIGNED_SHA256\`. It holds:"
+            elif [ -n "$UNSIGNED_NAME" ]; then
               echo "Signing is not set up (the repository variable \`MACOS_SIGNING\`). The release gets"
               echo "\`$UNSIGNED_NAME\`, not signed, SHA-256 \`$UNSIGNED_SHA256\`. It holds:"
             else
@@ -667,6 +669,7 @@ jobs:
     outputs:
       mac-artifact: ${{ steps.mac.outputs.artifact }}
       windows-artifact: ${{ steps.windows.outputs.artifact }}
+      installers: ${{ steps.installers.outputs.installers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -735,7 +738,7 @@ jobs:
           if [ "$SIGN" = success ]; then
             artifact=mac-pkg name=$SIGNED_NAME sum=$SIGNED_SHA256 signed=true
             [ "$name" = "htc-mac-$VERSION.pkg" ]
-          elif [ "$SIGNING" != true ] && [ "$STAGE" = success ]; then
+          elif { [ "$SIGNING" != true ] || [ "$GITHUB_EVENT_NAME" != release ]; } && [ "$STAGE" = success ]; then
             artifact=mac-unsigned-pkg name=$UNSIGNED_NAME sum=$UNSIGNED_SHA256 signed=false
             [ "$name" = "htc-mac-$VERSION-arm64-unsigned.pkg" ]
           else
@@ -758,7 +761,11 @@ jobs:
         run: |
           set -euo pipefail
           echo "$SHA256  dist/installers/mac/$NAME" | sha256sum -c -
-          { echo "MAC_PACKAGE=dist/installers/mac/$NAME"; echo "MAC_PACKAGE_SIGNED=$SIGNED"; } >> "$GITHUB_ENV"
+          {
+            echo "MAC_PACKAGE=dist/installers/mac/$NAME"
+            echo "MAC_PACKAGE_SIGNED=$SIGNED"
+            echo "INSTALLERS=$NAME=$SHA256"
+          } >> "$GITHUB_ENV"
       - id: windows
         name: Choose the Windows MSI
         env:
@@ -787,7 +794,15 @@ jobs:
         run: |
           set -euo pipefail
           echo "$SHA256  dist/installers/windows/$NAME" | sha256sum -c -
-          { echo "WINDOWS_PACKAGE=dist/installers/windows/$NAME"; echo "WINDOWS_PACKAGE_SIGNED=false"; } >> "$GITHUB_ENV"
+          {
+            echo "WINDOWS_PACKAGE=dist/installers/windows/$NAME"
+            echo "WINDOWS_PACKAGE_SIGNED=false"
+            echo "INSTALLERS=${INSTALLERS:+$INSTALLERS }$NAME=$SHA256"
+          } >> "$GITHUB_ENV"
+      # The tests require exactly these in what is built.
+      - id: installers
+        name: Name the Mac package and the MSI
+        run: echo "installers=${INSTALLERS:-}" >> "$GITHUB_OUTPUT"
       - name: Build
         run: |
           make fleetd GOOS=linux GOARCH=amd64
@@ -856,6 +871,8 @@ jobs:
           load: true
           tags: htc-fleetd:test
       - name: Test what the image holds
+        env:
+          INSTALLERS: ${{ needs.package.outputs.installers }}
         run: .github/scripts/image-tests.sh htc-fleetd:test
       - name: Install htc-zygote from the image's repository with dnf and apt, checking the RPMs' signatures
         run: .github/scripts/repo-tests.sh htc-fleetd:test bin/signer.pub signed

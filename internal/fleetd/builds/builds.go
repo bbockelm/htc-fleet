@@ -229,10 +229,13 @@ func (s *Set) sumFile(path string, follow bool) (string, error) {
 		return "", fmt.Errorf("%s is not a regular file", path)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if d, ok := s.digests[path]; ok && d.size == fi.Size() && d.mod.Equal(fi.ModTime()) {
+	d, ok := s.digests[path]
+	s.mu.Unlock()
+	if ok && d.size == fi.Size() && d.mod.Equal(fi.ModTime()) {
 		return d.sum, nil
 	}
+	// Hashed without the lock: a large file that changed holds up nobody
+	// who asks about another.
 	var f *os.File
 	if follow {
 		f, err = os.Open(path) //nolint:gosec // a file in the operator's directory
@@ -247,8 +250,10 @@ func (s *Set) sumFile(path string, follow bool) (string, error) {
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
 	}
-	d := digest{size: fi.Size(), mod: fi.ModTime(), sum: hex.EncodeToString(h.Sum(nil))}
+	d = digest{size: fi.Size(), mod: fi.ModTime(), sum: hex.EncodeToString(h.Sum(nil))}
+	s.mu.Lock()
 	s.digests[path] = d
+	s.mu.Unlock()
 	return d.sum, nil
 }
 

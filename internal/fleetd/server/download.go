@@ -2,9 +2,11 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,8 +73,8 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request, _ *reques
 // windowsScript is the script that installs a Windows PC, with the MSI that
 // it downloads from this service, or why there is none.
 func (s *Server) windowsScript() (msi *builds.Package, script []byte, why string) {
-	if msi = s.windowsPackage(); msi == nil {
-		return nil, nil, "This service was set up without a package for Windows."
+	if msi, why = s.windowsPackage(); msi == nil {
+		return nil, nil, why
 	}
 	p := installer.WindowsParams{ServiceURL: s.cfg.PublicURL, MSI: installer.Build{URL: s.cfg.PublicURL + packagesPath + msi.Name, SHA256: msi.SHA256}}
 	for _, k := range s.cfg.Keys() {
@@ -86,14 +88,20 @@ func (s *Server) windowsScript() (msi *builds.Package, script []byte, why string
 }
 
 // windowsPackage returns the MSI that this program was built with, if it is
-// beside the builds.
-func (s *Server) windowsPackage() *builds.Package {
+// beside the builds, or why it is not offered.
+func (s *Server) windowsPackage() (*builds.Package, string) {
 	if s.windows == nil {
-		return nil
+		return nil, "This service was set up without a package for Windows."
 	}
 	msi, err := s.builds.Installer(s.windows.Name, s.windows.SHA256)
-	s.installerProblem(builds.MSI, err)
-	return msi
+	s.installerProblem(builds.MSI, "the MSI is not offered", s.windows.Name, err)
+	switch {
+	case err != nil:
+		return nil, "This service was built with " + s.windows.Name + ", but cannot offer its copy of it. Its log says why."
+	case msi == nil:
+		return nil, "This service was built with " + s.windows.Name + ", but does not have the file."
+	}
+	return msi, ""
 }
 
 // macPackage returns the Mac package that this service serves, and whether
@@ -107,7 +115,7 @@ func (s *Server) macPackage() (*builds.Package, bool) {
 		return nil, false
 	}
 	p, err := s.builds.Installer(s.mac.Name, s.mac.SHA256)
-	s.installerProblem(builds.Pkg, err)
+	s.installerProblem(builds.Pkg, "the Mac package is not offered", s.mac.Name, err)
 	if p == nil {
 		return nil, false
 	}
@@ -118,13 +126,13 @@ func (s *Server) macPackage() (*builds.Package, bool) {
 // install themselves.
 func (s *Server) listedMacPackage() *builds.Package {
 	p, err := s.builds.MacPackage(s.cfg.Keys())
-	s.installerProblem("listed "+builds.Pkg, err)
+	s.installerProblem("listed "+builds.Pkg, "the Mac package that the update lists is not offered", "", err)
 	return p
 }
 
 // installerProblem logs a problem with the Mac package or the MSI when it is
 // not the one it logged last for that kind.
-func (s *Server) installerProblem(kind string, err error) {
+func (s *Server) installerProblem(kind, what, name string, err error) {
 	problem := ""
 	if err != nil {
 		problem = err.Error()
@@ -138,8 +146,13 @@ func (s *Server) installerProblem(kind string, err error) {
 		s.installerProblems = map[string]string{}
 	}
 	s.installerProblems[kind] = problem
-	if problem != "" {
-		s.log.Warn("a package for Macs or Windows is not offered", "err", err)
+	if problem == "" {
+		return
+	}
+	if name != "" {
+		s.log.Warn(what, "package", name, "err", err)
+	} else {
+		s.log.Warn(what, "err", err)
 	}
 }
 
@@ -152,7 +165,7 @@ func (s *Server) installerFile(name string) *builds.Package {
 	if p, _ := s.macPackage(); p != nil && p.Name == name {
 		return p
 	}
-	if p := s.windowsPackage(); p != nil && p.Name == name {
+	if p, _ := s.windowsPackage(); p != nil && p.Name == name {
 		return p
 	}
 	return nil
@@ -177,7 +190,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, _ *request) {
 	if !s.downloadAllowed(w, r) {
 		return
 	}
-	w = &moving{ResponseWriter: w, s: s}
+	w = newMoving(w, s)
 	all, _, why := s.distribution()
 	if len(all) == 0 {
 		http.Error(w, why, http.StatusNotFound)
@@ -244,7 +257,7 @@ func (s *Server) downloadPackage(w http.ResponseWriter, r *http.Request, _ *requ
 	if !s.downloadAllowed(w, r) {
 		return
 	}
-	w = &moving{ResponseWriter: w, s: s}
+	w = newMoving(w, s)
 	if file := r.PathValue("file"); strings.HasSuffix(file, ".pkg") || strings.HasSuffix(file, ".msi") {
 		p := s.installerFile(file)
 		if p == nil {
@@ -286,14 +299,37 @@ func (s *Server) downloadPackage(w http.ResponseWriter, r *http.Request, _ *requ
 	http.Error(w, "There is no such file. There is "+strings.Join(have, ", ")+" and SHA256SUMS.", http.StatusNotFound)
 }
 
-// moving gives a download more time for as long as it moves.
+// minDownloadRate is the slowest, in bytes a second, that a download may go
+// on average once its first writeTimeout is over.
+const minDownloadRate = 64 << 10
+
+// moving gives a download more time for as long as it moves: writeTimeout
+// after each write, up to writeTimeout and the time that its Content-Length
+// takes at minDownloadRate, from the start.
 type moving struct {
 	http.ResponseWriter
-	s *Server
+	s     *Server
+	start time.Time
+	end   time.Time // set at the first write
+}
+
+func newMoving(w http.ResponseWriter, s *Server) *moving {
+	return &moving{ResponseWriter: w, s: s, start: time.Now()}
 }
 
 func (m *moving) Write(b []byte) (int, error) {
-	if err := m.s.moreTime(m.ResponseWriter); err != nil {
+	if m.end.IsZero() {
+		size, err := strconv.ParseInt(m.Header().Get("Content-Length"), 10, 64)
+		if err != nil || size < 0 {
+			size = 0
+		}
+		m.end = m.start.Add(m.s.writeTimeout + time.Duration(size)*time.Second/minDownloadRate)
+	}
+	deadline := time.Now().Add(m.s.writeTimeout)
+	if deadline.After(m.end) {
+		deadline = m.end
+	}
+	if err := http.NewResponseController(m.ResponseWriter).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return 0, err
 	}
 	return m.ResponseWriter.Write(b)

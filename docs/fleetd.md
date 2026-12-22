@@ -1019,6 +1019,9 @@ hosts update themselves. If `update.json` is missing or is not for these
 builds, no update is offered; `htc-fleetd check` and the Configuration page
 say why.
 
+A download under `/download/` has two minutes after each write, and at most
+two minutes plus the time its size takes at 64 KiB/s in all.
+
 ### Packages of htc-zygote
 
 The `packages` directory beside the builds on disk holds RPM and deb packages

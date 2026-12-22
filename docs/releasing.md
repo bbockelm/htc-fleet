@@ -71,7 +71,10 @@ Until then the release gets the package that `mac-stage` made, unsigned, as
 shows it to staff alone. With signing set up, the release gets the signed
 package and not the unsigned one. `package` builds `htc-fleetd` with the one
 that the release gets (`MAC_PACKAGE` and `MAC_PACKAGE_SIGNED` of the
-Makefile), and `htc-fleetd` serves it.
+Makefile), and `htc-fleetd` serves it. A rehearsal builds it with the unsigned
+one. The tests of what is embedded, of the packages and of the image require
+the Mac package and the MSI that the job chose, with their SHA-256, and
+nothing else.
 
 `mac-sign` runs in `release-signing` too, and waits for an approval. `sign`
 waits for it, so that the update lists the signed Mac package, which Macs

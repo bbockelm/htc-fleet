@@ -4,10 +4,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
@@ -142,6 +150,35 @@ func TestMacPackage(t *testing.T) {
 	})
 }
 
+// A problem with the update is not logged as one with the Mac package.
+func TestMacPackageLogs(t *testing.T) {
+	const name = "htc-mac-v1.2.3.pkg"
+	for what, c := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"no update, the Mac package there": {map[string]string{name: "pkg"}, ""},
+		"no update, another file":          {map[string]string{name: "another"}, "the Mac package is not offered"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			logs := &lockedBuffer{}
+			f := newFleet(t, withMac(builds.ParseMac(name, hexSum("pkg"), true)), beside(c.files), func(f *fleet) {
+				f.opts.Logger = slog.New(slog.NewTextHandler(logs, nil))
+			})
+			macSeen(t, f)
+			var mac []string
+			for line := range strings.Lines(logs.String()) {
+				if strings.Contains(line, "Mac package") && strings.Contains(line, "not offered") {
+					mac = append(mac, line)
+				}
+			}
+			if c.want == "" && len(mac) != 0 || c.want != "" && (len(mac) != 1 || !strings.Contains(mac[0], c.want)) {
+				t.Errorf("logged %q, want %q", mac, c.want)
+			}
+		})
+	}
+}
+
 // Files that are neither packages of htc-zygote nor the service's Mac
 // package or MSI are not served.
 func TestOtherInstallersRefused(t *testing.T) {
@@ -170,22 +207,83 @@ func (d *deadlines) SetWriteDeadline(t time.Time) error {
 	return nil
 }
 
-// A download has more time with each write, so that a large one ends.
+// A download has more time with each write, up to a limit that its size sets.
 func TestDownloadMoves(t *testing.T) {
-	d := &deadlines{ResponseRecorder: httptest.NewRecorder()}
-	w := &moving{ResponseWriter: d, s: &Server{writeTimeout: time.Hour}}
-	before := time.Now()
-	for range 2 {
-		if _, err := w.Write([]byte("part")); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		d := &deadlines{ResponseRecorder: httptest.NewRecorder()}
+		d.Header().Set("Content-Length", strconv.Itoa(30*minDownloadRate))
+		start := time.Now()
+		w := newMoving(d, &Server{writeTimeout: time.Minute})
+		if _, ok := any(w).(io.ReaderFrom); ok {
+			t.Error("the wrapper lets io.Copy go around it")
 		}
-	}
-	if len(d.set) != 2 || d.Body.String() != "partpart" {
-		t.Fatalf("%v %q", d.set, d.Body.String())
-	}
-	for _, at := range d.set {
-		if at.Before(before.Add(time.Hour)) {
-			t.Errorf("deadline %v, want an hour after %v", at, before)
+		write := func() {
+			t.Helper()
+			if _, err := w.Write([]byte("part")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write()
+		time.Sleep(20 * time.Second)
+		write()
+		time.Sleep(30 * time.Second)
+		write()
+		// A minute after each write, but no later than a minute and the 30
+		// seconds that the size takes at the slowest rate.
+		want := []time.Time{start.Add(time.Minute), start.Add(80 * time.Second), start.Add(90 * time.Second)}
+		if !slices.Equal(d.set, want) || d.Body.String() != "partpartpart" {
+			t.Errorf("deadlines %v, want %v; %q", d.set, want, d.Body.String())
+		}
+	})
+}
+
+// A download through the service ends if it goes on at the slowest rate or
+// faster, however much longer than the server's time limit it takes, and is
+// cut off if it is slower.
+func TestSlowDownloads(t *testing.T) {
+	const msi = "htc-fleet-wsl-v1.2.3-x64-unsigned.msi"
+	body := strings.Repeat("0123456789abcdef", 1<<16) // 1 MiB: 16 s at the slowest rate
+	for _, path := range []string{"/download/htc-zygote-linux-arm64", api.PackagesPath + msi} {
+		for _, c := range []struct {
+			pause time.Duration // after each 32 KiB
+			whole bool
+		}{
+			{250 * time.Millisecond, true},  // 8 s, 128 KiB/s
+			{900 * time.Millisecond, false}, // 29 s, 36 KiB/s
+		} {
+			t.Run(fmt.Sprintf("%s %v", path, c.pause), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					f := newFleet(t, func(f *fleet) {
+						f.timeout = time.Second
+						f.opts.windows = builds.ParseWindows(msi, hexSum(body), false)
+					}, beside(map[string]string{msi: body}))
+					if err := os.WriteFile(filepath.Join(f.cfg.ZygoteDir, "htc-zygote-linux-arm64"), []byte(body), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					req, err := http.NewRequestWithContext(t.Context(), "GET", f.url+path, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					resp, err := f.client().Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = resp.Body.Close() }()
+					var got []byte
+					buf := make([]byte, 32<<10)
+					for {
+						n, err := io.ReadFull(resp.Body, buf)
+						got = append(got, buf[:n]...)
+						if err != nil {
+							break
+						}
+						time.Sleep(c.pause)
+					}
+					if whole := string(got) == body; resp.StatusCode != 200 || whole != c.whole {
+						t.Errorf("%d: got %d bytes of %d", resp.StatusCode, len(got), len(body))
+					}
+				})
+			})
 		}
 	}
 }

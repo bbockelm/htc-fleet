@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Check that an image of htc-fleetd holds the builds, update and packages of
 # htc-zygote that bin/zygote and bin/update.json have, unchanged and readable
-# by the service's user.
+# by the service's user, and the Mac package and the MSI that INSTALLERS
+# names as NAME=SHA256, separated by spaces, and no others.
 #
 #   image-tests.sh IMAGE
 set -euo pipefail
@@ -23,4 +24,12 @@ if ! diff -u "$want" "$got"; then
 	echo "::error::the image's /usr/share/htc-fleet/zygote differs from bin/zygote"
 	exit 1
 fi
+n=0
+for want in ${INSTALLERS:-}; do
+	n=$((n + 1))
+	grep -qxF "${want#*=}  packages/${want%%=*}" "$got" ||
+		{ echo "::error::the image does not hold ${want%%=*} with SHA-256 ${want#*=}"; exit 1; }
+done
+others=$(grep ' packages/' "$got" | grep -vc ' packages/htc-zygote' || true)
+[ "$others" = "$n" ] || { echo "::error::the image holds $others files beside the packages of htc-zygote, not $n"; exit 1; }
 echo "the image holds the builds, update and $(grep -c ' packages/' "$got") packages"
