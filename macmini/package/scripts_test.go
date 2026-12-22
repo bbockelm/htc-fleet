@@ -32,7 +32,7 @@ func newMac(t *testing.T) *mac {
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	m := &mac{t: t, root: root, stubs: filepath.Join(root, "stubs")}
 	opt, v := root+"/opt/htc-mac", root+"/private/var/htc-mac"
-	for _, d := range []string{m.stubs, opt + "/etc", opt + "/libexec", opt + "/condor/bin", opt + "/condor/sbin", v + "/pool.d", v + "/execute", v + "/run"} {
+	for _, d := range []string{m.stubs, opt + "/etc", opt + "/bin", opt + "/libexec", opt + "/condor/bin", opt + "/condor/sbin", v + "/pool.d", v + "/execute", v + "/run"} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -44,7 +44,11 @@ func newMac(t *testing.T) *mac {
 		m.write(opt+"/libexec/"+name, m.script(name), 0o755)
 	}
 	// As in HTCondor's release: the daemons in sbin, the tools in bin.
-	m.write(opt+"/condor/sbin/condor_master", m.recorder("condor_master", `"CONDOR_CONFIG=$CONDOR_CONFIG"`), 0o755)
+	// condor_master waits for htc-mac follow-logs to have started, for the
+	// order of the lines.
+	m.write(opt+"/condor/sbin/condor_master", "#!/bin/sh\ni=0\nwhile [ $i -lt 100 ] && ! grep -q '^htc-mac ' "+root+"/ran 2>/dev/null; do\n"+
+		"    /bin/sleep 0.05; i=$((i + 1))\ndone\n"+m.recorder("condor_master", `"CONDOR_CONFIG=$CONDOR_CONFIG" "pid=$$"`)[len("#!/bin/sh\n"):], 0o755)
+	m.write(opt+"/bin/htc-mac", m.recorder("htc-mac", `"parent=$PPID"`), 0o755)
 	m.write(opt+"/condor/bin/condor_who", "#!/bin/sh\nexit 0\n", 0o755)
 	// The jobs' volume is mounted as start-condor mounts it.
 	m.write(m.stubs+"/mount", "#!/bin/sh\necho \"/dev/disk3s7 on "+v+"/execute (apfs, local, nodev, nosuid, journaled, nobrowse, protect)\"\n", 0o755)
@@ -128,9 +132,15 @@ func TestStartCondor(t *testing.T) {
 	m := newMac(t)
 	m.guard()
 	out, ok, ran := m.run("start-condor")
-	want := "condor_master -f CONDOR_CONFIG=" + m.root + "/opt/htc-mac/etc/condor_config\n"
-	if !ok || !strings.HasSuffix(ran, want) {
+	lines := strings.Split(strings.TrimSuffix(ran, "\n"), "\n")
+	last := lines[len(lines)-1]
+	want := "condor_master -f CONDOR_CONFIG=" + m.root + "/opt/htc-mac/etc/condor_config pid="
+	if !ok || !strings.HasPrefix(last, want) {
 		t.Fatalf("start-condor did not run HTCondor's condor_master:\n%s\nthe stubs ran:\n%s", out, ran)
+	}
+	// htc-mac follow-logs runs beside it, as its child, so that it ends with it.
+	if follow := "htc-mac follow-logs parent=" + strings.TrimPrefix(last, want); len(lines) < 2 || lines[len(lines)-2] != follow {
+		t.Errorf("start-condor did not start %q before condor_master; the stubs ran:\n%s", follow, ran)
 	}
 	// HTCondor's account, by the numbers that HTCondor is given, owns the jobs' directory.
 	if !strings.Contains(ran, "chown 401:402 "+m.root+"/private/var/htc-mac/execute\n") {
@@ -187,7 +197,7 @@ func TestPostinstallLeavesTheJobsDirectory(t *testing.T) {
 func TestStartCondorWaitsForTheGuard(t *testing.T) {
 	m := newMac(t)
 	out, ok, ran := m.run("start-condor")
-	if ok || !strings.Contains(out, "waiting for the guard") || strings.Contains(ran, "condor_master") {
+	if ok || !strings.Contains(out, "waiting for the guard") || strings.Contains(ran, "condor_master") || strings.Contains(ran, "follow-logs") {
 		t.Fatalf("without the guard: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
 	}
 }
