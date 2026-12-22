@@ -75,6 +75,20 @@ func TestBodyIsLimited(t *testing.T) {
 func TestConnectionsAreLimited(t *testing.T) {
 	r := newRig(t, func(m *Manager) { m.maxConns, m.maxStreams = 2, 4 })
 	r.d.add("job", true)
+	r.m.mu.Lock()
+	s := r.m.servers["ep"]
+	r.m.mu.Unlock()
+	// settle waits until the connections of requests answered before have
+	// let their places go: a client reads the answer before that.
+	settle := func(conns, streams int32) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); s.conns.Load() != conns || s.streams.Load() != streams; {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d connections and %d streams counted, want %d and %d", s.conns.Load(), s.streams.Load(), conns, streams)
+			}
+			runtime.Gosched()
+		}
+	}
 	wait := func() (io.Closer, int) {
 		c, _, resp := r.raw("POST " + api + "/containers/job/wait HTTP/1.1\r\nHost: d\r\n\r\n") //nolint:bodyclose // the wait ends with its connection
 		if resp.StatusCode != http.StatusOK {
@@ -97,6 +111,7 @@ func TestConnectionsAreLimited(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("a ping beside the streams: %s", resp.Status)
 	}
+	settle(0, 3)
 	c, status := wait()
 	if status != http.StatusOK {
 		t.Fatalf("a fourth wait: %d", status)
@@ -106,8 +121,8 @@ func TestConnectionsAreLimited(t *testing.T) {
 		t.Fatalf("a fifth wait: %d", status)
 	}
 	waits := 0
-	for _, s := range r.forwarded() {
-		if strings.HasSuffix(s.Path, "/wait") {
+	for _, f := range r.forwarded() {
+		if strings.HasSuffix(f.Path, "/wait") {
 			waits++
 		}
 	}
@@ -116,6 +131,7 @@ func TestConnectionsAreLimited(t *testing.T) {
 	}
 	// Connections that send nothing hold the places of those whose requests
 	// are read.
+	settle(0, 4)
 	var idle []*net.UnixConn
 	for range 2 {
 		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: r.sock, Net: "unix"})
@@ -125,9 +141,6 @@ func TestConnectionsAreLimited(t *testing.T) {
 		defer func() { _ = c.Close() }()
 		idle = append(idle, c)
 	}
-	r.m.mu.Lock()
-	s := r.m.servers["ep"]
-	r.m.mu.Unlock()
 	for deadline := time.Now().Add(20 * time.Second); s.conns.Load() < 2; {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d connections counted", s.conns.Load())
