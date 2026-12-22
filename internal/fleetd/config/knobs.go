@@ -90,7 +90,7 @@ var (
 		"The identity in a token; {host} is the machine's identifier here.")
 	knobPoolTokenAuthz = condorconfig.DefineList("FLEETD_POOL_TOKEN_AUTHZ", []string{"ADVERTISE_STARTD"}, condorconfig.Startup,
 		"The authorization levels of a token.")
-	knobTokenLifetime = condorconfig.DefineSeconds("SEC_ISSUED_TOKEN_EXPIRATION", day, condorconfig.Startup,
+	knobTokenLifetime = condorconfig.DefineSeconds("SEC_ISSUED_TOKEN_EXPIRATION", 4*time.Hour, condorconfig.Startup,
 		"How long each token is good for. In HTCondor it is the most that a daemon grants.")
 
 	knobKEKFile = condorconfig.DefineString("FLEETD_DATABASE_KEK_FILE", "", condorconfig.Startup,

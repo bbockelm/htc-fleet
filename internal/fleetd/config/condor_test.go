@@ -107,7 +107,7 @@ func TestKnobDefaults(t *testing.T) {
 		"FLEETD_REPOSITORY_TOKEN_USER":   c.Git.TokenUser == "x-access-token",
 		"FLEETD_POOL_TOKENS":             !c.PoolTokens.Enabled && c.PoolTokens.SigningKeyFile == "" && c.PoolTokens.TrustDomain == "",
 		"FLEETD_POOL_TOKEN_AUTHZ":        slices.Equal(c.PoolTokens.Scopes, []string{"ADVERTISE_STARTD"}),
-		"SEC_ISSUED_TOKEN_EXPIRATION":    c.PoolTokens.Lifetime.D() == day,
+		"SEC_ISSUED_TOKEN_EXPIRATION":    c.PoolTokens.Lifetime.D() == 4*time.Hour,
 		"FLEETD_DATABASE_KEK_FILE":       c.Database.SigningKeyDir == "" && c.Database.KEKFile == "",
 		"FLEETD_APPROVAL_LIFETIME":       c.Enrollment.ApprovalLifetime.D() == 14*day,
 		"FLEETD_AUDIT_KEEP_ROUTINE":      c.Audit.KeepRoutine.D() == 90*day,
