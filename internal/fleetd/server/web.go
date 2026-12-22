@@ -128,6 +128,8 @@ type webSessionInfo struct {
 	Awaiting int         `json:"awaiting,omitempty"` // for staff
 	// PublicBoard says that the public leaderboard is on.
 	PublicBoard bool `json:"public_board,omitempty"`
+	// Apps says that people may connect apps that read as them.
+	Apps bool `json:"apps,omitempty"`
 }
 
 // webMacPackage is htc-zygote, htc-mac and HTCondor in one package for Macs.
@@ -160,7 +162,8 @@ type webPackage struct {
 }
 
 func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) {
-	out := webSessionInfo{Version: version.Version, Service: s.cfg.PublicURL, ReleaseKeys: []string{}, PublicBoard: s.cfg.PublicLeaderboard}
+	out := webSessionInfo{Version: version.Version, Service: s.cfg.PublicURL, ReleaseKeys: []string{}, PublicBoard: s.cfg.PublicLeaderboard,
+		Apps: s.cfg.MCP.Enabled}
 	for _, k := range s.cfg.Keys() {
 		out.ReleaseKeys = append(out.ReleaseKeys, release.FormatPublicKey(k))
 	}

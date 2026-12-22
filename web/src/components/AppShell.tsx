@@ -115,7 +115,7 @@ function Frame({ session, path, children }: { session: Session; path: string; ch
         className={`${open ? 'flex' : 'hidden'} flex-col bg-ink-950 p-3 text-sm text-ink-100 md:sticky md:top-0 md:flex md:h-screen md:w-60 md:shrink-0 md:overflow-y-auto`}
       >
         <p className="hidden px-3 pt-2 pb-4 text-lg font-semibold text-white md:block">Fleet</p>
-        <ul className="space-y-1">{mine.map(item)}</ul>
+        <ul className="space-y-1">{mine.filter(([href]) => href !== '/apps' || session.apps).map(item)}</ul>
         {session.staff && (
           <>
             <p className="px-3 pt-5 pb-1 text-xs font-semibold text-ink-300">Staff</p>

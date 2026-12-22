@@ -306,6 +306,34 @@ func TestAppsOff(t *testing.T) {
 	if status == 200 || tok.Access != "" {
 		t.Errorf("%d %+v", status, tok)
 	}
+	// The pages are told, so that they offer no connected apps.
+	olive := f.owner()
+	var session webSessionInfo
+	olive.get("/session", &session)
+	if session.Apps {
+		t.Errorf("%+v", session)
+	}
+	if _, text := olive.request("GET", webPrefix+"/session", nil); strings.Contains(text, `"apps"`) {
+		t.Errorf("the session tells of apps that are off: %s", text)
+	}
+	olive.expect(http.StatusNotFound, "GET", "/apps", nil, nil)
+	olive.expect(http.StatusNotFound, "POST", "/apps/x/revoke", nil, nil)
+}
+
+// With FLEETD_MCP = True, the pages are told of connected apps.
+func TestAppsOn(t *testing.T) {
+	f, _ := newAppFleet(t)
+	olive := f.owner()
+	var session webSessionInfo
+	olive.get("/session", &session)
+	if !session.Apps {
+		t.Errorf("%+v", session)
+	}
+	var apps struct{ Apps []webAppGrant }
+	olive.expect(http.StatusOK, "GET", "/apps", nil, &apps)
+	if len(apps.Apps) != 0 {
+		t.Errorf("%+v", apps)
+	}
 }
 
 func TestAppMetadata(t *testing.T) {

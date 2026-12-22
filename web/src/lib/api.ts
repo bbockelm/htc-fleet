@@ -29,6 +29,8 @@ export interface Session {
   awaiting?: number;
   // public_board says that the public leaderboard is on.
   public_board?: boolean;
+  // apps says that people may connect apps that read as them.
+  apps?: boolean;
 }
 
 // MacPackage is htc-zygote, htc-mac and HTCondor in one package for Macs.
