@@ -330,16 +330,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
           windows/msi/build.ps1 -Version 0.0.1
-      # The release that PCs run, as the latest release of htc-fleet attached
-      # it, signed with keys/ci.pub.
+      # The release that PCs run, as the newest release of htc-fleet that has
+      # it attached, signed with keys/ci.pub. A release still being built has
+      # no assets yet.
       - name: Download the published chtc-wsl release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          $tag = gh release list -R $env:REPO --exclude-drafts -L 1 --json tagName -q '.[0].tagName'
-          if ($LASTEXITCODE -ne 0 -or -not $tag) { throw 'no release of htc-fleet' }
+          $releases = gh api "repos/$env:REPO/releases?per_page=30" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tag = ($releases | Where-Object { -not $_.draft -and ($_.assets.name -contains "chtc-wsl-$($_.tag_name).json") } | Select-Object -First 1).tag_name
+          if (-not $tag) { throw 'no release of htc-fleet has chtc-wsl attached' }
+          "Using $tag"
           gh release download $tag -R $env:REPO -p "chtc-wsl-$tag.json" -D bin/e2e
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "E2E_WSL_RELEASE=$((Resolve-Path "bin/e2e/chtc-wsl-$tag.json").Path)" >> $env:GITHUB_ENV
