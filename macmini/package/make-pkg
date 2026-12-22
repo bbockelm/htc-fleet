@@ -45,9 +45,21 @@ done
 for f in "$root/opt/htc-mac/bin/htc-mac" "$root/opt/htc-mac/bin/htc-mac-gpu" "$root/opt/htc-zygote/htc-zygote"; do
     sign --options runtime ${app:+--timestamp} --sign "${app:--}" "$f"
 done
+sign --options runtime ${app:+--timestamp} --entitlements "$dir/app.entitlements" --sign "${app:--}" \
+    "$root/Applications/HTC Fleet.app"
+
+# The app goes to /Applications, also where a copy of it is elsewhere, and
+# over a newer one.
+pkgbuild --analyze --root "$root" "$tmp/components.plist" > /dev/null
+i=0
+while plutil -extract "$i" xml1 -o /dev/null "$tmp/components.plist" 2> /dev/null; do
+    plutil -replace "$i.BundleIsRelocatable" -bool NO "$tmp/components.plist"
+    plutil -replace "$i.BundleIsVersionChecked" -bool NO "$tmp/components.plist"
+    i=$((i + 1))
+done
 
 [ -n "$installer" ] || echo "note: DEVELOPER_ID_INSTALLER is not set; the package is not signed"
-pkgbuild --root "$root" --scripts "$dir/scripts" --identifier edu.wisc.chtc.htc-mac \
+pkgbuild --root "$root" --component-plist "$tmp/components.plist" --scripts "$dir/scripts" --identifier edu.wisc.chtc.htc-mac \
     --version "$(cat "$dir/version")" --ownership recommended --min-os-version 26.0 \
     ${installer:+--sign "$installer" --timestamp} "$out"
 

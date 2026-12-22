@@ -27,7 +27,7 @@
 | `chtc-spark-VERSION.json`, `chtc-spark-vpn-VERSION.json` | Signed releases for a fleet's configuration repository |
 | `chtc-wsl-VERSION.json`, `chtc-wsl-vpn-VERSION.json` | The same for Windows PCs |
 | `chtc-mac-VERSION.json` | The same for Macs with `htc-mac-VERSION.pkg` |
-| `htc-mac-VERSION.pkg` | For arm64 Macs: `htc-zygote`, `htc-mac` and HTCondor, signed and notarized; with its checksum |
+| `htc-mac-VERSION.pkg` | For arm64 Macs: `htc-zygote`, `htc-mac`, HTCondor and the HTC Fleet app, signed and notarized; with its checksum |
 | `htc-mac-VERSION-arm64-unsigned.pkg` | The same, not signed, in place of it until signing is set up |
 | `htc-fleet-wsl-VERSION-x64-unsigned.msi` | For Windows PCs: `htc-wsl` and its WSL distribution, not signed; with its checksum |
 | `SHA256SUMS` | Checksums |
@@ -61,8 +61,9 @@ new subkey of a primary key that the machine has already imported.
 ### The Mac package
 
 `mac-htcondor` builds HTCondor for arm64 macOS (see [below](#htcondor-for-the-mac-package)).
-`mac-stage` builds `htc-mac` and `htc-zygote`. Its summary shows their SHA-256
-digests and that of the HTCondor build.
+`mac-stage` builds `htc-mac`, `htc-zygote` and `htc-fleet-app`, the program of
+the menu bar app. Its summary shows their SHA-256 digests and that of the
+HTCondor build.
 
 `mac-sign` runs only when the repository variable `MACOS_SIGNING` is `true`.
 Until then the release gets the package that `mac-stage` made, unsigned, as
@@ -74,7 +75,7 @@ package and not the unsigned one.
 waits for it, so that the update lists the signed Mac package, which Macs
 install themselves; without it the update lists the Linux packages alone. Read the
 summary of `mac-stage` first. The job checks out the release's commit,
-takes the two programs from `mac-stage` and HTCondor from `mac-htcondor` after
+takes the three programs from `mac-stage` and HTCondor from `mac-htcondor` after
 checking them against those digests, and stages and signs with
 `macmini/package` of that commit. One step makes the keychain and the
 notarytool key file from the secrets; the step that runs `make-pkg` gets only

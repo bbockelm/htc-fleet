@@ -90,6 +90,24 @@ func (f *fleet) discover(ctx context.Context) (*metadata, error) {
 	return m, nil
 }
 
+// Probe asks the service at base for what a machine needs to enroll, and
+// says what is wrong if it cannot have it. cfg, if there is one, may name
+// roots for the service's certificate.
+func Probe(ctx context.Context, cfg *Config, base string) error {
+	var transport http.RoundTripper
+	if cfg != nil {
+		transport = cfg.transport()
+	}
+	m, err := newFleet(base, transport, nil, &secrets{}, func() bool { return false }).discover(ctx)
+	switch {
+	case err != nil:
+		return err
+	case m.DeviceAuthorization == "":
+		return fmt.Errorf("%s takes no new machines", base)
+	}
+	return nil
+}
+
 // oauth makes a request to an endpoint of the service, which is empty if the
 // service does not have it.
 func (f *fleet) oauth(ctx context.Context, endpoint func(*metadata) string, contentType string, body func() ([]byte, error), out any) error {

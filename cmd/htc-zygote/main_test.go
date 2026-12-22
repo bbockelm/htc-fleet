@@ -153,6 +153,18 @@ func TestDescribeAwaiting(t *testing.T) {
 	}
 }
 
+// A machine whose settings name a service that has yet to answer says where
+// it is enrolled, and why the service does not answer.
+func TestDescribeEnrolledElsewhere(t *testing.T) {
+	var out bytes.Buffer
+	describe(&out, &agent.Overview{Service: "https://new.test", EnrolledElsewhere: "https://old.test", ServiceProblem: "it is down"})
+	first, _, _ := strings.Cut(out.String(), "\n")
+	if first != "Enrolled with https://old.test. The settings name https://new.test, which has yet to answer; until it does, what runs goes on." ||
+		!strings.Contains(out.String(), "Service: it is down") {
+		t.Errorf("%s", out.String())
+	}
+}
+
 // On a Mac the agent does not run from a file that others can change.
 func TestCheckSelf(t *testing.T) {
 	mine := filepath.Join(t.TempDir(), "htc-zygote")

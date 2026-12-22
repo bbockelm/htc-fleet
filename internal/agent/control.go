@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -28,15 +29,25 @@ type Overview struct {
 	OfflineLimitHours float64 `json:"offline_limit_hours,omitempty"`
 	Enrolled          bool    `json:"enrolled"`
 	Revoked           bool    `json:"revoked"`
+	// EnrolledElsewhere is the service that the machine is enrolled with
+	// while the settings name another that has yet to say that it knows the
+	// machine.
+	EnrolledElsewhere string `json:"enrolled_elsewhere,omitempty"`
+	// ScreenPause is the user at the screen who paused the machine, if the
+	// owner's pause was made there.
+	ScreenPause int `json:"screen_pause,omitempty"`
 	// Awaiting is set while staff have yet to approve the machine, and
 	// afterwards if they did not.
-	Awaiting      *Awaiting `json:"awaiting,omitempty"`
-	HostID        string    `json:"host_id,omitempty"`
-	Thumbprint    string    `json:"thumbprint"`
-	DockerProblem string    `json:"docker_problem,omitempty"`
-	Release       string    `json:"release,omitempty"`
-	Trial         bool      `json:"trial,omitempty"`
-	Idle          string    `json:"idle,omitempty"` // why nothing runs
+	Awaiting *Awaiting `json:"awaiting,omitempty"`
+	// WaitsAt is the service whose staff the machine waits for, if it
+	// waits.
+	WaitsAt       string `json:"waits_at,omitempty"`
+	HostID        string `json:"host_id,omitempty"`
+	Thumbprint    string `json:"thumbprint"`
+	DockerProblem string `json:"docker_problem,omitempty"`
+	Release       string `json:"release,omitempty"`
+	Trial         bool   `json:"trial,omitempty"`
+	Idle          string `json:"idle,omitempty"` // why nothing runs
 	// AuditWaiting and LogsWaiting count what is kept here until the service
 	// has it, and SendProblem says why it does not go there.
 	AuditWaiting int64      `json:"audit_waiting"`
@@ -61,11 +72,14 @@ func (a *Agent) overview() Overview {
 	defer a.mu.Unlock()
 	o := Overview{
 		Service: a.cfg.Service, ServiceProblem: a.trouble, OfflineHours: away.Hours(), OfflineLimitHours: a.last.limit.Hours(),
-		Enrolled: s.HostID != "", Revoked: s.Revoked, Awaiting: s.Awaiting, HostID: s.HostID, Thumbprint: a.fleet.thumbprint(),
+		Enrolled: s.enrolledWith(a.cfg.Service), EnrolledElsewhere: s.elsewhere(a.cfg.Service), Revoked: s.Revoked, Awaiting: s.Awaiting, WaitsAt: s.waitsAt(a.cfg.Service), HostID: s.HostID, Thumbprint: a.fleet.thumbprint(),
 		DockerProblem: a.last.docker, Trial: a.last.goal.trial, Idle: a.last.goal.why, Status: a.last.status,
 		Settings: a.cfg.Origins(), SettingsFile: a.cfg.File(), AllowLacks: a.settings.AllowLacks,
 	}
 	o.AuditWaiting, o.LogsWaiting, o.SendProblem = a.sender.state()
+	if s.Paused {
+		o.ScreenPause = s.ScreenPause
+	}
 	if !a.contact.IsZero() {
 		o.LastContact = &a.contact
 	}
@@ -112,7 +126,21 @@ func (a *Agent) Control(stop func()) http.Handler {
 	mux.HandleFunc("POST /enroll", func(w http.ResponseWriter, r *http.Request) {
 		enc := json.NewEncoder(w)
 		flush := http.NewResponseController(w)
+		a.stopConnecting() // one that runs on its own gives way
 		a.enroll(r.Context(), func(ev EnrollEvent) {
+			_ = enc.Encode(ev)
+			_ = flush.Flush()
+		})
+	})
+	mux.HandleFunc("POST /connect", func(w http.ResponseWriter, r *http.Request) {
+		uid, err := strconv.Atoi(r.FormValue("for"))
+		if err != nil || uid < 0 {
+			http.Error(w, "for names no user", http.StatusBadRequest)
+			return
+		}
+		enc := json.NewEncoder(w)
+		flush := http.NewResponseController(w)
+		a.connectFor(r.Context(), uid, func(ev EnrollEvent) {
 			_ = enc.Encode(ev)
 			_ = flush.Flush()
 		})

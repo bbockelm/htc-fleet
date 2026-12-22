@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -58,6 +59,10 @@ type Agent struct {
 	contact time.Time
 	trouble string        // why the service cannot be used
 	updated chan struct{} // closed and replaced when the state changes
+	// connecting is the last enrollment that root started for the person
+	// at the screen. connectMu is held to start or stop one.
+	connecting *connecting
+	connectMu  sync.Mutex
 }
 
 // Options are the parts of an Agent that tests replace.
@@ -149,9 +154,22 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	if transport == nil {
 		transport = cfg.transport()
 	}
-	a.fleet = newFleet(cfg.Service, transport, key, hidden, func() bool { return a.store.get().HostID != "" })
+	a.fleet = newFleet(cfg.Service, transport, key, hidden, func() bool { s := a.store.get(); return s.enrolledWith(cfg.Service) })
 	if a.store, err = openStore(cfg.stateDir); err != nil {
 		return nil, err
+	}
+	switch s := a.store.get(); {
+	case s.Service == "":
+		if err := a.store.update(func(s *State) { s.of(cfg.Service) }); err != nil {
+			a.log.Error("could not save the state", "error", err)
+		}
+	case s.Service != cfg.Service && (s.HostID != "" || s.waiting()):
+		a.log.Warn("the settings name another service; this machine is enrolled with it once it knows this machine",
+			"was", s.Service, "service", cfg.Service, "host", s.HostID)
+	case s.Service != cfg.Service:
+		if err := a.store.update(func(s *State) { s.of(cfg.Service) }); err != nil {
+			a.log.Error("could not save the state", "error", err)
+		}
 	}
 	if a.offline, err = openOffline(cfg.stateDir, opts.Clock); err != nil {
 		return nil, err
@@ -181,7 +199,7 @@ func (a *Agent) build(opts Options) error {
 	a.sender.changed = func() { notify(a.problems) }
 	a.sender.admitted = func() bool {
 		s := a.store.get()
-		return s.HostID != "" && !s.Revoked
+		return s.enrolledWith(cfg.Service)
 	}
 	var logs *collector
 	if cfg.sendsLogs() {
@@ -409,6 +427,7 @@ func (a *Agent) sync(ctx context.Context) {
 		a.note(err)
 		if err != nil {
 			a.refusedBy(err)
+			a.unknownHere(err)
 			a.log.Warn("could not ask the service", "error", err)
 			if s := a.store.get(); s.HostID != "" {
 				away, _ := a.offline.time()
@@ -456,7 +475,7 @@ func (a *Agent) startWaiting(id string) bool {
 		}
 		a.log.Info("accepted by its owner; waiting for staff to approve this machine", "host", id)
 		a.trail.record(auditAwaiting, audit.AppEvent{Subject: id})
-		s.HostID, s.Revoked, s.Applied = "", false, ""
+		s.HostID, s.Revoked, s.Applied, s.Service = "", false, "", a.cfg.Service
 		s.Desired, s.Good, s.Trial, s.Failed = nil, nil, nil, nil
 		s.Awaiting = &Awaiting{HostID: id}
 	})
@@ -481,10 +500,14 @@ func (a *Agent) awaitStaff(ctx context.Context) {
 		switch code := errorCode(err); {
 		case err == nil && st != nil:
 			have = st.State
+			a.heardFrom()
 			a.standing(st)
 		case err == nil:
+			a.heardFrom()
 		case isRevoked(err):
 			a.refusedBy(err)
+			return
+		case a.unknownHere(err):
 			return
 		case s.Awaiting.lapsed():
 			// Staff's time ran out while nobody heard the answer.
@@ -565,19 +588,19 @@ func (a *Agent) accept(d *api.Desired, admitted bool) {
 	id := a.fleet.hostID
 	a.fleet.mu.Unlock()
 	s := a.store.get()
-	if d == nil && !s.Revoked && s.HostID == id {
-		return
-	}
-	if d != nil && s.Desired != nil && reflect.DeepEqual(*d, *s.Desired) {
-		d = nil
-	}
-	if d == nil && !s.Revoked && s.HostID == id {
+	same := !s.Revoked && s.HostID == id && s.Service == a.cfg.Service
+	if same && (d == nil || s.Desired != nil && reflect.DeepEqual(*d, *s.Desired)) {
 		return
 	}
 	waits := false
 	a.update(func(s *State) {
 		if waits = s.waiting() && !admitted; waits {
 			return
+		}
+		// What another service wanted may be gone now.
+		a.confirm(s, id)
+		if d != nil && s.Desired != nil && reflect.DeepEqual(*d, *s.Desired) {
+			d = nil
 		}
 		if s.Revoked || s.HostID != id {
 			a.trail.record(auditEnrolled, audit.AppEvent{Subject: id})
@@ -610,6 +633,51 @@ func (a *Agent) accept(d *api.Desired, admitted bool) {
 	}
 }
 
+// confirm makes a state of another service that of the service in the
+// settings, which let this machine in as id. What it runs stays if the
+// service knows it as it was.
+func (a *Agent) confirm(s *State, id string) {
+	switch {
+	case s.Service == a.cfg.Service:
+	case s.HostID == id || s.HostID == "" && s.Awaiting != nil && s.Awaiting.HostID == id:
+		a.log.Info("the service in the settings knows this machine", "was", s.Service, "service", a.cfg.Service, "host", id)
+		s.Service = a.cfg.Service
+	default:
+		a.log.Warn("the service in the settings knows this machine as another", "was", s.Service, "host", s.HostID, "now", id)
+		s.of(a.cfg.Service)
+	}
+}
+
+// heardFrom notes that the service in the settings answered this machine.
+func (a *Agent) heardFrom() {
+	if s := a.store.get(); s.Service == a.cfg.Service {
+		return
+	}
+	a.fleet.mu.Lock()
+	id := a.fleet.hostID
+	a.fleet.mu.Unlock()
+	a.update(func(s *State) { a.confirm(s, id) })
+}
+
+// unknownHere drops a state of another service once the service in the
+// settings does not know this machine, which then needs enrolling. It
+// reports whether it did.
+func (a *Agent) unknownHere(err error) bool {
+	if code := errorCode(err); code != errInvalidClient && code != errUnauthorized {
+		return false
+	}
+	was := ""
+	a.update(func(s *State) {
+		if s.Service != a.cfg.Service {
+			was = s.of(a.cfg.Service)
+		}
+	})
+	if was != "" {
+		a.log.Warn("the service in the settings does not know this machine; enroll it there", "was", was, "service", a.cfg.Service)
+	}
+	return was != ""
+}
+
 // refusedBy stops everything if the service has removed this host.
 func (a *Agent) refusedBy(err error) {
 	if !isRevoked(err) || a.store.get().Revoked {
@@ -621,7 +689,7 @@ func (a *Agent) refusedBy(err error) {
 			a.log.Error("the service has removed this machine")
 			a.trail.record(auditRevoked, audit.AppEvent{Subject: s.HostID})
 		}
-		s.Revoked, s.HostID, s.Applied = true, "", ""
+		s.Revoked, s.HostID, s.Applied, s.Service = true, "", "", a.cfg.Service
 		s.Desired, s.Good, s.Trial, s.Failed, s.Awaiting = nil, nil, nil, nil, nil
 	})
 }
@@ -645,11 +713,11 @@ func (a *Agent) whenUpdated() <-chan struct{} {
 	return a.updated
 }
 
-// setPaused is the owner's switch. Who says who used it.
+// setPaused is the owner's switch, as root uses it. Who says who used it.
 func (a *Agent) setPaused(paused bool, who string) error {
 	a.trail.owner(paused, who)
 	err := a.store.update(func(s *State) {
-		s.Paused = paused
+		s.Paused, s.ScreenPause = paused, 0
 		if !paused {
 			s.Failed = nil // worth another try
 		}
@@ -657,6 +725,48 @@ func (a *Agent) setPaused(paused bool, who string) error {
 	err = errors.Join(err, a.files.setOwner(paused))
 	a.engine.wake()
 	a.log.Info("the owner changed the switch", "paused", paused)
+	return err
+}
+
+// errPausedByRoot answers a resume from the screen of a pause that root made.
+var errPausedByRoot = errors.New("an administrator paused this machine, and only an administrator can resume it")
+
+// pauseFromScreen is the switch of uid, the user at the screen. A pause
+// made by root stays root's. A resume lifts only a pause made at the screen,
+// by whichever user, and leaves a release that was given up on as it is.
+// The switch changes only if the components can be told of it.
+func (a *Agent) pauseFromScreen(paused bool, uid int) error {
+	refused, changed := false, false
+	var told error
+	err := a.store.update(func(s *State) {
+		switch {
+		case paused == s.Paused:
+			return
+		case !paused && s.ScreenPause == 0:
+			refused = true
+			return
+		}
+		if told = a.files.setOwner(paused); told != nil {
+			return
+		}
+		changed = true
+		if paused {
+			s.Paused, s.ScreenPause = true, uid
+		} else {
+			s.Paused, s.ScreenPause = false, 0
+		}
+	})
+	switch {
+	case refused:
+		return errPausedByRoot
+	case told != nil:
+		return told
+	case !changed:
+		return err
+	}
+	a.trail.owner(paused, "uid:"+strconv.Itoa(uid))
+	a.engine.wake()
+	a.log.Info("the user at the screen changed the switch", "paused", paused, "uid", uid)
 	return err
 }
 
@@ -672,7 +782,7 @@ func (a *Agent) reportLoop(ctx context.Context) {
 	var problemsAt time.Time // when a change of the problems last brought a report
 	for {
 		wait := 5 * time.Minute
-		if s := a.store.get(); s.HostID != "" && !s.Revoked {
+		if s := a.store.get(); s.enrolledWith(a.cfg.Service) {
 			st := a.status(a.cfg.describe(machine))
 			if err := a.fleet.report(ctx, &st); err != nil {
 				a.refusedBy(err)
@@ -878,7 +988,7 @@ func PauseStopped(ctx context.Context, cfg *Config, who string) error {
 	if err != nil {
 		return err
 	}
-	if err := st.update(func(s *State) { s.Paused = true }); err != nil {
+	if err := st.update(func(s *State) { s.Paused, s.ScreenPause = true, 0 }); err != nil {
 		return fmt.Errorf("could not save the pause: %w", err)
 	}
 	// Without a trail the owner can still pause.

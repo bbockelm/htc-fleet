@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the package's programs, htc-mac, htc-mac-gpu and htc-zygote for
-# arm64, into DIR, which must not exist.
+# Builds the package's programs for arm64 into DIR, which must not exist:
+# htc-mac, htc-mac-gpu, htc-zygote, and htc-fleet-app, the Mac app's program.
 #
 #   package/binaries VERSION DIR
 #
@@ -31,3 +31,6 @@ build "$here/.." 1 "$out/htc-mac-gpu" ./cmd/htc-mac-gpu -ldflags=-s
 module=github.com/bbockelm/htc-fleet
 build "$repo" 0 "$out/htc-zygote" ./cmd/htc-zygote \
     -ldflags="-s -w -X $module/version.Version=$version -X $module/version.Commit=${COMMIT:-}"
+swift=(swift build -c release --arch arm64 --package-path "$here/../app" --scratch-path "$tmp/swift" --product htc-fleet-app)
+"${swift[@]}" > "$tmp/swift.log" 2>&1 || { cat "$tmp/swift.log"; exit 1; }
+install -m 755 "$("${swift[@]}" --show-bin-path)/htc-fleet-app" "$out/htc-fleet-app"
