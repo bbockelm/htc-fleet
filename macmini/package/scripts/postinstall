@@ -58,6 +58,11 @@ EOF
     mv -f "$etc/50-site.conf.new" "$site"
 fi
 printf 'CONDOR_IDS = %s.%s\n' "$uid" "$uid" > "$etc/installed.conf"
+# An upgrade leaves HTCondor running; it finds its jobs' directory as this
+# version has it.
+if mount | grep -q " on $var/execute (apfs, "; then
+    /opt/htc-mac/libexec/make-jobs-dir
+fi
 
 # The jobs' volume, which cannot grow over a third of the disk's free space. It is
 # known by its UUID, because anybody can plug in a disk with the same name.

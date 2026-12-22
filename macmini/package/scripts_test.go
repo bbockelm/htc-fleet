@@ -40,7 +40,7 @@ func newMac(t *testing.T) *mac {
 	m.write(opt+"/etc/volume", "5F0E2D1C-0000-4000-8000-000000000000\n", 0o644)
 	m.write(opt+"/etc/condor_config", "", 0o644)
 	m.write(opt+"/etc/installed.conf", "CONDOR_IDS = 401.402\n", 0o644)
-	for _, name := range []string{"start-condor", "reload-condor", "check-pool"} {
+	for _, name := range []string{"start-condor", "make-jobs-dir", "reload-condor", "check-pool"} {
 		m.write(opt+"/libexec/"+name, m.script(name), 0o755)
 	}
 	// As in HTCondor's release: the daemons in sbin, the tools in bin.
@@ -200,8 +200,9 @@ func TestStartCondorChecksTheJobsDirectory(t *testing.T) {
 	}
 }
 
-// An upgrade keeps the top of the jobs' volume root's and leaves the jobs'
-// directory below it to start-condor.
+// An upgrade keeps the top of the jobs' volume root's, and, where the volume is
+// mounted, makes the jobs' directory as start-condor does, for the HTCondor
+// that goes on running.
 func TestPostinstallLeavesTheJobsDirectory(t *testing.T) {
 	data, err := os.ReadFile("scripts/postinstall")
 	if err != nil {
@@ -209,14 +210,22 @@ func TestPostinstallLeavesTheJobsDirectory(t *testing.T) {
 	}
 	for line := range strings.Lines(string(data)) {
 		if strings.Contains(line, "$var/execute/") {
-			t.Errorf("postinstall touches the jobs' directory, which start-condor makes:\n%s", line)
+			t.Errorf("postinstall touches the jobs' directory itself, not by make-jobs-dir:\n%s", line)
 		}
 		if strings.Contains(line, `"$var/execute"`) && strings.Contains(line, "$uid") {
 			t.Errorf("postinstall gives the top of the jobs' volume to HTCondor:\n%s", line)
 		}
 	}
-	if !strings.Contains(string(data), "\n"+`install -d -o root -g wheel -m 755 "$var/execute"`+"\n") {
+	text := string(data)
+	if !strings.Contains(text, "\n"+`install -d -o root -g wheel -m 755 "$var/execute"`+"\n") {
 		t.Error("postinstall does not keep the top of the jobs' volume root's")
+	}
+	mounted := "if mount | grep -q \" on $var/execute (apfs, \"; then\n    /opt/htc-mac/libexec/make-jobs-dir\nfi\n"
+	if !strings.Contains(text, mounted) {
+		t.Error("postinstall does not make the jobs' directory on a mounted jobs' volume")
+	}
+	if strings.Index(text, mounted) < strings.Index(text, "installed.conf\n") {
+		t.Error("postinstall makes the jobs' directory before it writes which account HTCondor runs as")
 	}
 }
 

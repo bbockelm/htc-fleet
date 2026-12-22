@@ -1,0 +1,25 @@
+#!/bin/bash
+# Makes HTCondor's jobs' directory on the jobs' volume, mounted at
+# /private/var/htc-mac/execute. start-condor runs it before HTCondor starts, and
+# the installer after an upgrade, for the HTCondor that goes on running.
+set -u
+var=/private/var/htc-mac
+# HTCondor takes no jobs unless its account, by the numbers it was given, owns the
+# jobs' directory, and only it can write there.
+ids=$(sed -n 's/^CONDOR_IDS = \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' /opt/htc-mac/etc/installed.conf)
+[ -n "$ids" ] || { echo "the installer did not say which account HTCondor runs as; install htc-mac again"; exit 1; }
+# The top of the volume is root's: macOS keeps folders of its own there, such as
+# .Trashes, and HTCondor would stop at them. The jobs' directory is below it; with
+# the top root's, nobody else can put a link in its place.
+jobs=$var/execute/execute
+chown root:wheel "$var/execute" && chmod 755 "$var/execute" || exit 1
+if [ -L "$jobs" ] || { [ -e "$jobs" ] && [ ! -d "$jobs" ]; }; then
+    rm -f "$jobs" || exit 1
+fi
+[ -d "$jobs" ] || mkdir "$jobs" || exit 1
+chown "${ids%.*}:${ids#*.}" "$jobs" && chmod 755 "$jobs" || exit 1
+seen=$(stat -f '%u %Lp' "$jobs")
+if [ "$seen" != "${ids%.*} 755" ]; then
+    echo "the jobs' directory $jobs belongs to user ${seen% *} with mode ${seen#* }; HTCondor needs user ${ids%.*} and mode 755"
+    exit 1
+fi
