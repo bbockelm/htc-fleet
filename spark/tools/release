@@ -28,6 +28,7 @@ import shutil
 import sys
 
 SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "release")
+FILES = os.path.join(SOURCE, "..", "files")  # the image's, of which a release may name one too
 LIB = "/usr/local/lib/htc-ep/"
 
 
@@ -117,6 +118,7 @@ def add_vpn(release):
                                for f in parts["guard"]["files"]]
     ep = parts["ep"]
     ep["after"].append("vpn")
+    ep["docker_jobs"].update(networks=["none", vpn["name"]], dns=[vpn["gateway"]])
     ep["mounts"] += [sockets, dict(plugins, read_only=True)]
     files = ep["files"]
     files.insert(layer_at(files), {"path": "condor.d/15-vpn.conf", "template": "@ep.vpn.conf"})
@@ -168,6 +170,8 @@ def add_wsl(release):
         parts[name]["mounts"].append(dict(windows))
     for part in parts.values():
         part.pop("gpus", None)
+        for key in ("gpus", "env"):
+            part.get("docker_jobs", {}).pop(key, None)
 
 
 def main():
@@ -206,11 +210,15 @@ def main():
     try:
         used = set()
         for component in release["components"]:
-            texts = [component.get("apparmor", ""), component.get("seccomp", "")]
+            texts = [component.get("apparmor", ""), component.get("seccomp", ""),
+                     component.get("docker_jobs", {}).get("seccomp", "")]
             texts += [file.get("template", "") for file in component.get("files", [])]
             used.update(t[1:] for t in texts if t.startswith("@"))
         for name in used:
-            with open(os.path.join(SOURCE, name), encoding="utf-8") as f, \
+            source = os.path.join(SOURCE, name)
+            if not os.path.exists(source):
+                source = os.path.join(FILES, name)
+            with open(source, encoding="utf-8") as f, \
                     open(os.path.join(args.outdir, name), "w", encoding="utf-8") as out:
                 out.write(fill(f.read()))
         with open(os.path.join(args.outdir, "release.json"), "w", encoding="utf-8") as f:

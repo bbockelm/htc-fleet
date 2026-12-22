@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/release"
 )
@@ -124,26 +125,34 @@ func reloadHash(c *release.Component) string {
 // maker makes one container. It has all it needs, so that it can work on the
 // side.
 type maker struct {
-	docker      dockerAPI
-	cfg         *Config
-	files       *shared
-	collector   *collector
-	info        docker.Info
-	store       *store
-	pull        func(context.Context, string) error
-	loadProfile func(ctx context.Context, component, text string) (string, error)
-	gpus        bool // the host has GPUs to give
-	part        *part
-	token       string // empty if there is none
+	docker dockerAPI
+	jobs   jobSockets
+	// jobLabels and reserved go into the policy of a socket for jobs: the
+	// job labels of every component, and the names of components and their
+	// containers.
+	jobLabels, reserved []string
+	cfg                 *Config
+	files               *shared
+	collector           *collector
+	info                docker.Info
+	store               *store
+	pull                func(context.Context, string) error
+	loadProfile         func(ctx context.Context, component, text string) (string, error)
+	gpus                bool // the host has GPUs to give
+	part                *part
+	token               string // empty if there is none
 }
 
 func (e *engine) newMaker(p *part) *maker {
 	m := &maker{
-		docker: e.docker, cfg: e.cfg, files: e.files, collector: e.collector, info: *e.info, store: e.store,
+		docker: e.docker, jobs: e.jobs, cfg: e.cfg, files: e.files, collector: e.collector, info: *e.info, store: e.store,
 		pull: e.pull, loadProfile: e.loadProfile, gpus: e.gpus, part: p,
 	}
 	if p.c.TokenFile != "" && e.tokens.valid() {
 		m.token = e.tokens.current.Token
+	}
+	if p.c.DockerJobs != nil {
+		m.jobLabels, m.reserved = e.jobLabelsAndNames()
 	}
 	return m
 }
@@ -169,7 +178,7 @@ func (m *maker) start(ctx context.Context, old *box) (id string, err error) {
 	if err != nil {
 		return "", err
 	}
-	rec := &record{Container: id, Files: reloadHash(c), NoGPUs: c.GPUs && !m.gpus}
+	rec := &record{Container: id, Files: reloadHash(c), NoGPUs: c.GPUs && !m.gpus, NoDockerJobs: c.DockerJobs != nil && !m.dockerJobs()}
 	if m.token != "" {
 		rec.Token = hash(m.token)
 	}
@@ -204,10 +213,34 @@ func (m *maker) prepare(ctx context.Context) (*docker.ContainerConfig, error) {
 			return nil, err
 		}
 	}
+	var jobs *dockerproxy.Policy
+	if c.DockerJobs != nil && m.dockerJobs() {
+		if jobs, err = m.jobPolicy(profile); err != nil {
+			return nil, err
+		}
+		if err := m.bindVolumes(ctx, jobs); err != nil {
+			return nil, fmt.Errorf("the volumes of binds for jobs: %w", err)
+		}
+		dir, err := m.jobs.Serve(c.Name, jobs)
+		if err != nil {
+			return nil, fmt.Errorf("the Docker socket for jobs: %w", err)
+		}
+		if err := m.noteJobSocket(jobs); err != nil {
+			return nil, fmt.Errorf("the Docker socket for jobs: %w", err)
+		}
+		mounts = append(mounts, docker.Mount{Type: "bind", Source: dir, Target: jobsMount,
+			BindOptions: &docker.BindOptions{Propagation: "rprivate"}})
+	}
 	if err := m.writeFiles(false); err != nil {
 		return nil, err
 	}
-	return m.config(mounts, profile), nil
+	cfg := m.config(mounts, profile)
+	if jobs != nil {
+		cfg.Env = slices.DeleteFunc(cfg.Env, func(e string) bool { return strings.HasPrefix(e, "DOCKER_HOST=") })
+		cfg.Env = append(cfg.Env, "DOCKER_HOST=unix://"+release.DockerJobsSocket)
+		slices.Sort(cfg.Env)
+	}
+	return cfg, nil
 }
 
 // processConfig is the create request of a process: Cmd is the program and
@@ -236,12 +269,12 @@ func (m *maker) mounts(ctx context.Context) ([]docker.Mount, error) {
 	}
 	for _, mt := range c.Mounts {
 		if mt.Type == "volume" {
-			v, err := m.docker.CreateVolume(ctx, mt.Source, map[string]string{labelVolume: mt.Source})
+			v, err := m.docker.CreateVolume(ctx, docker.Volume{Name: mt.Source, Labels: map[string]string{labelVolume: mt.Source}})
 			if err != nil {
 				return nil, err
 			}
-			if v.Labels[labelVolume] == "" {
-				return nil, fmt.Errorf("another volume in Docker is named %s, and was not made by htc-zygote", mt.Source)
+			if v.Labels[labelVolume] == "" || v.Labels[labelBind] != "" {
+				return nil, fmt.Errorf("another volume in Docker is named %s, and was not made by htc-zygote for a component", mt.Source)
 			}
 			out = append(out, docker.Mount{Type: "volume", Source: mt.Source, Target: mt.Target, ReadOnly: mt.ReadOnly})
 			continue

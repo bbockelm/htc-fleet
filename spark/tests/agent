@@ -9,6 +9,8 @@ with exactly what release.Component expresses, and nothing it does not.
     agent host IMAGE                            run standard input as root on the Docker host
 
 --no-gpu leaves out the GPU, for a Docker host that has none.
+A component with docker_jobs gets its socket from tests/jobsocket, built for the Docker
+host, which $SPARK_JOBSOCKET names; it runs in the container spark-jobsocket-COMPONENT.
 Containers are called spark-COMPONENT. Files go to the Docker host through a container,
 because that host may be a virtual machine.
 """
@@ -20,10 +22,13 @@ import os
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 
 STATE = "/var/lib/spark-agent"
 SLICE = "htc.slice"
+SOCKETS = "/run/htc-zygote/docker"   # as htc-zygote's
+JOBS_MOUNT = "/run/htc-zygote-docker"  # release.DockerJobsSocket's directory
 
 
 def docker(*args, check=True, **kwargs):
@@ -99,6 +104,7 @@ def start(component, args):
                    + (",readonly" if mount.get("read_only") else ""))
     if component.get("seccomp"):
         sys.exit("agent: no component has used a seccomp profile so far; teach me")
+    profile = ""
     if component.get("apparmor"):
         profile = component["apparmor"].split("\nprofile ")[1].split()[0]
         put_files(image, folder, {"apparmor": (component["apparmor"].encode(), False)})
@@ -107,6 +113,11 @@ def start(component, args):
                 chroot /host apparmor_parser -r {folder}/apparmor >&2; echo yes; fi""")
         if loaded:
             run.append(f"--security-opt=apparmor={profile}")
+        else:
+            profile = ""
+    if component.get("docker_jobs"):
+        run += [f"--mount=type=bind,source={serve_jobs(component, args, profile)},target={JOBS_MOUNT}",
+                "-e", f"DOCKER_HOST=unix://{JOBS_MOUNT}/docker.sock"]
     if component.get("files"):
         put_files(image, folder + "/config", config_files(component))
         run.append(f"--mount=type=bind,source={folder}/config,target={component['config_dir']},readonly")
@@ -121,6 +132,38 @@ def start(component, args):
     docker(*run, image, *(component.get("command") or []))
 
 
+def serve_jobs(component, args, profile):
+    """Serve the component's Docker socket, as htc-zygote does; return its directory on the host."""
+    program = os.environ.get("SPARK_JOBSOCKET")
+    if not program:
+        sys.exit(f"agent: {component['name']} has docker_jobs, and SPARK_JOBSOCKET names no tests/jobsocket")
+    name, image = f"spark-jobsocket-{component['name']}", component["image"]
+    folder = f"{SOCKETS}/{component['name']}"
+    docker("rm", "-f", name, check=False)
+    on_host(image, f"mkdir -p -m 700 /host{SOCKETS}; rm -f /host{folder}/docker.sock")
+    run = ["create", "--name", name, "--network=none", "--entrypoint=/jobsocket",
+           "--mount=type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock",
+           f"--mount=type=bind,source={SOCKETS},target={SOCKETS}"]
+    # It looks at the paths that jobs may mount, where the component has them.
+    binds = [b["path"] for b in component["docker_jobs"].get("binds") or []]
+    for mount in component.get("mounts") or []:
+        if mount["type"] == "bind" and any(b == mount["source"] or b.startswith(mount["source"] + "/") for b in binds):
+            run.append(f"--mount=type=bind,source={mount['source']},target={mount['source']},readonly")
+    flags = (["-gpus"] if component.get("gpus") and not args.no_gpu else []) + (["-apparmor", profile] if profile else [])
+    docker(*run, image, *flags, "/component.json")
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+        json.dump(component, f)
+        f.flush()
+        docker("cp", f.name, f"{name}:/component.json")
+    docker("cp", program, f"{name}:/jobsocket")
+    docker("start", name)
+    for _ in range(50):
+        if on_host(image, f"[ -S /host{folder}/docker.sock ] && echo yes || true") == "yes":
+            return folder
+        time.sleep(0.2)
+    sys.exit(f"agent: no socket for {component['name']}\n" + docker("logs", name, check=False))
+
+
 def stop(component, kill=False):
     name = f"spark-{component['name']}"
     if kill:
@@ -132,6 +175,8 @@ def stop(component, kill=False):
         left = docker("ps", "-aq", "--filter", f"label={component['job_label']}").split()
         if left:
             docker("rm", "-f", "-v", *left)
+    if component.get("docker_jobs"):
+        docker("rm", "-f", f"spark-jobsocket-{component['name']}", check=False)
 
 
 def running(name):

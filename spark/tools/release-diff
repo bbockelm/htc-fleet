@@ -33,6 +33,8 @@ def load(path):
     for component in release["components"]:
         inline(component, "seccomp")
         inline(component, "apparmor")
+        if "docker_jobs" in component:
+            inline(component["docker_jobs"], "seccomp")
         for file in component.get("files") or []:
             inline(file, "template")
     return release

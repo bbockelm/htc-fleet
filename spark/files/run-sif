@@ -13,7 +13,7 @@ import sys
 from urllib.parse import urlparse
 
 TEST_IMAGE = "/usr/libexec/condor/exit_37.sif"
-CACHE = "/run/htc-ep/cache"   # has the Pelican cache's socket, if this machine has the cache
+CACHE = "/run/htc-ep-cache"   # has the Pelican cache's socket, if this machine has the cache
 
 
 def job_ad(path):

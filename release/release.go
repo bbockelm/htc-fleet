@@ -10,6 +10,7 @@
 package release
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -37,8 +38,9 @@ var Formats = []int{Format, FormatConf}
 
 // The features of releases that hosts from before them refuse.
 const (
-	FeatureReport = "report" // the report command of a component
-	FeatureDNS    = "dns"    // the name servers of a container
+	FeatureReport     = "report"      // the report command of a component
+	FeatureDNS        = "dns"         // the name servers of a container
+	FeatureDockerJobs = "docker_jobs" // a Docker socket for a component's jobs
 	// FeatureEndorsed is a release signed by an endorsed key (Endorsement).
 	// Needs does not report it: it is about the signature.
 	FeatureEndorsed = "endorsed"
@@ -46,7 +48,7 @@ const (
 
 // Features are what a release of these formats may use that hosts from before
 // it refuse. Those hosts do not report it.
-var Features = []string{FeatureReport, FeatureDNS, FeatureEndorsed}
+var Features = []string{FeatureReport, FeatureDNS, FeatureDockerJobs, FeatureEndorsed}
 
 // Needs returns which of Features the release uses.
 func (r *Release) Needs() []string {
@@ -56,6 +58,9 @@ func (r *Release) Needs() []string {
 	}
 	if slices.ContainsFunc(r.Components, func(c Component) bool { return len(c.DNS) > 0 }) {
 		out = append(out, FeatureDNS)
+	}
+	if slices.ContainsFunc(r.Components, func(c Component) bool { return c.DockerJobs != nil }) {
+		out = append(out, FeatureDockerJobs)
 	}
 	return out
 }
@@ -178,12 +183,17 @@ type Component struct {
 	Tmpfs   []string          `json:"tmpfs,omitempty"`
 
 	// DockerSocket mounts the host's Docker socket, which is root on the host.
-	DockerSocket   bool   `json:"docker_socket,omitempty"`
-	WritableCgroup bool   `json:"writable_cgroup,omitempty"`
-	Seccomp        string `json:"seccomp,omitempty"`  // a profile's content; empty for Docker's default
-	AppArmor       string `json:"apparmor,omitempty"` // a profile's content; empty for Docker's default
-	ShmSizeMB      int    `json:"shm_size_mb,omitempty"`
-	PidsLimit      int    `json:"pids_limit,omitempty"`
+	DockerSocket bool `json:"docker_socket,omitempty"`
+	// DockerJobs gives the container a Docker socket of its own, at
+	// DockerJobsSocket, through which it may make and manage containers for
+	// its jobs and nothing else. Hosts from before it refuse a release that
+	// has it.
+	DockerJobs     *DockerJobs `json:"docker_jobs,omitempty"`
+	WritableCgroup bool        `json:"writable_cgroup,omitempty"`
+	Seccomp        string      `json:"seccomp,omitempty"`  // a profile's content; empty for Docker's default
+	AppArmor       string      `json:"apparmor,omitempty"` // a profile's content; empty for Docker's default
+	ShmSizeMB      int         `json:"shm_size_mb,omitempty"`
+	PidsLimit      int         `json:"pids_limit,omitempty"`
 
 	// Files are rendered into one directory, mounted read-only at ConfigDir.
 	// They are replaced by rename, so the container sees each change whole.
@@ -214,8 +224,56 @@ type Component struct {
 
 	// JobLabel marks containers that this component starts through the Docker
 	// socket. They outlive it, so the host removes them whenever it is not
-	// running.
+	// running. With DockerJobs it is KEY=VALUE, and every container of a job
+	// gets it.
 	JobLabel string `json:"job_label,omitempty"`
+}
+
+// DockerJobsSocket is where a component with DockerJobs finds its socket.
+// DOCKER_HOST says so too.
+const DockerJobsSocket = "/run/htc-zygote-docker/docker.sock"
+
+// DockerJobs is what a component may ask of Docker for its jobs. A job's
+// container always has the component's job_label, no capabilities but
+// CapAdd, no-new-privileges, nothing of the host's namespaces, a limit on its
+// processes, a numbered user, and a cgroup within htc.slice.
+type DockerJobs struct {
+	// Images are the names that jobs' images have; one that ends in "/"
+	// allows all below it. The component's own image is allowed too.
+	Images []string `json:"images"`
+	// Networks are those a job's container may be on: "none", or networks
+	// of the release.
+	Networks []string `json:"networks"`
+	// DNS are the name servers that a job's container may be given.
+	DNS []string `json:"dns,omitempty"`
+	// Binds are the host paths, with what is below them, that a job's
+	// container may mount. Each is at or below the source of a bind mount of
+	// the component, and writable only if that is.
+	Binds []JobBind `json:"binds,omitempty"`
+	// Devices are host devices that a job's container may have.
+	Devices []string `json:"devices,omitempty"`
+	// GPUs lets a job's container have the GPUs that the component has.
+	GPUs bool `json:"gpus,omitempty"`
+	// CapAdd are capabilities that a job's container may keep.
+	CapAdd []string `json:"cap_add,omitempty"`
+	// Seccomp is a seccomp profile that a job's container may have in place
+	// of Docker's.
+	Seccomp string `json:"seccomp,omitempty"`
+	// AppArmor lets a job's container run under the component's own
+	// AppArmor profile.
+	AppArmor bool `json:"apparmor,omitempty"`
+	// Env are NAME=VALUE entries, of names that start with NVIDIA_, that a
+	// job's container may have. It may have no others of such names.
+	Env []string `json:"env,omitempty"`
+	// MinUID is the lowest user and group number that a job's container
+	// may run as; below 1 is 1.
+	MinUID int `json:"min_uid,omitempty"`
+}
+
+// JobBind is a host path that jobs' containers may mount.
+type JobBind struct {
+	Path     string `json:"path"`
+	Writable bool   `json:"writable,omitempty"`
 }
 
 // Mount makes a host path or a Docker volume visible in a container.
@@ -287,6 +345,10 @@ var (
 	digestRE = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
 	varRE    = regexp.MustCompile(`\{\{([^{}]*)\}\}`)
 )
+
+// ValidName reports whether name is well formed as the name of a component,
+// a network or a release.
+func ValidName(name string) bool { return nameRE.MatchString(name) }
 
 // Validate reports whether the release is well formed. It says nothing about
 // whether a host is willing to run it; that is the host's own policy.
@@ -398,14 +460,129 @@ func (c *Component) validate(r *Release) (errs []error) {
 		bad("token_file %q is not a clean absolute path", c.TokenFile)
 	}
 	for _, server := range c.DNS {
-		a, err := netip.ParseAddr(server)
-		switch {
-		case err != nil || a.Zone() != "" || a.IsUnspecified() || a.String() != server:
-			bad("dns %q is not an IP address", server)
-		case a.IsLoopback():
-			// Docker would ask it from the host.
-			bad("dns %s is a loopback address", server)
+		if err := checkDNS(server); err != nil {
+			bad("%w", err)
 		}
+	}
+	for _, err := range c.validateDockerJobs(r) {
+		bad("docker_jobs: %w", err)
+	}
+	return errs
+}
+
+func checkDNS(server string) error {
+	a, err := netip.ParseAddr(server)
+	switch {
+	case err != nil || a.Zone() != "" || a.IsUnspecified() || a.String() != server:
+		return fmt.Errorf("dns %q is not an IP address", server)
+	case a.IsLoopback():
+		// Docker would ask it from the host.
+		return fmt.Errorf("dns %s is a loopback address", server)
+	}
+	return nil
+}
+
+var (
+	jobImageRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]*(/[a-z0-9][a-z0-9._-]*)*/?$`)
+	capRE      = regexp.MustCompile(`^[A-Za-z_]+$`)
+)
+
+func (c *Component) validateDockerJobs(r *Release) (errs []error) {
+	j := c.DockerJobs
+	if j == nil {
+		return nil
+	}
+	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	if c.DockerSocket {
+		bad("a component has docker_socket or docker_jobs, not both")
+	}
+	if k, v, ok := strings.Cut(c.JobLabel, "="); !ok || k == "" || v == "" || strings.ContainsAny(c.JobLabel, " \n\x00") {
+		bad("job_label must be KEY=VALUE")
+	}
+	if len(j.Images) == 0 {
+		bad("no images")
+	}
+	for _, i := range j.Images {
+		if !jobImageRE.MatchString(i) {
+			bad("image %q is not a repository or a prefix of one", i)
+		}
+	}
+	known := map[string]bool{"none": true}
+	for _, n := range r.Networks {
+		known[n.Name] = true
+	}
+	if len(j.Networks) == 0 {
+		bad("no networks")
+	}
+	for _, n := range j.Networks {
+		if !known[n] {
+			bad("network %q is neither none nor a network of the release", n)
+		}
+	}
+	for _, server := range j.DNS {
+		if err := checkDNS(server); err != nil {
+			bad("%w", err)
+		}
+	}
+	// Docker mounts a bind's path as it finds it each time a job mounts it
+	// after none did, so no component may be able to replace it.
+	for _, b := range j.Binds {
+		for _, o := range r.Components {
+			for _, m := range o.Mounts {
+				if m.Type == "bind" && !m.ReadOnly && strings.HasPrefix(b.Path, strings.TrimSuffix(m.Source, "/")+"/") {
+					bad("bind %s is below %s, which component %s may change: it must be such a mount itself, or below none", b.Path, m.Source, o.Name)
+				}
+			}
+		}
+	}
+	return append(errs, c.validateJobsHost()...)
+}
+
+// validateJobsHost checks what of the host jobs may have.
+func (c *Component) validateJobsHost() (errs []error) {
+	j := c.DockerJobs
+	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	for _, b := range j.Binds {
+		if !cleanAbs(b.Path) {
+			bad("bind %q is not a clean absolute path", b.Path)
+			continue
+		}
+		if !slices.ContainsFunc(c.Mounts, func(m Mount) bool {
+			under := b.Path == m.Source || strings.HasPrefix(b.Path, m.Source+"/")
+			return m.Type == "bind" && under && (!b.Writable || !m.ReadOnly)
+		}) {
+			bad("bind %s is not below a bind mount of the component that allows it", b.Path)
+		}
+	}
+	for _, d := range j.Devices {
+		if !cleanAbs(d) || !strings.HasPrefix(d, "/dev/") {
+			bad("device %q", d)
+		}
+	}
+	if j.GPUs && !c.GPUs {
+		bad("gpus without the component's gpus")
+	}
+	for _, name := range j.CapAdd {
+		if !capRE.MatchString(name) || strings.EqualFold(name, "ALL") {
+			bad("capability %q", name)
+		}
+	}
+	if j.Seccomp != "" {
+		var profile map[string]json.RawMessage
+		if json.Unmarshal([]byte(j.Seccomp), &profile) != nil || profile == nil {
+			bad("the seccomp profile is not a JSON object")
+		}
+	}
+	if j.AppArmor && c.AppArmor == "" {
+		bad("apparmor without the component's own profile")
+	}
+	for _, e := range j.Env {
+		if name, _, ok := strings.Cut(e, "="); !ok || !strings.HasPrefix(name, "NVIDIA_") {
+			bad("env %q is not NVIDIA_NAME=VALUE", e)
+		}
+	}
+	if j.MinUID < 0 {
+		bad("min_uid is negative")
 	}
 	return errs
 }

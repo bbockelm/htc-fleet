@@ -134,6 +134,14 @@ type Info struct {
 	SecurityOptions []string
 }
 
+// AtLeast reports whether the daemon's version is major or later, as its
+// first number says.
+func (i Info) AtLeast(major int) bool {
+	first, _, _ := strings.Cut(i.ServerVersion, ".")
+	n, err := strconv.Atoi(first)
+	return err == nil && n >= major
+}
+
 // AppArmor reports whether the daemon confines containers with AppArmor.
 func (i Info) AppArmor() bool {
 	for _, o := range i.SecurityOptions {
@@ -554,10 +562,13 @@ func (c *Client) RemoveNetwork(ctx context.Context, id string) error {
 	return err
 }
 
-// Volume is a volume that exists.
+// Volume is a volume that exists, or is to.
 type Volume struct {
 	Name   string
+	Driver string // "local" if not set
 	Labels map[string]string
+	// Options are the driver's: for a local volume, what mount(8) is given.
+	Options map[string]string
 }
 
 // Volumes lists the volumes with a label.
@@ -566,15 +577,23 @@ func (c *Client) Volumes(ctx context.Context, label string) ([]Volume, error) {
 	return out.Volumes, c.do(ctx, http.MethodGet, "/volumes", filter("label", label), nil, &out)
 }
 
-// CreateVolume makes a volume, or returns the one that has the name already.
-func (c *Client) CreateVolume(ctx context.Context, name string, labels map[string]string) (Volume, error) {
+// CreateVolume makes a volume as v says, or returns the one that has the
+// name already, whatever it was made with.
+func (c *Client) CreateVolume(ctx context.Context, v Volume) (Volume, error) {
 	var out Volume
-	if err := c.do(ctx, http.MethodPost, "/volumes/create", nil, map[string]any{"Name": name, "Labels": labels}, nil); err != nil {
+	in := map[string]any{"Name": v.Name, "Labels": v.Labels}
+	if v.Driver != "" {
+		in["Driver"] = v.Driver
+	}
+	if len(v.Options) > 0 {
+		in["DriverOpts"] = v.Options
+	}
+	if err := c.do(ctx, http.MethodPost, "/volumes/create", nil, in, nil); err != nil {
 		return out, err
 	}
 	// After a restart of Docker, the answer above lacks the labels of a volume
 	// that was there before.
-	return out, c.do(ctx, http.MethodGet, "/volumes/"+url.PathEscape(name), nil, nil, &out)
+	return out, c.do(ctx, http.MethodGet, "/volumes/"+url.PathEscape(v.Name), nil, nil, &out)
 }
 
 // RemoveVolume removes a volume.

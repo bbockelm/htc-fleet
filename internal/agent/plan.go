@@ -22,6 +22,7 @@ const (
 	labelNetwork   = labelPrefix + ".network"   // on every network
 	labelAfter     = labelPrefix + ".after"     // on a network: the component that provides its driver
 	labelVolume    = labelPrefix + ".volume"    // on every volume
+	labelBind      = labelPrefix + ".bind"      // on the volume of a bind for jobs: the job label of its component
 )
 
 // meta is kept on the container, so that it can be retired properly even when

@@ -61,6 +61,7 @@ const (
 	auditJobsStopped       = "zygote.jobs.stopped"
 	auditJobsHeld          = "zygote.jobs.held"
 	auditJobsResumed       = "zygote.jobs.resumed"
+	auditJobsRefused       = "zygote.jobs.refused"   // a request for a job's container
 	auditTokenObtained     = "zygote.token.obtained" //nolint:gosec // the name of an event
 	auditUnreachable       = "zygote.service.unreachable"
 	auditReachable         = "zygote.service.reachable"

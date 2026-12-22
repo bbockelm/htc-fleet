@@ -29,6 +29,8 @@ KillMode=mixed
 TimeoutStopSec=75
 Restart=always
 RestartSec=5
+# The Docker sockets of components, and their streams, outlast a restart.
+FileDescriptorStoreMax=4096
 OOMScoreAdjust=-500
 UMask=0077
 

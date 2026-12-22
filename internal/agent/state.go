@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
 )
 
 // State is what must survive a restart. An older version of this program may
@@ -64,6 +65,17 @@ type State struct {
 	// machine, while staff have yet to approve it, and afterwards if they did
 	// not.
 	Awaiting *Awaiting `json:"awaiting,omitempty"`
+	// JobSockets are the policies of the Docker sockets of components with
+	// docker_jobs, which are served again after a restart.
+	JobSockets []JobSocket `json:"job_sockets,omitempty"`
+}
+
+// JobSocket is the policy of the Docker socket of a component, for its
+// container made as Spec says.
+type JobSocket struct {
+	Component string              `json:"component"`
+	Spec      string              `json:"spec"`
+	Policy    *dockerproxy.Policy `json:"policy"`
 }
 
 // Awaiting is a machine that its owner accepted, and that waits for staff.
@@ -233,6 +245,7 @@ func (st *store) get() State {
 	defer st.mu.Unlock()
 	s := st.s
 	s.JobLabels, s.Pulled, s.Profiles = slices.Clone(s.JobLabels), slices.Clone(s.Pulled), slices.Clone(s.Profiles)
+	s.JobSockets = slices.Clone(s.JobSockets)
 	return s
 }
 
@@ -245,6 +258,7 @@ func (st *store) update(f func(*State)) error {
 	defer st.mu.Unlock()
 	s := st.s
 	s.JobLabels, s.Pulled, s.Profiles = slices.Clone(s.JobLabels), slices.Clone(s.Pulled), slices.Clone(s.Profiles)
+	s.JobSockets = slices.Clone(s.JobSockets)
 	f(&s)
 	st.s = s
 	return writeJSON(st.path, &st.s)

@@ -75,7 +75,7 @@ func newAgentHost(t *testing.T) *agentHost {
 	copyIn(build(t, "v1", goarch, agent+"stateDir="+h.dir+"/state", agent+"runDir="+h.runDir, agent+"containerPrefix="+run+"-"), "htc-zygote")
 	copyIn(h.s.ca, "ca.pem")
 	address, _, _ := strings.Cut(h.reg.ref["1"], "/")
-	config := fmt.Sprintf(`{"service": %q, "release_keys": [%q], "allow": {"images": ["%[3]s/%[4]s/"], "docker_socket": true,
+	config := fmt.Sprintf(`{"service": %q, "release_keys": [%q], "allow": {"images": ["%[3]s/%[4]s/"], "docker_socket": true, "docker_jobs": true,
 		"capabilities": ["CHOWN"], "binds": [{"path": "%[5]s/host"}]}}`, h.s.URL, h.s.pub, address, run, h.runDir)
 	out, err := runDocker(t, commandLimit, config, "run", "--rm", "-i", "--name", run+"-setup", "-v", h.dir+":"+h.dir, "busybox:1.37",
 		"sh", "-c", "mkdir -p "+h.dir+"/etc && cat > "+h.dir+"/etc/config.json")
@@ -203,6 +203,7 @@ func TestDocker(t *testing.T) {
 	h.checkEndorsed(t)
 	h.checkRefusals(t)
 	h.checkPause(t)
+	h.checkDockerJobs(t)
 	h.checkRevocation(t)
 
 	if out, err := h.zygote("remove", "-yes", "-keep-settings"); err != nil {
@@ -428,6 +429,94 @@ func (h *agentHost) checkPause(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	eventually(t, "version 2 again", h.runs("2"))
+}
+
+// checkDockerJobs gives the component a socket of its own for its jobs, and
+// uses it as the component's launcher of jobs would, across a reload and a
+// crash of the agent.
+func (h *agentHost) checkDockerJobs(t *testing.T) {
+	t.Helper()
+	docker(t, "exec", h.ctl, "rm", "-f", h.runDir+"/host/busy")
+	address, _, _ := strings.Cut(h.reg.ref["2"], "/")
+	r := h.rel("2")
+	c := &r.Components[0]
+	c.DockerSocket, c.JobLabel = false, run+"-job=1"
+	c.DockerJobs = &release.DockerJobs{Images: []string{address + "/" + run + "/"}, Networks: []string{"none"}, MinUID: 1000}
+	g := h.want(r, nil)
+	eventually(t, "the socket for jobs", func() bool {
+		out, err := tryDocker(t, "exec", h.app, "sh", "-c", "test -S /run/htc-zygote-docker/docker.sock && echo $DOCKER_HOST")
+		return err == nil && out == "unix:///run/htc-zygote-docker/docker.sock"
+	})
+	eventually(t, "the socket for jobs in effect", h.settled(g))
+	if _, err := tryDocker(t, "exec", h.app, "test", "-e", "/var/run/docker.sock"); err == nil {
+		t.Error("the component still has the host's socket")
+	}
+
+	// The launcher of jobs: the docker command, on the component's socket.
+	client := run + "-client"
+	docker(t, "run", "-d", "--name", client, "-v", h.runDir+"/docker/app:/s", "-e", "DOCKER_HOST=unix:///s/docker.sock",
+		"--entrypoint", "sleep", "docker:28-cli", "3600")
+	t.Cleanup(func() { _, _ = tryDocker(t, "rm", "-f", client) })
+	jobArgs := []string{"--user", "1000:1000", "--network", "none", "--pids-limit", "50", h.reg.ref["2"]}
+	launch := func(args ...string) (string, error) {
+		return tryDocker(t, append([]string{"exec", client, "docker"}, args...)...)
+	}
+	if out, err := launch(append([]string{"run", "--rm"}, append(jobArgs, "echo", "made")...)...); err != nil || out != "made" {
+		t.Errorf("a job's container: %v\n%s", err, out)
+	}
+	id, err := launch(append([]string{"run", "-d"}, append(jobArgs, "sleep", "600")...)...)
+	if err != nil {
+		t.Fatalf("a job's container: %v\n%s", err, id)
+	}
+	if out, err := launch("exec", id, "echo", "inside"); err != nil || out != "inside" {
+		t.Errorf("exec: %v\n%s", err, out)
+	}
+	if got := docker(t, "inspect", "--format", `{{index .Config.Labels "`+run+`-job"}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}`, id); got != "1 [ALL] [no-new-privileges]" {
+		t.Errorf("the job's container was made with %s", got)
+	}
+	for _, args := range [][]string{
+		append([]string{"create", "--privileged"}, jobArgs...),
+		append([]string{"create", "-v", "/:/host"}, jobArgs...),
+		{"create", "--user", "1000:1000", "--network", "host", "--pids-limit", "50", h.reg.ref["2"]},
+		{"create", "--user", "1000:1000", "--network", "none", "--pids-limit", "50", "busybox:1.37"},
+	} {
+		if out, err := launch(args...); err == nil || !strings.Contains(out, "htc-zygote") {
+			t.Errorf("docker %s was not refused: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	for _, name := range []string{run + "-owner", h.app, h.ctl} {
+		if out, err := launch("kill", name); err == nil || !strings.Contains(out, "No such container") {
+			t.Errorf("kill %s: %v\n%s", name, err, out)
+		}
+	}
+	if out, _ := launch("ps", "-a", "--format", "{{.Names}}"); strings.Contains(out, run+"-owner") || strings.Contains(out, h.app) {
+		t.Errorf("containers that are not jobs' are listed:\n%s", out)
+	}
+	eventually(t, "the refusals in the audit trail", func() bool { return count(h.s.events(t), "jobs.refused app") >= 4 })
+
+	// A job that runs while the agent starts again, as for an update, and
+	// one that starts after the agent crashed.
+	waiting := newLimited(t, commandLimit, "docker", append([]string{"exec", client, "docker", "run", "--rm"},
+		append(jobArgs, "sh", "-c", "sleep 15; echo survived")...)...)
+	var out strings.Builder
+	waiting.Stdout, waiting.Stderr = &out, &out
+	if err := waiting.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Second) // under way
+	docker(t, "kill", "--signal", "HUP", h.ctl)
+	if err := waiting.wait(); err != nil || strings.TrimSpace(out.String()) != "survived" {
+		t.Errorf("a job across a reload: %v\n%s", err, out.String())
+	}
+	docker(t, "kill", h.ctl)
+	docker(t, "start", h.ctl)
+	eventually(t, "the socket after a crash", func() bool {
+		out, err := launch(append([]string{"run", "--rm"}, append(jobArgs, "echo", "again")...)...)
+		return err == nil && out == "again"
+	})
+	if !h.exists(id) {
+		t.Error("the job's container did not outlive the agent")
+	}
 }
 
 func (h *agentHost) checkRevocation(t *testing.T) {

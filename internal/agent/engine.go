@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/internal/panics"
 	"github.com/bbockelm/htc-fleet/release"
@@ -59,7 +61,7 @@ type dockerAPI interface {
 	CreateNetwork(ctx context.Context, cfg *docker.NetworkConfig) error
 	RemoveNetwork(ctx context.Context, id string) error
 	Volumes(ctx context.Context, label string) ([]docker.Volume, error)
-	CreateVolume(ctx context.Context, name string, labels map[string]string) (docker.Volume, error)
+	CreateVolume(ctx context.Context, v docker.Volume) (docker.Volume, error)
 	RemoveVolume(ctx context.Context, name string) error
 	Follow(ctx context.Context, id string, since time.Time, f func(docker.LogLine)) error
 	Watch(ctx context.Context, label string, f func(docker.Event)) error
@@ -99,6 +101,9 @@ type record struct {
 	// NoGPUs: the component asks for the GPUs, and was made without them, as
 	// the host had none.
 	NoGPUs bool `json:"no_gpus,omitempty"`
+	// NoDockerJobs: the component has docker_jobs, and was made without its
+	// socket for jobs, as Docker was older than jobsDocker.
+	NoDockerJobs bool `json:"no_docker_jobs,omitempty"`
 	// Stopped: htc-zygote stop-jobs stopped it, so its exit is not its
 	// failure.
 	Stopped bool `json:"stopped,omitempty"`
@@ -149,7 +154,9 @@ type engine struct {
 	// collector reads the logs of the components, unless the owner forbids it.
 	collector *collector
 	// iso keeps the isolation of the releases that have it.
-	iso     *isoGuard
+	iso *isoGuard
+	// jobs serves the Docker sockets of components with docker_jobs.
+	jobs    jobSockets
 	program *Program
 	// loadProfile loads an AppArmor profile and returns its name.
 	loadProfile func(ctx context.Context, component, text string) (string, error)
@@ -234,6 +241,7 @@ func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, file
 		troubles: map[string]*trouble{}, since: map[string]api.ComponentStatus{},
 		tokens: openTokens(cfg.stateDir), makePlan: makePlan, keys: openKeyring(cfg, log), learned: map[*api.Desired]bool{},
 	}
+	e.jobs = dockerproxy.New(DockerSocket, filepath.Join(cfg.runDir, "docker"), log, nil)
 	e.iso = newIsoGuard(files, log, e.wake)
 	return e
 }
@@ -339,6 +347,7 @@ func (e *engine) watch(ctx context.Context) {
 		}
 		e.panics.Log(e.log, err)
 		e.log.Warn("lost the connection to Docker", "error", err)
+		e.do(ctx, e.forgetDocker)
 		e.wake()
 		if !sleep(ctx, 5*time.Second) {
 			return
@@ -576,6 +585,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		return 5 * time.Second, r
 	}
 	look.boxes, look.nets = boxes, nets
+	e.serveJobs(boxes)
 	e.collector.watch(boxes)
 	e.removeOrphans(ctx, &s, look)
 	e.retire(ctx, look)
@@ -661,9 +671,10 @@ func (e *engine) observe(ctx context.Context) ([]*box, []docker.Network, error) 
 		}
 		e.info = &info
 	}
-	list, err := e.docker.Containers(ctx, labelComponent)
+	jobLabels, _ := e.jobLabelsAndNames()
+	list, err := componentContainers(ctx, e.docker, jobLabels, e.log)
 	if err != nil {
-		e.info = nil // it may come back as another version
+		e.forgetDocker()
 		return nil, nil, err
 	}
 	nets, err := e.docker.Networks(ctx, labelNetwork)
@@ -721,6 +732,9 @@ func (e *engine) lost(b *box, when string) {
 // leave notes that this program is about to stop or remove a container.
 func (e *engine) leave(b *box) {
 	e.leaving[b.ID] = time.Now()
+	if !release.ValidName(b.name) {
+		return // it has no record
+	}
 	rec := e.record(b)
 	rec.Leaving = true
 	if err := e.files.saveRecord(b.name, rec); err != nil {
@@ -768,6 +782,11 @@ func (e *engine) removeOrphans(ctx context.Context, s *State, v *view) {
 		// Nothing is left with a label that the goal does not use either. A
 		// component that uses it again records it before it starts.
 		if !e.plansLabel(label) {
+			if err := removeBindVolumes(ctx, e.docker, label, nil); err != nil {
+				e.log.Error("could not remove the volumes of binds for jobs", "label", label, "error", err)
+				v.again(5 * time.Second)
+				continue
+			}
 			if err := e.store.update(func(s *State) {
 				s.JobLabels = slices.DeleteFunc(s.JobLabels, func(l string) bool { return l == label })
 			}); err != nil {
@@ -804,7 +823,9 @@ func (e *engine) startingOwner(label string) bool {
 	return false
 }
 
-// removeLabelled removes every container with a label, except our own.
+// removeLabelled removes every container with a label, except our own. A
+// container with a label of KEY=VALUE is a job's, whatever else its labels
+// say, as Docker gives a container the labels of its image.
 func removeLabelled(ctx context.Context, d dockerAPI, label string) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -815,7 +836,7 @@ func removeLabelled(ctx context.Context, d dockerAPI, label string) (int, error)
 	n := 0
 	var errs []error
 	for _, c := range list {
-		if c.Labels[labelComponent] != "" {
+		if c.Labels[labelComponent] != "" && !isJob(c.Labels, []string{label}) {
 			continue
 		}
 		if err := d.Remove(ctx, c.ID); err != nil {
@@ -835,7 +856,24 @@ func (e *engine) keep(b *box) bool {
 	p := e.goal.plan.parts[b.name]
 	// A component that was told to drain takes no more work, so it is replaced
 	// even if it is wanted again.
-	return p != nil && p.hash == b.spec && e.record(b).Drain == nil && !e.lacksGPUs(b) && !e.holds(&b.meta)
+	return p != nil && p.hash == b.spec && e.record(b).Drain == nil && !e.lacksGPUs(b) && !e.otherDockerJobs(b, p) && !e.holds(&b.meta)
+}
+
+// otherDockerJobs reports whether a container of a component with
+// docker_jobs was made without its socket for jobs, which Docker can serve
+// now, as after Docker was updated, or with it, which Docker can no longer
+// serve, as after it was downgraded.
+func (e *engine) otherDockerJobs(b *box, p *part) bool {
+	return e.info != nil && p.c.DockerJobs != nil && e.info.AtLeast(jobsDocker) == e.record(b).NoDockerJobs
+}
+
+// forgetDocker forgets what Docker is, as after the connection to it was
+// lost: it may come back as another version.
+func (e *engine) forgetDocker() {
+	e.info = nil
+	if e.jobs != nil {
+		e.jobs.Recheck()
+	}
 }
 
 // lacksGPUs reports whether a container was made without the GPUs it asks
@@ -1659,6 +1697,9 @@ func (e *engine) statuses(d *decision, v *view, problem string) []api.ComponentS
 		}
 		if b := v.box(name); b != nil && b.Running() && e.lacksGPUs(b) && st.Error == "" {
 			st.Error = name + " started without the GPUs"
+		}
+		if b := v.box(name); b != nil && b.Running() && e.record(b).NoDockerJobs && st.Error == "" {
+			st.Error = noDockerJobs
 		}
 		st.Image = images[name]
 		st.Since = time.Now().UTC().Truncate(time.Second)
