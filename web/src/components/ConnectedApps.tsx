@@ -46,7 +46,15 @@ export function ConnectedApps() {
   const session = useSession().data;
   const view = useView();
   const everyone = !!session?.staff && view.get('everyone') === 'true';
-  const apps = useQuery({ queryKey: ['connected-apps', everyone], queryFn: () => api.connectedApps(everyone), refetchInterval: 60_000 });
+  const on = !!session?.apps;
+  const apps = useQuery({ queryKey: ['connected-apps', everyone], queryFn: () => api.connectedApps(everyone), refetchInterval: 60_000, enabled: on });
+  if (session && !on) {
+    return (
+      <Page title="Connected apps">
+        <Card>This fleet has no connected apps. Apps such as Claude cannot read machines here.</Card>
+      </Page>
+    );
+  }
   return (
     <Page title="Connected apps">
       <p>

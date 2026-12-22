@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { api, type Session, type Updates } from '@/lib/api';
 import { AppShell } from './AppShell';
@@ -87,6 +87,14 @@ describe('AppShell', () => {
     show(out, '/publicity');
     expect(await screen.findByRole('link', { name: 'Sign in' })).toBeInTheDocument();
     expect(screen.queryByText('the page')).toBeNull();
+  });
+  it('offers connected apps only when the fleet has them', async () => {
+    show({ ...out, signed_in: true, name: 'Olive' }, '/');
+    expect(await screen.findByRole('link', { name: 'My machines' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Connected apps' })).toBeNull();
+    cleanup();
+    show({ ...out, signed_in: true, name: 'Olive', apps: true }, '/');
+    expect(await screen.findByRole('link', { name: 'Connected apps' })).toHaveAttribute('href', '/apps');
   });
   it('shows staff how many machines wait', async () => {
     show({ ...out, signed_in: true, staff: true, awaiting: 2 }, '/fleet');

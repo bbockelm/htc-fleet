@@ -20,7 +20,7 @@ vi.mock('next/navigation', async () => {
   return { useSearchParams: () => new URLSearchParams(useSyncExternalStore(subscribe, () => window.location.search)) };
 });
 
-const session = (staff: boolean): Session => ({ signed_in: true, name: 'Olive', staff, may_enroll: true, provider: 'idp', version: 'v1' });
+const session = (staff: boolean, apps = true): Session => ({ signed_in: true, name: 'Olive', staff, may_enroll: true, provider: 'idp', version: 'v1', apps });
 const olive = { principal: 'https://idp.example.org,olive', name: 'Olive' };
 const otto = { principal: 'https://idp.example.org,otto', name: 'Otto' };
 const app = (id: string, name: string, person = olive, staff = false): ConnectedApp => ({
@@ -35,8 +35,8 @@ const app = (id: string, name: string, person = olive, staff = false): Connected
   staff,
 });
 
-function show(staff: boolean, apps: (everyone: boolean) => ConnectedApp[]) {
-  vi.spyOn(api, 'session').mockResolvedValue(session(staff));
+function show(staff: boolean, apps: (everyone: boolean) => ConnectedApp[], on = true) {
+  vi.spyOn(api, 'session').mockResolvedValue(session(staff, on));
   const list = vi.spyOn(api, 'connectedApps').mockImplementation(async (everyone) => apps(everyone));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -84,5 +84,12 @@ describe('ConnectedApps', () => {
   it('says when there are none', async () => {
     show(false, () => []);
     expect(await screen.findByText('You have not connected an app.')).toBeInTheDocument();
+  });
+
+  it('says so when the fleet has no apps, without asking for them', async () => {
+    const list = show(true, () => [], false);
+    expect(await screen.findByText(/This fleet has no connected apps/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Show everyone's apps")).toBeNull();
+    expect(list).not.toHaveBeenCalled();
   });
 });
