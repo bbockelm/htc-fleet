@@ -27,15 +27,79 @@ NETWORKS = {
 }
 
 # How the categories of JobsBlockedBy rank when htc-zygote decides the
-# machine's state: a problem first, then draining, then the owner (owner, memory,
-# disk and load).
-BLOCKED_RANK = {"fault": 0, "unseen": 0, "vpn": 0, "selftest": 0, "starting": 1, "draining": 1}
+# machine's state: a problem first, then draining, then the lending hours, then
+# the owner (owner, memory, disk and load).
+BLOCKED_RANK = {"fault": 0, "unseen": 0, "vpn": 0, "selftest": 0, "starting": 1, "draining": 1, "schedule": 2}
 
 
 def first_blocked(reasons):
     """Of (category, text) pairs, those of the rank that decides the machine's state."""
-    top = min((BLOCKED_RANK.get(c, 2) for c, _ in reasons), default=None)
-    return [(c, t) for c, t in reasons if BLOCKED_RANK.get(c, 2) == top]
+    top = min((BLOCKED_RANK.get(c, 3) for c, _ in reasons), default=None)
+    return [(c, t) for c, t in reasons if BLOCKED_RANK.get(c, 3) == top]
+
+
+# The hours of the week when the machine is lent, HTC_EP_LENDING_HOURS, as htc-fleetd's
+# internal/lending and its web interface read them.
+DAY = 24 * 60
+WEEK = 7 * DAY
+DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_ENTRY = re.compile(r"([A-Za-z]+)(?: *- *([A-Za-z]+))?(?: +([0-9]{1,2}:[0-9]{2}) *- *([0-9]{1,2}:[0-9]{2}))?")
+
+
+def lending_hours(text):
+    """The minutes of the week, from Monday 00:00, when the machine is lent: a bytearray
+    with 1 for each. Days and maybe a time range, separated by commas, as
+    Mon-Fri 18:00-08:00, Sat-Sun; a range that ends at or before it starts runs into
+    the next day. Empty is every minute, never none. ValueError says what is wrong."""
+
+    def day(word):
+        for i, name in enumerate(DAYS):
+            if word.lower() == name.lower():
+                return i
+        raise ValueError(f'"{word}" is not a day; write Mon, Tue, Wed, Thu, Fri, Sat or Sun')
+
+    def minute(t):
+        hours, minutes = (int(n) for n in t.split(":"))
+        if hours > 23 or minutes > 59:
+            raise ValueError(f'"{t}" is not a time of day; write 00:00 to 23:59')
+        return hours * 60 + minutes
+
+    text = text.strip(" ")
+    if text == "":
+        return bytearray(b"\x01" * WEEK)
+    week = bytearray(WEEK)
+    if text.lower() == "never":
+        return week
+    for raw in text.split(","):
+        entry = raw.strip(" ")
+        if entry == "":
+            raise ValueError("an entry is empty; remove the extra comma")
+        if entry.lower() == "never":
+            raise ValueError("never stands alone")
+        found = _ENTRY.fullmatch(entry)
+        if not found:
+            raise ValueError(f'cannot read "{entry}"; write days, as Mon-Fri, and hours unless all day, as Mon-Fri 18:00-08:00')
+        first = day(found.group(1))
+        last = day(found.group(2)) if found.group(2) else first
+        start, end = 0, DAY
+        if found.group(3):
+            start, end = minute(found.group(3)), minute(found.group(4))
+            if end <= start:
+                end += DAY
+        d = first
+        while True:
+            for i in range(d * DAY + start, d * DAY + end):
+                week[i % WEEK] = 1
+            if d == last:
+                break
+            d = (d + 1) % 7
+    return week
+
+
+def minute_of_week(local):
+    """The minute of the week, from Monday 00:00, of a local time in seconds since 1970."""
+    local = int(local // 60)
+    return ((local // DAY + 3) % 7) * DAY + local % DAY   # 1 January 1970 was a Thursday
 
 
 # An image reference as Docker defines it, with no room for options or quoting

@@ -237,8 +237,12 @@ class Release(unittest.TestCase):
                               (None, False)])
             # What reloaded in place before reloads still; the rest replaces the container.
             self.assertEqual(sorted(n for n, v in variables.items() if v.get("reload")),
-                             ["DrainRetirement", "EvictFreeMemory", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS", "HurryFreeMemory",
-                              "KillFreeMemory", "START", "StartFreeMemory", "StartIdleTime"])
+                             ["DrainRetirement", "EvictFreeMemory", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS", "HTC_EP_LENDING_HOURS",
+                              "HurryFreeMemory", "KillFreeMemory", "START", "StartFreeMemory", "StartIdleTime"])
+            # The lending hours reach owner-probe as one value, every hour by default.
+            self.assertEqual((variables["HTC_EP_LENDING_HOURS"]["type"], variables["HTC_EP_LENDING_HOURS"]["default"]), ("string", ""))
+            with open(os.path.join(out, "ep.machine.conf"), encoding="utf-8") as f:
+                self.assertRegex(f.read(), r"(?m)^STARTD_CRON_OWNER_ENV = \".* LENDING_HOURS='\$\(HTC_EP_LENDING_HOURS\)'\"$")
             # Only the guard's and the cache's files, which are not HTCondor's, have values filled in.
             for name in os.listdir(out):
                 with open(os.path.join(out, name), encoding="utf-8") as f:

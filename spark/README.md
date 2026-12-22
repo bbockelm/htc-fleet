@@ -76,6 +76,7 @@ lists them.
 | `CCB_OUTBOUND_NEXT_HOP` | | `chtc-spark-vpn` only, required: the far end of the tunnel, such as `wss://ccb.example.org/ccb/tunnel` |
 | `USE_OUTBOUND_CCB` | `false` | `chtc-spark-vpn` only. `true`: HTCondor's daemons reach the pool and access points through the tunnel as well ([below](#htcondors-own-connections)). |
 | `StartIdleTime` | `15 * $(MINUTE)` | Seconds without the owner before a job may start |
+| `HTC_EP_LENDING_HOURS` | | When jobs may run, in the machine's time zone, such as `Mon-Fri 18:00-08:00, Sat-Sun`; empty for any hour. Outside these hours no job starts and a running job leaves. [htc-fleetd's documentation](../docs/fleetd.md#the-repository) has the syntax. |
 | `DrainRetirement` | 14280 | Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on; at most 14280 |
 | `RESERVED_MEMORY` | 24576 | Memory, in MB, that jobs are never offered |
 | `RESERVED_DISK` | 102400 | Free disk space, in MB, below which no job runs |
@@ -107,7 +108,7 @@ own values to `condor.d/30-defaults.conf`, `40-profile.conf` and
 set a value. `90-release.conf` adds the release's own conditions to `START`.
 
 Settings marked `reload=true` in `variables.info` (`START`, `StartIdleTime`,
-`DrainRetirement`, the `*FreeMemory` thresholds and the two network lists) are written to
+`HTC_EP_LENDING_HOURS`, `DrainRetirement`, the `*FreeMemory` thresholds and the two network lists) are written to
 `41-profile.conf` and `51-machine.conf`, and a change of them takes effect at
 once. A change of any other setting replaces the execution point's container
 once the running job has finished, or after four hours. `CONDOR_HOST` and the
@@ -180,9 +181,10 @@ authorization.
 The machine advertises `IsDesktop`, `BackfillSlot`, `HasSIF`, `SifMethod`
 (`fuse` or `unpacked`), `JobNetwork`, `JobsReason`, which says why it takes
 jobs or does not, and `JobsBlockedBy`, the same as categories: `owner`,
-`unseen`, `memory`, `disk`, `load`, `fault`, `vpn` and `draining`, and
+`unseen`, `memory`, `disk`, `load`, `schedule`, `fault`, `vpn` and `draining`, and
 `JobsBlockedReason`, the reasons of those categories that come first: a
-problem, then draining, then the owner. It runs jobs that set `+is_resumable = true` and request a
+problem, then draining, then the lending hours, then the owner. `HostUtcOffset`
+is the machine's time zone, in seconds east of UTC. It runs jobs that set `+is_resumable = true` and request a
 GPU, or, on a machine without a GPU, any jobs that set it. On a DGX Spark,
 jobs also need `requirements = (Arch == "aarch64")` and software built for
 ARM, and the GPU shares the machine's memory, so `request_memory` should cover

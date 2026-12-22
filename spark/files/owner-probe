@@ -2,9 +2,9 @@
 """Decide whether jobs may run here now. The startd runs this every few seconds and acts
 on JobsMayStart, JobsMustLeave, JobsMustDie and OwnerBack. JobsReason says why, in the machine's ad
 and, whenever the answer changes, in the log. JobsBlockedBy says the same as categories:
-owner, unseen, memory, disk, load, metered, fault, vpn and draining. JobsBlockedReason says why
-for the categories that decide the machine's state for htc-zygote: a problem first,
-then draining, then the owner.
+owner, unseen, memory, disk, load, metered, schedule, fault, vpn and draining.
+JobsBlockedReason says why for the categories that decide the machine's state for
+htc-zygote: a problem first, then draining, then the lending hours, then the owner.
 
 A report that is missing or old makes its values unknown, which counts as the owner
 being here. A network that is not known to be metered counts as not metered.
@@ -13,13 +13,14 @@ being here. A network that is not known to be metered counts as not metered.
 import os
 import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
 
 FROM_WATCH = ("OwnerPaused", "OwnerIdleSeconds", "OwnerGpuProcs", "OwnerLoad", "HostMemAvailableMb",
-              "OwnerOnBattery", "NetworkMetered")
-# From STARTD_CRON_OWNER_ENV
+              "OwnerOnBattery", "NetworkMetered", "HostUtcOffset")
+# From STARTD_CRON_OWNER_ENV, with LENDING_HOURS, which may be missing or empty
 LIMITS = ("IDLE_SECONDS", "OWNER_DISK_MB", "START_FREE_MB", "EVICT_FREE_MB", "HURRY_FREE_MB")
 BUSY = 2.0  # OwnerLoad above which no job starts
 
@@ -42,14 +43,34 @@ def seen_by_watch():
         text = lines.get(name, "")
         if text in ("True", "False"):
             values[name] = text == "True"
-        elif re.fullmatch(r"\d+", text):
+        elif re.fullmatch(r"-?\d+", text):
             values[name] = int(text)
         else:
             values[name] = float(text) if re.fullmatch(r"\d+\.\d+", text) else None
     return values
 
 
-def reasons(seen, disk, fault, draining, limits, connected=True):
+def outside_hours(text, offset, now):
+    """Why jobs must leave for HTC_EP_LENDING_HOURS, as (category, text), or None. offset is
+    the machine's time zone, in seconds east of UTC; now is in seconds since 1970."""
+    if not (text or "").strip(" "):
+        return None
+    try:
+        week = cs.lending_hours(text)
+    except ValueError as e:
+        return "fault", f"HTC_EP_LENDING_HOURS cannot be read: {e}"
+    if offset is None:
+        return "unseen", "the machine's local time cannot be seen"
+    minute = cs.minute_of_week(now + offset)
+    if week[minute]:
+        return None
+    later = next((m % cs.WEEK for m in range(minute + 1, minute + cs.WEEK) if week[m % cs.WEEK]), None)
+    if later is None:
+        return "schedule", "this machine is never lent"
+    return "schedule", f"outside the hours this machine is lent, until {cs.DAYS[later // cs.DAY]} {later % cs.DAY // 60:02}:{later % 60:02}"
+
+
+def reasons(seen, disk, fault, draining, limits, connected=True, now=None):
     """Why jobs must leave, and why no job may start: each a list of (category, text)."""
     idle, gpu, load = seen["OwnerIdleSeconds"], seen["OwnerGpuProcs"], seen["OwnerLoad"]
     memory = seen["HostMemAvailableMb"]
@@ -67,6 +88,9 @@ def reasons(seen, disk, fault, draining, limits, connected=True):
         leave.append(("owner", "jobs are paused"))
     if seen.get("OwnerOnBattery"):
         leave.append(("owner", "the PC runs on its battery"))
+    hours = outside_hours(limits.get("LENDING_HOURS"), seen.get("HostUtcOffset"), time.time() if now is None else now)
+    if hours:
+        leave.append(hours)
     if idle is not None and idle < 60:
         leave.append(("owner", f"the owner was active {idle} s ago"))
     elif idle is not None and idle <= limit["IDLE_SECONDS"]:
@@ -108,7 +132,7 @@ def blocked_by(leave, wait):
     return list(dict.fromkeys(category for category, _ in leave + wait))
 
 
-def decide(seen, disk, fault, draining, limits, connected=True):
+def decide(seen, disk, fault, draining, limits, connected=True, now=None):
     """Whether jobs may start, must leave and must die at once; and why."""
     try:
         hurry_mb = int(limits["HURRY_FREE_MB"])
@@ -116,7 +140,7 @@ def decide(seen, disk, fault, draining, limits, connected=True):
             int(limits[name])
     except (KeyError, ValueError):
         return False, True, False, "this machine is not configured"
-    leave, wait = reasons(seen, disk, fault, draining, limits, connected)
+    leave, wait = reasons(seen, disk, fault, draining, limits, connected, now)
     idle, load, memory = seen["OwnerIdleSeconds"], seen["OwnerLoad"], seen["HostMemAvailableMb"]
     why = "; ".join(text for _, text in leave + wait)
     if not why:
@@ -134,8 +158,9 @@ def main():
     else:
         fault = "this machine is not configured"
     connected = setting["JOB_NETWORK"] != "vpn" or "\nConnected = True\n" in (cs.read(cs.LOCAL + "/vpn") or "")
-    may_start, must_leave, must_die, why = decide(seen, disk, fault, draining, os.environ, connected)
-    leave, wait = reasons(seen, disk, fault, draining, os.environ, connected)
+    now = time.time()
+    may_start, must_leave, must_die, why = decide(seen, disk, fault, draining, os.environ, connected, now)
+    leave, wait = reasons(seen, disk, fault, draining, os.environ, connected, now)
     categories = blocked_by(leave, wait)
     first = "; ".join(text for _, text in cs.first_blocked(leave + wait))
     for name, value in seen.items():
