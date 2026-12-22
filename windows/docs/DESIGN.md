@@ -130,6 +130,7 @@ The service follows sessions through `SERVICE_CONTROL_SESSIONCHANGE` and lists t
 | Windows shutting down | the owner is here |
 | Signed in, with `ZYGOTE_WSL_WHILE_LOGGED_IN = False` | the owner is here |
 | Battery power, with `ZYGOTE_WSL_ON_BATTERY = False` | jobs must leave |
+| A metered network: `INetworkCostManager::GetCost` says fixed, variable, roaming, or near or over the data limit | no job starts |
 
 It also measures the processor time that Windows spends outside the virtual machine, as `OwnerLoad`: all processors' busy time less that of the processes `vmmem*`, `vmwp.exe`, `vmcompute.exe`, `wslservice.exe`, `wslhost.exe` and `wsl.exe`.
 
@@ -139,11 +140,12 @@ Every 5 seconds, and at once on a change, the service sends a report that `htc-w
 OwnerIdleSeconds = 1234
 OwnerLoad = 0.4
 OwnerOnBattery = False
+NetworkMetered = False
 Sessions = 1
 Time = 81234.56
 ```
 
-`Time` is the distribution's uptime when the file was written. The link deletes the file when its standard input closes. In `chtc-wsl` releases, `watch` reads this file in place of the desktop, the terminals and the GPU. A missing file, or one 15 seconds old, counts as the owner being here. `owner-probe` decides as on Linux, and makes jobs leave on `OwnerOnBattery`.
+`Time` is the distribution's uptime when the file was written. The link deletes the file when its standard input closes. In `chtc-wsl` releases, `watch` reads this file in place of the desktop, the terminals and the GPU. A missing file, or one 15 seconds old, counts as the owner being here. `owner-probe` decides as on Linux, makes jobs leave on `OwnerOnBattery`, and starts none on `NetworkMetered`. The distribution's own network does not count.
 
 ## Sleep and power
 

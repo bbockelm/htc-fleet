@@ -42,6 +42,10 @@ settings change that:
 
 A PC that sleeps takes no jobs; its power plan sets when it sleeps.
 
+No job starts while Windows counts the network as metered: a connection set as
+metered, a cellular data plan, roaming, or a data limit that is near or reached.
+Jobs that are running finish.
+
 Settings are lines `NAME = value` in a file in `C:\ProgramData\htc-fleet\config.d`,
 such as `50-site.conf`, which only administrators may change. The rest are in
 [the design](../windows/docs/DESIGN.md#settings).
