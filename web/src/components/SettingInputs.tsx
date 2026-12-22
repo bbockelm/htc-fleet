@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { ApiError, type Setting, type TestResult } from '@/lib/api';
+import { describeHours, hoursProblem } from '@/lib/hours';
 import { bestUnit, ipv4Only, networkProblem, parseDuration, parseSize, showDuration, sizeUnits, splitList, type Parsed, type SizeUnit } from '@/lib/values';
 import { ErrorText } from './ui';
 
@@ -61,6 +62,38 @@ export function DurationField(p: FieldProps) {
         onChange={(e) => typedField(p, parseDuration(e.target.value), e.target.value, typed)}
       />
       <span className="text-sm text-muted">such as 90s, 15m or 2h30m</span>
+    </div>
+  );
+}
+
+// HoursField takes the hours of the week when the machine is lent, and says
+// in words what they are, or what is wrong, as they are typed.
+export function HoursField(p: FieldProps) {
+  const typed = useTyped(p.value, (v) => v);
+  const reading = hoursProblem(typed.text) ? '' : describeHours(typed.text);
+  return (
+    <div className="space-y-1">
+      <input
+        id={p.id}
+        type="text"
+        className={`${mono} w-full sm:max-w-md`}
+        placeholder="Such as Mon-Fri 18:00-08:00, Sat-Sun"
+        autoComplete="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        disabled={p.disabled}
+        aria-describedby={`${p.id}-reading ${p.described}`}
+        aria-invalid={p.invalid || undefined}
+        value={typed.text}
+        onChange={(e) => {
+          const text = e.target.value;
+          const why = hoursProblem(text);
+          typedField(p, why ? { error: why } : { value: text.trim() }, text, typed);
+        }}
+      />
+      <p id={`${p.id}-reading`} className="text-sm text-text">
+        {reading && `${reading}.`}
+      </p>
     </div>
   );
 }

@@ -5,7 +5,7 @@ import { ApiError, type Setting, type TestResult } from '@/lib/api';
 import { count, personText } from '@/lib/format';
 import { effectNote, limitNote, limitProblem, within } from '@/lib/limits';
 import { patternProblem, problem as fitProblem, rangeText, show } from '@/lib/values';
-import { DurationField, NetworkList, SizeField, TestButton, type FieldProps } from './SettingInputs';
+import { DurationField, HoursField, NetworkList, SizeField, TestButton, type FieldProps } from './SettingInputs';
 import { ErrorText } from './ui';
 
 export type Changes = Record<string, string | null>;
@@ -213,6 +213,8 @@ function Row({
     input = <DurationField key={fresh} {...field} />;
   } else if (s.kind === 'megabytes') {
     input = <SizeField key={fresh} {...field} />;
+  } else if (s.kind === 'hours') {
+    input = <HoursField key={fresh} {...field} />;
   } else if (s.kind === 'networks') {
     input = <NetworkList key={fresh} {...field} check={(list) => patternProblem(s, list.join(',')) || limitProblem(s, list.join(','))} />;
   } else if (s.type === 'expr') {

@@ -2,6 +2,7 @@
 // less: the same as the profile's value, or less. The service checks again.
 
 import type { Setting, SettingLimit } from './api';
+import { hoursWithin } from './hours';
 import { show, splitList } from './values';
 
 // A network as a number, its prefix length, and the length of its address.
@@ -123,6 +124,8 @@ export function within(l: SettingLimit, value: string, name = ''): boolean {
     case 'subset':
     case 'superset':
       return outside(l, value) === null;
+    case 'hours':
+      return hoursWithin(value, l.value);
   }
   return false;
 }
@@ -149,6 +152,8 @@ export function choices(s: Setting, l: SettingLimit): string {
       return splitList(l.value).length === 0 ? 'no networks' : 'networks within these';
     case 'superset':
       return splitList(l.value).length === 0 ? 'any networks' : 'these networks and any others';
+    case 'hours':
+      return 'hours within these';
   }
   return shown;
 }
@@ -197,6 +202,8 @@ export function effectNote(s: Setting): string {
         : 'the default'
       : l.way === 'subset'
         ? 'what both allow'
-        : 'what either blocks';
+        : l.way === 'hours'
+          ? 'the hours of both'
+          : 'what either blocks';
   return `In effect: ${show(s, s.effective)}, ${what}. This machine's value, ${show(s, s.own)}, gives more than the ${s.from === 'profile' ? 'profile' : 'default'} allows.`;
 }

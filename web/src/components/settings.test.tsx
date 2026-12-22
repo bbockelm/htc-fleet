@@ -221,6 +221,44 @@ describe('SettingsForm', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
 
+  it('reads the lending hours in words, or says what is wrong, as they are typed', () => {
+    const s: Setting = { ...base, name: 'HTC_EP_LENDING_HOURS', type: 'string', kind: 'hours', pattern: '[A-Za-z0-9 :,-]*', min: undefined, max: undefined,
+      inherited: '', from: 'release' };
+    render(<SettingsForm {...props} settings={[s]} />);
+    const field = screen.getByLabelText('HTC_EP_LENDING_HOURS');
+    expect(field).toHaveAccessibleDescription(/^At any hour\./);
+    type('HTC_EP_LENDING_HOURS', 'Mon-Fri 18:00');
+    expect(field).toBeInvalid();
+    expect(field).toHaveAccessibleDescription(/Cannot read "Mon-Fri 18:00"; write days, as Mon-Fri, and hours unless all day, as Mon-Fri 18:00-08:00\./);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    type('HTC_EP_LENDING_HOURS', 'Mon-Fri 18:00-08:00, Sat-Sun ');
+    expect(field).toBeValid();
+    expect(field).toHaveAccessibleDescription(/^Weekdays 6 pm to 8 am; all weekend\./);
+    save();
+    expect(saved()).toEqual({ HTC_EP_LENDING_HOURS: 'Mon-Fri 18:00-08:00, Sat-Sun' });
+  });
+
+  it('refuses lending hours beyond the profile\'s', () => {
+    const s: Setting = { ...base, name: 'HTC_EP_LENDING_HOURS', type: 'string', kind: 'hours', pattern: '[A-Za-z0-9 :,-]*', min: undefined, max: undefined,
+      inherited: 'Mon-Fri 18:00-08:00, Sat-Sun', from: 'profile', limit: { way: 'hours', value: 'Mon-Fri 18:00-08:00, Sat-Sun', binds: true } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    const field = screen.getByLabelText('HTC_EP_LENDING_HOURS');
+    expect(field).toHaveAccessibleDescription(/Profile: Mon-Fri 18:00-08:00, Sat-Sun \(Weekdays 6 pm to 8 am; all weekend\). You may choose hours within these./);
+    type('HTC_EP_LENDING_HOURS', 'Mon-Fri 17:00-08:00');
+    expect(field).toBeInvalid();
+    expect(field).toHaveAccessibleDescription(/You can only choose a value that gives the same or less: hours within these./);
+    type('HTC_EP_LENDING_HOURS', 'Sat-Sun');
+    save();
+    expect(saved()).toEqual({ HTC_EP_LENDING_HOURS: 'Sat-Sun' });
+  });
+
+  it('says which lending hours are in effect when the profile allows fewer', () => {
+    const s: Setting = { ...base, name: 'HTC_EP_LENDING_HOURS', type: 'string', kind: 'hours', min: undefined, max: undefined,
+      inherited: 'Sat-Sun', from: 'profile', own: 'Fri-Sun', effective: 'Sat-Sun', limit: { way: 'hours', value: 'Sat-Sun', binds: true } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    expect(screen.getByText(/^In effect: Sat-Sun \(All weekend\), the profile's value. This machine's value, Fri-Sun \(All day Friday to Sunday\), gives more/)).toBeInTheDocument();
+  });
+
   it('lets staff choose anything, and says what the owner may', () => {
     const s: Setting = { ...base, name: 'StartIdleTime', kind: 'duration', inherited: '120', from: 'profile', min: 60, max: undefined, limit: { way: 'at_least', value: '120', binds: false } };
     render(<SettingsForm {...props} settings={[s]} />);
