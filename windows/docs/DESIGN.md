@@ -225,11 +225,11 @@ Running it again upgrades.
 
 ### The setup program
 
-`htc-fleet-setup-VERSION-x64-unsigned.exe` is a WiX 5 bundle (`windows/msi/htc-fleet-setup.wxs`) with WiX's standard window (`windows/msi/setup-theme.xml`). It is the same file for every fleet: its first page asks for the fleet's address, which the fleet's page for adding a Windows PC shows, and the release keys are the build's (`keys/ci.pub` and `keys/offline.pub`), as in the Mac package; either may endorse a fleet's own key. Silently:
+`htc-fleet-setup-VERSION-x64.exe` is a WiX 5 bundle (`windows/msi/htc-fleet-setup.wxs`) with WiX's standard window (`windows/msi/setup-theme.xml`). It is the same file for every fleet: its first page asks for the fleet's address, which the fleet's page for adding a Windows PC shows, and the release keys are the build's (`keys/ci.pub` and `keys/offline.pub`), as in the Mac package; either may endorse a fleet's own key. Silently:
 
 ```
-htc-fleet-setup-1.2.3-x64-unsigned.exe SERVICE=https://fleet.example.org /quiet /norestart /log setup.log
-htc-fleet-setup-1.2.3-x64-unsigned.exe /uninstall /quiet
+htc-fleet-setup-1.2.3-x64.exe SERVICE=https://fleet.example.org /quiet /norestart /log setup.log
+htc-fleet-setup-1.2.3-x64.exe /uninstall /quiet
 ```
 
 It refuses to start before Windows build 22621 ("Windows 10 cannot run it") and on processors that are not x64. Windows asks for an administrator once. Its chain:
@@ -237,14 +237,14 @@ It refuses to start before Windows build 22621 ("Windows 10 cannot run it") and 
 1. `htc-wsl prepare`, from a copy of `htc-wsl.exe` in the bundle, on each install. It checks the address (https, a host and a path, nothing to quote), or with none that the PC already has `00-install.conf`, then runs `installer/prepare.ps1.in`, steps 1 to 4 of the one-line installer, in Windows PowerShell. It exits with 3010 when Windows must restart; setup then restarts Windows, or with `/norestart` leaves that to the person, and carries on after the next sign-in of an administrator. When it stops, it says why in a message box while the window shows, and in its log, `NAME_000_Prepare.log` beside setup's `NAME.log`.
 2. The MSI, with `FLEETD_URL` and `FLEET_RELEASE_KEYS` if an address was given; without one the PC keeps its settings, which is how a new setup program upgrades. Settings, Apps lists HTC Fleet once, for the setup program (`ARPSYSTEMCOMPONENT`).
 
-Its last page has "Connect this PC", which runs `htc-wsl connect` as an administrator in a console window, from the path that the MSI writes to `HKLM\SOFTWARE\HTC Fleet`, `Program`. Microsoft's WSL comes from where the one-line installer gets it: `wsl --install`, and WSL's latest release on GitHub. The setup program is not signed yet; `windows/msi/build.ps1` marks where signing goes: `htc-wsl.exe`, the MSI, the bundle's engine (`wix burn detach` and `reattach`), then the bundle. `htc-fleetd` serves the setup program of its release beside the MSI, at `/download/packages/NAME`, and the Add a machine page offers it for download, with the fleet's address to paste and the silent command line.
+Its last page has "Connect this PC", which runs `htc-wsl connect` as an administrator in a console window, from the path that the MSI writes to `HKLM\SOFTWARE\HTC Fleet`, `Program`. Microsoft's WSL comes from where the one-line installer gets it: `wsl --install`, and WSL's latest release on GitHub. The release workflow's job `windows-sign` signs, with Azure Artifact Signing, `htc-wsl.exe`, the MSI, the bundle's engine (`wix burn detach` and `reattach`), then the bundle; until it is set up, the release has the files unsigned, named `-x64-unsigned` (see `docs/releasing.md`). `htc-fleetd` serves the setup program of its release beside the MSI, at `/download/packages/NAME`, and the Add a machine page offers it for download, with the fleet's address to paste and the silent command line.
 
 ### The package
 
-`htc-fleet-wsl-VERSION-x64-unsigned.msi`, built with WiX 5 (`windows/msi`), holds `htc-wsl.exe` and the distribution's root file system in `C:\Program Files\htc-fleet`, and adds that directory to `PATH`. It is not signed yet; `windows/msi/build.ps1` and the release workflow's job `windows-msi` mark where signing goes. Silently:
+`htc-fleet-wsl-VERSION-x64.msi`, built with WiX 5 (`windows/msi`), holds `htc-wsl.exe` and the distribution's root file system in `C:\Program Files\htc-fleet`, and adds that directory to `PATH`. It is signed with the setup program. Silently:
 
 ```
-msiexec /i htc-fleet-wsl-1.2.3-x64-unsigned.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...
+msiexec /i htc-fleet-wsl-1.2.3-x64.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...
 ```
 
 It runs `htc-wsl setup`, which makes the directories, `htc-fleet` (with a new password each time), the reporting key and `00-install.conf`, then installs and starts the service, which imports the distribution. A newer MSI replaces `htc-wsl.exe` and keeps the distribution, its enrollment and its state. htc-zygote in the distribution updates itself as on Linux, and Debian's security updates come through `unattended-upgrades`.

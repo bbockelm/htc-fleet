@@ -440,11 +440,16 @@ jobs:
             echo "HTCondor is $HTCONDOR_VERSION, commit \`$HTCONDOR_COMMIT\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # windows-msi and windows-sign take htc-wsl.exe and the distribution alone
+  # from this job; windows-sign checks them against the digests that its
+  # summary shows.
   windows-stage:
     name: Build htc-wsl and the WSL distribution
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      digests: ${{ steps.digests.outputs.digests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -458,6 +463,13 @@ jobs:
       - run: make windows VERSION="$VERSION"
         env:
           VERSION: ${{ needs.build.outputs.version }}
+      - id: digests
+        name: Record the files' digests
+        run: |
+          set -euo pipefail
+          digests=$(cd bin/windows && sha256sum htc-wsl.exe htc-fleet-wsl.tar.gz)
+          { echo "digests<<EOF"; printf '%s\n' "$digests"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+          { echo "## htc-wsl and the WSL distribution"; echo; echo '```'; printf '%s\n' "$digests"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-stage
@@ -467,9 +479,9 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # The MSI and the setup program around it are not signed yet. Signing goes
-  # in the step that says so, with the certificate in an environment that a
-  # person approves, as for the Mac. publish attaches both.
+  # The MSI and the setup program around it, not signed. Until
+  # WINDOWS_SIGNING is true, the release gets these; a rehearsal builds
+  # htc-fleetd with them always.
   windows-msi:
     name: Build the Windows MSI and setup program
     needs: [build, windows-stage]
@@ -497,12 +509,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
           windows/msi/build.ps1 -Version $env:VERSION -Setup -Out windows-msi
-      - name: Sign (not yet)
-        shell: pwsh
-        run: Write-Host "The MSI and the setup program are not signed."
       - id: digest
         name: Digest
         shell: pwsh
+        env:
+          SIGNING: ${{ github.event_name == 'release' && vars.WINDOWS_SIGNING == 'true' }}
         run: |
           $msi = @(Get-ChildItem windows-msi -Filter *.msi)
           if ($msi.Count -ne 1) { throw "$($msi.Count) MSIs" }
@@ -519,7 +530,11 @@ jobs:
           }
           @(
             '## The Windows MSI', '',
-            "It is not signed. The release gets ``$($msi[0].Name)``, SHA-256 ``$sum``. It holds:", '',
+            $(if ($env:SIGNING -eq 'true') {
+              "It is not signed; the release gets the one that ``windows-sign`` builds and signs. This one is ``$($msi[0].Name)``, SHA-256 ``$sum``. It holds:"
+            } else {
+              "It is not signed. The release gets ``$($msi[0].Name)``, SHA-256 ``$sum``. It holds:"
+            }), '',
             '```', $files, '```', '',
             "The setup program around it, not signed either: ``$($exe[0].Name)``, SHA-256 ``$exeSum``."
           ) | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
@@ -527,6 +542,177 @@ jobs:
         with:
           name: windows-msi
           path: windows-msi
+          if-no-files-found: error
+          retention-days: 30
+
+  # It builds the MSI and the setup program from the release's commit, and
+  # takes only htc-wsl.exe and the distribution from windows-stage, checked
+  # against the digests that windows-stage's summary shows. Each file is
+  # signed before the next one packs it: htc-wsl.exe, the MSI, the setup
+  # program's engine (wix burn detach and reattach), then the setup program.
+  # azure/login signs in to Azure with the workflow's OIDC token, as the
+  # application that the environment's variables name; Artifact Signing signs
+  # as it, through the Azure CLI, the file that SIGN_FILE names. It runs once
+  # WINDOWS_SIGNING is true, which says that release-signing names them.
+  windows-sign:
+    name: Sign the Windows MSI and setup program
+    if: github.event_name == 'release' && vars.WINDOWS_SIGNING == 'true'
+    needs: [build, windows-stage, review]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    outputs:
+      name: ${{ steps.digest.outputs.name }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
+      setup-name: ${{ steps.digest.outputs.setup-name }}
+      setup-sha256: ${{ steps.digest.outputs.setup-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-stage
+          path: bin/windows
+      - name: Check the files against what windows-stage showed
+        shell: pwsh
+        env:
+          DIGESTS: ${{ needs.windows-stage.outputs.digests }}
+        run: |
+          $want = 'htc-fleet-wsl.tar.gz htc-wsl.exe'
+          $names = @(Get-ChildItem bin/windows -Name | Sort-Object)
+          if (($names -join ' ') -ne $want) { throw "bin/windows holds $($names -join ', ')" }
+          $seen = foreach ($line in @($env:DIGESTS -split "`n" | Where-Object { $_.Trim() })) {
+            if (-not ($line -match '^([0-9a-f]{64})  (htc-wsl\.exe|htc-fleet-wsl\.tar\.gz)$')) { throw "windows-stage's digests hold the line $line" }
+            $got = (Get-FileHash -Algorithm SHA256 "bin/windows/$($Matches[2])").Hash.ToLowerInvariant()
+            if ($got -ne $Matches[1]) { throw "$($Matches[2]) is $got, not $($Matches[1])" }
+            $Matches[2]
+          }
+          if ((@($seen | Sort-Object) -join ' ') -ne $want) { throw "windows-stage's digests name $($seen -join ', ')" }
+          "SIGN_FILE=$env:GITHUB_WORKSPACE\bin\windows\htc-wsl.exe" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+      - name: Check the environment's variables
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          $missing = @('AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_SUBSCRIPTION_ID',
+            'ARTIFACT_SIGNING_ENDPOINT', 'ARTIFACT_SIGNING_ACCOUNT', 'ARTIFACT_SIGNING_PROFILE' |
+            Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
+          if ($missing) {
+            Write-Host "::error::release-signing has no variable $($missing -join ', ')"
+            exit 1
+          }
+          if ($env:ARTIFACT_SIGNING_ENDPOINT -notmatch '^https://[a-z0-9]+\.codesigning\.azure\.net/?$') {
+            Write-Host "::error::ARTIFACT_SIGNING_ENDPOINT is not an Artifact Signing endpoint: $env:ARTIFACT_SIGNING_ENDPOINT"
+            exit 1
+          }
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Install WiX
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:USERPROFILE\.dotnet\tools" | Add-Content -Encoding utf8 $env:GITHUB_PATH
+      # The four signing steps are the same; each signs the file that the step
+      # before it names in SIGN_FILE. The action installs what it needs
+      # afresh, not from the cache, and signs in with the Azure CLI alone.
+      - name: Sign htc-wsl.exe
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with: &sign
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ env.SIGN_FILE }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Build the MSI
+        shell: pwsh
+        run: |
+          windows/msi/check-signature.ps1 $env:SIGN_FILE
+          windows/msi/build.ps1 -Version $env:VERSION -Signed -Out "$env:RUNNER_TEMP\msi"
+          "SIGN_FILE=$env:RUNNER_TEMP\msi\htc-fleet-wsl-$env:VERSION-x64.msi" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+      - name: Sign the MSI
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with: *sign
+      - name: Build the setup program and detach its engine
+        shell: pwsh
+        run: |
+          windows/msi/check-signature.ps1 $env:SIGN_FILE
+          windows/msi/build.ps1 -Version $env:VERSION -Signed -Setup -Msi $env:SIGN_FILE -Out "$env:RUNNER_TEMP\setup"
+          wix burn detach "$env:RUNNER_TEMP\setup\htc-fleet-setup-$env:VERSION-x64.exe" -engine "$env:RUNNER_TEMP\engine.exe"
+          if ($LASTEXITCODE -ne 0) { throw "wix burn detach failed with $LASTEXITCODE" }
+          "SIGN_FILE=$env:RUNNER_TEMP\engine.exe" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+      - name: Sign the engine
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with: *sign
+      - name: Reattach the engine
+        shell: pwsh
+        run: |
+          windows/msi/check-signature.ps1 $env:SIGN_FILE
+          New-Item -ItemType Directory windows-signed | Out-Null
+          $exe = "$env:GITHUB_WORKSPACE\windows-signed\htc-fleet-setup-$env:VERSION-x64.exe"
+          wix burn reattach "$env:RUNNER_TEMP\setup\htc-fleet-setup-$env:VERSION-x64.exe" -engine $env:SIGN_FILE -o $exe
+          if ($LASTEXITCODE -ne 0) { throw "wix burn reattach failed with $LASTEXITCODE" }
+          "SIGN_FILE=$exe" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+      - name: Sign the setup program
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with: *sign
+      - id: digest
+        name: Check the signatures, and digest
+        shell: pwsh
+        run: |
+          $msi = Get-Item "$env:RUNNER_TEMP\msi\htc-fleet-wsl-$env:VERSION-x64.msi"
+          $exe = Get-Item "windows-signed\htc-fleet-setup-$env:VERSION-x64.exe"
+          windows/msi/check-signature.ps1 bin\windows\htc-wsl.exe $msi.FullName $exe.FullName
+          Copy-Item $msi.FullName windows-signed\
+          $msi = Get-Item "windows-signed\$($msi.Name)"
+          $sum = (Get-FileHash -Algorithm SHA256 $msi.FullName).Hash.ToLowerInvariant()
+          "$sum  $($msi.Name)`n" | Set-Content -NoNewline -Encoding ascii ($msi.FullName + '.sha256')
+          $exeSum = (Get-FileHash -Algorithm SHA256 $exe.FullName).Hash.ToLowerInvariant()
+          "$exeSum  $($exe.Name)`n" | Set-Content -NoNewline -Encoding ascii ($exe.FullName + '.sha256')
+          "name=$($msi.Name)", "sha256=$sum", "setup-name=$($exe.Name)", "setup-sha256=$exeSum" |
+            Add-Content -Encoding utf8 $env:GITHUB_OUTPUT
+          $signer = (Get-AuthenticodeSignature $exe.FullName).SignerCertificate.Subject
+          $files = foreach ($f in 'htc-wsl.exe', 'htc-fleet-wsl.tar.gz') {
+            "$((Get-FileHash -Algorithm SHA256 "bin/windows/$f").Hash.ToLowerInvariant())  $f"
+          }
+          @(
+            '## The Windows MSI', '',
+            "Signed with Artifact Signing, as ``$signer``. The release gets ``$($msi.Name)``, SHA-256 ``$sum``. It holds:", '',
+            '```', $files, '```', '',
+            "htc-wsl.exe inside it is signed, as are the setup program around it and that program's engine: ``$($exe.Name)``, SHA-256 ``$exeSum``."
+          ) | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed
+          path: windows-signed
           if-no-files-found: error
           retention-days: 30
 
@@ -665,11 +851,12 @@ jobs:
 
   # htc-fleetd serves the release's Mac package, the signed one or, until
   # MACOS_SIGNING is true, the unsigned one, and the MSI and the setup
-  # program: the single files embed them, and the packages and the image hold
-  # them. publish attaches them to the release too.
+  # program, signed or, until WINDOWS_SIGNING is true, unsigned: the single
+  # files embed them, and the packages and the image hold them. publish
+  # attaches them to the release too.
   package:
     name: Build and package
-    needs: [build, web, sign, rehearse-sign, mac-stage, mac-sign, windows-msi]
+    needs: [build, web, sign, rehearse-sign, mac-stage, mac-sign, windows-msi, windows-sign]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.web.result == 'success' && (needs.sign.result == 'success' || needs.rehearse-sign.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -778,41 +965,57 @@ jobs:
       - id: windows
         name: Choose the Windows MSI and setup program
         env:
-          RESULT: ${{ needs.windows-msi.result }}
-          NAME: ${{ needs.windows-msi.outputs.name }}
-          SHA256: ${{ needs.windows-msi.outputs.sha256 }}
-          SETUP_NAME: ${{ needs.windows-msi.outputs.setup-name }}
-          SETUP_SHA256: ${{ needs.windows-msi.outputs.setup-sha256 }}
+          SIGNING: ${{ vars.WINDOWS_SIGNING }}
+          BUILT: ${{ needs.windows-msi.result }}
+          SIGN: ${{ needs.windows-sign.result }}
+          SIGNED_NAME: ${{ needs.windows-sign.outputs.name }}
+          SIGNED_SHA256: ${{ needs.windows-sign.outputs.sha256 }}
+          SIGNED_SETUP_NAME: ${{ needs.windows-sign.outputs.setup-name }}
+          SIGNED_SETUP_SHA256: ${{ needs.windows-sign.outputs.setup-sha256 }}
+          UNSIGNED_NAME: ${{ needs.windows-msi.outputs.name }}
+          UNSIGNED_SHA256: ${{ needs.windows-msi.outputs.sha256 }}
+          UNSIGNED_SETUP_NAME: ${{ needs.windows-msi.outputs.setup-name }}
+          UNSIGNED_SETUP_SHA256: ${{ needs.windows-msi.outputs.setup-sha256 }}
         run: |
           set -euo pipefail
-          if [ "$RESULT" != success ]; then
-            echo "No Windows MSI: building it ended in $RESULT"
+          if [ "$SIGN" = success ]; then
+            artifact=windows-signed signed=true suffix=
+            name=$SIGNED_NAME sum=$SIGNED_SHA256 setup=$SIGNED_SETUP_NAME setup_sum=$SIGNED_SETUP_SHA256
+          elif { [ "$SIGNING" != true ] || [ "$GITHUB_EVENT_NAME" != release ]; } && [ "$BUILT" = success ]; then
+            artifact=windows-msi signed=false suffix=-unsigned
+            name=$UNSIGNED_NAME sum=$UNSIGNED_SHA256 setup=$UNSIGNED_SETUP_NAME setup_sum=$UNSIGNED_SETUP_SHA256
+          else
+            echo "No Windows MSI: building it ended in $BUILT, signing it in $SIGN"
             exit 0
           fi
-          [ "$NAME" = "htc-fleet-wsl-$VERSION-x64-unsigned.msi" ]
-          [[ $SHA256 =~ ^[0-9a-f]{64}$ ]]
-          [ "$SETUP_NAME" = "htc-fleet-setup-$VERSION-x64-unsigned.exe" ]
-          [[ $SETUP_SHA256 =~ ^[0-9a-f]{64}$ ]]
-          echo "artifact=windows-msi" >> "$GITHUB_OUTPUT"
+          [ "$name" = "htc-fleet-wsl-$VERSION-x64$suffix.msi" ]
+          [[ $sum =~ ^[0-9a-f]{64}$ ]]
+          [ "$setup" = "htc-fleet-setup-$VERSION-x64$suffix.exe" ]
+          [[ $setup_sum =~ ^[0-9a-f]{64}$ ]]
+          {
+            echo "artifact=$artifact"; echo "signed=$signed"
+            echo "name=$name"; echo "sha256=$sum"; echo "setup-name=$setup"; echo "setup-sha256=$setup_sum"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.windows.outputs.artifact != ''
         with:
-          name: windows-msi
+          name: ${{ steps.windows.outputs.artifact }}
           path: dist/installers/windows
       - name: Check the Windows MSI and setup program
         if: steps.windows.outputs.artifact != ''
         env:
-          NAME: ${{ needs.windows-msi.outputs.name }}
-          SHA256: ${{ needs.windows-msi.outputs.sha256 }}
-          SETUP_NAME: ${{ needs.windows-msi.outputs.setup-name }}
-          SETUP_SHA256: ${{ needs.windows-msi.outputs.setup-sha256 }}
+          NAME: ${{ steps.windows.outputs.name }}
+          SHA256: ${{ steps.windows.outputs.sha256 }}
+          SETUP_NAME: ${{ steps.windows.outputs.setup-name }}
+          SETUP_SHA256: ${{ steps.windows.outputs.setup-sha256 }}
+          SIGNED: ${{ steps.windows.outputs.signed }}
         run: |
           set -euo pipefail
           echo "$SHA256  dist/installers/windows/$NAME" | sha256sum -c -
           echo "$SETUP_SHA256  dist/installers/windows/$SETUP_NAME" | sha256sum -c -
           {
             echo "WINDOWS_PACKAGE=dist/installers/windows/$NAME"
-            echo "WINDOWS_PACKAGE_SIGNED=false"
+            echo "WINDOWS_PACKAGE_SIGNED=$SIGNED"
             echo "WINDOWS_SETUP=dist/installers/windows/$SETUP_NAME"
             echo "INSTALLERS=${INSTALLERS:+$INSTALLERS }$NAME=$SHA256 $SETUP_NAME=$SETUP_SHA256"
           } >> "$GITHUB_ENV"
@@ -916,11 +1119,12 @@ jobs:
 
   publish:
     name: Attach to the GitHub Release
-    needs: [package, container, mac-htcondor, mac-stage, mac-sign, windows-msi]
+    needs: [package, container, mac-htcondor, mac-stage, mac-sign, windows-msi, windows-sign]
     # The Mac package and the Windows MSI are attached when they were made;
     # without them the rest is attached, and the job then fails to say so. Until
     # MACOS_SIGNING is true, mac-sign is skipped and the unsigned package is
-    # attached.
+    # attached; until WINDOWS_SIGNING is true, the same for windows-sign and
+    # the unsigned MSI and setup program.
     if: >-
       ${{ !cancelled() && github.event_name == 'release' && needs.package.result == 'success' && needs.container.result == 'success' }}
     runs-on: ubuntu-latest
@@ -939,6 +1143,8 @@ jobs:
         with:
           name: ${{ needs.package.outputs.mac-artifact }}
           path: mac
+      # The MSI and the setup program that htc-fleetd serves: signed, or, until
+      # WINDOWS_SIGNING is true, unsigned.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.package.outputs.windows-artifact != ''
         with:
@@ -967,20 +1173,35 @@ jobs:
               done
               files+=(mac/*)
             elif grep -qxF "$signed" <<< "$assets"; then
-              refused=1
+              refused=Mac
             else
               files+=(mac/*)
             fi
           fi
           if [ -d windows ]; then
             (cd windows && sha256sum -c ./*.sha256)
-            files+=(windows/*)
+            assets=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
+            if [ -e "windows/htc-fleet-wsl-$TAG-x64.msi" ]; then
+              # They take the place of unsigned ones that an earlier run attached.
+              for f in "htc-fleet-wsl-$TAG-x64-unsigned.msi" "htc-fleet-setup-$TAG-x64-unsigned.exe"; do
+                for g in "$f" "$f.sha256" "${f%.*}.wixpdb"; do
+                  if grep -qxF "$g" <<< "$assets"; then
+                    gh release delete-asset "$TAG" "$g" -y -R "$GITHUB_REPOSITORY"
+                  fi
+                done
+              done
+              files+=(windows/*)
+            elif grep -qxF "htc-fleet-wsl-$TAG-x64.msi" <<< "$assets"; then
+              refused="$refused Windows"
+            else
+              files+=(windows/*)
+            fi
           fi
           gh release upload "$TAG" --clobber -R "$GITHUB_REPOSITORY" "${files[@]}"
-          if [ -n "$refused" ]; then
-            echo "::error::the release has a signed Mac package; the unsigned one is not attached"
-            exit 1
-          fi
+          for what in $refused; do
+            echo "::error::the release has a signed $what package; the unsigned one is not attached"
+          done
+          [ -z "$refused" ]
       - name: Report a missing Mac package
         if: needs.package.outputs.mac-artifact == ''
         env:
@@ -993,7 +1214,8 @@ jobs:
       - name: Report a missing Windows MSI
         if: ${{ !cancelled() && needs.package.outputs.windows-artifact == '' }}
         env:
-          RESULT: ${{ needs.windows-msi.result }}
+          BUILT: ${{ needs.windows-msi.result }}
+          SIGN: ${{ needs.windows-sign.result }}
         run: |
-          echo "::error::the Windows MSI is not attached: building it ended in $RESULT"
+          echo "::error::the Windows MSI is not attached: building it ended in $BUILT, signing it in $SIGN"
           exit 1

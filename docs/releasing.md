@@ -29,7 +29,9 @@
 | `chtc-mac-VERSION.json` | The same for Macs with `htc-mac-VERSION.pkg` |
 | `htc-mac-VERSION.pkg` | For arm64 Macs: `htc-zygote`, `htc-mac`, HTCondor and the HTC Fleet app, signed and notarized; with its checksum |
 | `htc-mac-VERSION-arm64-unsigned.pkg` | The same, not signed, in place of it until signing is set up |
-| `htc-fleet-wsl-VERSION-x64-unsigned.msi` | For Windows PCs: `htc-wsl` and its WSL distribution, not signed; with its checksum |
+| `htc-fleet-wsl-VERSION-x64.msi` | For Windows PCs: `htc-wsl` and its WSL distribution, signed; with its checksum |
+| `htc-fleet-setup-VERSION-x64.exe` | The setup program that installs WSL and the MSI, signed; with its checksum |
+| `htc-fleet-wsl-VERSION-x64-unsigned.msi`, `htc-fleet-setup-VERSION-x64-unsigned.exe` | The same, not signed, in place of them until signing is set up |
 | `SHA256SUMS` | Checksums |
 | `ghcr.io/bbockelm/htc-fleetd` | The web service as a container, with `htc-zygote`, its RPM and deb packages, the Mac package and the MSI in `/usr/share/htc-fleet/zygote` |
 | `ghcr.io/bbockelm/htc-ep` | The execution point that the Spark releases run |
@@ -100,15 +102,43 @@ publishing job fails. The secrets:
 
 ### The Windows MSI
 
-`windows-stage` builds `htc-wsl.exe` and the distribution with `make windows`.
-`windows-msi` builds the MSI from them on Windows with WiX 5, as
-`htc-fleet-wsl-VERSION-x64-unsigned.msi`, and the setup program around it,
-`htc-fleet-setup-VERSION-x64-unsigned.exe`, with the release keys of `keys/`;
-its summary shows the SHA-256 of the MSI, of the two files and of the setup
-program. Neither is signed; the release gets both. `htc-fleetd` is built with
-both (`WINDOWS_PACKAGE`, `WINDOWS_PACKAGE_SIGNED` and `WINDOWS_SETUP` of the
-Makefile) and serves them, and the install page shows them to staff alone. If the MSI fails, `htc-fleetd` is built without it, the rest is
-attached to the release, and the publishing job fails.
+`windows-stage` builds `htc-wsl.exe` and the distribution with `make windows`;
+its summary shows their SHA-256 digests. `windows-msi` builds the MSI from them
+on Windows with WiX 5, as `htc-fleet-wsl-VERSION-x64-unsigned.msi`, and the
+setup program around it, `htc-fleet-setup-VERSION-x64-unsigned.exe`, with the
+release keys of `keys/`; its summary shows the SHA-256 of the MSI, of the two
+files and of the setup program.
+
+`windows-sign` runs only when the repository variable `WINDOWS_SIGNING` is
+`true`, in `release-signing`, and waits for an approval. It checks out the
+release's commit, takes the two files from `windows-stage` after checking them
+against those digests, and signs with Azure Artifact Signing, each file before
+the next one packs it: `htc-wsl.exe`, the MSI, the setup program's engine
+(`wix burn detach` and `reattach`), then the setup program. Each signature
+must be valid and timestamped. The release gets
+`htc-fleet-wsl-VERSION-x64.msi` and `htc-fleet-setup-VERSION-x64.exe`, and not
+the unsigned ones. Until `WINDOWS_SIGNING` is `true`, the release gets the
+unsigned ones, and the install page of `htc-fleetd` shows them to staff alone.
+A rehearsal builds `htc-fleetd` with the unsigned ones. `htc-fleetd` is built
+with the ones that the release gets (`WINDOWS_PACKAGE`,
+`WINDOWS_PACKAGE_SIGNED` and `WINDOWS_SETUP` of the Makefile) and serves them.
+If the MSI fails, `htc-fleetd` is built without it, the rest is attached to
+the release, and the publishing job fails.
+
+`windows-sign` signs in to Azure with `azure/login` and the workflow's OIDC
+token: the application has a federated credential for the subject
+`repo:OWNER/REPO:environment:release-signing` and the role Artifact Signing
+Certificate Profile Signer on the signing account. `release-signing` holds no
+secret for it, only these variables:
+
+| Variable | |
+|---|---|
+| `AZURE_TENANT_ID` | The Microsoft Entra tenant of the application |
+| `AZURE_CLIENT_ID` | The application's client ID |
+| `AZURE_SUBSCRIPTION_ID` | The subscription of the signing account |
+| `ARTIFACT_SIGNING_ENDPOINT` | The signing account's endpoint, `https://REGION.codesigning.azure.net/` |
+| `ARTIFACT_SIGNING_ACCOUNT` | The signing account's name |
+| `ARTIFACT_SIGNING_PROFILE` | The certificate profile's name |
 
 The workflow `Windows` installs an MSI built from the branch on a runner,
 enrolls it with a test htc-fleetd, and runs on it the `chtc-wsl` release that
