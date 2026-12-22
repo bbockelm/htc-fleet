@@ -367,8 +367,9 @@ in_ep() { # method, path, [JSON body]: the status of a request on the socket, fr
     docker exec spark-ep curl -s -o /dev/null -w '%{http_code}' --unix-socket /var/run/docker.sock -X "$1" \
         ${3:+-H 'Content-Type: application/json' -d "$3"} "http://docker/v1.45$2"
 }
-for body in '{"Image":"chtc-job/x","HostConfig":{"Privileged":true}}' \
-            '{"Image":"chtc-job/x","User":"1900000001:1900000001","HostConfig":{"NetworkMode":"none","Binds":["/:/host"]}}' \
+job_image=$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -m1 '^chtc-job/') || die "no job's image is on the host"
+for body in "{\"Image\":\"$job_image\",\"HostConfig\":{\"Privileged\":true}}" \
+            "{\"Image\":\"$job_image\",\"User\":\"1900000001:1900000001\",\"HostConfig\":{\"NetworkMode\":\"none\",\"Binds\":[\"/:/host\"]}}" \
             '{"Image":"busybox","User":"1900000001:1900000001","HostConfig":{"NetworkMode":"host"}}'; do
     code=$(in_ep POST /containers/create "$body")
     [[ $code == 403 ]] || die "containers/create $body: $code, not 403"

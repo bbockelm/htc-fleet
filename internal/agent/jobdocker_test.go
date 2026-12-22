@@ -113,11 +113,7 @@ func withJobs(version, src string) *release.Release {
 func TestSocketForJobs(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		w.cfg.Allow.DockerJobs = true
-		w.cfg.Allow.Binds[0].Writable = true
-		src := w.cfg.Allow.Binds[0].Path
-		if err := os.MkdirAll(src, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		src := jobsBind(w)
 		w.cfg.Allow.Devices = []string{"/dev/fuse"}
 		g := w.want(withJobs("1", src))
 		w.start(0)
@@ -195,11 +191,7 @@ func TestSocketForJobs(t *testing.T) {
 func TestSocketForJobsNotAllowed(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		w.cfg.Allow.DockerJobs = false
-		w.cfg.Allow.Binds[0].Writable = true
-		src := w.cfg.Allow.Binds[0].Path
-		if err := os.MkdirAll(src, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		src := jobsBind(w)
 		w.cfg.Allow.Devices = []string{"/dev/fuse"}
 		w.want(withJobs("1", src))
 		w.start(0)
@@ -232,11 +224,7 @@ func TestRefusedJobsAreRecorded(t *testing.T) {
 func TestJobsContainerIsNotAComponent(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		w.cfg.Allow.DockerJobs = true
-		w.cfg.Allow.Binds[0].Writable = true
-		src := w.cfg.Allow.Binds[0].Path
-		if err := os.MkdirAll(src, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		src := jobsBind(w)
 		w.cfg.Allow.Devices = []string{"/dev/fuse"}
 		g := w.want(withJobs("1", src))
 		w.start(0)
@@ -286,15 +274,23 @@ func TestJobsContainerIsNotAComponent(t *testing.T) {
 	})
 }
 
+// jobsBind makes the allowed bind a writable directory that no other user can
+// change, as a bind's source must be, and returns its path.
+func jobsBind(w *world) string {
+	w.t.Helper()
+	src := filepath.Join(trustedDir(w.t), "host")
+	if err := os.Mkdir(src, 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	w.cfg.Allow.Binds[0] = Bind{Path: src, Writable: true}
+	return src
+}
+
 // jobsWorld starts a world whose execution point has a socket for its jobs,
 // with Docker as before as made, and returns the path that its jobs bind.
 func jobsWorld(w *world, before func(src string)) string {
 	w.cfg.Allow.DockerJobs = true
-	w.cfg.Allow.Binds[0].Writable = true
-	src := w.cfg.Allow.Binds[0].Path
-	if err := os.MkdirAll(src, 0o700); err != nil {
-		w.t.Fatal(err)
-	}
+	src := jobsBind(w)
 	w.cfg.Allow.Devices = []string{"/dev/fuse"}
 	w.docker.mu.Lock()
 	before(src)
