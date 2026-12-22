@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Check that an image of htc-fleetd holds the builds, update and packages of
 # htc-zygote that bin/zygote and bin/update.json have, unchanged and readable
-# by the service's user, and the Mac package and the MSI that INSTALLERS
-# names as NAME=SHA256, separated by spaces, and no others.
+# by the service's user, and the Mac package, the MSI and the setup program
+# that INSTALLERS names as NAME=SHA256, separated by spaces, and no others.
 #
 #   image-tests.sh IMAGE
 set -euo pipefail

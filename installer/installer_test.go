@@ -1,7 +1,9 @@
 package installer
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -182,5 +184,52 @@ func TestWindowsScriptReports(t *testing.T) {
 	}
 	if len(top) != 1 {
 		t.Errorf("Install-HtcFleet is called %d times at the top", len(top))
+	}
+}
+
+// The setup program runs the same checks and steps as install.ps1, and says
+// with its exit code whether Windows must restart.
+func TestPrepareScript(t *testing.T) {
+	script := PrepareScript()
+	if regexp.MustCompile(`@[A-Z_0-9]+@`).MatchString(script) {
+		t.Error("something was not filled in")
+	}
+	for _, want := range []string{"function Initialize-Wsl", "$restart = Initialize-Wsl", "exit 3010", "exit 1", "Install-WslForAll",
+		"VirtualizationFirmwareEnabled", "Get-AppxPackage -AllUsers"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the script does not have %q", want)
+		}
+	}
+	p := good(t)
+	out, err := RenderWindows(WindowsParams{ServiceURL: p.ServiceURL, ReleaseKeys: p.ReleaseKeys,
+		MSI: Build{URL: "https://fleet.example.org/download/htc-fleet-wsl-1.2.3-x64.msi", SHA256: strings.Repeat("c", 64)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), wslScript) || !strings.Contains(string(out), "$restart = Initialize-Wsl") {
+		t.Error("install.ps1 does not run the same checks")
+	}
+	// PowerShell reads it from standard input, in the console's code page.
+	for i, r := range script {
+		if r > 0x7e || r < 0x20 && r != '\n' && r != '\t' {
+			t.Fatalf("a character that is not plain ASCII at %d: %q", i, r)
+		}
+	}
+	// Where there is PowerShell, both parse.
+	ps, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skip("no PowerShell here")
+	}
+	for name, text := range map[string]string{"prepare.ps1": script, "install.ps1": string(out)} {
+		file := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), ps, "-NoProfile", "-NonInteractive", "-Command", //nolint:gosec // PowerShell, on a file of the test's
+			"$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:SCRIPT, [ref]$null, [ref]$e); if ($e) { $e; exit 1 }")
+		cmd.Env = append(os.Environ(), "SCRIPT="+file)
+		if msg, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s does not parse: %v\n%s", name, err, msg)
+		}
 	}
 }

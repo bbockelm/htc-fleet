@@ -6,25 +6,37 @@ distribution of its own, `htc-fleet`, and leave when somebody comes back.
 ## Install
 
 This needs Windows 11, version 22H2 or later, x64, with virtualization on in
-the firmware ([how](https://aka.ms/enablevirtualization)). In PowerShell, run
-as administrator:
+the firmware ([how](https://aka.ms/enablevirtualization)).
+
+Download the setup program, `htc-fleet-setup-VERSION-x64-unsigned.exe`, from
+the fleet's Add a machine page, which shows the fleet's address too; each
+release of htc-fleet has it as well. It is not signed yet, so Windows may
+warn before it runs it: click More info, then Run anyway. Windows asks for an
+administrator. Paste or type the fleet's address, such as
+`https://fleet.example.org`, and click Install. Setup installs WSL if it is missing, or if it is
+installed only for you from the Microsoft Store, and turns on Virtual Machine
+Platform; if Windows must restart, setup carries on after you sign in again.
+At the end, click Connect this PC: a window waits for the PC to be ready, then
+opens the fleet's page in your browser. Sign in there and check that it shows
+the same code as the window. To upgrade, run a newer setup program and leave
+the address empty.
+
+Or, in PowerShell, run as administrator:
 
 ```
 irm https://fleet.example.org/install.ps1 | iex
 ```
 
-The service's Add a machine page shows the line with its own address. The
-script installs WSL if it is missing, or if it is installed only for you from
-the Microsoft Store, and turns on Virtual Machine Platform; if Windows must
-restart, it asks, and goes on by itself at the next sign-in. It then installs the package, waits
-for the distribution, and shows an address and a code: open the address on any
+The Add a machine page shows the line with its own address, under Use
+PowerShell instead. The script does
+what setup does, then shows an address and a code: open the address on any
 device, sign in, and check that the code and the PC are yours. Run the same
 line again to upgrade.
 
 Everything runs under one local account, `htc-fleet`, which cannot sign in.
 
-If the distribution does not start, the script says why, prints what to send
-for help, and stops. `htc-wsl status` says the same.
+If the distribution does not start, the window or the script says why, prints
+what to send for help, and stops. `htc-wsl status` says the same.
 
 ## When the PC is lent
 
@@ -56,6 +68,7 @@ In a terminal:
 | `pause` | Jobs leave, and no more start until you resume |
 | `resume` | Lend the PC again |
 | `logs` | The end of the log |
+| `connect` | Wait for the PC to be ready, then connect it to the fleet |
 | `enroll` | Connect the PC, if the installer did not |
 
 Anybody signed in may run `status`, `pause` and `resume`, unless an
@@ -64,15 +77,27 @@ administrators may pause and resume. Administrators may run all of them.
 
 ## Uninstall
 
-Remove "HTC Fleet" in Settings, Apps, Installed apps, or run `msiexec /x` with
-the package. This removes the distribution, the `htc-fleet` account and
+Remove "HTC Fleet" in Settings, Apps, Installed apps, or run the setup
+program with `/uninstall`, or `msiexec /x` with the package if you installed
+that. This removes the distribution, the `htc-fleet` account and
 `C:\ProgramData\htc-fleet`. If something cannot be removed, the uninstall
 still ends, and `C:\ProgramData\htc-fleet\log\remove.log` and an error from
 `htc-wsl` in the Application event log say what stays.
 
 ## For IT
 
-The package installs silently:
+The setup program installs silently, and removes HTC Fleet the same way:
+
+```
+htc-fleet-setup-1.2.3-x64-unsigned.exe SERVICE=https://fleet.example.org /quiet /norestart /log setup.log
+htc-fleet-setup-1.2.3-x64-unsigned.exe /uninstall /quiet
+```
+
+It exits with 3010 when Windows must restart for WSL, and carries on after
+the restart, once an administrator signs in. For Intune or Configuration
+Manager, the package inside it installs silently too, once WSL is there. The
+Add a machine page shows both command lines, with the fleet's address and
+keys, under For IT:
 
 ```
 msiexec /i htc-fleet-wsl-1.2.3-x64-unsigned.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...

@@ -28,10 +28,11 @@ func served(t *testing.T, p *Package, rangeHeader string) (*httptest.ResponseRec
 	return w, w.Body.String()
 }
 
-// The Mac package and the MSI are found beside the builds on disk, or with
-// the builds that are compiled in, if they have the SHA-256 asked for.
+// The Mac package, the MSI and the setup program are found beside the builds
+// on disk, or with the builds that are compiled in, if they have the SHA-256
+// asked for.
 func TestInstaller(t *testing.T) {
-	const pkg, msi = "htc-mac-v1.2.3.pkg", "htc-fleet-wsl-v1.2.3-x64-unsigned.msi"
+	const pkg, msi, exe = "htc-mac-v1.2.3.pkg", "htc-fleet-wsl-v1.2.3-x64-unsigned.msi", "htc-fleet-setup-v1.2.3-x64-unsigned.exe"
 	dir := t.TempDir()
 	write(t, dir, Prefix+"arm64", "arm")
 	pkgs := filepath.Join(dir, PackagesDir)
@@ -40,10 +41,11 @@ func TestInstaller(t *testing.T) {
 	}
 	write(t, pkgs, pkg, "disk pkg")
 	write(t, pkgs, msi, "disk msi")
+	write(t, pkgs, exe, "disk exe")
 	if err := os.Symlink(filepath.Join(pkgs, msi), filepath.Join(pkgs, "htc-fleet-wsl-v1.2.4-x64.msi")); err != nil {
 		t.Fatal(err)
 	}
-	compiled := fstest.MapFS{pkg: {Data: []byte("embedded pkg")}, msi: {Data: []byte("embedded msi")}}
+	compiled := fstest.MapFS{pkg: {Data: []byte("embedded pkg")}, msi: {Data: []byte("embedded msi")}, exe: {Data: []byte("embedded exe")}}
 	onDisk := newSet(map[string][]byte{Prefix + "arm64": []byte("e-arm")}, dir)
 	onDisk.files = compiled
 	embedded := newSet(map[string][]byte{Prefix + "arm64": []byte("e-arm")})
@@ -60,6 +62,8 @@ func TestInstaller(t *testing.T) {
 		{"on disk", onDisk, msi, "disk msi", MSI, ""},
 		{"compiled in", embedded, pkg, "embedded pkg", Pkg, ""},
 		{"compiled in", embedded, msi, "embedded msi", MSI, ""},
+		{"on disk", onDisk, exe, "disk exe", Exe, ""},
+		{"compiled in", embedded, exe, "embedded exe", Exe, ""},
 		// Beside the builds on disk, not with those that are compiled in.
 		{"another file", onDisk, pkg, "embedded pkg", "", "its SHA-256 is not the one that this program was built with"},
 		{"another file", embedded, msi, "disk msi", "", "its SHA-256 is not the one that this program was built with"},

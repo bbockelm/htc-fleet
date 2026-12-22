@@ -6,8 +6,8 @@
 #
 # Run "make stage-web stage-zygote stage-packages" first. The image's
 # /usr/share/htc-fleet/zygote, from bin/zygote and bin/update.json, is tested
-# too. INSTALLERS names the Mac package and the MSI that must be inside, as
-# NAME=SHA256 separated by spaces; nothing else may be. The program in
+# too. INSTALLERS names the Mac package, the MSI and the setup program that
+# must be inside, as NAME=SHA256 separated by spaces; nothing else may be. The program in
 # dist/single for this machine, if there is one, must serve them.
 set -euo pipefail
 pub=$(cat "$1")
@@ -40,10 +40,10 @@ if [ -x "$program" ]; then
 	n=0
 	for want in $installers; do
 		n=$((n + 1))
-		grep -qxE "(Mac package|MSI) ${want%%=*}  ${want#*=}" "$check" ||
+		grep -qxE "(Mac package|MSI|setup program) ${want%%=*}  ${want#*=}" "$check" ||
 			{ cat "$check"; echo "::error::$program does not serve ${want%%=*} with SHA-256 ${want#*=}"; exit 1; }
 	done
-	got=$(grep -cE '^(Mac package|MSI) ' "$check" || true)
-	[ "$got" = "$n" ] || { cat "$check"; echo "::error::$program names $got Mac packages and MSIs, not $n"; exit 1; }
+	got=$(grep -cE '^(Mac package|MSI|setup program) ' "$check" || true)
+	[ "$got" = "$n" ] || { cat "$check"; echo "::error::$program names $got Mac packages, MSIs and setup programs, not $n"; exit 1; }
 	echo "$program serves the $n files that INSTALLERS names"
 fi

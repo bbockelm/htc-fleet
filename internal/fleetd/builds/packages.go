@@ -21,7 +21,7 @@ import (
 )
 
 // PackagesDir is the directory beside the builds that holds packages of
-// htc-zygote, the Mac package and the MSI.
+// htc-zygote, the Mac package, the MSI and the setup program.
 const PackagesDir = "packages"
 
 // The kinds of package.
@@ -30,6 +30,7 @@ const (
 	RPM = release.RPM
 	Pkg = "pkg"
 	MSI = "msi"
+	Exe = "exe" // the setup program for Windows
 )
 
 // Names as nfpm writes them: htc-zygote_1.2.3-1_amd64.deb and
@@ -160,13 +161,16 @@ func (s *Set) MacPackage(trusted []*mldsa.PublicKey) (*Package, error) {
 	return p, nil
 }
 
-// Installer returns the Mac package or the MSI of that file name in the
-// directory PackagesDir beside the builds, if its SHA-256 is sum. It is nil
-// if there is none.
+// Installer returns the Mac package, the MSI or the setup program of that
+// file name in the directory PackagesDir beside the builds, if its SHA-256 is
+// sum. It is nil if there is none.
 func (s *Set) Installer(name, sum string) (*Package, error) {
 	format, arch := Pkg, "arm64"
-	if strings.HasSuffix(name, ".msi") {
+	switch {
+	case strings.HasSuffix(name, ".msi"):
 		format, arch = MSI, "amd64"
+	case strings.HasSuffix(name, ".exe"):
+		format, arch = Exe, "amd64"
 	}
 	p, err := s.besideBuilds(name)
 	switch {
@@ -264,6 +268,8 @@ func (p *Package) ContentType() string {
 		return "application/octet-stream"
 	case MSI:
 		return "application/x-msi"
+	case Exe:
+		return "application/vnd.microsoft.portable-executable"
 	}
 	return "application/x-rpm"
 }

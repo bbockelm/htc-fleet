@@ -186,7 +186,7 @@ The service has an ML-DSA-87 key of its own, `C:\ProgramData\htc-fleet\state\rep
 
 ## Enrolling
 
-htc-zygote in the distribution enrolls as on Linux, with the device flow. `htc-wsl enroll` shows the address and the code; addresses that are not under `FLEETD_URL` are replaced. For machines that IT installs, `htc-wsl key` prints the thumbprint for fleetd's [lists of known machines](../../docs/fleetd.md#lists-of-known-machines). The service passes Windows' serial number, model and host name to the distribution in `/run/htc-wsl/machine`, and htc-zygote reports them.
+htc-zygote in the distribution enrolls as on Linux, with the device flow. `htc-wsl enroll` shows the address and the code; addresses that are not under `FLEETD_URL` are replaced. `htc-wsl connect` first waits for the distribution, as the one-line installer does, and then, if the PC is not enrolled, enrolls it and opens the address in the browser of the person at the screen; the setup program runs it. For machines that IT installs, `htc-wsl key` prints the thumbprint for fleetd's [lists of known machines](../../docs/fleetd.md#lists-of-known-machines). The service passes Windows' serial number, model and host name to the distribution in `/run/htc-wsl/machine`, and htc-zygote reports them.
 
 ## Installing
 
@@ -207,7 +207,7 @@ In an administrator's PowerShell:
 irm https://fleet.example.org/install.ps1 | iex
 ```
 
-fleetd serves `install.ps1` (`installer/install.ps1.in`, filled in by `installer.RenderWindows`) with its address, its release keys, and the MSI's address and SHA-256 in it. The script takes no arguments. It
+fleetd serves `install.ps1` (`installer/install.ps1.in`, filled in by `installer.RenderWindows`) with its address, its release keys, and the MSI's address and SHA-256 in it. The script takes no arguments. Steps 1 to 4 are `installer/wsl.ps1`, which the setup program runs too. It
 
 1. prints "Checking Windows and WSL." and checks that it runs as an administrator, on Windows build 22621 or later, x64;
 2. stops if the hypervisor does not run and the firmware says that virtualization is off (`Win32_ComputerSystem.HypervisorPresent`, `Win32_Processor.VirtualizationFirmwareEnabled`);
@@ -222,6 +222,22 @@ It does not throw or exit: when it fails it prints why in red and sets `$LASTEXI
 When `wsl --import` fails, the service looks at what could have kept WSL from `htc-fleet`: whether WSL is installed for every account, for whom the Store's package is registered (`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore`), WSL's policies (`HKLM\SOFTWARE\Policies\WSL`), whether `htc-fleet` can read the root file system and write in `wsl`, whose files are in `wsl`, and controlled folder access. It gives `htc-fleet` back its access to `wsl` and the root file system and tries once more if that was missing, logs what it found, and puts the cause in plain words in `Problem`, and what to do in `What to do`, of `htc-wsl status` (`windows/wsl/importcheck.go`).
 
 Running it again upgrades.
+
+### The setup program
+
+`htc-fleet-setup-VERSION-x64-unsigned.exe` is a WiX 5 bundle (`windows/msi/htc-fleet-setup.wxs`) with WiX's standard window (`windows/msi/setup-theme.xml`). It is the same file for every fleet: its first page asks for the fleet's address, which the fleet's page for adding a Windows PC shows, and the release keys are the build's (`keys/ci.pub` and `keys/offline.pub`), as in the Mac package; either may endorse a fleet's own key. Silently:
+
+```
+htc-fleet-setup-1.2.3-x64-unsigned.exe SERVICE=https://fleet.example.org /quiet /norestart /log setup.log
+htc-fleet-setup-1.2.3-x64-unsigned.exe /uninstall /quiet
+```
+
+It refuses to start before Windows build 22621 ("Windows 10 cannot run it") and on processors that are not x64. Windows asks for an administrator once. Its chain:
+
+1. `htc-wsl prepare`, from a copy of `htc-wsl.exe` in the bundle, on each install. It checks the address (https, a host and a path, nothing to quote), or with none that the PC already has `00-install.conf`, then runs `installer/prepare.ps1.in`, steps 1 to 4 of the one-line installer, in Windows PowerShell. It exits with 3010 when Windows must restart; setup then restarts Windows, or with `/norestart` leaves that to the person, and carries on after the next sign-in of an administrator. When it stops, it says why in a message box while the window shows, and in its log, `NAME_000_Prepare.log` beside setup's `NAME.log`.
+2. The MSI, with `FLEETD_URL` and `FLEET_RELEASE_KEYS` if an address was given; without one the PC keeps its settings, which is how a new setup program upgrades. Settings, Apps lists HTC Fleet once, for the setup program (`ARPSYSTEMCOMPONENT`).
+
+Its last page has "Connect this PC", which runs `htc-wsl connect` as an administrator in a console window, from the path that the MSI writes to `HKLM\SOFTWARE\HTC Fleet`, `Program`. Microsoft's WSL comes from where the one-line installer gets it: `wsl --install`, and WSL's latest release on GitHub. The setup program is not signed yet; `windows/msi/build.ps1` marks where signing goes: `htc-wsl.exe`, the MSI, the bundle's engine (`wix burn detach` and `reattach`), then the bundle. `htc-fleetd` serves the setup program of its release beside the MSI, at `/download/packages/NAME`, and the Add a machine page offers it for download, with the fleet's address to paste and the silent command line.
 
 ### The package
 
@@ -245,6 +261,7 @@ Uninstalling, but not upgrading, runs `htc-wsl unregister` before the service st
 | `pause`, `resume` | As `htc-zygote pause` and `resume` |
 | `logs` | The last 200 lines of `htc-wsl`'s log |
 | `enroll`, `key` | As htc-zygote's |
+| `connect` | Waits for the distribution, then enrolls the PC and opens the page for the code |
 
 Administrators may run all of them; other signed-in users `status`, and `pause` and `resume` while `ZYGOTE_WSL_USERS_MAY_PAUSE` is `True`. There is no tray icon. One command runs at a time; a second gets "one command at a time". A command that is stopped, or whose console closes, stops in the distribution too. Owners' documentation: [Windows PCs](../../docs/windows.md).
 
@@ -298,10 +315,10 @@ To find out on a Windows 11 PC, in this order:
 
 | | Where | Covers |
 |---|---|---|
-| `go test ./windows/... ./installer/` | any machine | settings, the files `htc-wsl` writes, the report format, the owner, Windows' routes, the link, the service against the real link over pipes (restarts, commands, distress), `install.ps1`'s filling in |
+| `go test ./windows/... ./installer/` | any machine | settings, the files `htc-wsl` writes, the report format, the owner, Windows' routes, the link, the service against the real link over pipes (restarts, commands, distress), `install.ps1`'s filling in, the setup program's address check, wait and address of the code |
 | `python3 -m unittest discover tests` in `spark` | any machine | `watch`, `firewall`, `guard`, `owner-probe` and `tools/release` with `/run/htc-wsl` |
 | `GOOS=windows` vet and golangci-lint | any machine | that the Windows code builds and lints |
-| `.github/workflows/windows.yml` | `windows-2025` | the Go tests on Windows, `winsvc`'s calls into Windows among them; `make windows`; the MSI; `irm .../install.ps1 \| iex` from a local server with WSL already there; the service importing the distribution and starting `wsl.exe` as `htc-fleet`; the link's reports; htc-zygote installed in the distribution, running, with the service's address; `htc-wsl enroll` started and stopped twice; restarting the service; uninstalling, and that nothing stays |
+| `.github/workflows/windows.yml` | `windows-2025` | the Go tests on Windows, `winsvc`'s calls into Windows among them; `make windows`; the MSI; `irm .../install.ps1 \| iex` from a local server with WSL already there; the service importing the distribution and starting `wsl.exe` as `htc-fleet`; the link's reports; htc-zygote installed in the distribution, running, with the service's address; `htc-wsl enroll` started and stopped twice; restarting the service; uninstalling, and that nothing stays. The setup program, in a job beside it: an http address refused before anything is installed; `/quiet` with `SERVICE`; the settings with that address and the build's keys; one entry in Settings, Apps; `htc-wsl connect` waiting and asking the service; uninstalling with `/uninstall`, and that nothing stays |
 | `e2e/wsl`, in `.github/workflows/windows.yml` | `windows-2025`, on `main` and on pull requests that touch the Windows side | the MSI installed with the address of a test htc-fleetd, which runs in a WSL distribution of the test's own; `AUTH_SSL_CLIENT_CAFILE` naming the test's certificate authority, and refused while `Users` may change its file; enrolling with `htc-wsl enroll` and the device flow; the latest published `chtc-wsl`, signed with the CI key, assigned by a profile; and, from the service, every component running, the machine's state, its Windows build, host name and pool token, and each field that the machine page's test (`web/src/testdata/machines/wsl.json`) has |
 
-CI does not cover: installing WSL where it is missing and the restart (a hosted runner cannot restart within a job); Windows 11 itself; signed-in users, input, locking and Remote Desktop; sleep and battery; a pool, and jobs; distress reports reaching fleetd (they wait 15 minutes).
+CI does not cover: installing WSL where it is missing and the restart, by either installer (a hosted runner cannot restart within a job); the setup program's window, its message boxes and "Connect this PC" opening the browser; Windows 11 itself; signed-in users, input, locking and Remote Desktop; sleep and battery; a pool, and jobs; distress reports reaching fleetd (they wait 15 minutes).

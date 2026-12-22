@@ -180,13 +180,13 @@ func TestMacPackageLogs(t *testing.T) {
 }
 
 // Files that are neither packages of htc-zygote nor the service's Mac
-// package or MSI are not served.
+// package, MSI or setup program are not served.
 func TestOtherInstallersRefused(t *testing.T) {
 	const name = "htc-mac-v1.2.3.pkg"
 	f := newFleet(t, withMac(builds.ParseMac(name, hexSum("pkg"), true)), beside(map[string]string{
-		name: "pkg", "htc-mac-v1.2.4.pkg": "pkg", "htc-fleet-wsl-v1.2.3-x64-unsigned.msi": "msi",
+		name: "pkg", "htc-mac-v1.2.4.pkg": "pkg", "htc-fleet-wsl-v1.2.3-x64-unsigned.msi": "msi", "htc-fleet-setup-v1.2.3-x64-unsigned.exe": "exe",
 	}))
-	for _, p := range []string{"htc-mac-v1.2.4.pkg", "htc-fleet-wsl-v1.2.3-x64-unsigned.msi", "..%2f" + name} {
+	for _, p := range []string{"htc-mac-v1.2.4.pkg", "htc-fleet-wsl-v1.2.3-x64-unsigned.msi", "htc-fleet-setup-v1.2.3-x64-unsigned.exe", "..%2f" + name} {
 		if resp, _ := fetch(t, f, "GET", api.PackagesPath+p, ""); resp.StatusCode != 404 {
 			t.Errorf("%s: %d", p, resp.StatusCode)
 		}

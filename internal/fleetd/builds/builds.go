@@ -6,7 +6,8 @@
 // the configured directory, the directory a package installs (build tag
 // package_files), and what is compiled in (build tag embed_zygote). Packages of
 // htc-zygote are in the directory PackagesDir beside builds on disk; the Mac
-// package and the MSI are there too, or compiled in with the builds.
+// package, the MSI and the setup program for Windows are there too, or
+// compiled in with the builds.
 package builds
 
 import (

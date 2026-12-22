@@ -1,8 +1,9 @@
 name: Windows
 
 # The Windows side: htc-wsl's tests on Windows, and the real install on a
-# GitHub-hosted Windows Server 2025 runner, which has WSL 2 installed. What
-# this cannot cover is in windows/docs/DESIGN.md, under Tests.
+# GitHub-hosted Windows Server 2025 runner, which has WSL 2 installed, both
+# with the one-line installer and with the setup program. What this cannot
+# cover is in windows/docs/DESIGN.md, under Tests.
 #
 # On main, and on pull requests that touch the Windows side or what runs in
 # its distribution, e2e also installs the package, connects it to a test
@@ -78,9 +79,38 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The MSI and the setup program, once, for the jobs that install them.
+  package:
+    name: Build the MSI and the setup program
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: bin/windows
+      - name: Build them
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
+          windows/msi/build.ps1 -Version 0.0.1 -Setup -Out bin/packages
+          Get-ChildItem bin/packages | Format-Table Name, Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-packages
+          path: |
+            bin/packages/htc-fleet-wsl-0.0.1-x64-unsigned.msi
+            bin/packages/htc-fleet-setup-0.0.1-x64-unsigned.exe
+          if-no-files-found: error
+          retention-days: 7
+
   install:
     name: Install with the one-line installer
-    needs: build
+    needs: package
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -91,7 +121,7 @@ jobs:
           go-version-file: .go-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows
+          name: windows-packages
           path: bin/windows
       - name: What the runner has
         shell: pwsh
@@ -106,13 +136,6 @@ jobs:
           }
           # wsl --status fails when there is no distribution.
           exit 0
-      - name: Build the MSI
-        shell: pwsh
-        run: |
-          dotnet tool install --global wix --version 5.0.2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
-          windows/msi/build.ps1 -Version 0.0.1
       - name: Serve the MSI and install.ps1 from this machine
         shell: pwsh
         run: |
@@ -245,6 +268,139 @@ jobs:
             Get-Content $log | Select-String -Pattern 'error|failed' | Select-Object -Last 50
           }
 
+  # What a person who double-clicks the setup program gets, silently: the
+  # same checks as the one-line installer, the fleet's address and the build's
+  # release keys in the settings, "htc-wsl connect", which "Connect this PC"
+  # runs, and the uninstall through the setup program.
+  setup:
+    name: Install with the setup program
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-packages
+          path: bin/packages
+      - name: An address that is not https stops it before anything is installed
+        shell: pwsh
+        run: |
+          $logs = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\setup"
+          $exe = (Resolve-Path bin/packages/htc-fleet-setup-0.0.1-x64-unsigned.exe).Path
+          $p = Start-Process $exe -Wait -PassThru -ArgumentList 'SERVICE=http://fleet.invalid', '/quiet', '/norestart', '/log', "`"$logs\refused.log`""
+          "setup exited with $($p.ExitCode)"
+          if ($p.ExitCode -eq 0) { throw 'setup accepted an http address' }
+          $said = Get-Content "$logs\refused_*Prepare*.log" -Raw
+          $said
+          if ($said -notmatch 'is not an https address') { throw 'htc-wsl prepare did not say why' }
+          if (Get-Service htc-wsl -ErrorAction SilentlyContinue) { throw 'the service was installed all the same' }
+          exit 0
+      - name: setup.exe SERVICE=https://fleet.invalid /quiet /norestart
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $logs = "$env:RUNNER_TEMP\setup"
+          $exe = (Resolve-Path bin/packages/htc-fleet-setup-0.0.1-x64-unsigned.exe).Path
+          $p = Start-Process $exe -Wait -PassThru -ArgumentList 'SERVICE=https://fleet.invalid', '/quiet', '/norestart', '/log', "`"$logs\install.log`""
+          "setup exited with $($p.ExitCode)"
+          Get-Content "$logs\install_*Prepare*.log"
+          # 3010 would be a restart for WSL, which the runner has.
+          if ($p.ExitCode -ne 0) { throw "setup failed with $($p.ExitCode)" }
+          exit 0
+      - name: Check what was installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $htcWsl = "$env:ProgramFiles\htc-fleet\htc-wsl.exe"
+          (Get-Service htc-wsl).Status
+          net user htc-fleet
+          if ($LASTEXITCODE -ne 0) { throw 'there is no htc-fleet' }
+          # The settings name the fleet that was typed, and the release keys of the build.
+          $conf = Get-Content "$env:ProgramData\htc-fleet\config.d\00-install.conf" -Raw
+          $conf -replace '(ml-dsa-87:.{12})[^,\s]*', '$1...'
+          if ($conf -notmatch '(?m)^FLEETD_URL = https://fleet\.invalid\r?$') { throw 'not the fleet that setup was given' }
+          $keys = @(Get-Content keys/ci.pub, keys/offline.pub | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ', '
+          if (-not $conf.Contains("FLEET_RELEASE_KEYS = $keys")) { throw 'not the release keys of the build' }
+          # Settings, Apps lists the setup program, and not the MSI beside it.
+          $apps = Get-ChildItem HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall | Get-ItemProperty |
+            Where-Object { $_.DisplayName -eq 'HTC Fleet' }
+          $apps | Format-List DisplayName, DisplayVersion, SystemComponent, BundleUpgradeCode, QuietUninstallString
+          if (-not ($apps | Where-Object { "$($_.BundleUpgradeCode)" -match '25F58966-81DE-4696-AEA6-6338902FA2D3' })) { throw 'the setup program is not in Settings, Apps' }
+          if ($apps | Where-Object { -not $_.BundleUpgradeCode -and $_.SystemComponent -ne 1 }) { throw 'the MSI is in Settings, Apps too' }
+          # Where "Connect this PC" finds htc-wsl.exe.
+          $program = (Get-ItemProperty 'HKLM:\SOFTWARE\HTC Fleet').Program
+          if ($program -ne $htcWsl) { throw "the setup program would run $program" }
+          .github/scripts/wait-htc-wsl.ps1
+          $status = & $htcWsl status
+          if (($status -join "`n") -notmatch 'Owner: ') { throw 'no owner report' }
+          exit 0
+      - name: htc-wsl connect waits for the distribution and asks the fleet
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          # There is no such fleet, so it tries again until it is stopped, which
+          # stops the enrollment in the distribution too.
+          $out = "$env:RUNNER_TEMP\connect.txt"
+          $p = Start-Process "$env:ProgramFiles\htc-fleet\htc-wsl.exe" -ArgumentList connect -NoNewWindow -PassThru `
+            -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+          $deadline = (Get-Date).AddMinutes(12)
+          do {
+            Start-Sleep 2
+            $text = (Get-Content $out, "$out.err" -Raw -ErrorAction SilentlyContinue) -join "`n"
+          } until ($text -match 'Trying again' -or $p.HasExited -or (Get-Date) -gt $deadline)
+          $text
+          if ($p.HasExited) { throw "htc-wsl connect ended by itself: $($p.ExitCode)" }
+          Stop-Process -Id $p.Id
+          if ($text -notmatch 'Waiting for the distribution to start') { throw 'it did not wait for the distribution' }
+          if ($text -notmatch 'Trying again') { throw 'it did not try again' }
+          if ($text -notmatch 'fleet\.invalid') { throw 'it did not ask https://fleet.invalid' }
+          .github/scripts/wait-htc-wsl.ps1
+          exit 0
+      - name: Uninstall with the setup program
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path bin/packages/htc-fleet-setup-0.0.1-x64-unsigned.exe).Path
+          $data = "$env:ProgramData\htc-fleet"
+          $sid = (Get-LocalUser htc-fleet).SID.Value
+          $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
+          $userDir = (Get-ItemProperty $profileKey).ProfileImagePath
+          $p = Start-Process $exe -Wait -PassThru -ArgumentList '/uninstall', '/quiet', '/log', "`"$env:RUNNER_TEMP\setup\uninstall.log`""
+          "setup /uninstall exited with $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "setup /uninstall failed with $($p.ExitCode)" }
+          $left = @()
+          if (Get-Service htc-wsl -ErrorAction SilentlyContinue) { $left += 'the service' }
+          if (Get-LocalUser htc-fleet -ErrorAction SilentlyContinue) { $left += 'the account htc-fleet' }
+          if (Test-Path "Registry::HKEY_USERS\$sid") { $left += "the registry of htc-fleet, with the distribution's registration" }
+          if ((Test-Path $profileKey) -or (Test-Path $userDir)) { $left += "the profile $userDir" }
+          if (Test-Path "$env:ProgramFiles\htc-fleet") { $left += "$env:ProgramFiles\htc-fleet" }
+          if (Test-Path $data) { $left += $data }
+          if ((Get-ItemProperty 'HKLM:\SOFTWARE\HTC Fleet' -ErrorAction SilentlyContinue).Program) { $left += 'where the setup program finds htc-wsl.exe' }
+          if (Get-ChildItem HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall | Get-ItemProperty | Where-Object { $_.DisplayName -eq 'HTC Fleet' }) {
+            $left += 'HTC Fleet in Settings, Apps'
+          }
+          if ($left) {
+            foreach ($f in 'remove.log', 'unregister.log') {
+              if (Test-Path "$data\log\$f") { "== $f"; Get-Content "$data\log\$f" }
+            }
+            throw "still there: $($left -join ', ')"
+          }
+          exit 0
+      - name: Logs
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path "$env:ProgramData\htc-fleet\log\htc-wsl.log") {
+            "== htc-wsl.log"
+            Get-Content "$env:ProgramData\htc-fleet\log\htc-wsl.log" | Select-Object -Last 100
+          }
+          foreach ($log in Get-ChildItem "$env:RUNNER_TEMP\setup" -Filter *.log -ErrorAction SilentlyContinue) {
+            "== $($log.Name)"
+            if ($log.Name -match 'Prepare') { Get-Content $log.FullName; continue }
+            Get-Content $log.FullName | Select-String -Context 10, 2 -Pattern 'return value 3' | Select-Object -First 5
+            Get-Content $log.FullName | Select-String -Pattern 'error|failed|Applied execute package|exit code' | Select-Object -Last 50
+          }
+
   # Whether e2e runs: always but on pull requests, and on those only when
   # they touch the Windows side or what runs in its distribution.
   changes:
@@ -305,7 +461,7 @@ jobs:
 
   e2e:
     name: Enroll with a test htc-fleetd and run chtc-wsl
-    needs: [changes, build, service]
+    needs: [changes, package, service]
     if: needs.changes.outputs.e2e == 'true'
     runs-on: windows-2025
     timeout-minutes: 75
@@ -317,19 +473,12 @@ jobs:
           go-version-file: .go-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows
+          name: windows-packages
           path: bin/windows
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: e2e-service
           path: bin/e2e
-      - name: Build the MSI
-        shell: pwsh
-        run: |
-          dotnet tool install --global wix --version 5.0.2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
-          windows/msi/build.ps1 -Version 0.0.1
       # The release that PCs run, as the newest release of htc-fleet that has
       # it attached, signed with keys/ci.pub. A release still being built has
       # no assets yet.

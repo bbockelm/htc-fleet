@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The setup program's window: WiX's HyperlinkTheme.xml, with the fleet's
+  address on the first page and "Connect this PC" on the last. The Editbox
+  SERVICE sets the bundle's variable SERVICE, which SERVICE=URL on the command
+  line fills in.
+-->
+<Theme xmlns="http://wixtoolset.org/schemas/v4/thmutil">
+    <Font Id="0" Height="-12" Weight="500" Foreground="windowtext" Background="window">Segoe UI</Font>
+    <Font Id="1" Height="-24" Weight="500" Foreground="windowtext">Segoe UI</Font>
+    <Font Id="2" Height="-22" Weight="500" Foreground="graytext">Segoe UI</Font>
+    <Font Id="3" Height="-12" Weight="500" Foreground="windowtext" Background="window">Segoe UI</Font>
+    <Font Id="4" Height="-12" Weight="500" Foreground="graytext" Background="window">Segoe UI</Font>
+
+    <Window Width="485" Height="320" HexStyle="100a0000" FontId="0" Caption="#(loc.Caption)">
+        <Label X="11" Y="11" Width="-11" Height="40" FontId="1" Visible="yes" DisablePrefix="yes">#(loc.Title)</Label>
+
+        <Page Name="Help">
+            <Label X="11" Y="60" Width="-11" Height="30" FontId="2" DisablePrefix="yes">#(loc.HelpHeader)</Label>
+            <Label X="11" Y="95" Width="-11" Height="-35" FontId="3" DisablePrefix="yes">To install without this window:&#xA;    htc-fleet-setup.exe SERVICE=https://fleet.example.org /quiet /norestart /log setup.log&#xA;To remove HTC Fleet:&#xA;    htc-fleet-setup.exe /uninstall /quiet&#xA;&#xA;With /norestart, Windows does not restart by itself when WSL needs it; setup carries on after the next restart, once an administrator signs in.</Label>
+            <Button Name="HelpCloseButton" X="-11" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">
+                <Text>#(loc.HelpCloseButton)</Text>
+                <CloseWindowAction />
+            </Button>
+        </Page>
+        <Page Name="Loading">
+            <Label X="11" Y="60" Width="-11" Height="30" FontId="2" DisablePrefix="yes" Visible="no" Name="CheckingForUpdatesLabel" />
+        </Page>
+        <Page Name="Install">
+            <Label X="11" Y="60" Width="-11" Height="30" FontId="2" DisablePrefix="yes">Lend this PC to a fleet</Label>
+            <Label X="11" Y="95" Width="-11" Height="51" FontId="3" DisablePrefix="yes">HTC Fleet runs a fleet's jobs on this PC while nobody uses it, in a WSL distribution of its own. Setup installs WSL if this PC needs it; Windows may then restart once, and setup carries on after you sign in.</Label>
+            <Label X="11" Y="152" Width="-11" Height="17" FontId="3" DisablePrefix="yes">The fleet's address:</Label>
+            <Editbox Name="SERVICE" X="11" Y="172" Width="-11" Height="21" TabStop="yes" FontId="3" />
+            <Label X="11" Y="198" Width="-11" Height="34" FontId="4" DisablePrefix="yes">It is on the fleet's page for adding a Windows PC. To upgrade, leave it empty: the PC keeps its fleet.</Label>
+            <Button Name="InstallButton" X="-91" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">#(loc.InstallInstallButton)</Button>
+            <Button Name="InstallCancelButton" X="-11" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">
+                <Text>#(loc.InstallCancelButton)</Text>
+                <CloseWindowAction />
+            </Button>
+        </Page>
+        <Page Name="Progress">
+            <Label X="11" Y="60" Width="-11" Height="30" FontId="2" DisablePrefix="yes">#(loc.ProgressHeader)</Label>
+            <Label X="11" Y="101" Width="70" Height="17" FontId="3" DisablePrefix="yes">#(loc.ProgressLabel)</Label>
+            <Label Name="OverallProgressPackageText" X="85" Y="101" Width="-11" Height="17" FontId="3" DisablePrefix="yes">#(loc.OverallProgressPackageText)</Label>
+            <Progressbar Name="OverallCalculatedProgressbar" X="11" Y="123" Width="-11" Height="15" />
+            <Button Name="ProgressCancelButton" X="-11" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">#(loc.ProgressCancelButton)</Button>
+        </Page>
+        <Page Name="Modify">
+            <Label X="11" Y="60" Width="-11" Height="30" FontId="2" DisablePrefix="yes">HTC Fleet is installed</Label>
+            <Label X="11" Y="95" Width="-11" Height="51" FontId="3" DisablePrefix="yes">Uninstall removes the WSL distribution, its jobs and its settings. WSL stays.</Label>
+            <Button Name="RepairButton" X="-171" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0" HideWhenDisabled="yes">#(loc.ModifyRepairButton)</Button>
+            <Button Name="UninstallButton" X="-91" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">#(loc.ModifyUninstallButton)</Button>
+            <Button Name="ModifyCancelButton" X="-11" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">
+                <Text>#(loc.ModifyCancelButton)</Text>
+                <CloseWindowAction />
+            </Button>
+        </Page>
+        <Page Name="Success">
+            <Label X="11" Y="60" Width="-11" Height="30" FontId="2" DisablePrefix="yes">
+                <Text>#(loc.SuccessHeader)</Text>
+                <Text Condition="WixBundleAction = 3 OR WixBundleAction = 4">HTC Fleet is removed</Text>
+                <Text Condition="WixBundleAction = 6 AND NOT WixStdBARestartRequired">HTC Fleet is installed</Text>
+                <Text Condition="WixBundleAction = 6 AND WixStdBARestartRequired">Windows must restart</Text>
+            </Label>
+            <Label X="11" Y="95" Width="-11" Height="68" FontId="3" DisablePrefix="yes" VisibleCondition="WixBundleAction = 6 AND NOT WixStdBARestartRequired">Next, connect this PC to the fleet. A window waits for the PC to be ready, which takes a few minutes the first time, then opens the fleet's page in your browser: sign in there and check that it shows the same code.</Label>
+            <Button Name="LaunchButton" X="-91" Y="-11" Width="120" Height="23" TabStop="yes" FontId="0" HideWhenDisabled="yes">&amp;Connect this PC</Button>
+            <Label X="-11" Y="-51" Width="400" Height="34" FontId="3" DisablePrefix="yes" VisibleCondition="WixStdBARestartRequired">
+                <Text>Windows must restart to finish. Setup carries on after you sign in again.</Text>
+                <Text Condition="WixBundleAction = 3 OR WixBundleAction = 4">#(loc.SuccessUninstallRestartText)</Text>
+            </Label>
+            <Button Name="SuccessRestartButton" X="-91" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0" HideWhenDisabled="yes">#(loc.SuccessRestartButton)</Button>
+            <Button Name="SuccessCloseButton" X="-11" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">
+                <Text>#(loc.SuccessCloseButton)</Text>
+                <CloseWindowAction />
+            </Button>
+        </Page>
+        <Page Name="Failure">
+            <Label X="11" Y="60" Width="-11" Height="30" FontId="2" DisablePrefix="yes">
+                <Text>#(loc.FailureHeader)</Text>
+                <Text Condition="WixBundleAction = 3 OR WixBundleAction = 4">#(loc.FailureUninstallHeader)</Text>
+                <Text Condition="WixBundleAction = 6">#(loc.FailureInstallHeader)</Text>
+            </Label>
+            <Hypertext Name="FailureLogFileLink" X="11" Y="101" Width="-11" Height="42" FontId="3" TabStop="yes" HideWhenDisabled="yes">#(loc.FailureHyperlinkLogText)</Hypertext>
+            <Hypertext Name="FailureMessageText" X="22" Y="143" Width="-11" Height="51" FontId="3" TabStop="yes" HideWhenDisabled="yes" />
+            <Label X="-11" Y="-51" Width="400" Height="34" FontId="3" DisablePrefix="yes" VisibleCondition="WixStdBARestartRequired">#(loc.FailureRestartText)</Label>
+            <Button Name="FailureRestartButton" X="-91" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0" HideWhenDisabled="yes">#(loc.FailureRestartButton)</Button>
+            <Button Name="FailureCloseButton" X="-11" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">
+                <Text>#(loc.FailureCloseButton)</Text>
+                <CloseWindowAction />
+            </Button>
+        </Page>
+    </Window>
+</Theme>

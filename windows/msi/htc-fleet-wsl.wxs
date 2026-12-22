@@ -28,6 +28,8 @@
           </ServiceInstall>
           <ServiceControl Id="ServiceStart" Name="htc-wsl" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
           <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" />
+          <!-- Where the setup program finds htc-wsl.exe, to run "htc-wsl connect" as an administrator at its end. -->
+          <RegistryValue Root="HKLM" Key="SOFTWARE\HTC Fleet" Name="Program" Type="string" Value="[#HtcWsl]" />
         </Component>
         <Component Id="RootFS" Bitness="always64">
           <File Id="RootFS" Source="$(BinDir)\htc-fleet-wsl.tar.gz" KeyPath="yes" />

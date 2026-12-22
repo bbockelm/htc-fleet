@@ -122,3 +122,53 @@ func TestWindowsPackage(t *testing.T) {
 		none(t, newFleet(t, with(name, true, map[string]string{name: body})...), "settings")
 	})
 }
+
+// The setup program is offered beside the MSI, and signed with it.
+func TestWindowsSetupProgram(t *testing.T) {
+	const body = "the MSI"
+	sum := hexSum(body)
+	const msi, exe, exeBody = "htc-fleet-wsl-v1.2.3-x64.msi", "htc-fleet-setup-v1.2.3-x64.exe", "the setup program"
+	withSetup := func(name string, files map[string]string) []func(*fleet) {
+		return []func(*fleet){func(f *fleet) {
+			f.opts.windows = builds.ParseWindows(msi, sum, true).WithSetup(builds.ParseWindowsSetup(name, hexSum(exeBody)))
+		}, beside(files), withHTTPS}
+	}
+	f := newFleet(t, withSetup(exe, map[string]string{msi: body, exe: exeBody})...)
+	want := webSetup{Name: exe, SHA256: hexSum(exeBody), URL: "https://fleet.example.org" + api.PackagesPath + exe}
+	v, m, st := windowsSeen(t, f)
+	for _, got := range []*webWindows{v, m, st} {
+		if got == nil || !got.Signed || got.Setup == nil || *got.Setup != want {
+			t.Errorf("got %+v, want the setup program %+v", got, want)
+		}
+	}
+	resp, got := fetch(t, f, "GET", api.PackagesPath+exe, "")
+	if resp.StatusCode != 200 || got != exeBody || resp.Header.Get("ETag") != `"`+hexSum(exeBody)+`"` ||
+		resp.Header.Get("Content-Type") != "application/vnd.microsoft.portable-executable" ||
+		resp.Header.Get("Content-Disposition") != `attachment; filename="`+exe+`"` {
+		t.Errorf("download: %d %q %v", resp.StatusCode, got, resp.Header)
+	}
+
+	// An unsigned setup program makes the installation one for staff.
+	const unsigned = "htc-fleet-setup-v1.2.3-x64-unsigned.exe"
+	f = newFleet(t, withSetup(unsigned, map[string]string{msi: body, unsigned: exeBody})...)
+	if v, m, st := windowsSeen(t, f); v != nil || m != nil || st == nil || st.Signed || st.Setup == nil || st.Setup.Name != unsigned {
+		t.Errorf("unsigned: %+v %+v %+v", v, m, st)
+	}
+
+	// Without its file, or with another, the MSI is offered alone.
+	for _, files := range []map[string]string{{msi: body}, {msi: body, exe: "another program"}} {
+		f := newFleet(t, withSetup(exe, files)...)
+		if v, _, _ := windowsSeen(t, f); v == nil || v.Setup != nil {
+			t.Errorf("%v: %+v", files, v)
+		}
+		if resp, _ := fetch(t, f, "GET", api.PackagesPath+exe, ""); resp.StatusCode != 404 {
+			t.Errorf("%v: download: %d", files, resp.StatusCode)
+		}
+	}
+
+	// Without the MSI, neither is offered.
+	f = newFleet(t, withSetup(exe, map[string]string{exe: exeBody})...)
+	if resp, _ := fetch(t, f, "GET", api.PackagesPath+exe, ""); resp.StatusCode != 404 {
+		t.Errorf("without the MSI: download: %d", resp.StatusCode)
+	}
+}

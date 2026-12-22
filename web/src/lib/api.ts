@@ -42,9 +42,18 @@ export interface MacPackage {
   signed: boolean;
 }
 
-// WindowsPackage is htc-fleet for Windows, which the command install installs.
+// WindowsPackage is htc-fleet for Windows: the MSI, which the command
+// install installs, and the setup program around it, if the service has one.
 export interface WindowsPackage extends MacPackage {
   install: string;
+  setup?: WindowsSetup;
+}
+
+// WindowsSetup is the setup program for Windows PCs, signed when the MSI is.
+export interface WindowsSetup {
+  name: string;
+  sha256: string;
+  url: string;
 }
 
 // ZygotePackage is htc-zygote as a package that machines may install.

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/bbockelm/htc-fleet/windows/service"
+	"github.com/bbockelm/htc-fleet/windows/setup"
 	"github.com/bbockelm/htc-fleet/windows/winsvc"
 )
 
@@ -29,6 +30,10 @@ func run(command string, args []string) int {
 		err = winsvc.Unregister(context.Background(), os.Stdout)
 	case command == "remove" && len(args) == 0:
 		err = winsvc.Remove(context.Background(), os.Stdout)
+	case command == "prepare":
+		return setup.Prepare(args)
+	case command == "connect":
+		return setup.Connect(args)
 	case command == "wsl-flags":
 		err = winsvc.WSLFlags()
 	case slices.Contains(service.Controls, command) && len(args) == 0:

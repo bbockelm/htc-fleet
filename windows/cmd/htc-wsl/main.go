@@ -16,6 +16,10 @@ const usage = `usage: htc-wsl COMMAND
   pause, resume     stop and start lending the PC
   enroll, key       as htc-zygote's
   logs              the end of htc-wsl's log
+  connect           wait for the distribution, then connect the PC to its fleet
+
+  prepare [-service URL] [-log FILE] [-ui LEVEL]
+                    check Windows and install WSL (the setup program runs it)
 
   service           run as the Windows service
   session           run as a session's helper (the service starts it)
