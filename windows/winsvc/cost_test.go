@@ -19,11 +19,6 @@ func TestNetworkCost(t *testing.T) {
 	cost, err := networkCost()
 	if err != nil {
 		describeNetworkListManager(t)
-	}
-	if errors.Is(err, syscall.Errno(windows.REGDB_E_CLASSNOTREG)) {
-		t.Skip("this Windows has no Network List Manager:", err)
-	}
-	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("cost %#x", cost)
@@ -32,8 +27,19 @@ func TestNetworkCost(t *testing.T) {
 	}
 }
 
+func hresult(err error) string {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return fmt.Sprintf("%#x %v", uint32(errno), err)
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return "S_OK"
+}
+
 // describeNetworkListManager logs what can be seen of the class and its
-// service.
+// service, and what each way of reaching INetworkCostManager answers.
 func describeNetworkListManager(t *testing.T) {
 	t.Helper()
 	key := `CLSID\` + clsidNetworkListManager.String()
@@ -45,7 +51,16 @@ func describeNetworkListManager(t *testing.T) {
 		}
 		def, _, derr := k.GetStringValue("")
 		appID, _, aerr := k.GetStringValue("AppID")
-		t.Logf(`HKCR\%s%s: (default) %q %v, AppID %q %v`, key, sub, def, derr, appID, aerr)
+		model, _, merr := k.GetStringValue("ThreadingModel")
+		t.Logf(`HKCR\%s%s: (default) %q %v, AppID %q %v, ThreadingModel %q %v`, key, sub, def, derr, appID, aerr, model, merr)
+		_ = k.Close()
+	}
+	iface := `Interface\` + iidNetworkCostManager.String() + `\ProxyStubClsid32`
+	if k, err := registry.OpenKey(registry.CLASSES_ROOT, iface, registry.QUERY_VALUE); err != nil {
+		t.Logf(`HKCR\%s: %v`, iface, err)
+	} else {
+		v, _, err := k.GetStringValue("")
+		t.Logf(`HKCR\%s: %q %v`, iface, v, err)
 		_ = k.Close()
 	}
 	if m, err := mgr.Connect(); err != nil {
@@ -61,29 +76,37 @@ func describeNetworkListManager(t *testing.T) {
 		}
 		_ = m.Disconnect()
 	}
-	iidNetworkListManager := windows.GUID{Data1: 0xDCB00000, Data2: 0x570F, Data3: 0x4A9B,
-		Data4: [8]byte{0x8D, 0x69, 0x19, 0x9F, 0xDB, 0xA5, 0x72, 0x3B}}
-	for _, iid := range []struct {
+	for _, apartment := range []struct {
 		name string
-		id   *windows.GUID
-	}{{"INetworkCostManager", &iidNetworkCostManager}, {"INetworkListManager", &iidNetworkListManager}} {
-		for _, c := range []struct {
-			name    string
-			context uintptr
-		}{{"CLSCTX_INPROC_SERVER", 0x1}, {"CLSCTX_LOCAL_SERVER", 0x4}, {"CLSCTX_ALL", clsctxAll}} {
-			err := withCOM(func() error {
-				o, err := coCreate(&clsidNetworkListManager, iid.id, c.context)
+		init uint32
+	}{{"STA", windows.COINIT_APARTMENTTHREADED}, {"MTA", windows.COINIT_MULTITHREADED}} {
+		for _, iid := range []struct {
+			name string
+			id   *windows.GUID
+		}{{"INetworkCostManager", &iidNetworkCostManager}, {"INetworkListManager", &iidNetworkListManager}} {
+			for _, c := range []struct {
+				name    string
+				context uintptr
+			}{{"CLSCTX_INPROC_SERVER", 0x1}, {"CLSCTX_LOCAL_SERVER", 0x4}, {"CLSCTX_ALL", clsctxAll}} {
+				var query error
+				err := withCOM(apartment.init, func() error {
+					o, err := coCreate(&clsidNetworkListManager, iid.id, c.context)
+					if err != nil {
+						return err
+					}
+					defer o.release()
+					q, qerr := o.query(&iidNetworkCostManager)
+					if qerr == nil {
+						q.release()
+					}
+					query = qerr
+					return nil
+				})
+				t.Logf("%s: CoCreateInstance(%s, %s): %s", apartment.name, iid.name, c.name, hresult(err))
 				if err == nil {
-					o.release()
+					t.Logf("%s:   QueryInterface(INetworkCostManager): %s", apartment.name, hresult(query))
 				}
-				return err
-			})
-			var errno syscall.Errno
-			hr := "S_OK"
-			if errors.As(err, &errno) {
-				hr = fmt.Sprintf("%#x", uint32(errno))
 			}
-			t.Logf("CoCreateInstance(%s, %s): %s %v", iid.name, c.name, hr, err)
 		}
 	}
 }

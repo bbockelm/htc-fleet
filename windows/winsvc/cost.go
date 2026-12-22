@@ -18,8 +18,11 @@ var (
 	ole32                = windows.NewLazySystemDLL("ole32.dll")
 	procCoCreateInstance = ole32.NewProc("CoCreateInstance")
 
-	// The Network List Manager, and its INetworkCostManager (netlistmgr.h).
+	// The Network List Manager, its INetworkListManager, and its
+	// INetworkCostManager (netlistmgr.idl).
 	clsidNetworkListManager = windows.GUID{Data1: 0xDCB00C01, Data2: 0x570F, Data3: 0x4A9B,
+		Data4: [8]byte{0x8D, 0x69, 0x19, 0x9F, 0xDB, 0xA5, 0x72, 0x3B}}
+	iidNetworkListManager = windows.GUID{Data1: 0xDCB00000, Data2: 0x570F, Data3: 0x4A9B,
 		Data4: [8]byte{0x8D, 0x69, 0x19, 0x9F, 0xDB, 0xA5, 0x72, 0x3B}}
 	iidNetworkCostManager = windows.GUID{Data1: 0xDCB00008, Data2: 0x570F, Data3: 0x4A9B,
 		Data4: [8]byte{0x8D, 0x69, 0x19, 0x9F, 0xDB, 0xA5, 0x72, 0x3B}}
@@ -27,8 +30,8 @@ var (
 
 const clsctxAll = 0x17 // CLSCTX_INPROC_SERVER | CLSCTX_INPROC_HANDLER | CLSCTX_LOCAL_SERVER | CLSCTX_REMOTE_SERVER
 
-// comObject is a COM interface: a pointer to its table of methods, which
-// begins with IUnknown's.
+// comObject is a COM interface: a pointer to its table of methods. Every
+// table begins with IUnknown's; the rest is INetworkCostManager's.
 type comObject struct{ vtbl *costManagerVtbl }
 
 type costManagerVtbl struct {
@@ -40,11 +43,24 @@ func (o *comObject) release() {
 	_, _, _ = syscall.SyscallN(o.vtbl.Release, uintptr(unsafe.Pointer(o)))
 }
 
-// withCOM runs f on a thread of its own in COM's multithreaded apartment.
-func withCOM(f func() error) error {
+// query asks the object for another of its interfaces. The caller releases
+// it.
+func (o *comObject) query(iid *windows.GUID) (*comObject, error) {
+	var q *comObject
+	hr, _, _ := syscall.SyscallN(o.vtbl.QueryInterface, uintptr(unsafe.Pointer(o)), uintptr(unsafe.Pointer(iid)),
+		uintptr(unsafe.Pointer(&q)))
+	if int32(hr) < 0 || q == nil { //nolint:gosec // an HRESULT
+		return nil, syscall.Errno(hr)
+	}
+	return q, nil
+}
+
+// withCOM runs f on a thread of its own in a COM apartment:
+// windows.COINIT_APARTMENTTHREADED or windows.COINIT_MULTITHREADED.
+func withCOM(apartment uint32, f func() error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	switch err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED); {
+	switch err := windows.CoInitializeEx(0, apartment); {
 	case err == nil, errors.Is(err, syscall.Errno(windows.S_FALSE)):
 		defer windows.CoUninitialize()
 	case errors.Is(err, syscall.Errno(windows.RPC_E_CHANGED_MODE)):
@@ -67,13 +83,28 @@ func coCreate(clsid, iid *windows.GUID, context uintptr) (*comObject, error) {
 	return o, nil
 }
 
+// costManager makes a Network List Manager and asks it for its
+// INetworkCostManager. The caller releases it.
+func costManager() (*comObject, error) {
+	list, err := coCreate(&clsidNetworkListManager, &iidNetworkListManager, clsctxAll)
+	if err != nil {
+		return nil, fmt.Errorf("the Network List Manager: %w", err)
+	}
+	defer list.release()
+	m, err := list.query(&iidNetworkCostManager)
+	if err != nil {
+		return nil, fmt.Errorf("the Network List Manager's costs: %w", err)
+	}
+	return m, nil
+}
+
 // networkCost is the cost of the PC's connections as a whole, as
 // NLM_CONNECTION_COST flags.
 func networkCost() (cost uint32, err error) {
-	err = withCOM(func() error {
-		m, err := coCreate(&clsidNetworkListManager, &iidNetworkCostManager, clsctxAll)
+	err = withCOM(windows.COINIT_APARTMENTTHREADED, func() error {
+		m, err := costManager()
 		if err != nil {
-			return fmt.Errorf("the Network List Manager: %w", err)
+			return err
 		}
 		defer m.release()
 		// With no address, the cost of the machine's connections as a whole.
