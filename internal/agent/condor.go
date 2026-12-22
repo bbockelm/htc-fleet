@@ -53,6 +53,7 @@ const (
 	knobCAFile         = "AUTH_SSL_CLIENT_CAFILE"
 	knobImages         = "ZYGOTE_ALLOWED_IMAGES"
 	knobDockerSocket   = "ZYGOTE_ALLOW_DOCKER_SOCKET"
+	knobDockerJobs     = "ZYGOTE_ALLOW_DOCKER_JOBS"
 	knobHostPID        = "ZYGOTE_ALLOW_HOST_PID"
 	knobHostNetwork    = "ZYGOTE_ALLOW_HOST_NETWORK"
 	knobGPUs           = "ZYGOTE_ALLOW_GPUS"
@@ -77,13 +78,13 @@ const (
 )
 
 // Knobs are the settings, in the order that status lists them.
-var Knobs = []string{knobURL, knobReleaseKeys, knobCAFile, knobImages, knobDockerSocket, knobHostPID, knobHostNetwork, knobGPUs,
+var Knobs = []string{knobURL, knobReleaseKeys, knobCAFile, knobImages, knobDockerSocket, knobDockerJobs, knobHostPID, knobHostNetwork, knobGPUs,
 	knobCgroups, knobProfiles, knobCapabilities, knobDevices, knobBinds, knobWritableBinds, knobNetworkDrivers,
 	knobIsolation, knobOpenNets, knobPrograms, knobConfigDirs, knobEnvironment, knobUsers, knobCondorSettings, knobCondorExprs,
 	knobSelfUpdate, knobSendLogs, knobLogBuffer}
 
 // policyKnobs are the knobs that make the allow policy.
-var policyKnobs = []string{knobImages, knobDockerSocket, knobHostPID, knobHostNetwork, knobGPUs, knobCgroups, knobProfiles,
+var policyKnobs = []string{knobImages, knobDockerSocket, knobDockerJobs, knobHostPID, knobHostNetwork, knobGPUs, knobCgroups, knobProfiles,
 	knobCapabilities, knobDevices, knobBinds, knobWritableBinds, knobNetworkDrivers, knobIsolation, knobOpenNets, knobPrograms,
 	knobConfigDirs, knobEnvironment, knobUsers, knobCondorSettings, knobCondorExprs}
 
@@ -271,7 +272,7 @@ func (c *Config) fromConf(cc *condorconfig.Config) error {
 // scalarKnobs are the settings that are True or False, or a number. As in
 // HTCondor, an empty value of one is its default; an empty list is a list of
 // nothing.
-var scalarKnobs = []string{knobDockerSocket, knobHostPID, knobHostNetwork, knobGPUs, knobCgroups, knobProfiles, knobIsolation,
+var scalarKnobs = []string{knobDockerSocket, knobDockerJobs, knobHostPID, knobHostNetwork, knobGPUs, knobCgroups, knobProfiles, knobIsolation,
 	knobSelfUpdate, knobSendLogs, knobLogBuffer}
 
 // builtInValues are the values of defaults.conf.
@@ -369,7 +370,7 @@ func policyFrom(get func(string) string) (*Policy, error) {
 		p.Images = []string{}
 	}
 	var errs []error
-	for name, f := range map[string]*bool{knobDockerSocket: &p.DockerSocket, knobHostPID: &p.HostPID, knobHostNetwork: &p.HostNetwork,
+	for name, f := range map[string]*bool{knobDockerSocket: &p.DockerSocket, knobDockerJobs: &p.DockerJobs, knobHostPID: &p.HostPID, knobHostNetwork: &p.HostNetwork,
 		knobGPUs: &p.GPUs, knobCgroups: &p.WritableCgroups, knobProfiles: &p.CustomProfiles, knobIsolation: &p.Isolation.Required} {
 		var err error
 		*f, err = knobBool(name, get(name))
@@ -416,6 +417,7 @@ func policyConf(p *Policy) [][2]string {
 	return [][2]string{
 		{knobImages, strings.Join(p.Images, ", ")},
 		{knobDockerSocket, tf(p.DockerSocket)},
+		{knobDockerJobs, tf(p.DockerJobs)},
 		{knobHostPID, tf(p.HostPID)},
 		{knobHostNetwork, tf(p.HostNetwork)},
 		{knobGPUs, tf(p.GPUs)},

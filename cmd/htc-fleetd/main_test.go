@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/mldsa"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -10,8 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/bbockelm/htc-fleet/release"
 )
 
 func TestHealthcheck(t *testing.T) {
@@ -159,5 +163,54 @@ func TestConvertConfigArgs(t *testing.T) {
 	}
 	if err := run([]string{"convert-config", filepath.Join(t.TempDir(), "none.json")}); err == nil {
 		t.Error("converted a file that is not there")
+	}
+}
+
+// The check of a commit warns of an endorsement in use that expires soon, and
+// of a release that cannot be sent because its endorsement expired.
+func TestCheckEndorsementWarnings(t *testing.T) {
+	root, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleetKey, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	en := &release.Endorsement{Format: release.EndorsementFormat, Key: release.FormatPublicKey(fleetKey.PublicKey()), Names: []string{"r"},
+		Issued: now.Add(-time.Hour), Expires: now.Add(10 * 24 * time.Hour)}
+	endorsement, err := release.SignEndorsement(en, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &release.Release{Format: 1, Name: "r", Version: "1",
+		Components: []release.Component{{Name: "c", Image: "example.org/x@sha256:" + strings.Repeat("0", 64), Network: "none"}}}
+	signed, err := release.Sign(r, fleetKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	for name, v := range map[string]any{"releases/r.json": signed, "endorsements/fleet.json": endorsement} {
+		if files[name], err = json.Marshal(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const fleet = "https://fleet.example.org"
+	snap, err := fleetrepo.ParseFor("c", files, []*mldsa.PublicKey{root.PublicKey()}, fleet, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Join(endorsementLines(snap, fleet, now), "\n")
+	if !strings.Contains(lines, "warning: the endorsement of key "+release.KeyID(fleetKey.PublicKey())+" expires on") {
+		t.Errorf("soon:\n%s", lines)
+	}
+	later := now.Add(20 * 24 * time.Hour)
+	if snap, err = fleetrepo.ParseFor("c", files, []*mldsa.PublicKey{root.PublicKey()}, fleet, later); err != nil {
+		t.Fatalf("after it expired: %v", err)
+	}
+	lines = strings.Join(endorsementLines(snap, fleet, later), "\n")
+	if !strings.Contains(lines, "warning: releases/r.json: release r 1 cannot be sent to machines") {
+		t.Errorf("expired:\n%s", lines)
 	}
 }

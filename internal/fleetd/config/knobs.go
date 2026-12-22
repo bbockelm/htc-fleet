@@ -76,7 +76,7 @@ var (
 		"Accept webhooks of GitHub or GitLab at /webhook/git, with this secret.")
 
 	knobReleaseKeys = condorconfig.DefineList("FLEET_RELEASE_KEYS", nil, condorconfig.Startup,
-		"Public keys that may sign: file names, or the keys themselves. Required.")
+		"Public keys that may sign releases, updates and endorsements: file names, or the keys themselves. Required.")
 
 	knobPoolTokens = condorconfig.DefineBool("FLEETD_POOL_TOKENS", false, condorconfig.Startup,
 		"Give machines HTCondor IDTOKENs.")

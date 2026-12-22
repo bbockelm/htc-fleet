@@ -243,6 +243,9 @@ func (s *Server) describe(h *store.Host, a *assignment) webState {
 		return webState{"distress", "bad", "Windows reported a problem: " + distressed(h).Problem}
 	case a == nil:
 		return webState{"unknown", "busy", "There is no valid configuration yet. The machine keeps running its current software."}
+	case h.Stopped != "" && !a.ok():
+		return webState{"stopped", "bad", "Nothing runs: " + h.Stopped + ". It runs again when it can be sent its profile's release, which " +
+			"cannot be sent now: " + a.why() + "."}
 	case !a.fits():
 		return webState{"attention", "bad", "Its settings do not fit its profile: " + a.why() + ". It keeps its previous configuration."}
 	case !a.ok():
@@ -732,6 +735,8 @@ type webRelease struct {
 	Digest   string `json:"digest"`
 	KeyID    string `json:"key_id"`
 	Machines int    `json:"machines"`
+	// Problem says why it cannot be sent to machines, or is empty.
+	Problem string `json:"problem,omitempty"`
 }
 
 type webProfile struct {
@@ -770,7 +775,7 @@ func webSnapshot(snap *fleetrepo.Snapshot, hosts []*store.Host, defaultProfile s
 	releases, profiles := []webRelease{}, []webProfile{}
 	for _, n := range snap.ReleaseNames() {
 		r := snap.Releases[n]
-		releases = append(releases, webRelease{r.Name, r.Version, r.Epoch, r.Digest, r.Envelope.KeyID, perRelease[n]})
+		releases = append(releases, webRelease{r.Name, r.Version, r.Epoch, r.Digest, r.Envelope.KeyID, perRelease[n], snap.Untrusted(r, time.Now())})
 	}
 	for _, n := range snap.ProfileNames() {
 		p := snap.Profiles[n]
@@ -796,6 +801,7 @@ type webConfigurationInfo struct {
 
 	Commit   string       `json:"commit,omitzero"`
 	Since    *time.Time   `json:"since,omitzero"`
+	Notes    []string     `json:"notes,omitzero"` // what is wrong in the commit that does not refuse it
 	Releases []webRelease `json:"releases,omitzero"`
 	Profiles []webProfile `json:"profiles,omitzero"`
 	Held     []webImpact  `json:"held,omitzero"`
@@ -835,6 +841,7 @@ func (s *Server) configuration(ctx context.Context) (*webConfigurationInfo, erro
 			}
 		}
 		out.Commit, out.Since = snap.Commit, timeOrNil(info.Since)
+		out.Notes = append([]string{}, snap.Notes(time.Now())...)
 	}
 	if out.Refusals, err = s.refusals(ctx, hosts); err != nil {
 		return nil, err
@@ -905,7 +912,7 @@ func (s *Server) webPreviewBranch(w http.ResponseWriter, r *http.Request, _ *req
 	commit, files, err := s.repo.Files(r.Context(), in.Branch)
 	var snap *fleetrepo.Snapshot
 	if err == nil {
-		snap, err = fleetrepo.Parse(commit, files, s.cfg.Keys())
+		snap, err = s.parse(commit, files)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"commit": commit, "refused_reason": err.Error()})
@@ -927,7 +934,7 @@ func (s *Server) webPreviewBranch(w http.ResponseWriter, r *http.Request, _ *req
 	}
 	releases, profiles := webSnapshot(snap, hosts, s.defaultProfile(snap))
 	writeJSON(w, http.StatusOK, map[string]any{"commit": commit, "changed": changed, "held": held,
-		"releases": releases, "profiles": profiles})
+		"releases": releases, "profiles": profiles, "notes": append([]string{}, snap.Notes(time.Now())...)})
 }
 
 func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

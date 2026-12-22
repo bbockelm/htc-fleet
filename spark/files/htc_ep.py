@@ -14,7 +14,9 @@ LOCAL = "/run/htc-ep-local"   # written when this container starts
 EXECUTE = "/var/lib/htc-ep/execute"
 LOGS = "/var/log/condor"
 GUARD_REPORT = SHARED + "/guard"
-CACHE_SOCKET = SHARED + "/cache/pelican.sock"   # where clients reach the Pelican cache, if there is one
+# Where clients reach the Pelican cache, if there is one. No other component may change what
+# is above it, as Docker mounts it in jobs' containers.
+CACHE_SOCKET = "/run/htc-ep-cache/pelican.sock"
 FEDERATION = os.environ.get("HTC_EP_FEDERATION", "osg-htc.org")   # whose objects it keeps
 
 # The Docker network for each setting of HTC_EP_JOB_NETWORK: its name, its driver and its bridge

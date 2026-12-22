@@ -415,6 +415,8 @@ func TestGenerationCoversEverything(t *testing.T) {
 			*x = "x"
 		case **release.Envelope:
 			*x = &release.Envelope{Payload: []byte("1")}
+		case *[]*release.Envelope:
+			*x = []*release.Envelope{{Payload: []byte("1")}}
 		case *map[string]string:
 			*x = map[string]string{"a": "b"}
 		case *[]string:

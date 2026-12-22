@@ -213,3 +213,124 @@ func TestReloadCondor(t *testing.T) {
 		t.Fatalf("with more than the pool's settings: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
 	}
 }
+
+// opening is the Mac that open-app finds.
+type opening struct {
+	user     string // at the screen, as stat says
+	ran      bool   // pkill found the app running
+	lingers  bool   // and it did not quit
+	enrolled bool   // the state has a host ID
+	settings string // a file in htc-zygote's config.d, by name, with its text
+	env      []string
+}
+
+// openApp runs scripts/open-app with the app and htc-zygote's files below
+// root and the stubs first on its PATH. It returns whether it succeeded and
+// what the stubs recorded.
+func (m *mac) openApp(o opening) (bool, string) {
+	m.t.Helper()
+	app := m.root + "/Applications/HTC Fleet.app"
+	etc, db := m.root+"/etc/htc-zygote", m.root+"/var/db/htc-zygote"
+	_ = os.RemoveAll(etc)
+	_ = os.RemoveAll(db)
+	for _, d := range []string{app + "/Contents/MacOS", etc + "/config.d", db} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			m.t.Fatal(err)
+		}
+	}
+	m.write(etc+"/htc-zygote.conf", "LOCAL_CONFIG_DIR = /etc/htc-zygote/config.d\n", 0o644)
+	m.write(etc+"/config.d/00-install.conf", "FLEETD_URL = https://fleet.example.org\n", 0o644)
+	m.write(etc+"/config.d/10-mac.conf", "ZYGOTE_ALLOWED_ENVIRONMENT =\n", 0o644)
+	if name, text, ok := strings.Cut(o.settings, "\n"); ok {
+		m.write(etc+"/config.d/"+name, text, 0o644)
+	}
+	state := `{"service":"https://fleet.example.org","max_epoch":0}`
+	if o.enrolled {
+		state = `{"service":"https://fleet.example.org","host_id":"h-1","max_epoch":0}`
+	}
+	m.write(db+"/state.json", state, 0o600)
+	text := m.script("scripts/open-app")
+	text = strings.ReplaceAll(text, "/Applications/HTC Fleet.app", app)
+	text = strings.ReplaceAll(text, "/etc/htc-zygote", etc)
+	text = strings.ReplaceAll(text, "/var/db/htc-zygote", db)
+	m.write(m.root+"/open-app", text, 0o755)
+	m.write(m.stubs+"/stat", "#!/bin/sh\necho "+o.user+"\n", 0o755)
+	m.write(m.stubs+"/id", "#!/bin/sh\necho 501\n", 0o755)
+	m.write(m.stubs+"/pgrep", "#!/bin/sh\nexit "+map[bool]string{true: "0", false: "1"}[o.lingers]+"\n", 0o755)
+	// As plutil -extract host_id raw does with JSON.
+	m.write(m.stubs+"/plutil", "#!/bin/sh\nfor f; do :; done\ngrep -q '\"host_id\"' \"$f\"\n", 0o755)
+	status := map[bool]string{true: "0", false: "1"}[o.ran]
+	m.write(m.stubs+"/pkill", m.recorder("pkill")+"exit "+status+"\n", 0o755)
+	for _, name := range []string{"launchctl", "sudo", "open"} {
+		m.write(m.stubs+"/"+name, m.recorder(name), 0o755)
+	}
+	cmd := exec.CommandContext(m.t.Context(), "bash", m.root+"/open-app") //nolint:gosec // the test's own copy
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, o.env...)
+	out, err := cmd.CombinedOutput()
+	if len(out) > 0 {
+		m.t.Logf("open-app: %s", out)
+	}
+	r, _ := os.ReadFile(m.root + "/ran") //nolint:gosec // the test's own file
+	_ = os.Remove(m.root + "/ran")
+	return err == nil, string(r)
+}
+
+func TestOpenApp(t *testing.T) {
+	m := newMac(t)
+	app := m.root + "/Applications/HTC Fleet.app"
+	open := "launchctl asuser 501 sudo -u alice open -a " + app + " --args --installed\n"
+	quiet := "launchctl asuser 501 sudo -u alice open -a " + app + "\n"
+	site := "50-site.conf\n# the lab's\nFLEETD_URL = https://lab.example.org\n"
+	for _, c := range []struct {
+		name string
+		o    opening
+		want string // what ran after pkill
+	}{
+		{"after Installer", opening{user: "alice"}, open},
+		{"after an upgrade in Installer", opening{user: "alice", ran: true}, open},
+		{"after the installer command", opening{user: "alice", env: []string{"COMMAND_LINE_INSTALL=1"}}, ""},
+		{"after an upgrade with the installer command", opening{user: "alice", ran: true, env: []string{"COMMAND_LINE_INSTALL=1"}}, open},
+		{"after an app that would not quit", opening{user: "alice", ran: true, lingers: true}, strings.Repeat("sleep 0.5\n", 10) + "pkill -9 -U 501 -x htc-fleet-app\nsleep 0.5\n" + open},
+		{"on a connected Mac", opening{user: "alice", enrolled: true}, quiet},
+		{"on a connected Mac, after an upgrade", opening{user: "alice", ran: true, enrolled: true}, quiet},
+		{"with the administrator's fleet", opening{user: "alice", settings: site}, quiet},
+		{"with the administrator's other settings", opening{user: "alice", settings: "50-site.conf\nZYGOTE_ALLOWED_USERS = alice\n# FLEETD_URL = x\n"}, open},
+		{"at the login window", opening{user: "loginwindow"}, ""},
+		{"with nobody there", opening{user: "root"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ok, ran := m.openApp(c.o)
+			first, rest, _ := strings.Cut(ran, "\n")
+			if !ok {
+				t.Errorf("failed")
+			}
+			if c.o.user == "alice" && first != "pkill -U 501 -x htc-fleet-app" || c.o.user != "alice" && ran != "" {
+				t.Errorf("first ran %q", ran)
+			}
+			if c.o.user == "alice" && rest != c.want {
+				t.Errorf("then ran %q, want %q", rest, c.want)
+			}
+		})
+	}
+}
+
+// The postinstall opens the app last, and remove takes it away.
+func TestPackageHasTheApp(t *testing.T) {
+	post, err := os.ReadFile("scripts/postinstall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(post)), "\n")
+	if lines[len(lines)-1] != `"$(dirname "$0")/open-app"` {
+		t.Errorf("postinstall ends with %q", lines[len(lines)-1])
+	}
+	remove, err := os.ReadFile("remove")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"pkill -x htc-fleet-app\n", ` "/Applications/HTC Fleet.app"` + "\n"} {
+		if !strings.Contains(string(remove), want) {
+			t.Errorf("remove lacks %q", want)
+		}
+	}
+}

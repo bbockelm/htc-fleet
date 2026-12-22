@@ -548,6 +548,7 @@ type mcpConfigurationOut struct {
 	RefusedReason  string       `json:"refused_reason,omitempty"`
 	Commit         string       `json:"commit,omitempty" jsonschema:"the commit in force"`
 	Since          *time.Time   `json:"since,omitempty"`
+	Notes          []string     `json:"notes,omitempty" jsonschema:"what is wrong in the commit in force that does not refuse it"`
 	DefaultProfile string       `json:"default_profile"`
 	Releases       []webRelease `json:"releases" jsonschema:"at most 50"`
 	Profiles       []mcpProfile `json:"profiles" jsonschema:"at most 50"`
@@ -576,7 +577,7 @@ func (s *Server) mcpConfiguration(ctx context.Context, _ *mcpCall, _ mcpNone) (m
 		return mcpConfigurationOut{}, err
 	}
 	out := mcpConfigurationOut{Repository: info.Repository, Branch: info.Branch, CheckedAt: info.CheckedAt, CheckError: info.CheckError,
-		RefusedCommit: info.RefusedCommit, RefusedReason: truncate(info.RefusedReason, maxMCPLogLine), Commit: info.Commit, Since: info.Since,
+		RefusedCommit: info.RefusedCommit, RefusedReason: truncate(info.RefusedReason, maxMCPLogLine), Commit: info.Commit, Since: info.Since, Notes: info.Notes,
 		DefaultProfile: info.DefaultProfile, Releases: firstOf(info.Releases), Profiles: []mcpProfile{}, Held: firstOf(info.Held),
 		Refusals: firstOf(info.Refusals), URL: s.cfg.PublicURL + "/configuration"}
 	for _, p := range firstOf(info.Profiles) {

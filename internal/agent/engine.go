@@ -3,7 +3,6 @@ package agent
 import (
 	"cmp"
 	"context"
-	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +19,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htc-fleet/api"
+	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/internal/panics"
 	"github.com/bbockelm/htc-fleet/release"
@@ -60,7 +61,7 @@ type dockerAPI interface {
 	CreateNetwork(ctx context.Context, cfg *docker.NetworkConfig) error
 	RemoveNetwork(ctx context.Context, id string) error
 	Volumes(ctx context.Context, label string) ([]docker.Volume, error)
-	CreateVolume(ctx context.Context, name string, labels map[string]string) (docker.Volume, error)
+	CreateVolume(ctx context.Context, v docker.Volume) (docker.Volume, error)
 	RemoveVolume(ctx context.Context, name string) error
 	Follow(ctx context.Context, id string, since time.Time, f func(docker.LogLine)) error
 	Watch(ctx context.Context, label string, f func(docker.Event)) error
@@ -100,6 +101,9 @@ type record struct {
 	// NoGPUs: the component asks for the GPUs, and was made without them, as
 	// the host had none.
 	NoGPUs bool `json:"no_gpus,omitempty"`
+	// NoDockerJobs: the component has docker_jobs, and was made without its
+	// socket for jobs, as Docker was older than jobsDocker.
+	NoDockerJobs bool `json:"no_docker_jobs,omitempty"`
 	// Stopped: htc-zygote stop-jobs stopped it, so its exit is not its
 	// failure.
 	Stopped bool `json:"stopped,omitempty"`
@@ -150,7 +154,9 @@ type engine struct {
 	// collector reads the logs of the components, unless the owner forbids it.
 	collector *collector
 	// iso keeps the isolation of the releases that have it.
-	iso     *isoGuard
+	iso *isoGuard
+	// jobs serves the Docker sockets of components with docker_jobs.
+	jobs    jobSockets
 	program *Program
 	// loadProfile loads an AppArmor profile and returns its name.
 	loadProfile func(ctx context.Context, component, text string) (string, error)
@@ -171,13 +177,22 @@ type engine struct {
 	holdWhy string
 	began   time.Time
 	// makePlan is makePlan, or what tests have in its place.
-	makePlan func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform, kind string) (*plan, error)
+	makePlan func(d *api.Desired, trust *release.Trust, allow *Policy, epochs map[string]int, platform, kind string) (*plan, error)
+
+	// keys is what the machine trusts to sign releases.
+	keys *keyring
 
 	wakeup  chan struct{}
 	results chan func()
 	ended   chan struct{}
 
 	// The rest belongs to the goroutine in run.
+	// trust is what keys trusted at the last step; effect says what it
+	// accepted, and learned are the desired states whose endorsements keys
+	// has taken.
+	trust     *release.Trust
+	effect    string
+	learned   map[*api.Desired]bool
 	plans     map[*api.Desired]planned
 	goal      goal
 	goalAt    time.Time
@@ -224,8 +239,9 @@ func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, file
 		plans: map[*api.Desired]planned{}, busy: map[string]*work{}, records: map[string]*record{},
 		leaving:  map[string]time.Time{},
 		troubles: map[string]*trouble{}, since: map[string]api.ComponentStatus{},
-		tokens: openTokens(cfg.stateDir), makePlan: makePlan,
+		tokens: openTokens(cfg.stateDir), makePlan: makePlan, keys: openKeyring(cfg, log), learned: map[*api.Desired]bool{},
 	}
+	e.jobs = dockerproxy.New(DockerSocket, filepath.Join(cfg.runDir, "docker"), log, nil)
 	e.iso = newIsoGuard(files, log, e.wake)
 	return e
 }
@@ -331,6 +347,7 @@ func (e *engine) watch(ctx context.Context) {
 		}
 		e.panics.Log(e.log, err)
 		e.log.Warn("lost the connection to Docker", "error", err)
+		e.do(ctx, e.forgetDocker)
 		e.wake()
 		if !sleep(ctx, 5*time.Second) {
 			return
@@ -364,7 +381,7 @@ func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
 	var p *plan
 	// A release that this program cannot read is refused, even if it panics.
 	err := panics.Catch("reading a release", func() (err error) {
-		p, err = e.makePlan(d, e.cfg.keys, e.cfg.Allow, s.MaxEpoch, e.cfg.hostPlatform(), e.cfg.hostKind())
+		p, err = e.makePlan(d, e.trust, e.cfg.Allow, s.Epochs, e.cfg.hostPlatform(), e.cfg.hostKind())
 		return err
 	})
 	e.panics.Log(e.log, err)
@@ -383,6 +400,36 @@ func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
 	return p, err
 }
 
+// learn takes the endorsements that the service sent, and forgets the
+// verdicts on releases if what the machine trusts has changed, also by the
+// passing of time.
+func (e *engine) learn(s *State) {
+	now := time.Now()
+	for _, d := range []*api.Desired{s.Desired, s.Good} {
+		if d == nil || e.learned[d] {
+			continue
+		}
+		e.learned[d] = true
+		changed, err := e.keys.take(d.Endorsements, now)
+		if err != nil {
+			e.log.Warn("some endorsements of release keys were not taken", "generation", d.Generation, "error", err)
+		}
+		for _, en := range changed {
+			e.trail.endorsement(en)
+		}
+	}
+	for d := range e.learned {
+		if d != s.Desired && d != s.Good {
+			delete(e.learned, d)
+		}
+	}
+	e.trust = e.keys.at(now)
+	if effect := e.trust.Effect(); effect != e.effect {
+		e.effect = effect
+		clear(e.plans)
+	}
+}
+
 // decision is what the stored state leads to.
 type decision struct {
 	goal       goal
@@ -395,6 +442,7 @@ type decision struct {
 }
 
 func (e *engine) decide(s *State) (d decision) {
+	e.learn(s)
 	if s.Desired != nil && s.Desired.Release != nil {
 		var err error
 		if d.want, err = e.planFor(s.Desired, s); err != nil {
@@ -537,6 +585,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		return 5 * time.Second, r
 	}
 	look.boxes, look.nets = boxes, nets
+	e.serveJobs(boxes)
 	e.collector.watch(boxes)
 	e.removeOrphans(ctx, &s, look)
 	e.retire(ctx, look)
@@ -622,9 +671,10 @@ func (e *engine) observe(ctx context.Context) ([]*box, []docker.Network, error) 
 		}
 		e.info = &info
 	}
-	list, err := e.docker.Containers(ctx, labelComponent)
+	jobLabels, _ := e.jobLabelsAndNames()
+	list, err := componentContainers(ctx, e.docker, jobLabels, e.log)
 	if err != nil {
-		e.info = nil // it may come back as another version
+		e.forgetDocker()
 		return nil, nil, err
 	}
 	nets, err := e.docker.Networks(ctx, labelNetwork)
@@ -682,6 +732,9 @@ func (e *engine) lost(b *box, when string) {
 // leave notes that this program is about to stop or remove a container.
 func (e *engine) leave(b *box) {
 	e.leaving[b.ID] = time.Now()
+	if !release.ValidName(b.name) {
+		return // it has no record
+	}
 	rec := e.record(b)
 	rec.Leaving = true
 	if err := e.files.saveRecord(b.name, rec); err != nil {
@@ -729,6 +782,11 @@ func (e *engine) removeOrphans(ctx context.Context, s *State, v *view) {
 		// Nothing is left with a label that the goal does not use either. A
 		// component that uses it again records it before it starts.
 		if !e.plansLabel(label) {
+			if err := removeBindVolumes(ctx, e.docker, label, nil); err != nil {
+				e.log.Error("could not remove the volumes of binds for jobs", "label", label, "error", err)
+				v.again(5 * time.Second)
+				continue
+			}
 			if err := e.store.update(func(s *State) {
 				s.JobLabels = slices.DeleteFunc(s.JobLabels, func(l string) bool { return l == label })
 			}); err != nil {
@@ -765,7 +823,9 @@ func (e *engine) startingOwner(label string) bool {
 	return false
 }
 
-// removeLabelled removes every container with a label, except our own.
+// removeLabelled removes every container with a label, except our own. A
+// container with a label of KEY=VALUE is a job's, whatever else its labels
+// say, as Docker gives a container the labels of its image.
 func removeLabelled(ctx context.Context, d dockerAPI, label string) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -776,7 +836,7 @@ func removeLabelled(ctx context.Context, d dockerAPI, label string) (int, error)
 	n := 0
 	var errs []error
 	for _, c := range list {
-		if c.Labels[labelComponent] != "" {
+		if c.Labels[labelComponent] != "" && !isJob(c.Labels, []string{label}) {
 			continue
 		}
 		if err := d.Remove(ctx, c.ID); err != nil {
@@ -796,7 +856,24 @@ func (e *engine) keep(b *box) bool {
 	p := e.goal.plan.parts[b.name]
 	// A component that was told to drain takes no more work, so it is replaced
 	// even if it is wanted again.
-	return p != nil && p.hash == b.spec && e.record(b).Drain == nil && !e.lacksGPUs(b) && !e.holds(&b.meta)
+	return p != nil && p.hash == b.spec && e.record(b).Drain == nil && !e.lacksGPUs(b) && !e.otherDockerJobs(b, p) && !e.holds(&b.meta)
+}
+
+// otherDockerJobs reports whether a container of a component with
+// docker_jobs was made without its socket for jobs, which Docker can serve
+// now, as after Docker was updated, or with it, which Docker can no longer
+// serve, as after it was downgraded.
+func (e *engine) otherDockerJobs(b *box, p *part) bool {
+	return e.info != nil && p.c.DockerJobs != nil && e.info.AtLeast(jobsDocker) == e.record(b).NoDockerJobs
+}
+
+// forgetDocker forgets what Docker is, as after the connection to it was
+// lost: it may come back as another version.
+func (e *engine) forgetDocker() {
+	e.info = nil
+	if e.jobs != nil {
+		e.jobs.Recheck()
+	}
 }
 
 // lacksGPUs reports whether a container was made without the GPUs it asks
@@ -1527,7 +1604,10 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 		good := s.Desired
 		e.save(func(s *State) {
 			s.Good, s.Trial, s.Failed = good, nil, nil
-			s.MaxEpoch = max(s.MaxEpoch, p.rel.Epoch)
+			s.Epochs = epochRan(s.Epochs, p.rel.Name, p.rel.Epoch)
+			if !p.endorsed {
+				s.MaxEpoch = max(s.MaxEpoch, p.rel.Epoch)
+			}
 		})
 		v.again(0)
 	}
@@ -1617,6 +1697,9 @@ func (e *engine) statuses(d *decision, v *view, problem string) []api.ComponentS
 		}
 		if b := v.box(name); b != nil && b.Running() && e.lacksGPUs(b) && st.Error == "" {
 			st.Error = name + " started without the GPUs"
+		}
+		if b := v.box(name); b != nil && b.Running() && e.record(b).NoDockerJobs && st.Error == "" {
+			st.Error = noDockerJobs
 		}
 		st.Image = images[name]
 		st.Since = time.Now().UTC().Truncate(time.Second)

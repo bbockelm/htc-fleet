@@ -146,9 +146,9 @@ func (s *Server) apiDesired(w http.ResponseWriter, r *http.Request, q *request) 
 			revoked(w)
 			return
 		}
-		d, commit, err := s.desiredFor(r.Context(), h)
+		d, commit, stopped, err := s.desiredFor(r.Context(), h)
 		if err == nil {
-			err = s.remember(r, h.ID, d, commit)
+			err = s.remember(r, h.ID, d, commit, stopped)
 		}
 		if err != nil {
 			s.apiFail(w, r, err)
@@ -247,11 +247,11 @@ func (s *Server) hostState(ctx context.Context, was *store.Host) (*api.HostState
 
 // remember records what a host is about to be told, once per generation, with
 // the commit in force.
-func (s *Server) remember(r *http.Request, id string, d *api.Desired, commit string) error {
+func (s *Server) remember(r *http.Request, id string, d *api.Desired, commit, stopped string) error {
 	if v, ok := s.told.Load(id); ok && v == d.Generation {
 		return nil
 	}
-	if err := s.store.SaveDesired(r.Context(), id, d, commit); err != nil {
+	if err := s.store.SaveDesired(r.Context(), id, d, commit, stopped); err != nil {
 		return err
 	}
 	s.told.Store(id, d.Generation)

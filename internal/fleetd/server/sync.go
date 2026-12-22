@@ -82,6 +82,11 @@ func (s *Server) warnDefaultProfile(snap *fleetrepo.Snapshot) {
 	}
 }
 
+// parse checks a commit's files with the service's keys, for its address.
+func (s *Server) parse(commit string, files map[string][]byte) (*fleetrepo.Snapshot, error) {
+	return fleetrepo.ParseFor(commit, files, s.cfg.Keys(), s.cfg.PublicURL, time.Now())
+}
+
 // loadConfiguration puts the stored commit back in force. It is checked again
 // because the trusted keys may have changed.
 func (s *Server) loadConfiguration(ctx context.Context) error {
@@ -92,7 +97,7 @@ func (s *Server) loadConfiguration(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	snap, err := fleetrepo.Parse(c.Commit, c.Files, s.cfg.Keys())
+	snap, err := s.parse(c.Commit, c.Files)
 	if err != nil {
 		s.log.Error("the stored configuration is no longer valid", "commit", c.Commit, "err", err)
 		s.setSync(func(i *syncState) { i.BadCommit, i.BadReason = c.Commit, err.Error() })
@@ -169,7 +174,7 @@ func (s *Server) sync(ctx context.Context) error {
 	}
 	var snap *fleetrepo.Snapshot
 	if err == nil {
-		snap, err = fleetrepo.Parse(commit, files, s.cfg.Keys())
+		snap, err = s.parse(commit, files)
 	}
 	if err != nil {
 		if ctx.Err() != nil {

@@ -223,13 +223,19 @@ func runsJobs(m *meta, processes bool) bool { return m.JobLabel != "" || process
 func stopJobs(ctx context.Context, cfg *Config, d dockerAPI) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, stopJobsFor)
 	defer cancel()
-	list, err := d.Containers(ctx, labelComponent)
+	// The labels of jobs' containers, as the agent noted them before it
+	// started their components.
+	var labels []string
+	if st, err := openStore(cfg.stateDir); err == nil {
+		labels = st.get().JobLabels
+	}
+	list, err := componentContainers(ctx, d, labels, slog.Default())
 	if err != nil {
 		return nil, err
 	}
 	_, processes := d.(*processHost)
 	files := &shared{state: cfg.stateDir}
-	var labels, names []string
+	var names []string
 	var errs []error
 	for _, c := range list {
 		var m meta
@@ -238,9 +244,6 @@ func stopJobs(ctx context.Context, cfg *Config, d dockerAPI) ([]string, error) {
 			continue
 		}
 		name := c.Labels[labelComponent]
-		if m.JobLabel != "" {
-			labels = append(labels, m.JobLabel)
-		}
 		rec := files.record(name)
 		if rec.Container != c.ID {
 			rec = &record{Container: c.ID}
@@ -257,10 +260,6 @@ func stopJobs(ctx context.Context, cfg *Config, d dockerAPI) ([]string, error) {
 			continue
 		}
 		names = append(names, name)
-	}
-	// Also those of components that are gone, as far as the state says.
-	if st, err := openStore(cfg.stateDir); err == nil {
-		labels = append(labels, st.get().JobLabels...)
 	}
 	slices.Sort(labels)
 	for _, label := range slices.Compact(labels) {

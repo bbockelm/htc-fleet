@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useState } from 'react';
 import { CommitLog } from '@/components/AuditLog';
+import { ConfigNotes } from '@/components/ConfigNotes';
 import { DataTable } from '@/components/DataTable';
 import { Impacts } from '@/components/Impacts';
 import { Refusals } from '@/components/Refusals';
@@ -54,6 +55,7 @@ function InForce({ configuration: c }: { configuration: Configuration }) {
           <p className="break-words">{c.check_error}</p>
         </Notice>
       )}
+      {!!c.notes?.length && <ConfigNotes notes={c.notes} />}
       <Card title="Current configuration">
         <Facts
           rows={[
@@ -120,7 +122,18 @@ const profileColumns: Column<Profile>[] = [
 ];
 
 const releaseColumns: Column<Release>[] = [
-  { key: 'name', head: 'Release', sort: (r) => `${r.name} ${r.version}`, kind: 'version', cell: (r) => <strong>{`${r.name} ${r.version}`}</strong> },
+  {
+    key: 'name',
+    head: 'Release',
+    sort: (r) => `${r.name} ${r.version}`,
+    kind: 'version',
+    cell: (r) => (
+      <>
+        <strong>{`${r.name} ${r.version}`}</strong>
+        {r.problem && <p className="text-bad">Cannot be sent to machines: {r.problem}</p>}
+      </>
+    ),
+  },
   { key: 'epoch', head: 'Epoch', kind: 'number', down: true, sort: (r) => r.epoch, cell: (r) => r.epoch },
   { key: 'machines', head: 'Machines', kind: 'number', down: true, sort: (r) => r.machines, cell: (r) => number(r.machines) },
   { key: 'digest', head: 'Digest', cell: (r) => <code className="text-xs break-all">{r.digest}</code> },
@@ -197,6 +210,7 @@ function Branch() {
                 Commit <code>{short(p.commit)}</code> is valid. It would change {count(p.changed?.length ?? 0, 'machine')}.
               </p>
               {!!p.changed?.length && <Impacts list={p.changed} prefix="changed" label="Machines that would change" />}
+              {!!p.notes?.length && <ConfigNotes notes={p.notes} />}
               {!!p.held?.length && (
                 <Notice tone="bad" title={`${count(p.held.length, 'machine')} would keep the previous configuration:`}>
                   <Impacts list={p.held} prefix="kept" label="Machines that would not change" />

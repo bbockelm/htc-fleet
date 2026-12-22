@@ -280,11 +280,14 @@ func checkRepo(ctx context.Context, cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
-	snap, err := fleetrepo.Parse(commit, files, cfg.Keys())
+	snap, err := fleetrepo.ParseFor(commit, files, cfg.Keys(), cfg.PublicURL, time.Now())
 	if err != nil {
 		return fmt.Errorf("commit %s would be refused:\n%w", commit, err)
 	}
 	fmt.Printf("commit %s is good\n", commit)
+	for _, line := range endorsementLines(snap, cfg.PublicURL, time.Now()) {
+		fmt.Println(line)
+	}
 	for _, n := range snap.ReleaseNames() {
 		fmt.Printf("  release %s  %s\n", n, snap.Releases[n].Digest)
 	}
@@ -317,6 +320,23 @@ func checkRepo(ctx context.Context, cfg *config.Config) error {
 		fmt.Printf("  new Macs get the profile %s\n", p)
 	}
 	return nil
+}
+
+// endorsementLines say what each endorsed key of a commit may sign at now,
+// and warn of what is wrong in it that does not refuse it.
+func endorsementLines(snap *fleetrepo.Snapshot, fleet string, now time.Time) []string {
+	var out []string
+	for _, d := range snap.Trust.Endorsed() {
+		what := d.Scope()
+		if why := d.Problem(fleet, now); why != "" {
+			what = "nothing: the endorsement " + why
+		}
+		out = append(out, fmt.Sprintf("  key %s  endorsed by %s: %s", d.KeyID, d.By, what))
+	}
+	for _, n := range snap.Notes(now) {
+		out = append(out, "  warning: "+n)
+	}
+	return out
 }
 
 // checkBuilds says what the service has to install and update hosts with. A

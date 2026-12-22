@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +39,7 @@ type fakeDocker struct {
 	noNetwork  string // why networks cannot be created
 	noStop     string // why containers cannot be stopped
 	volumes    map[string]docker.Volume
+	version    string // Docker's, as info says; 27.0.0 if not set
 	watchers   map[int]func(docker.Event)
 	spoke      chan struct{} // closed when a container writes or ends
 	down       bool
@@ -116,7 +118,7 @@ func (f *fakeDocker) event() {
 // running returns the container of a component that runs, or nil.
 func (f *fakeDocker) running(name string) *fakeContainer {
 	for _, c := range f.containers {
-		if c.Labels[labelComponent] == name && c.Running() {
+		if c.Labels[labelComponent] == name && c.Running() && !c.job {
 			return c
 		}
 	}
@@ -221,8 +223,11 @@ func (s *session) look(f func() error) error {
 	return f()
 }
 
-func (s *session) Info(context.Context) (docker.Info, error) {
-	return docker.Info{CgroupDriver: "systemd"}, s.look(func() error { return nil })
+func (s *session) Info(context.Context) (info docker.Info, err error) {
+	return info, s.look(func() error {
+		info = docker.Info{CgroupDriver: "systemd", ServerVersion: cmp.Or(s.version, "27.0.0")}
+		return nil
+	})
 }
 
 func (s *session) HasImage(_ context.Context, ref string) (ok bool, err error) {
@@ -570,8 +575,10 @@ func (s *session) RemoveNetwork(_ context.Context, id string) error {
 
 func (s *session) Volumes(_ context.Context, label string) (out []docker.Volume, err error) {
 	return out, s.look(func() error {
-		for _, v := range s.volumes {
-			if v.Labels[label] != "" {
+		key, value, exact := strings.Cut(label, "=")
+		for _, name := range slices.Sorted(maps.Keys(s.volumes)) {
+			v := s.volumes[name]
+			if got, ok := v.Labels[key]; ok && (!exact || got == value) {
 				out = append(out, v)
 			}
 		}
@@ -579,12 +586,13 @@ func (s *session) Volumes(_ context.Context, label string) (out []docker.Volume,
 	})
 }
 
-func (s *session) CreateVolume(_ context.Context, name string, labels map[string]string) (v docker.Volume, err error) {
+func (s *session) CreateVolume(_ context.Context, in docker.Volume) (v docker.Volume, err error) {
 	return v, s.change(func() error {
-		if _, ok := s.volumes[name]; !ok {
-			s.volumes[name] = docker.Volume{Name: name, Labels: labels}
+		if _, ok := s.volumes[in.Name]; !ok {
+			in.Driver = cmp.Or(in.Driver, "local")
+			s.volumes[in.Name] = in
 		}
-		v = s.volumes[name]
+		v = s.volumes[in.Name]
 		return nil
 	})
 }
@@ -594,9 +602,27 @@ func (s *session) RemoveVolume(_ context.Context, name string) error {
 		if s.volumes[name].Labels[labelVolume] == "" {
 			s.bad("removed volume %s, which is not ours", name)
 		}
+		if s.volumeUsed(name) {
+			return &docker.Error{Status: http.StatusConflict, Message: "volume is in use"}
+		}
 		delete(s.volumes, name)
 		return nil
 	})
+}
+
+// volumeUsed reports whether a container mounts the volume.
+func (s *session) volumeUsed(name string) bool {
+	for _, c := range s.containers {
+		if c.cfg == nil {
+			continue
+		}
+		for _, m := range c.cfg.HostConfig.Mounts {
+			if m.Type == "volume" && m.Source == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *session) Watch(ctx context.Context, _ string, f func(docker.Event)) error {

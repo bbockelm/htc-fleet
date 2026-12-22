@@ -25,10 +25,6 @@ const (
 	seriesOther       = "other"
 )
 
-// otherAtLeast is how many machines Other must have in the chart for the
-// chart to show it, so that it is never what one machine did, hour by hour.
-const otherAtLeast = 2
-
 // webSeries is a part of the chart of the leaderboard: a visible team, or an
 // institution, or all else. Values are hours of what the chart measures, one
 // for each of its hours; Total adds them up.
@@ -217,8 +213,7 @@ type groupHour struct {
 
 // boardSeries splits what machines did in each of n hours from first: the
 // boardTop visible groups that gave the most, then Other, which is all else.
-// Other is left out if it is nothing, or if fewer than otherAtLeast machines
-// gave to it. No group that is not visible is named.
+// Other is left out if it is nothing. No group that is not visible is named.
 func boardSeries(by, kind string, first time.Time, n int, groups []chartGroup, parts []groupHour) []webSeries {
 	measure := func(c store.Contribution) (float64, float64) {
 		if by == "cpu" {
@@ -239,14 +234,12 @@ func boardSeries(by, kind string, first time.Time, n int, groups []chartGroup, p
 		g             chartGroup
 		values        []float64
 		total, second float64
-		gave          map[string]bool // the machines that gave to it
 	}
 	byID := map[string]*sums{}
 	for _, g := range groups {
-		byID[g.id] = &sums{g: g, values: make([]float64, n), gave: map[string]bool{}}
+		byID[g.id] = &sums{g: g, values: make([]float64, n)}
 	}
 	other := webSeries{Kind: seriesOther, Values: make([]float64, n)}
-	gave := map[string]bool{} // the machines that gave to Other
 	for _, p := range parts {
 		k := at(p.hour)
 		if k < 0 {
@@ -257,15 +250,9 @@ func boardSeries(by, kind string, first time.Time, n int, groups []chartGroup, p
 			g.values[k] += v
 			g.total += v
 			g.second += w
-			if v > 0 {
-				g.gave[p.host] = true
-			}
 		} else {
 			// In none, or a group that is gone.
 			other.Values[k] += v
-			if v > 0 {
-				gave[p.host] = true
-			}
 		}
 	}
 	var ranked []*sums
@@ -287,15 +274,12 @@ func boardSeries(by, kind string, first time.Time, n int, groups []chartGroup, p
 			for k, v := range g.values {
 				other.Values[k] += v
 			}
-			for h := range g.gave {
-				gave[h] = true
-			}
 		}
 	}
 	for _, v := range other.Values {
 		other.Total += v
 	}
-	if other.Total > 0 && len(gave) >= otherAtLeast {
+	if other.Total > 0 {
 		out = append(out, other)
 	}
 	return out

@@ -25,6 +25,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/agent"
+	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
 	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
 	"github.com/bbockelm/htc-fleet/internal/docker"
 	"github.com/bbockelm/htc-fleet/internal/setup"
@@ -46,6 +47,9 @@ const usage = `Usage: sudo htc-zygote COMMAND
 Used by the installer, packages, systemd and launchd:
   install -service URL -release-keys FILE    Set up and start the agent. FILE has a
                                              key on each line; "-" is standard input
+  connect -service URL -for UID              Set up the agent for the service if it is
+                                             not, and start an enrollment that user UID
+                                             follows in the Mac app
   package-files DIR                          Write the files a package needs
   enrolled                                   Exit with status 0 if this machine is enrolled
   run                                        Be the agent
@@ -78,6 +82,7 @@ func run(args []string) error {
 	fs.BoolVar(&f.keepSettings, "keep-settings", false, "")
 	fs.StringVar(&f.service, "service", "", "")
 	fs.StringVar(&f.keys, "release-keys", "", "")
+	fs.IntVar(&f.forUID, "for", -1, "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -121,15 +126,18 @@ func run(args []string) error {
 		"run": runAgent, "status": status, "enrolled": enrolled, "pause": pause, "resume": resume, "enroll": enroll,
 		"key": key, "logs": logs, "policy": policy, "remove": remove,
 	}[args[0]]
-	if !ok && args[0] != "install" {
+	if !ok && args[0] != "install" && args[0] != "connect" {
 		fs.Usage()
 		return fmt.Errorf("there is no command %q", args[0])
 	}
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("run this as root: sudo htc-zygote %s", strings.Join(args, " "))
 	}
-	if args[0] == "install" {
+	switch args[0] {
+	case "install":
 		return install(ctx, f)
+	case "connect":
+		return connectCommand(ctx, f)
 	}
 	cfg, err := settingsFor(args[0], runtime.GOOS, func() { agent.Starting(agent.DefaultPaths()) }, func() (*agent.Config, error) {
 		if args[0] == "run" && f.config == agent.ConfigFile {
@@ -186,6 +194,7 @@ func settingsFor(command, goos string, starting func(), load func() (*agent.Conf
 type flags struct {
 	config, service, keys           string
 	json, follow, yes, keepSettings bool
+	forUID                          int
 }
 
 // checkSelf refuses, on a Mac, a program that anybody but root could change:
@@ -204,7 +213,13 @@ func checkSelf(goos, self string, rootOnly func(string) error) error {
 	return nil
 }
 
+// handOffLimit is how long requests to the Docker sockets of components get
+// to end, or to become streams, before the agent starts again.
+const handOffLimit = 5 * time.Second
+
 func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	// The Docker sockets of components, and their streams, from the run before.
+	handed := dockerproxy.Inherited()
 	// Before the run is noted: a reload while it starts waits, and does not
 	// end it.
 	hup := make(chan os.Signal, 1)
@@ -239,7 +254,7 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	a, unlock, err := agent.New(cfg, agent.Options{Program: &agent.Program{
 		Path: self, Sum: sum, Notice: setup.Stale(), Installer: installer,
 		Mode: func(ctx context.Context) string { return setup.SelfUpdate(ctx, cfg) },
-	}, IsolationCommand: isolate})
+	}, IsolationCommand: isolate, DockerHanded: handed})
 	if err != nil {
 		return err
 	}
@@ -272,6 +287,15 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		ErrorLog: slog.NewLogLogger(a.Log().Handler(), slog.LevelError)}
 	go func() { _ = server.Serve(listener) }()
 	defer func() { _ = server.Close() }()
+	if runtime.GOOS == "darwin" {
+		// The Mac app's: status, pause and resume, for the user at the screen.
+		if console, err := agent.ListenConsole(cfg); err != nil {
+			a.Log().Error("the Mac app cannot reach the agent", "error", err)
+		} else {
+			consoleServer := agent.ServeConsole(console, a.Console())
+			defer func() { _ = consoleServer.Close() }()
+		}
+	}
 
 	leave := make(chan struct{})
 	go func() {
@@ -285,14 +309,26 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	a.Run(ctx, leave)
 	if a.Replaced() {
 		slog.Info("a new version is in place; containers keep running")
+		if err := dockerproxy.Store(a.HandOffDocker(handOffLimit)); err != nil {
+			slog.Warn("could not keep the streams of jobs' containers for the next run", "error", err)
+		}
 		return nil // systemd starts it
 	}
 	select {
 	case <-leave:
 		slog.Info("starting again; containers keep running")
 		_ = server.Close()
+		env := os.Environ()
+		if files := a.HandOffDocker(handOffLimit); len(files) > 0 {
+			entry, err := dockerproxy.ForExec(files)
+			if err != nil {
+				slog.Warn("could not keep the Docker sockets of components for the next run", "error", err)
+			} else {
+				env = append(env, entry)
+			}
+		}
 		unlock()
-		return syscall.Exec(self, os.Args, os.Environ()) //nolint:gosec // ourselves
+		return syscall.Exec(self, os.Args, env) //nolint:gosec // ourselves
 	default:
 		return nil
 	}
@@ -406,11 +442,11 @@ func readKeys(path string) ([]string, error) {
 
 // ask sends a command to the running agent.
 func ask(ctx context.Context, cfg *agent.Config, method, path string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, "http://agent"+path, nil)
+	req, err := http.NewRequestWithContext(ctx, method, "http://agent"+path, nil) //nolint:gosec // the agent's own socket
 	if err != nil {
 		return nil, err
 	}
-	resp, err := agent.Dial(cfg).Do(req)
+	resp, err := agent.Dial(cfg).Do(req) //nolint:gosec // the agent's own socket
 	if agent.NotRunning(err) {
 		return nil, fmt.Errorf("the agent is not running; start it with: systemctl start htc-zygote (%w)", err)
 	}
@@ -518,6 +554,8 @@ func describe(w io.Writer, o *agent.Overview) {
 		say("Paused by you. To take work again: sudo htc-zygote resume")
 	case o.Revoked:
 		say("%s has removed this machine. Nothing runs.", o.Service)
+	case o.EnrolledElsewhere != "":
+		say("Enrolled with %s. The settings name %s, which has yet to answer; until it does, what runs goes on.", o.EnrolledElsewhere, o.Service)
 	case !o.Enrolled && o.Awaiting != nil:
 		say("%s", awaiting(o.Awaiting))
 	case !o.Enrolled:
@@ -533,7 +571,7 @@ func describe(w io.Writer, o *agent.Overview) {
 		say("%s", now)
 	}
 	problems(say, o)
-	if o.ServiceProblem != "" && (o.Enrolled || o.Awaiting != nil && o.Awaiting.Ended == "") {
+	if o.ServiceProblem != "" && (o.Enrolled || o.EnrolledElsewhere != "" || o.Awaiting != nil && o.Awaiting.Ended == "") {
 		say("Service: %s", o.ServiceProblem)
 		if o.OfflineLimitHours > 0 && o.OfflineHours > 0.05 {
 			say("It has been out of reach for %.1f hours. After %.0f, everything stops.", o.OfflineHours, o.OfflineLimitHours)
@@ -559,6 +597,10 @@ func describe(w io.Writer, o *agent.Overview) {
 		}
 		_ = t.Flush()
 	}
+	if len(o.ReleaseKeys) > 0 {
+		say("")
+		releaseKeys(w, o.ReleaseKeys)
+	}
 	if len(o.Status.Components) > 0 {
 		say("")
 		t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
@@ -572,6 +614,31 @@ func describe(w io.Writer, o *agent.Overview) {
 		say("")
 		reports(w, o.Activity.Reports)
 	}
+}
+
+// releaseKeys lists the keys that the machine trusts to sign releases, and
+// where each came from.
+func releaseKeys(w io.Writer, keys []agent.ReleaseKey) {
+	t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(t, "RELEASE KEY\tFROM\tSIGNS")
+	for _, k := range keys {
+		from := origin(k.From)
+		if k.EndorsedBy != "" {
+			from = "endorsed by " + k.EndorsedBy
+			if k.Issued != nil {
+				from += " on " + k.Issued.UTC().Format(time.DateOnly)
+			}
+		}
+		signs := k.Signs
+		if k.Note != "" {
+			signs += " (" + k.Note + ")"
+		}
+		if k.Problem != "" {
+			signs = "nothing: the endorsement " + k.Problem
+		}
+		_, _ = fmt.Fprintf(t, "%s\t%s\t%s\n", k.ID, from, signs)
+	}
+	_ = t.Flush()
 }
 
 // now says what the machine does at the moment, unless the first line has
@@ -777,7 +844,7 @@ func logs(ctx context.Context, cfg *agent.Config, f flags, args []string) error 
 		return cmd.Run()
 	}
 	d := agent.NewRuntime(cfg)
-	names, id, err := agent.FindComponent(ctx, d, args[0])
+	names, id, err := agent.FindComponent(ctx, cfg, d, args[0])
 	if err != nil {
 		return err
 	}

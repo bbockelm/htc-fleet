@@ -9,6 +9,7 @@ lib=$(cd "$(dirname "$0")" && pwd)
 run=/run/htc-ep-local
 execute=/var/lib/htc-ep/execute
 sock=/var/run/docker.sock
+jobs=/run/htc-zygote-docker
 # The startd's own address, which needs no central manager.
 startd() {
     local a
@@ -58,19 +59,32 @@ say() { echo "ep: $*"; }
 mkdir -p "$run" && chmod 755 "$run"
 rm -f "$run/draining"
 
-# HTCondor runs docker as the condor user.
-until gid=$(stat -c %g "$sock" 2>/dev/null) && docker info >/dev/null 2>&1; do
-    say "waiting for Docker"; sleep 5
-done
-group=$(getent group "$gid" | cut -d: -f1)
-if [[ -z $group ]]; then group=hostdocker; groupadd -g "$gid" "$group"; fi
-usermod -aG "$group" condor
+# HTCondor runs docker as the condor user, on the socket that htc-zygote serves for jobs.
+# With neither that nor the host's socket, as when Docker is too old for jobs, HTCondor
+# finds no Docker and runs no jobs that need it.
+if [[ -d $jobs ]]; then
+    chgrp condor "$jobs" && chmod 750 "$jobs" && ln -sfn "$jobs/docker.sock" "$sock" || exit
+fi
+if [[ -d $jobs || -S $sock ]]; then
+    until docker info >/dev/null 2>&1; do
+        say "waiting for Docker"; sleep 5
+    done
+    if [[ ! -d $jobs ]]; then
+        # The host's own socket, with docker_socket
+        gid=$(stat -c %g "$sock")
+        group=$(getent group "$gid" | cut -d: -f1)
+        if [[ -z $group ]]; then group=hostdocker; groupadd -g "$gid" "$group"; fi
+        usermod -aG "$group" condor
+    fi
 
-# One cgroup for all jobs, which evict can kill in one step
-if [[ $(docker info -f '{{.CgroupDriver}}') == systemd ]]; then
-    echo htc-jobs.slice > "$run/cgroup-parent"
+    # One cgroup for all jobs, which evict can kill in one step
+    if [[ $(docker info -f '{{.CgroupDriver}}') == systemd ]]; then
+        echo htc-jobs.slice > "$run/cgroup-parent"
+    else
+        echo /htc.slice/htc-jobs.slice > "$run/cgroup-parent"
+    fi
 else
-    echo /htc.slice/htc-jobs.slice > "$run/cgroup-parent"
+    say "no Docker for jobs here"
 fi
 
 chown condor:condor "$execute" && chmod 755 "$execute"
@@ -137,7 +151,7 @@ await_cache() {
     local size left=60
     size=$(condor_config_val HTC_EP_PELICAN_CACHE_SIZE 2>/dev/null)
     [[ ${size:-0} =~ ^[1-9] ]] || return 0
-    until grep -qE '^SizeMb = [1-9]' /run/htc-ep/cache/status 2>/dev/null || ((left-- <= 0)); do
+    until grep -qE '^SizeMb = [1-9]' /run/htc-ep-cache/status 2>/dev/null || ((left-- <= 0)); do
         [[ -z $stopping ]] || return 0
         sleep 1 & wait $!
     done

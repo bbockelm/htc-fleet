@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, type MacPackage, type Session, type WindowsPackage, type ZygotePackage } from '@/lib/api';
-import { macSteps, packageSteps, quote, repositorySteps } from '@/lib/install';
+import { macConnectLink, macSteps, packageSteps, quote, repositorySteps } from '@/lib/install';
 import AddMachine from './page';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -63,7 +63,11 @@ const macUA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1
 const windowsUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const linuxUA = 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0';
 
-const commands = () => screen.queryAllByRole('listitem').map((li) => li.querySelector('pre')?.textContent);
+const commands = () =>
+  screen
+    .queryAllByRole('listitem')
+    .map((li) => li.querySelector('pre')?.textContent)
+    .filter((c) => c !== undefined);
 
 describe('the Add a machine page', () => {
   it('offers the installer first, and the packages beside it', async () => {
@@ -142,10 +146,27 @@ describe('the Add a machine page', () => {
     expect(screen.queryByText(/apt install/)).not.toBeInTheDocument();
   });
 
-  it('offers the Mac package', async () => {
+  it('offers the Mac package to download, and the Terminal beside it', async () => {
     await show({ ...base, install: script, arches: ['amd64'], packages, mac: signedMac });
     fireEvent.click(await screen.findByRole('radio', { name: 'macOS (.pkg)' }));
     expect(screen.getByText(/htc-zygote v1.2.3, with HTCondor, for Apple silicon. Requires macOS 26 or later./)).toBeInTheDocument();
+    const download = screen.getByRole('link', { name: 'Download for Mac' });
+    expect(download).toHaveAttribute('href', `${releases}/htc-mac-v1.2.3.pkg`);
+    expect(download).toHaveClass('btn-primary');
+    expect(screen.getByRole('link', { name: 'Add this Mac' })).toHaveAttribute(
+      'href',
+      'htc-fleet://connect?service=https%3A%2F%2Ffleet.example.org',
+    );
+    // The app has the address only from the link.
+    const steps = screen.getAllByRole('listitem').slice(0, 3).map((li) => li.textContent);
+    expect(steps).toEqual([
+      'Open the downloaded package, and follow the installer.',
+      'Click Add this Mac. The HTC Fleet app opens with this fleet\u2019s address: check it, click Connect, and let an administrator approve.',
+      'Click Open in Browser, sign in, and check that the page shows the code that the app shows.',
+    ]);
+    const terminal = screen.getByText('Use Terminal instead').closest('details');
+    expect(terminal).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByText('Use Terminal instead'));
     expect(commands()).toEqual([
       `curl -fLO ${releases}/htc-mac-v1.2.3.pkg\necho '${sum('e')}  htc-mac-v1.2.3.pkg' | shasum -a 256 -c`,
       'sudo installer -pkg htc-mac-v1.2.3.pkg -target /',
@@ -154,6 +175,21 @@ describe('the Add a machine page', () => {
     ]);
     expect(screen.queryByText(/unsigned/i)).not.toBeInTheDocument();
     expect(screen.queryByText('Staff only')).not.toBeInTheDocument();
+  });
+
+  it('offers the Mac package first on a Mac', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15');
+    await show({ ...base, install: script, arches: ['amd64'], packages, mac: signedMac });
+    expect(await screen.findByRole('radio', { name: 'macOS (.pkg)' })).toBeChecked();
+    expect(screen.getByRole('link', { name: 'Download for Mac' })).toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+
+  it('offers an unsigned Mac package first to nobody', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)');
+    await show({ ...base, staff: true, install: script, arches: ['amd64'], mac: unsignedMac });
+    expect(await screen.findByRole('radio', { name: 'One-line installer' })).toBeChecked();
+    vi.restoreAllMocks();
   });
 
   it('marks an unsigned Mac package as one for testing', async () => {
@@ -276,6 +312,15 @@ describe("the way to install, on the visitor's own system", () => {
     await shown.refetchQueries({ queryKey: ['session'] });
     expect(screen.getByRole('radio', { name: 'Debian or Ubuntu (.deb)' })).toBeChecked();
     expect(screen.getByRole('radio', { name: 'macOS (.pkg)' })).not.toBeChecked();
+  });
+});
+
+describe('macConnectLink', () => {
+  it('carries the whole address, encoded', () => {
+    expect(macConnectLink('https://fleet.example.org:8443/a b')).toBe('htc-fleet://connect?service=https%3A%2F%2Ffleet.example.org%3A8443%2Fa%20b');
+    expect(new URL(macConnectLink("https://a.example.org/?x=1&service=https://evil.example.org")).searchParams.getAll('service')).toEqual([
+      'https://a.example.org/?x=1&service=https://evil.example.org',
+    ]);
   });
 });
 

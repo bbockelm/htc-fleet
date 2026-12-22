@@ -88,6 +88,34 @@ func TestPolicyOnComponents(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// What a component's jobs may have counts as the component's.
+	p.DockerJobs = true
+	for name, c := range map[string]struct {
+		change func(*release.DockerJobs)
+		reason string
+	}{
+		"nothing":          {func(*release.DockerJobs) {}, ""},
+		"device":           {func(j *release.DockerJobs) { j.Devices = []string{"/dev/fuse"} }, ""},
+		"another device":   {func(j *release.DockerJobs) { j.Devices = []string{"/dev/kvm"} }, "jobs: device /dev/kvm"},
+		"capability":       {func(j *release.DockerJobs) { j.CapAdd = []string{"NET_ADMIN"} }, ""},
+		"other capability": {func(j *release.DockerJobs) { j.CapAdd = []string{"SYS_ADMIN"} }, "jobs: capability SYS_ADMIN"},
+		"gpus":             {func(j *release.DockerJobs) { j.GPUs = true }, "jobs: the GPU"},
+		"read":             {func(j *release.DockerJobs) { j.Binds = []release.JobBind{{Path: "/usr/share"}} }, ""},
+		"write":            {func(j *release.DockerJobs) { j.Binds = []release.JobBind{{Path: "/usr/share", Writable: true}} }, "jobs: writing to /usr/share"},
+		"elsewhere":        {func(j *release.DockerJobs) { j.Binds = []release.JobBind{{Path: "/etc"}} }, "jobs: reading /etc"},
+	} {
+		comp := release.Component{Name: "c", Image: image("x"), Network: "bridge", JobLabel: "j=1", DockerJobs: &release.DockerJobs{}}
+		c.change(comp.DockerJobs)
+		err := p.Check(&release.Release{Components: []release.Component{comp}}, nil)
+		if (err == nil) != (c.reason == "") || err != nil && !strings.Contains(err.Error(), c.reason) {
+			t.Errorf("jobs, %s: %v", name, err)
+		}
+	}
+	p.DockerJobs = false
+	comp := release.Component{Name: "c", Image: image("ep"), Network: "bridge", JobLabel: "j=1", DockerJobs: &release.DockerJobs{}}
+	if err := p.Check(&release.Release{Components: []release.Component{comp}}, nil); err == nil || !strings.Contains(err.Error(), "containers for jobs") {
+		t.Errorf("docker_jobs where it is not allowed: %v", err)
+	}
 	for driver, ok := range map[string]bool{"bridge": true, "macvlan": false, "host": false, "htc": true} {
 		n := release.Network{Name: "n", Driver: driver, After: "c"}
 		if err := p.Check(&release.Release{Networks: []release.Network{n}}, nil); (err == nil) != ok {

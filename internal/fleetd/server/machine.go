@@ -245,6 +245,7 @@ func powers(c *release.Component) []string {
 		}
 	}
 	add(c.DockerSocket, "controls Docker (root access to the machine)")
+	add(c.DockerJobs != nil, "starts containers for its jobs, with only what jobs need")
 	add(c.HostPID, "sees every process on the machine")
 	add(c.Network == "host", "shares the machine's network")
 	add(c.GPUs, "uses the GPUs")

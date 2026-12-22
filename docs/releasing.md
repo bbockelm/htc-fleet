@@ -2,7 +2,7 @@
 
 1. If a signed release or a version of `htc-zygote` has to be withdrawn for good,
    raise the number in `packaging/EPOCH`. Hosts that have run the new epoch refuse
-   everything older.
+   everything older of the same name.
 2. Run the `Release` workflow by hand on `main`. This is a rehearsal: it builds
    everything, signs with a key made on the spot, and publishes nothing.
 3. `gh release create v1.2.3 --generate-notes`
@@ -27,7 +27,7 @@
 | `chtc-spark-VERSION.json`, `chtc-spark-vpn-VERSION.json` | Signed releases for a fleet's configuration repository |
 | `chtc-wsl-VERSION.json`, `chtc-wsl-vpn-VERSION.json` | The same for Windows PCs |
 | `chtc-mac-VERSION.json` | The same for Macs with `htc-mac-VERSION.pkg` |
-| `htc-mac-VERSION.pkg` | For arm64 Macs: `htc-zygote`, `htc-mac` and HTCondor, signed and notarized; with its checksum |
+| `htc-mac-VERSION.pkg` | For arm64 Macs: `htc-zygote`, `htc-mac`, HTCondor and the HTC Fleet app, signed and notarized; with its checksum |
 | `htc-mac-VERSION-arm64-unsigned.pkg` | The same, not signed, in place of it until signing is set up |
 | `htc-fleet-wsl-VERSION-x64-unsigned.msi` | For Windows PCs: `htc-wsl` and its WSL distribution, not signed; with its checksum |
 | `SHA256SUMS` | Checksums |
@@ -61,8 +61,9 @@ new subkey of a primary key that the machine has already imported.
 ### The Mac package
 
 `mac-htcondor` builds HTCondor for arm64 macOS (see [below](#htcondor-for-the-mac-package)).
-`mac-stage` builds `htc-mac` and `htc-zygote`. Its summary shows their SHA-256
-digests and that of the HTCondor build.
+`mac-stage` builds `htc-mac`, `htc-zygote` and `htc-fleet-app`, the program of
+the menu bar app. Its summary shows their SHA-256 digests and that of the
+HTCondor build.
 
 `mac-sign` runs only when the repository variable `MACOS_SIGNING` is `true`.
 Until then the release gets the package that `mac-stage` made, unsigned, as
@@ -74,7 +75,7 @@ package and not the unsigned one.
 waits for it, so that the update lists the signed Mac package, which Macs
 install themselves; without it the update lists the Linux packages alone. Read the
 summary of `mac-stage` first. The job checks out the release's commit,
-takes the two programs from `mac-stage` and HTCondor from `mac-htcondor` after
+takes the three programs from `mac-stage` and HTCondor from `mac-htcondor` after
 checking them against those digests, and stages and signs with
 `macmini/package` of that commit. One step makes the keychain and the
 notarytool key file from the secrets; the step that runs `make-pkg` gets only
@@ -107,6 +108,57 @@ The workflow `Windows` installs an MSI built from the branch on a runner,
 enrolls it with a test htc-fleetd, and runs on it the `chtc-wsl` release that
 the latest release of htc-fleet attached (`e2e/wsl`), on `main` and on pull
 requests that touch the Windows side.
+
+## A fleet's own key
+
+A fleet may sign its releases with a key of its own. A key of `keys/`
+endorses it: it may sign releases of the names given, each a name or the
+start of one and `*`, for the services given or all, until it expires, at most
+three years after it is issued. Machines and `htc-fleetd` take the endorsement
+from the fleet's repository; see [the repository](fleetd.md#the-repository).
+Machines whose `htc-zygote` is v0.1.0-rc.18 or older keep running releases
+signed by the keys in `keys/`, and are not sent those of an endorsed key until
+they update.
+
+The fleet makes its key, signs its releases with it, and checks them:
+
+```
+htc-release keygen fleet.key                  # fleet.key and fleet.key.pub
+htc-release sign -key fleet.key DIR > example-spark-1.0.json
+htc-release verify -pub keys/ci.pub -endorsement example.json -fleet https://fleet.example.org example-spark-1.0.json
+```
+
+To endorse it with the key of `keys/ci.pub`, run the `Endorse a release key`
+workflow on a release tag, with the content of `fleet.key.pub`, the names,
+and the fleets, then approve `release-signing`. The workflow refuses to run
+without fleets unless `all_fleets` is chosen. Its artifact `endorsement` is
+the file for the fleet's `endorsements/`. With the key of `keys/offline.pub`,
+on the machine that holds it:
+
+```
+htc-release endorse -key offline.key -names 'example-*' -fleets https://fleet.example.org -days 365 -note Example fleet.key.pub > example.json
+htc-release verify-endorsement -pub keys/offline.pub example.json
+```
+
+`endorse` needs `-fleets`, or `-all-fleets` for an endorsement that every
+service may use. A fleet's address is compared in lower case, without a `.` at
+the end of the host, port 443 or a `/` at the end.
+
+To renew, endorse again before it expires. To revoke, run the workflow with
+`revoke`, or `htc-release revoke -key offline.key fleet.key.pub`; the revocation
+goes beside the endorsement.
+
+A machine learns of a revocation only from its own service. A service that
+does not send it, such as one whose repository lacks it, leaves the key
+endorsed on its machines until the endorsement expires: the expiry is what ends
+it there. Endorse for the fleets that need the key, for no longer than they
+need it.
+
+An endorsement issued more than a day ahead of a machine's or the service's
+clock is refused until the clock reaches that day; a revocation never is.
+Epochs are counted for each release name, so a fleet's releases and those of
+`keys/` do not hold each other back. An endorsement or revocation of one of a
+machine's own keys has no effect on it.
 
 ## HTCondor for the Mac package
 

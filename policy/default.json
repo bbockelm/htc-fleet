@@ -4,6 +4,7 @@
     "ghcr.io/bbockelm/chtc-spark"
   ],
   "docker_socket": true,
+  "docker_jobs": true,
   "host_pid": true,
   "host_network": true,
   "gpus": true,
@@ -18,6 +19,7 @@
     "SETUID"
   ],
   "devices": [
+    "/dev/fuse",
     "/dev/net/tun"
   ],
   "binds": [
@@ -27,6 +29,7 @@
     {"path": "/run/docker/plugins", "writable": true},
     {"path": "/run/htc-ccb", "writable": true},
     {"path": "/run/htc-ep", "writable": true},
+    {"path": "/run/htc-ep-cache", "writable": true},
     {"path": "/run/htc-zygote/host"},
     {"path": "/run/systemd/resolve"},
     {"path": "/run/systemd/sessions"},

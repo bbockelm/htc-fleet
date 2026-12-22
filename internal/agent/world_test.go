@@ -72,6 +72,8 @@ type world struct {
 	gone    chan struct{} // closed when the agent has ended
 	stop    func()
 	leave   func() // ends the agent as a reload does
+	// jobSockets are the Docker sockets of components, one for each run.
+	jobSockets []*fakeJobSockets
 }
 
 // RoundTrip makes the world the network between host and service.
@@ -185,6 +187,7 @@ func (w *world) reload() {
 	w.t.Helper()
 	w.leave()
 	<-w.gone
+	w.agent.HandOffDocker(time.Second) // as the program does
 	w.stop()
 	w.startAgain(0)
 }
@@ -210,11 +213,14 @@ func (w *world) startAgain(crashAt int) {
 	if w.mac != nil {
 		d = newProcessHost(filepath.Join(w.cfg.stateDir, "launchd"), filepath.Join(w.cfg.runDir, "logs"), w.mac)
 	}
+	sockets := newFakeJobSockets(filepath.Join(w.cfg.runDir, "docker"))
+	w.jobSockets = append(w.jobSockets, sockets)
 	a, unlock, err := New(w.cfg, Options{
-		Docker: d, Transport: w, Program: w.program, Clock: func() time.Duration { return time.Since(w.boot) },
+		jobSockets: sockets,
+		Docker:     d, Transport: w, Program: w.program, Clock: func() time.Duration { return time.Since(w.boot) },
 		isolationLaunch: w.host.launch,
 		boot:            w.bootID, invocation: w.invocation,
-		makePlan: func(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform, kind string) (*plan, error) {
+		makePlan: func(d *api.Desired, keys *release.Trust, allow *Policy, epochs map[string]int, platform, kind string) (*plan, error) {
 			w.mu.Lock()
 			n := w.panics["plan"]
 			if n > 0 {
@@ -224,7 +230,7 @@ func (w *world) startAgain(crashAt int) {
 			if n > 0 {
 				panic("cannot make a plan")
 			}
-			return makePlan(d, keys, allow, maxEpoch, platform, kind)
+			return makePlan(d, keys, allow, epochs, platform, kind)
 		},
 		hasGPU: func() bool {
 			w.docker.mu.Lock()

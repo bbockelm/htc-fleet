@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +22,7 @@ const (
 	labelNetwork   = labelPrefix + ".network"   // on every network
 	labelAfter     = labelPrefix + ".after"     // on a network: the component that provides its driver
 	labelVolume    = labelPrefix + ".volume"    // on every volume
+	labelBind      = labelPrefix + ".bind"      // on the volume of a bind for jobs: the job label of its component
 )
 
 // meta is kept on the container, so that it can be retired properly even when
@@ -57,6 +57,9 @@ type plan struct {
 	key    string // names the release and the values
 	digest string
 	rel    *release.Release
+	// endorsed is set if an endorsed key signed it, not one of the
+	// machine's own.
+	endorsed bool
 
 	images   []string
 	networks map[string]string   // network: hash
@@ -91,17 +94,18 @@ func hash(v any) string {
 
 // makePlan verifies a desired state for a machine of the platform and kind, and works
 // out what it means.
-func makePlan(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch int, platform, kind string) (*plan, error) {
-	signed, err := release.Open(d.Release, keys)
+// A release whose epoch is below that in epochs of its name is refused.
+func makePlan(d *api.Desired, trust *release.Trust, allow *Policy, epochs map[string]int, platform, kind string) (*plan, error) {
+	signed, endorsed, err := trust.OpenSigned(d.Release)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkPlatform(signed, platform, kind); err != nil {
 		return nil, err
 	}
-	if signed.Epoch < maxEpoch {
-		return nil, fmt.Errorf("release %s %s was withdrawn: its epoch is %d, and this machine has run epoch %d",
-			signed.Name, signed.Version, signed.Epoch, maxEpoch)
+	if ran := epochs[signed.Name]; signed.Epoch < ran {
+		return nil, fmt.Errorf("release %s %s was withdrawn: its epoch is %d, and this machine has run epoch %d of %s",
+			signed.Name, signed.Version, signed.Epoch, ran, signed.Name)
 	}
 	l, err := release.LayersOf(d.Values, d.ProfileValues, d.MachineValues)
 	if err != nil {
@@ -115,7 +119,7 @@ func makePlan(d *api.Desired, keys []*mldsa.PublicKey, allow *Policy, maxEpoch i
 		return nil, fmt.Errorf("release %s %s: %w", r.Name, r.Version, err)
 	}
 	p := &plan{
-		key: planKey(d), digest: d.Release.Digest(), rel: r,
+		key: planKey(d), digest: d.Release.Digest(), rel: r, endorsed: endorsed != nil,
 		networks: map[string]string{}, parts: map[string]*part{}, needs: map[string][]string{},
 	}
 	return p, p.hashAll()

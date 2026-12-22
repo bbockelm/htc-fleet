@@ -25,7 +25,12 @@ type Policy struct {
 	Images []string `json:"images"`
 	// DockerSocket lets a component control Docker, which is root on the host:
 	// a component that has it could go around everything else here.
-	DockerSocket    bool `json:"docker_socket,omitempty"`
+	DockerSocket bool `json:"docker_socket,omitempty"`
+	// DockerJobs lets a component make containers for its jobs through a
+	// socket of its own, within what the rest of the policy allows: the
+	// jobs' devices, capabilities, binds, GPUs and profiles count as the
+	// component's.
+	DockerJobs      bool `json:"docker_jobs,omitempty"`
 	HostPID         bool `json:"host_pid,omitempty"`
 	HostNetwork     bool `json:"host_network,omitempty"`
 	GPUs            bool `json:"gpus,omitempty"`
@@ -148,6 +153,7 @@ func (p *Policy) checkComponent(c *release.Component, source func(release.Mount)
 		what            string
 	}{
 		{c.DockerSocket, p.DockerSocket, "control of Docker"},
+		{c.DockerJobs != nil, p.DockerJobs, "containers for jobs"},
 		{c.HostPID, p.HostPID, "seeing the machine's processes"},
 		{c.Network == "host", p.HostNetwork, "the machine's own network"},
 		{c.GPUs, p.GPUs, "the GPU"},
@@ -168,9 +174,10 @@ func (p *Policy) checkComponent(c *release.Component, source func(release.Mount)
 	}
 	// The label is a licence to kill containers, so it must be for containers
 	// that the component can make.
-	if c.JobLabel != "" && !c.DockerSocket {
-		bad("job_label without docker_socket")
+	if c.JobLabel != "" && !c.DockerSocket && c.DockerJobs == nil {
+		bad("job_label without docker_socket or docker_jobs")
 	}
+	errs = append(errs, p.checkJobs(c.DockerJobs)...)
 	if strings.HasPrefix(c.JobLabel, ReservedLabelPrefix) {
 		bad("job_label %s is reserved", c.JobLabel)
 	}
@@ -190,6 +197,40 @@ func (p *Policy) checkComponent(c *release.Component, source func(release.Mount)
 		}
 		if err := p.CheckBind(m, source); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+// checkJobs reports what the policy does not allow of what jobs may have.
+func (p *Policy) checkJobs(j *release.DockerJobs) (errs []error) {
+	if j == nil {
+		return nil
+	}
+	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf("jobs: "+format, args...)) }
+	if j.GPUs && !p.GPUs {
+		bad("the GPU is not allowed")
+	}
+	if (j.Seccomp != "" || j.AppArmor) && !p.CustomProfiles {
+		bad("profiles other than Docker's are not allowed")
+	}
+	for _, name := range j.CapAdd {
+		if !slices.ContainsFunc(p.Capabilities, func(a string) bool { return capability(a) == capability(name) }) {
+			bad("capability %s is not allowed", name)
+		}
+	}
+	for _, d := range j.Devices {
+		if !slices.Contains(p.Devices, d) {
+			bad("device %s is not allowed", d)
+		}
+	}
+	for _, b := range j.Binds {
+		if m := (release.Mount{Type: "bind", Source: b.Path, ReadOnly: !b.Writable}); !p.AllowsBind(m) {
+			how := "writing to"
+			if m.ReadOnly {
+				how = "reading"
+			}
+			bad("%s %s is not allowed", how, b.Path)
 		}
 	}
 	return errs

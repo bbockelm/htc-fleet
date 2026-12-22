@@ -46,7 +46,12 @@ The package installs the program and the units, and starts nothing.
 `htc-zygote install` keeps the service and the release keys that the service
 trusts, then enables and starts `htc-zygote.service`. `enroll` shows the
 address and the code. On an upgrade the running agent is reloaded, and
-containers keep running.
+containers keep running. An enrollment is with the service that the settings
+named when it was made. Once they name another, the machine goes on as it was
+until that service answers: if it knows the machine, the enrollment and what
+runs are the new service's; if it does not, the machine is not enrolled until
+`enroll` connects it there. Until the answer, `status` shows the service that
+the machine is enrolled with.
 
 On a machine that has the installer's kind of installation, `install` from the
 package removes the installer's program, command, guard and units, as `remove`
@@ -109,17 +114,18 @@ ZYGOTE_SEND_LOGS = False
 | Setting | Default | |
 |---|---|---|
 | `FLEETD_URL` | none | The service, `https` |
-| `FLEET_RELEASE_KEYS` | none | Keys that may sign a release: each entry a key, `ml-dsa-87:...`, or the absolute path of a file with a key on each line |
+| `FLEET_RELEASE_KEYS` | none | Keys that may sign a release or an update: each entry a key, `ml-dsa-87:...`, or the absolute path of a file with a key on each line |
 | `AUTH_SSL_CLIENT_CAFILE` | none | The absolute path of a file of certificate authorities, in PEM, trusted for the service besides the system's; root's alone, like the configuration. On a Windows PC, a file on Windows that only SYSTEM and the administrators may change ([Windows PCs](windows.md#for-it)) |
 | `ZYGOTE_ALLOWED_IMAGES` | `ghcr.io/bbockelm/htc-ep`, `ghcr.io/bbockelm/chtc-spark` | Repositories; an entry that ends in `/` allows every repository below it |
 | `ZYGOTE_ALLOW_DOCKER_SOCKET` | `True` | Control of Docker |
+| `ZYGOTE_ALLOW_DOCKER_JOBS` | `True` | A Docker socket for a component's jobs, with only what jobs need |
 | `ZYGOTE_ALLOW_HOST_PID` | `True` | Seeing the machine's processes |
 | `ZYGOTE_ALLOW_HOST_NETWORK` | `True` | The machine's own network |
 | `ZYGOTE_ALLOW_GPUS` | `True` | |
 | `ZYGOTE_ALLOW_WRITABLE_CGROUPS` | `False` | |
 | `ZYGOTE_ALLOW_CUSTOM_PROFILES` | `True` | Seccomp and AppArmor profiles other than Docker's |
 | `ZYGOTE_ALLOWED_CAPABILITIES` | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `KILL`, `NET_ADMIN`, `SETGID`, `SETUID` | |
-| `ZYGOTE_ALLOWED_DEVICES` | `/dev/net/tun` | |
+| `ZYGOTE_ALLOWED_DEVICES` | `/dev/fuse`, `/dev/net/tun` | |
 | `ZYGOTE_ALLOWED_BINDS` | see `defaults.conf` | Host paths that containers may read, with everything below them |
 | `ZYGOTE_ALLOWED_WRITABLE_BINDS` | see `defaults.conf` | Host paths that containers may write |
 | `ZYGOTE_ALLOWED_NETWORK_DRIVERS` | none | Network drivers besides `bridge` and those a component provides |
@@ -135,6 +141,29 @@ ZYGOTE_SEND_LOGS = False
 | `ZYGOTE_SEND_LOGS` | `True` | Send logs to the service |
 | `ZYGOTE_LOG_BUFFER_MB` | `64` | Logs kept until the service has them, 4 to 65536 |
 
+### Keys endorsed for a fleet
+
+The service may send endorsements: documents signed by a key of
+`FLEET_RELEASE_KEYS` that let another key sign releases of some names, such as
+`example-*`, until a date, for some services or all. The machine keeps those
+that a key of `FLEET_RELEASE_KEYS` signed in
+`/var/lib/htc-zygote/endorsements.json`, and checks them against
+`FLEET_RELEASE_KEYS` at every start. Of the endorsements of one key, the one
+issued last is in effect; a revocation ends it. An endorsed key signs no update
+of `htc-zygote` and endorses no other key. An endorsement or revocation of a
+key of `FLEET_RELEASE_KEYS` itself has no effect. An endorsement issued more
+than a day ahead of the machine's clock is refused; a
+revocation is taken whenever it was issued, and what was taken is kept if the
+clock goes back. The machine reads at most 256 endorsements of what the
+service sends at once, revocations first, and logs a warning if it drops
+some. Epochs are counted for each release name: a release is refused if the
+machine has run a higher epoch of the same name. A release signed by a key that is not
+endorsed, whose endorsement expired or was revoked, or whose name the
+endorsement does not cover, is refused, and the machine's page says why.
+`status` lists each key the machine trusts, where it came from, and what it may
+sign. To trust only keys of your own, leave the service's keys out of
+`FLEET_RELEASE_KEYS`.
+
 Lists are separated by commas or spaces. A boolean is `True` or `False`, in any
 case, and nothing else. Each setting of the policy replaces only its own
 default; `htc-zygote policy` prints the policy in effect as these settings,
@@ -144,6 +173,10 @@ each with where it was set. When the policy lacks entries of the built-in one,
 - `ZYGOTE_ALLOW_DOCKER_SOCKET` is control of the whole machine. A release that
   has it could go around everything else in the policy, so the signature is
   what protects the machine then.
+- With `ZYGOTE_ALLOW_DOCKER_JOBS`, what a release's `docker_jobs` lets jobs
+  have counts as the component's: its devices, capabilities, binds, the GPUs
+  and its profiles must be allowed too. `ZYGOTE_ALLOW_DOCKER_SOCKET = False`
+  with `ZYGOTE_ALLOW_DOCKER_JOBS = True` allows only the narrower socket.
 - A component that asks for the GPUs gets them where the machine's NVIDIA
   driver lists a GPU in `/proc/driver/nvidia/gpus`, and starts without them
   where it lists none. One that started without them is replaced, drained
@@ -180,7 +213,7 @@ Earlier releases kept the settings in JSON. This release reads them as well:
   configuration, and its `allow` replaces the whole policy: what it leaves out
   is not allowed. `status` prints its settings as HTCondor configuration, every
   setting of the policy included, for a file in `config.d`. The members are
-  `service`, `release_keys`, `allow` (`images`, `docker_socket`, `host_pid`,
+  `service`, `release_keys`, `allow` (`images`, `docker_socket`, `docker_jobs`, `host_pid`,
   `host_network`, `gpus`, `writable_cgroups`, `custom_profiles`,
   `capabilities`, `devices`, `binds` as `{"path", "writable"}`,
   `network_drivers`, `isolation` as `{"required", "open_nets"}`),
@@ -223,6 +256,7 @@ Always: this cannot be turned off. The events are:
 | `jobs.removed` | Containers that jobs left behind |
 | `jobs.stopped` | `htc-zygote stop-jobs` stopped the components that run jobs, after repeated crashes or when run by hand, with why and the components |
 | `jobs.held`, `jobs.resumed` | After repeated crashes, the components that run jobs stay stopped, and later start again |
+| `jobs.refused` | A request on a component's socket for jobs that did not go on to Docker, with why; at most one a minute for each reason, with how many more there were |
 | `token.obtained` | The pool token's ID |
 | `service.unreachable`, `service.reachable` | After 15 minutes of silence |
 | `audit.lost`, `logs.lost`, `activity.lost` | Something was deleted or dropped before the service had it |
@@ -261,7 +295,7 @@ line, each with the hash of the one before. Older files are compressed.
   somebody else made one with that name, the component does not start.
 - All containers are in `htc.slice`. Containers that a component starts through
   the Docker socket are not, unless it starts them with
-  `--cgroup-parent htc.slice`.
+  `--cgroup-parent htc.slice`. Those it starts through its socket for jobs are.
 - `command` replaces the image's command, not its entrypoint.
 - `/run/htc-zygote/host/owner` contains `OwnerPaused = False` or
   `OwnerPaused = True`. Mount the directory, not the file.
@@ -275,7 +309,80 @@ line, each with the hash of the one before. Older files are compressed.
 - `drain` may run more than once. A component that was drained is always
   replaced, even if it is wanted again. `drain_limit_seconds` of 0 does not wait.
 - Containers with the `job_label` are removed whenever the component is not
-  running. It needs `docker_socket`.
+  running. It needs `docker_socket` or `docker_jobs`.
+- `docker_jobs` gives the component a Docker socket of its own at
+  `/run/htc-zygote-docker/docker.sock`, which `DOCKER_HOST` names, instead of
+  Docker's. Mount nothing else there. On it the component may make, run, stop
+  and remove containers for its jobs, run commands in them, copy files in and
+  out, and list, tag, load and remove images. It sees only containers with
+  its `job_label`, `KEY=VALUE` here, which each container it makes gets, and
+  other objects are not found. Docker's events and lists show only those
+  containers; images, only those whose names `images` allows. `job_label` is
+  required. A job's container has:
+  - an image named by `images` (`chtc-job/` allows every name below it), or
+    the component's own; an ID does not count. Images are loaded, not
+    pulled, and a loaded archive may name only such images. The image may
+    have no label starting `org.htcondor.zygote.`, nor the key of any
+    component's `job_label`, and no `NVIDIA_` variable but
+    `NVIDIA_VISIBLE_DEVICES`, `NVIDIA_DRIVER_CAPABILITIES`,
+    `NVIDIA_REQUIRE_*`, `NVIDIA_DISABLE_REQUIRE` and `NVIDIA_PRODUCT_NAME`.
+    The container is made from the image's ID as it was when checked;
+  - a name that does not start with `htc-` and is not a component's, and no
+    label of another component's jobs;
+  - a user, `UID:GID` in numbers, at least `min_uid` and 1;
+  - one of `networks`, which may be `none` or networks of the release, and
+    name servers from `dns` only;
+  - a limit on its processes, no restart policy, and logs `none`, `local` or
+    `json-file`;
+  - no capabilities but those of `cap_add`, `no-new-privileges`, and a cgroup
+    within `htc.slice`: a slice such as `htc-jobs.slice` where Docker's
+    cgroup driver is systemd, a path below `/htc.slice` where it is
+    cgroupfs;
+  - binds only of paths at or below one of `binds`, read-only unless it is
+    `writable`, and without propagation, each at a target that is an
+    absolute path with no `.`, `..`, doubled slash or slash at its end.
+    Each goes to Docker as a mount of a local volume of the `binds` path,
+    `htc-bind-COMPONENT-HASH`, which the agent makes as the component
+    starts and removes once the component and its jobs are gone; what is
+    below the path is a subpath of the volume, which Docker opens with no
+    symbolic link followed. Nothing from the image is copied into it. A
+    path in `binds` must be a bind mount of the component, or below a
+    read-only one; it may not be below a writable bind mount of any
+    component unless it is that mount's path. The agent does not make the
+    volume of a path that is reached through a symbolic link, or that is
+    not a directory. If a volume of another origin has the name, the
+    component's status names it and says to remove it with
+    `docker volume rm`. A job may not name these volumes, nor any other;
+  - devices from `devices`; the GPUs, with `gpus`; environment names starting
+    with `NVIDIA_` only as `env` lists them. Without `gpus` it gets
+    `NVIDIA_VISIBLE_DEVICES=void`, and it always gets the
+    `NVIDIA_DRIVER_CAPABILITIES` of `env`, or `compute,utility`, unless it
+    sets them;
+  - the volumes that Docker makes for the image's `VOLUME`s, and no others;
+  - Docker's seccomp profile, or `seccomp`, exactly; Docker's AppArmor
+    profile, or the component's own with `apparmor`;
+  - none of the machine's namespaces, privileges, runtimes, sysctls or
+    ulimits.
+  A command run in it is not privileged, runs as its user, and is not
+  detached. Versions 1.44 to 1.52 of Docker's API are served, and a request
+  that names none may only read; a create that mounts a subpath goes to
+  Docker as 1.45. A create may not ask for a platform. A body may not name
+  a field twice, in any case. A request's head may be 64 KiB, the body of a
+  create 1 MiB; a component may have 64 connections open at once whose
+  requests are still being read and checked, and 4096 whose requests went
+  on to Docker, such as the attach and wait of each job's container. The
+  socket needs Docker 26 or later: with an older Docker the component runs
+  without it, its status says `Docker jobs need Docker 26 or later`, and it
+  is made again with the socket once Docker is new enough, or without it
+  once Docker is older than that, as after a downgrade. Until then, while
+  Docker serves an API older than 1.45, the socket refuses to start a
+  job's container, and to make one with binds. A request that is
+  refused is answered with 403 and the reason, and recorded. The socket,
+  and the streams through it, such as a job's output, outlast a reload or an
+  update of the agent; after a crash the socket comes back, its streams do
+  not. Hosts from
+  before `docker_jobs` refuse a release that has it, and the service holds it
+  from them.
 - `report` runs in the container every 30 seconds. It prints lines of
   `Name = Value`: `CpusBusy` and `GpusBusy` (what running jobs have),
   `JobsDone`, `JobsCut`, `BytesIn` and `BytesOut` (whole numbers since the
@@ -555,14 +662,35 @@ fails, it removes the LaunchDaemon. Then:
 sudo htc-zygote install -service URL -release-keys /opt/htc-zygote/release-keys
 ```
 
-The service's Add a machine page offers the package of the service's release,
-with the commands that download it, check its SHA-256, install it with
+The service's Add a machine page offers the package of the service's release
+with Download for Mac, and Add this Mac, the link
+`htc-fleet://connect?service=URL`. Under Use Terminal instead are the
+commands that download it, check its SHA-256, install it with
 `sudo installer -pkg FILE -target /`, run `install` with the service's
 release keys, and show the machine's code. A release whose package is not yet
 signed has `htc-mac-VERSION-arm64-unsigned.pkg`, which the page shows to staff
 alone, marked as for testing. macOS may refuse an unsigned package downloaded
 in a browser; `xattr -d com.apple.quarantine FILE` lets it install. One
 downloaded with `curl` has no such mark.
+
+On a Mac the agent also listens on `console.sock`, which answers only the user
+logged in at the screen, as the socket's peer credentials tell, and only with
+the status, pause and resume, and the end of an enrollment that the user
+follows. A pause or resume there is recorded as `sudo htc-zygote pause` by
+that user records it. A resume there lifts only a pause made there, by any
+user at the screen; a pause made with `sudo htc-zygote pause` stays until
+`sudo htc-zygote resume`, which also tries a failed release again. The status
+says who paused.
+
+`htc-zygote connect -service URL -for UID`, as root, changes nothing if the
+Mac is connected to another fleet, by the agent's word or, if it does not
+answer, by its state; if it waits for a fleet's staff to approve it; if an
+administrator's settings name another fleet; if the Mac waits for the service
+of its settings to answer; or if the service does not answer as a fleet. For
+the fleet whose staff it waits for, it says so. Otherwise it runs `install` with the
+package's release keys unless the agent is set up for that service, starts an
+enrollment that goes on by itself, and returns once the enrollment has begun,
+or after 20 seconds. `console.sock` shows its code to user `UID` alone.
 
 `install` bootstraps the LaunchDaemon `edu.wisc.chtc.htc-zygote`, or makes a
 running agent start the program on disk again. A new version of the package
@@ -579,7 +707,7 @@ package's `10-mac.conf`.
 |---|---|
 | `/etc/htc-zygote/htc-zygote.conf`, `config.d/` | Settings, as on Linux; `config.d/10-mac.conf` is the package's |
 | `/private/var/db/htc-zygote/` | As `/var/lib/htc-zygote/`, and the components' launchd jobs in `launchd/` |
-| `/private/var/run/htc-zygote/` | Control socket, and the components' output in `logs/` |
+| `/private/var/run/htc-zygote/` | Control socket, `console.sock`, and the components' output in `logs/` |
 | `/opt/htc-zygote/htc-zygote` | Program |
 | `/opt/htc-zygote/release-keys` | The package's release keys |
 | `/opt/htc-mac/etc/config.d/` | Settings of `htc-mac`, such as whose jobs may run: [macmini/docs/DESIGN.md](../macmini/docs/DESIGN.md#what-a-lab-decides) |
@@ -590,6 +718,40 @@ package's `10-mac.conf`.
 With its status, htc-zygote tells the service the machine's platform, and on a
 Mac its model and serial number. The service does not yet choose releases by
 platform: a Mac that is offered a release for Linux refuses it, and says so.
+
+### The HTC Fleet app
+
+The package installs `/Applications/HTC Fleet.app`, a menu bar app. After an
+install in Installer it opens for the user at the screen and offers Connect,
+unless the Mac is connected or a file of an administrator's names its fleet
+(`FLEETD_URL` in `htc-zygote.conf` or in `config.d`, but for
+`00-install.conf`); then it opens in the menu bar alone. `sudo installer`
+opens it only to restart a copy that ran before. The menu shows the fleet,
+whether the Mac lends, is paused or does not work and why, and offers
+Connect, Pause Lending, Resume Lending, Open Machine Page and Open at Login.
+Resume Lending is not offered for a pause that an administrator made, nor
+Connect while the Mac waits for the fleet of its settings to answer or for a
+fleet's staff to approve it.
+Quitting the app leaves the Mac lending. Pause and resume need no
+administrator. `remove` turns Open at Login off, and clears the app's
+settings, for the user at the screen; other accounts keep theirs.
+
+Connect, and Add this Mac, show the fleet's address, which must be https,
+and do nothing until the person clicks Connect. macOS then asks for an
+administrator's name and password, and runs `htc-zygote connect` as root.
+The app shows the code, with Open in Browser, until the Mac is connected;
+until then Cancel stops it. A link to another fleet while the app asks about
+one is left aside, and the app says so. While the Mac waits for a fleet's
+staff, a link to that fleet shows the wait, and a link to another says that
+the Mac waits for approval at the first.
+
+macOS (13 and later) shows a notice "Background Items Added" for the
+LaunchDaemon `edu.wisc.chtc.htc-zygote` when it starts, and for HTC Fleet
+when it opens at login. Both are listed in System Settings > General > Login
+Items & Extensions; turning htc-zygote off there stops the Mac lending, and
+turning HTC Fleet off only keeps the app from opening at login.
+`background.mobileconfig` keeps the daemons on, without the notice, on Macs
+that an MDM manages.
 
 ## Tests
 
@@ -603,5 +765,7 @@ E2E_MAC_PKG=dist/htc-mac.pkg go test -tags e2e -count=1 -v ./e2e/mac
 
 The last installs the package on the Mac for good, so it is for a machine made
 for the test, such as a CI runner; the workflow `HTCondor for macOS` runs it.
-`go test ./macmini/package` runs `start-condor` and `reload-condor` below a
-temporary directory. The condor component's `report` is `htc-mac report`.
+`go test ./macmini/package` runs `start-condor`, `reload-condor` and the
+package's `open-app` below a temporary directory. The condor component's
+`report` is `htc-mac report`. In `macmini/app`, `swift run FleetCoreChecks`
+runs the app's checks.

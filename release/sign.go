@@ -18,6 +18,11 @@ type Envelope struct {
 	Signature []byte `json:"signature"`
 }
 
+// Same reports whether o is the same envelope as e.
+func (e *Envelope) Same(o *Envelope) bool {
+	return e.KeyID == o.KeyID && bytes.Equal(e.Payload, o.Payload) && bytes.Equal(e.Signature, o.Signature)
+}
+
 // releaseContext is the signature's context string. It keeps a release
 // signature from being valid for anything else.
 const releaseContext = "htc-release-v1"

@@ -153,6 +153,18 @@ func TestDescribeAwaiting(t *testing.T) {
 	}
 }
 
+// A machine whose settings name a service that has yet to answer says where
+// it is enrolled, and why the service does not answer.
+func TestDescribeEnrolledElsewhere(t *testing.T) {
+	var out bytes.Buffer
+	describe(&out, &agent.Overview{Service: "https://new.test", EnrolledElsewhere: "https://old.test", ServiceProblem: "it is down"})
+	first, _, _ := strings.Cut(out.String(), "\n")
+	if first != "Enrolled with https://old.test. The settings name https://new.test, which has yet to answer; until it does, what runs goes on." ||
+		!strings.Contains(out.String(), "Service: it is down") {
+		t.Errorf("%s", out.String())
+	}
+}
+
 // On a Mac the agent does not run from a file that others can change.
 func TestCheckSelf(t *testing.T) {
 	mine := filepath.Join(t.TempDir(), "htc-zygote")
@@ -238,5 +250,24 @@ func TestDescribeActivity(t *testing.T) {
 		Activity: &agent.Activity{State: agent.StatePaused, Why: "paused by the owner"}})
 	if strings.Contains(out.String(), "Now") {
 		t.Errorf("paused twice:\n%s", out.String())
+	}
+}
+
+func TestStatusShowsReleaseKeys(t *testing.T) {
+	issued := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	var out bytes.Buffer
+	describe(&out, &agent.Overview{Service: "https://fleet.test", Enrolled: true, Release: "r 1", ReleaseKeys: []agent.ReleaseKey{
+		{ID: "aaaaaaaaaaaaaaaa", From: "/etc/htc-zygote/config.d/00-install.conf:2", Signs: "any release"},
+		{ID: "bbbbbbbbbbbbbbbb", EndorsedBy: "aaaaaaaaaaaaaaaa", Issued: &issued, Signs: "releases named example-* until 2028-01-02", Note: "Example"},
+		{ID: "cccccccccccccccc", EndorsedBy: "aaaaaaaaaaaaaaaa", Issued: &issued, Signs: "nothing", Problem: "was withdrawn on 2027-01-02"},
+	}})
+	for _, want := range []string{
+		"aaaaaaaaaaaaaaaa  /etc/htc-zygote/config.d/00-install.conf:2  any release",
+		"bbbbbbbbbbbbbbbb  endorsed by aaaaaaaaaaaaaaaa on 2027-01-02  releases named example-* until 2028-01-02 (Example)",
+		"cccccccccccccccc  endorsed by aaaaaaaaaaaaaaaa on 2027-01-02  nothing: the endorsement was withdrawn on 2027-01-02",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
 	}
 }

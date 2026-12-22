@@ -44,24 +44,24 @@ docker run -d --name $name-federation --network $name --network-alias fed.test -
     "$image" /federation/start >/dev/null
 # In place of the guard: its report
 docker run -d --name $name-guard --network none -v $name-run:/run/htc-ep "$image" sh -c \
-    'mkdir -p /run/htc-ep/cache; while :; do
+    'while :; do
          printf "Time = %s\nBlockedNets = \"10.0.0.0/8\"\n" "$(cut -d" " -f1 /proc/uptime)" > /run/htc-ep/new; mv /run/htc-ep/new /run/htc-ep/guard; sleep 2
      done' >/dev/null
 # As a job's user, with the sockets read-only, as the docker wrapper mounts them
 docker run -d --name $name-client --network $name --cap-drop ALL --user 1900000001:1900000001 -e HOME=/tmp -w /tmp \
-    -e HTC_EP_FEDERATION=fed.test:8444 -e PELICAN_TLSSKIPVERIFY=true -v $name-run:/run/htc-ep:ro -v $name-sockets:/run/htc-ep/cache:ro "$image" sleep infinity >/dev/null
+    -e HTC_EP_FEDERATION=fed.test:8444 -e PELICAN_TLSSKIPVERIFY=true -v $name-run:/run/htc-ep:ro -v $name-sockets:/run/htc-ep-cache:ro "$image" sleep infinity >/dev/null
 cache() { # size and reserved disk, in MB
     docker rm -f $name-cache >/dev/null 2>&1 || true
     mkdir -p "$work/conf"
     printf 'SIZE=%s\nRESERVED_DISK=%s\n' "$1" "$2" > "$work/conf/cache"
     docker run -d --name $name-cache --network $name --cap-drop ALL --security-opt no-new-privileges --pids-limit 1024 --stop-timeout 15 \
         -e HTC_EP_FEDERATION=fed.test:8444 -e PELICAN_TLSSKIPVERIFY=true \
-        -v $name-data:/var/lib/htc-ep-pelican -v $name-run:/run/htc-ep/firewall:ro -v $name-sockets:/run/htc-ep/cache \
+        -v $name-data:/var/lib/htc-ep-pelican -v $name-run:/run/htc-ep/firewall:ro -v $name-sockets:/run/htc-ep-cache \
         -v "$work/conf:/etc/htc-ep:ro" "$image" /usr/local/lib/htc-ep/cache >/dev/null
 }
 
 client() { docker exec -i $name-client "$@"; }
-sock=/run/htc-ep/cache/pelican.sock
+sock=/run/htc-ep-cache/pelican.sock
 door() { client curl -s -o /dev/null -m 60 -w '%{http_code}' --unix-socket $sock "$@"; }
 gives() { # what, the status, curl's arguments
     local what=$1 want=$2 got; shift 2
@@ -69,7 +69,7 @@ gives() { # what, the status, curl's arguments
     [[ $got == "$want" ]] || die "$what: $got, not $want"
     ok "$what: $got"
 }
-status() { client cat /run/htc-ep/cache/status; }
+status() { client cat /run/htc-ep-cache/status; }
 ready() { status | grep -qx 'Ready = True'; }
 said() { docker logs $name-cache 2>&1 | grep -F "$1" >/dev/null; }
 download() { # path, options of the URL; what the plugin says of the last attempt is in $result
@@ -89,7 +89,7 @@ step "Off"
 docker run --rm -v $name-data:/data "$image" sh -c 'mkdir -p /data/objects; echo left > /data/objects/left'
 cache 0 1024
 wait_for "the cache to be off" 20 said "cache: off"
-[[ -z $(docker exec $name-cache ls -A /var/lib/htc-ep-pelican /run/htc-ep/cache | grep -v :$ | tr -d '\n') ]] || die "something is left"
+[[ -z $(docker exec $name-cache ls -A /var/lib/htc-ep-pelican /run/htc-ep-cache | grep -v :$ | tr -d '\n') ]] || die "something is left"
 download /public/hello; from fed.test:8444
 
 step "What the door lets through"

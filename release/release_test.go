@@ -206,3 +206,96 @@ func TestReportOfAContainer(t *testing.T) {
 		t.Errorf("report: %v", err)
 	}
 }
+
+// jobsSample is sample with a component that makes jobs' containers through
+// a socket of its own.
+func jobsSample() *Release {
+	r := sample()
+	ep := &r.Components[1]
+	ep.GPUs, ep.AppArmor, ep.JobLabel = true, "profile htc-ep {}", "org.example.job=true"
+	ep.Mounts = []Mount{
+		{Type: "bind", Source: "/var/lib/ep/execute", Target: "/var/lib/ep/execute"},
+		{Type: "bind", Source: "/run/ep", Target: "/run/ep", ReadOnly: true},
+	}
+	ep.DockerJobs = &DockerJobs{
+		Images: []string{"chtc-job/", "htcondor.org/", "example.org/one"}, Networks: []string{"none", "jobs"},
+		DNS:     []string{"10.77.0.1"},
+		Binds:   []JobBind{{Path: "/var/lib/ep/execute", Writable: true}, {Path: "/run/ep/cache"}},
+		Devices: []string{"/dev/fuse"}, GPUs: true, Seccomp: `{"defaultAction":"SCMP_ACT_ERRNO"}`, AppArmor: true,
+		Env: []string{"NVIDIA_DRIVER_CAPABILITIES=compute,utility"}, MinUID: 1900000000,
+	}
+	return r
+}
+
+// A host from before docker_jobs is not sent a release that has it, and what
+// it allows jobs stays within what the component has.
+func TestDockerJobs(t *testing.T) {
+	r := jobsSample()
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.Needs(); !slices.Equal(n, []string{FeatureDockerJobs}) || !slices.Contains(Features, n[0]) {
+		t.Errorf("with docker_jobs, it needs %q", n)
+	}
+	for name, change := range map[string]func(j *DockerJobs, c *Component){
+		"and the Docker socket":     func(_ *DockerJobs, c *Component) { c.DockerSocket = true },
+		"no job label":              func(_ *DockerJobs, c *Component) { c.JobLabel = "" },
+		"a job label with no value": func(_ *DockerJobs, c *Component) { c.JobLabel = "org.example.job" },
+		"a job label of a key":      func(_ *DockerJobs, c *Component) { c.JobLabel = "org.example.job=" },
+		"no images":                 func(j *DockerJobs, _ *Component) { j.Images = nil },
+		"an image with a tag space": func(j *DockerJobs, _ *Component) { j.Images = []string{"chtc job/"} },
+		"all images":                func(j *DockerJobs, _ *Component) { j.Images = []string{"/"} },
+		"no networks":               func(j *DockerJobs, _ *Component) { j.Networks = nil },
+		"the host's network":        func(j *DockerJobs, _ *Component) { j.Networks = []string{"host"} },
+		"Docker's bridge":           func(j *DockerJobs, _ *Component) { j.Networks = []string{"bridge"} },
+		"a network not released":    func(j *DockerJobs, _ *Component) { j.Networks = []string{"owners"} },
+		"a loopback name server":    func(j *DockerJobs, _ *Component) { j.DNS = []string{"127.0.0.53"} },
+		"a bind the component lacks": func(j *DockerJobs, _ *Component) {
+			j.Binds = []JobBind{{Path: "/etc"}}
+		},
+		"a bind beside a mount": func(j *DockerJobs, _ *Component) {
+			j.Binds = []JobBind{{Path: "/var/lib/ep/execute2"}}
+		},
+		"a writable bind of a read-only mount": func(j *DockerJobs, _ *Component) {
+			j.Binds = []JobBind{{Path: "/run/ep/cache", Writable: true}}
+		},
+		"a bind below a writable mount": func(j *DockerJobs, _ *Component) {
+			j.Binds = []JobBind{{Path: "/var/lib/ep/execute/jobs", Writable: true}}
+		},
+		"a read-only bind below a writable mount": func(j *DockerJobs, _ *Component) {
+			j.Binds = []JobBind{{Path: "/var/lib/ep/execute/jobs"}}
+		},
+		"an unclean bind":          func(j *DockerJobs, _ *Component) { j.Binds = []JobBind{{Path: "/var/lib/ep/execute/../.."}} },
+		"a device not in /dev":     func(j *DockerJobs, _ *Component) { j.Devices = []string{"/etc/passwd"} },
+		"GPUs the component lacks": func(_ *DockerJobs, c *Component) { c.GPUs = false },
+		"every capability":         func(j *DockerJobs, _ *Component) { j.CapAdd = []string{"ALL"} },
+		"a seccomp word":           func(j *DockerJobs, _ *Component) { j.Seccomp = "unconfined" },
+		"AppArmor of nothing":      func(_ *DockerJobs, c *Component) { c.AppArmor = "" },
+		"environment not NVIDIA":   func(j *DockerJobs, _ *Component) { j.Env = []string{"LD_PRELOAD=/x.so"} },
+		"a negative user":          func(j *DockerJobs, _ *Component) { j.MinUID = -1 },
+	} {
+		r := jobsSample()
+		change(r.Components[1].DockerJobs, &r.Components[1])
+		if err := r.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Another component's mounts count too: none may change what is above
+	// a path that jobs bind.
+	for _, c := range []struct {
+		mount Mount
+		ok    bool
+	}{
+		{Mount{Type: "bind", Source: "/run/ep", Target: "/run/ep"}, false},
+		{Mount{Type: "bind", Source: "/run", Target: "/run"}, false},
+		{Mount{Type: "bind", Source: "/run/ep", Target: "/run/ep", ReadOnly: true}, true},
+		{Mount{Type: "bind", Source: "/run/ep/cache", Target: "/cache"}, true},
+		{Mount{Type: "bind", Source: "/run/epx", Target: "/run/epx"}, true},
+	} {
+		r := jobsSample()
+		r.Components[0].Mounts = append(r.Components[0].Mounts, c.mount)
+		if err := r.Validate(); (err == nil) != c.ok {
+			t.Errorf("%s of %s: %v", c.mount.Source, r.Components[0].Name, err)
+		}
+	}
+}

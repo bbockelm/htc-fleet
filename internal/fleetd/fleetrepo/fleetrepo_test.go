@@ -5,6 +5,7 @@ import (
 	"crypto/mldsa"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -365,4 +366,155 @@ func newKey(t *testing.T) (*mldsa.PublicKey, *mldsa.PrivateKey) {
 		t.Fatal(err)
 	}
 	return key.PublicKey(), key
+}
+
+func endorsementOf(t *testing.T, by *mldsa.PrivateKey, pub *mldsa.PublicKey, f func(*release.Endorsement)) []byte {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	en := &release.Endorsement{Format: release.EndorsementFormat, Key: release.FormatPublicKey(pub), Names: []string{"sample"},
+		Issued: now.Add(-time.Hour), Expires: now.Add(90 * 24 * time.Hour)}
+	if f != nil {
+		f(en)
+	}
+	e, err := release.SignEndorsement(en, by)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestEndorsedReleases(t *testing.T) {
+	pub, key := newKey(t)
+	fleetPub, fleetKey := newKey(t)
+	_, stranger := newKey(t)
+	const fleet = "https://fleet.example.org"
+	w := newWork(t)
+	w.write("releases/a.json", signed(t, fleetKey, "1"))
+	w.write("releases/b.json", signed(t, key, "2"))
+	w.write("profiles/default.json", []byte(goodProfile))
+	w.write("endorsements/fleet.json", endorsementOf(t, key, fleetPub, nil))
+	w.write("endorsements/README.md", []byte("ignored"))
+	w.commit()
+	commit, files, err := w.repo().Files(t.Context(), "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 4 {
+		t.Fatalf("files %d", len(files))
+	}
+	s, err := ParseFor(commit, files, []*mldsa.PublicKey{pub}, fleet, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := s.Releases["sample/1"].Endorsed; d == nil || d.KeyID != release.KeyID(fleetPub) || s.Releases["sample/2"].Endorsed != nil {
+		t.Errorf("endorsed by %+v", d)
+	}
+	if got := s.Endorsements(time.Now()); len(got) != 1 {
+		t.Errorf("%d endorsements to send", len(got))
+	}
+	if notes := s.Notes(time.Now()); len(notes) != 0 {
+		t.Errorf("notes %q", notes)
+	}
+
+	for name, c := range map[string]struct {
+		files map[string][]byte
+		at    time.Time
+		want  string
+	}{
+		"none": {map[string][]byte{"endorsements/fleet.json": nil}, time.Now(), "releases/a.json: release: not signed by a trusted key"},
+		// One that the service's own keys did not sign is refused.
+		"by another key": {map[string][]byte{"endorsements/fleet.json": endorsementOf(t, stranger, fleetPub, nil)}, time.Now(),
+			"endorsements/fleet.json: endorsement: not signed by a trusted key"},
+		"other name": {map[string][]byte{"endorsements/fleet.json": endorsementOf(t, key, fleetPub,
+			func(en *release.Endorsement) { en.Names = []string{"other-*"} })}, time.Now(), "may sign only releases named other-*"},
+		"not an envelope": {map[string][]byte{"endorsements/x.json": []byte(`{"format":1}`)}, time.Now(), "endorsements/x.json"},
+	} {
+		changed := map[string][]byte{}
+		for k, v := range files {
+			changed[k] = v
+		}
+		for k, v := range c.files {
+			if v == nil {
+				delete(changed, k)
+			} else {
+				changed[k] = v
+			}
+		}
+		if _, err := ParseFor(commit, changed, []*mldsa.PublicKey{pub}, fleet, c.at); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// An endorsement that no longer lets its key sign leaves the commit good: the
+// releases of the key cannot be sent to machines, and the commit's notes say
+// why. So do they when an endorsement in use expires soon, or is of one of the
+// service's own keys.
+func TestEndorsementNotes(t *testing.T) {
+	pub, key := newKey(t)
+	fleetPub, fleetKey := newKey(t)
+	const fleet = "https://fleet.example.org"
+	base := map[string][]byte{
+		"releases/a.json":         signed(t, fleetKey, "1"),
+		"releases/b.json":         signed(t, key, "2"),
+		"profiles/default.json":   []byte(goodProfile),
+		"endorsements/fleet.json": endorsementOf(t, key, fleetPub, nil),
+	}
+	for name, c := range map[string]struct {
+		files     map[string][]byte
+		at        time.Time
+		untrusted string // of sample/1
+		notes     []string
+		sent      int
+	}{
+		"expired": {nil, time.Now().Add(100 * 24 * time.Hour), "expired on",
+			[]string{"releases/a.json: release sample 1 cannot be sent to machines: the endorsement of key " + release.KeyID(fleetPub) + " expired on"}, 0},
+		"other fleet": {map[string][]byte{"endorsements/fleet.json": endorsementOf(t, key, fleetPub,
+			func(en *release.Endorsement) { en.Fleets = []string{"https://other.example.org"} })}, time.Now(), "is for other fleets",
+			[]string{"is for other fleets"}, 1},
+		"revoked": {map[string][]byte{"endorsements/end.json": endorsementOf(t, key, fleetPub,
+			func(en *release.Endorsement) { en.Names, en.Expires, en.Revoked = nil, time.Time{}, true })}, time.Now(), "was withdrawn",
+			[]string{"was withdrawn"}, 1},
+		"expires soon": {nil, time.Now().Add(70 * 24 * time.Hour), "",
+			[]string{"the endorsement of key " + release.KeyID(fleetPub) + " expires on"}, 1},
+		"own key": {map[string][]byte{"endorsements/own.json": endorsementOf(t, key, pub, nil),
+			"endorsements/own-end.json": endorsementOf(t, key, pub, func(en *release.Endorsement) {
+				en.Names, en.Expires, en.Revoked, en.Issued = nil, time.Time{}, true, en.Issued.Add(time.Minute)
+			})}, time.Now(), "",
+			[]string{"endorsements/own-end.json: a revocation of key " + release.KeyID(pub) + " has no effect",
+				"endorsements/own.json: an endorsement of key " + release.KeyID(pub) + " has no effect"}, 2},
+	} {
+		files := maps.Clone(base)
+		maps.Copy(files, c.files)
+		s, err := ParseFor("c", files, []*mldsa.PublicKey{pub}, fleet, c.at)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		r := s.Releases["sample/1"]
+		if why := s.Untrusted(r, c.at); !strings.Contains(why, c.untrusted) || (why == "") != (c.untrusted == "") {
+			t.Errorf("%s: untrusted %q", name, why)
+		}
+		notes := s.Notes(c.at)
+		if len(notes) != len(c.notes) {
+			t.Errorf("%s: notes %q", name, notes)
+			continue
+		}
+		for i, want := range c.notes {
+			if !strings.Contains(notes[i], want) {
+				t.Errorf("%s: note %q, want %q", name, notes[i], want)
+			}
+		}
+		if got := s.Endorsements(c.at); len(got) != c.sent {
+			t.Errorf("%s: %d sent", name, len(got))
+		}
+		// The same commit is good after a restart of the service.
+		if _, err := ParseFor("c", files, []*mldsa.PublicKey{pub}, fleet, c.at.Add(400*24*time.Hour)); err != nil {
+			t.Errorf("%s: later: %v", name, err)
+		}
+	}
 }
