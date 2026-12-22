@@ -467,10 +467,11 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # The MSI is not signed yet. Signing goes in the step that says so, with the
-  # certificate in an environment that a person approves, as for the Mac.
+  # The MSI and the setup program around it are not signed yet. Signing goes
+  # in the step that says so, with the certificate in an environment that a
+  # person approves, as for the Mac. publish attaches both.
   windows-msi:
-    name: Build the Windows MSI
+    name: Build the Windows MSI and setup program
     needs: [build, windows-stage]
     runs-on: windows-2025
     timeout-minutes: 20
@@ -493,10 +494,12 @@ jobs:
           dotnet tool install --global wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
-          windows/msi/build.ps1 -Version $env:VERSION -Out windows-msi
+          wix extension add -g WixToolset.Bal.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          windows/msi/build.ps1 -Version $env:VERSION -Setup -Out windows-msi
       - name: Sign (not yet)
         shell: pwsh
-        run: Write-Host "The MSI is not signed."
+        run: Write-Host "The MSI and the setup program are not signed."
       - id: digest
         name: Digest
         shell: pwsh
@@ -506,13 +509,18 @@ jobs:
           $sum = (Get-FileHash -Algorithm SHA256 $msi[0].FullName).Hash.ToLowerInvariant()
           "$sum  $($msi[0].Name)`n" | Set-Content -NoNewline -Encoding ascii ($msi[0].FullName + '.sha256')
           "name=$($msi[0].Name)", "sha256=$sum" | Add-Content -Encoding utf8 $env:GITHUB_OUTPUT
+          $exe = @(Get-ChildItem windows-msi -Filter htc-fleet-setup-*.exe)
+          if ($exe.Count -ne 1) { throw "$($exe.Count) setup programs" }
+          $exeSum = (Get-FileHash -Algorithm SHA256 $exe[0].FullName).Hash.ToLowerInvariant()
+          "$exeSum  $($exe[0].Name)`n" | Set-Content -NoNewline -Encoding ascii ($exe[0].FullName + '.sha256')
           $files = foreach ($f in 'htc-wsl.exe', 'htc-fleet-wsl.tar.gz') {
             "$((Get-FileHash -Algorithm SHA256 "bin/windows/$f").Hash.ToLowerInvariant())  $f"
           }
           @(
             '## The Windows MSI', '',
             "It is not signed. The release gets ``$($msi[0].Name)``, SHA-256 ``$sum``. It holds:", '',
-            '```', $files, '```'
+            '```', $files, '```', '',
+            "The setup program around it, not signed either: ``$($exe[0].Name)``, SHA-256 ``$exeSum``."
           ) | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

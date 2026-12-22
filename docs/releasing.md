@@ -102,8 +102,10 @@ publishing job fails. The secrets:
 
 `windows-stage` builds `htc-wsl.exe` and the distribution with `make windows`.
 `windows-msi` builds the MSI from them on Windows with WiX 5, as
-`htc-fleet-wsl-VERSION-x64-unsigned.msi`; its summary shows the SHA-256 of the
-MSI and of the two files. It is not signed. `htc-fleetd` is built with it
+`htc-fleet-wsl-VERSION-x64-unsigned.msi`, and the setup program around it,
+`htc-fleet-setup-VERSION-x64-unsigned.exe`, with the release keys of `keys/`;
+its summary shows the SHA-256 of the MSI, of the two files and of the setup
+program. Neither is signed; the release gets both. `htc-fleetd` is built with the MSI
 (`WINDOWS_PACKAGE` and `WINDOWS_PACKAGE_SIGNED` of the Makefile) and serves
 it, and the install page shows it to staff alone. If the MSI fails, `htc-fleetd` is built without it, the rest is
 attached to the release, and the publishing job fails.
@@ -111,7 +113,8 @@ attached to the release, and the publishing job fails.
 The workflow `Windows` installs an MSI built from the branch on a runner,
 enrolls it with a test htc-fleetd, and runs on it the `chtc-wsl` release that
 the latest release of htc-fleet attached (`e2e/wsl`), on `main` and on pull
-requests that touch the Windows side.
+requests that touch the Windows side. It also installs and removes the setup
+program built from the branch, on each run.
 
 ## A fleet's own key
 
