@@ -114,15 +114,127 @@ func TestAutoUpdateAccess(t *testing.T) {
 		t.Errorf("audit after off twice: %+v", log)
 	}
 
-	// Only a Mac.
-	pc := f.joined(olive, "pc")
-	f.report(pc, api.SelfUpdatePackage, "v1", "")
-	if status, body := olive.request("POST", webPrefix+"/machines/"+pc.Token.HostID+"/auto-update", map[string]any{"on": true}); status != 409 ||
-		!strings.Contains(body, "not_mac") {
-		t.Errorf("a Linux machine: %d %s", status, body)
+	// Only a machine that installs packages itself: not a Linux machine whose
+	// package is of an earlier version, nor one that the installer put in
+	// place.
+	for _, selfUpdate := range []string{api.SelfUpdatePackage, api.SelfUpdateOn, api.SelfUpdateOff} {
+		pc := f.joined(olive, "pc-"+selfUpdate)
+		f.report(pc, selfUpdate, "v1", "")
+		if status, body := olive.request("POST", webPrefix+"/machines/"+pc.Token.HostID+"/auto-update", map[string]any{"on": true}); status != 409 ||
+			!strings.Contains(body, "no_auto_update") {
+			t.Errorf("a Linux machine (%s): %d %s", selfUpdate, status, body)
+		}
+		if m := olive.machine(pc.Token.HostID); m.AutoUpdate != nil || m.Agent.Package {
+			t.Errorf("a Linux machine's page (%s): %+v", selfUpdate, m.AutoUpdate)
+		}
 	}
-	if m := olive.machine(pc.Token.HostID); m.AutoUpdate != nil {
-		t.Errorf("a Linux machine's page: %+v", m.AutoUpdate)
+}
+
+// aLinuxPackage is a Linux host whose htc-zygote is a package of version v1
+// that installs packages itself, and says how it updates.
+func (f *fleet) aLinuxPackage(p *browser, name, selfUpdate string) *testhost.Host {
+	f.t.Helper()
+	h := f.joined(p, name)
+	h.PackageUpdates = true
+	f.report(h, selfUpdate, "v1", "")
+	return h
+}
+
+// The owner and staff turn it on and off for a Linux machine whose
+// htc-zygote is a package; nobody else can, and every change is in the audit
+// log.
+func TestAutoUpdateLinuxAccess(t *testing.T) {
+	f := newFleet(t)
+	olive, otto, stan := f.owner(), f.signIn("otto"), f.staff()
+	pc := f.aLinuxPackage(olive, "pc", api.SelfUpdatePackage)
+	path := webPrefix + "/machines/" + pc.Token.HostID + "/auto-update"
+	if m := olive.machine(pc.Token.HostID); m.AutoUpdate == nil || m.AutoUpdate.On || m.AutoUpdate.Blocked || !m.Agent.Package ||
+		m.Agent.Text != "Updated by the package manager." {
+		t.Fatalf("before: %+v, %+v", m.AutoUpdate, m.Agent)
+	}
+	if status, _ := otto.request("POST", path, map[string]any{"on": true}); status != 404 {
+		t.Errorf("another person: %d", status)
+	}
+	olive.post("/machines/"+pc.Token.HostID+"/auto-update", map[string]any{"on": true})
+	if d := f.desired(pc); !d.AutoUpdate {
+		t.Error("not on for the owner")
+	}
+	stan.post("/machines/"+pc.Token.HostID+"/auto-update", map[string]any{"on": false})
+	if d := f.desired(pc); d.AutoUpdate {
+		t.Error("still on after staff turned it off")
+	}
+	log := autoUpdateEvents(f, pc)
+	if len(log) != 2 || log[0].Event != store.MachineAutoUpdateOff.Name || log[0].Actor.Principal != principalOf(f, stan) ||
+		log[1].Event != store.MachineAutoUpdateOn.Name || log[1].Actor.Principal != principalOf(f, olive) {
+		t.Errorf("audit: %+v", log)
+	}
+
+	// Its own settings forbid it.
+	olive.post("/machines/"+pc.Token.HostID+"/auto-update", map[string]any{"on": true})
+	f.report(pc, api.SelfUpdateOff, "v1", "")
+	if m := olive.machine(pc.Token.HostID); m.AutoUpdate == nil || !m.AutoUpdate.Blocked || !strings.Contains(m.Agent.Text, "own settings") {
+		t.Errorf("blocked: %+v, %q", m.AutoUpdate, m.Agent.Text)
+	}
+	f.report(pc, api.SelfUpdatePackageLocal, "v1", "")
+	if m := olive.machine(pc.Token.HostID); m.AutoUpdate == nil || !m.AutoUpdate.Local {
+		t.Errorf("on by its own settings: %+v", m.AutoUpdate)
+	}
+}
+
+// A Linux machine whose package was offered the update, without acting on
+// it, waits for its turn once its owner turns updates on, is then offered it
+// with the package list, and counts toward stopping the update.
+func TestAutoUpdateLinuxRollout(t *testing.T) {
+	f := newFleet(t, withMacUpdate)
+	olive := f.owner()
+	pc := f.aLinuxPackage(olive, "pc", api.SelfUpdatePackage)
+	if err := f.srv.advanceUpdate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if d := f.desired(pc); d.Update == nil || d.Packages != nil || d.AutoUpdate {
+		t.Fatalf("before: %+v", d)
+	}
+	st := f.srv.update.Load()
+	hosts := func() []*store.Host {
+		h, err := f.srv.store.Hosts(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	all := func(string) bool { return true }
+	if free, queue, total := f.srv.updateQueue(hosts(), st.update.Digest, all); len(free) != 0 || len(queue) != 0 || total != 0 {
+		t.Errorf("before: %q %q %d", free, queue, total)
+	}
+
+	olive.post("/machines/"+pc.Token.HostID+"/auto-update", map[string]any{"on": true})
+	if d := f.desired(pc); d.Update != nil || !d.AutoUpdate {
+		t.Errorf("still offered out of turn: %+v", d)
+	}
+	if m := olive.machine(pc.Token.HostID); !strings.Contains(m.Agent.Text, "does not update itself yet") {
+		t.Errorf("before the machine took it up: %q", m.Agent.Text)
+	}
+	if free, queue, total := f.srv.updateQueue(hosts(), st.update.Digest, all); len(free) != 0 || len(queue) != 1 || queue[0] != pc.Token.HostID || total != 1 {
+		t.Errorf("not in the queue: %q %q %d", free, queue, total)
+	}
+	f.report(pc, api.SelfUpdatePackageOn, "v1", "")
+	if err := f.srv.advanceUpdate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if d := f.desired(pc); d.Update == nil || d.Packages == nil || !d.AutoUpdate {
+		t.Fatalf("not offered in its turn: %+v", d)
+	}
+	f.report(pc, api.SelfUpdatePackageOn, "v1", "update v2 did not work: the package manager failed: E: Version '2-1' for 'htc-zygote' was not found")
+	if !updateFailed(mustHost(f, pc), st.update) {
+		t.Error("the failure does not count")
+	}
+
+	// Turning it off and on again, while it acts on the offer, leaves the
+	// offer alone.
+	olive.post("/machines/"+pc.Token.HostID+"/auto-update", map[string]any{"on": false})
+	olive.post("/machines/"+pc.Token.HostID+"/auto-update", map[string]any{"on": true})
+	if d := f.desired(pc); d.Update == nil {
+		t.Error("the offer was taken back")
 	}
 }
 

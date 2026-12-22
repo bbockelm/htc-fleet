@@ -1121,16 +1121,19 @@ that download and install the package; for Linux, those of apt and of dnf for
 its processor, as the Add a machine page has them without the connecting
 steps. Without a package of that version for the machine, it says so.
 
-A Mac's page has a switch, off by default, that has the Mac install the
-package of each update itself. The owner and staff change it; each change is
-in the audit log as `fleet.machine.auto_update_on` or
-`fleet.machine.auto_update_off`. The service then sends the Mac the signed
-list of the update's packages with the update, and serves the Mac package at
-`/download/packages/htc-mac-VERSION.pkg` if it is beside the builds with the
-SHA-256 that the list gives. The page
-shows the last update that the Mac installed itself, and says when the Mac's
-own settings forbid it. A Mac that installs updates itself counts in the
-rollout as one that updates itself.
+The page of a Mac, and of a Linux machine whose htc-zygote of this version
+or later is a deb or RPM, has a switch, off by default, that has the machine
+install the package of each update itself. The owner and staff change it;
+each change is in the audit log as `fleet.machine.auto_update_on` or
+`fleet.machine.auto_update_off`. The service then sends the machine the
+signed list of the update's packages with the update, and serves the Mac
+package at `/download/packages/htc-mac-VERSION.pkg` if it is beside the
+builds with the SHA-256 that the list gives; a Linux machine installs from the
+repository. The page shows the last update that the machine installed itself,
+and says when the machine's own settings forbid it. A machine that installs
+updates itself counts in the rollout as one that updates itself. Once the
+switch is turned on, a machine that had been offered the update, and did not
+install it itself, waits for its turn in the rollout.
 
 A machine is offered only profiles whose release runs on its platform; a
 release without `platform` runs on Linux. A new Mac gets

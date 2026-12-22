@@ -262,8 +262,9 @@ func (s *Store) SetSuspended(ctx context.Context, a Actor, id string, suspended 
 }
 
 // SetAutoUpdate lets a host install the packages of updates itself, or stops
-// it from doing so.
-func (s *Store) SetAutoUpdate(ctx context.Context, a Actor, id string, on bool) error {
+// it from doing so. With withdraw, the update that the host was offered is
+// taken back, so that it waits for its turn in the rollout.
+func (s *Store) SetAutoUpdate(ctx context.Context, a Actor, id string, on, withdraw bool) error {
 	event := MachineAutoUpdateOff
 	if on {
 		event = MachineAutoUpdateOn
@@ -272,6 +273,11 @@ func (s *Store) SetAutoUpdate(ctx context.Context, a Actor, id string, on bool) 
 		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET auto_update = ? WHERE id = ? AND state = 'active' AND auto_update != ?`,
 			on, id, on); err != nil {
 			return err
+		}
+		if withdraw {
+			if _, err := t.ExecContext(ctx, `UPDATE hosts SET offered = '', offered_at = 0 WHERE id = ?`, id); err != nil {
+				return err
+			}
 		}
 		return s.audit(ctx, t, a, event, id, "", nil)
 	})

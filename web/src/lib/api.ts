@@ -126,12 +126,16 @@ export interface Agent {
   current: boolean | null;
   // offered is the version that the service has, if the machine runs another.
   offered?: string;
-  // package-on is a Mac that installs newer packages itself.
-  updates: 'on' | 'package' | 'package-on' | 'off' | '';
+  // package-on is a machine that installs newer packages itself, as chosen
+  // here, and package-local one whose own settings have it do so.
+  updates: 'on' | 'package' | 'package-on' | 'package-local' | 'off' | '';
   text: string;
   error?: string;
-  // last is the last update that a Mac installed itself.
+  // last is the last update that the machine installed itself.
   last?: { version: string; time: string };
+  // package says that the machine installs packages itself where it is let:
+  // a Mac, or a Linux machine whose htc-zygote is a package.
+  package?: boolean;
 }
 
 export interface MachineSummary {
@@ -336,8 +340,9 @@ export interface Machine extends MachineSummary {
   held?: string;
   profiles?: string[];
   staff: boolean;
-  // auto_update is set for a Mac: whether it installs new versions itself, as
-  // chosen here, and whether its own settings forbid that or turn it on.
+  // auto_update is set for a machine that can install new versions itself:
+  // whether it does, as chosen here, and whether its own settings forbid that
+  // or turn it on.
   auto_update?: { on: boolean; blocked: boolean; local: boolean };
 }
 

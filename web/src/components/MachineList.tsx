@@ -64,6 +64,7 @@ const updates: Record<string, string> = {
   on: 'Updates automatically',
   package: 'Updated by a package manager',
   'package-on': 'Updates itself from a package',
+  'package-local': 'Updates itself from a package, by its own settings',
   off: 'Turned off by the owner',
 };
 
