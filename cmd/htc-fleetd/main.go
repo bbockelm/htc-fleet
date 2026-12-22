@@ -374,7 +374,27 @@ func checkBuilds(cfg *config.Config) error {
 	} else if len(pkgs) == 0 {
 		fmt.Println("there are no packages of htc-zygote to offer")
 	}
+	if m := builds.Mac(); m != nil {
+		checkInstaller(set, "Mac package", m.Name, m.SHA256)
+	}
+	if w := builds.Windows(); w != nil {
+		checkInstaller(set, "MSI", w.Name, w.SHA256)
+	}
 	return nil
+}
+
+// checkInstaller says whether the Mac package or the MSI that this program
+// was built with is beside the builds.
+func checkInstaller(set *builds.Set, what, name, sum string) {
+	p, err := set.Installer(name, sum)
+	switch {
+	case err != nil:
+		fmt.Printf("%s %s is not offered: %v\n", what, name, err)
+	case p == nil:
+		fmt.Printf("%s %s is not offered: it is not beside the builds\n", what, name)
+	default:
+		fmt.Printf("%s %s  %s\n", what, p.Name, p.SHA256)
+	}
 }
 
 // local returns the URL of the service that cfg describes, and a client that

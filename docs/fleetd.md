@@ -1020,6 +1020,9 @@ hosts update themselves. If `update.json` is missing or is not for these
 builds, no update is offered; `htc-fleetd check` and the Configuration page
 say why.
 
+A download under `/download/` has two minutes after each write, and at most
+two minutes plus the time its size takes at 64 KiB/s in all.
+
 ### Packages of htc-zygote
 
 The `packages` directory beside the builds on disk holds RPM and deb packages
@@ -1048,9 +1051,15 @@ Endorsed keys are not among them: machines get the endorsements with what
 they are told to run, and check them against these keys.
 
 The container holds the packages of its release in
-`/usr/share/htc-fleet/zygote/packages`, the signed Mac package among them. The `htc-fleetd` packages and the
-single-file build hold none; to offer them, put them in
-`FLEETD_ZYGOTE_DIR/packages`.
+`/usr/share/htc-fleet/zygote/packages`, with the release's Mac package and
+MSI. The `htc-fleetd` packages hold the Mac package and the MSI there, and the
+single-file build holds them inside; neither holds packages of `htc-zygote`.
+To offer those, put them in `FLEETD_ZYGOTE_DIR/packages`.
+
+The service serves the Mac package and the MSI that it was built with at
+`/download/packages/NAME`, from beside the builds it offers, if they have the
+SHA-256 that it was built with. With builds in `FLEETD_ZYGOTE_DIR`, they must
+be in `FLEETD_ZYGOTE_DIR/packages`. `htc-fleetd check` lists them.
 
 A release's RPMs are signed with the newest of the keys in
 `keys/htc-fleet-packages*.asc`, which the service carries; its debs are not.
@@ -1102,8 +1111,9 @@ repository of that format; the page offers the downloads.
 The Add a machine page shows the commands that add the repository, install the
 version that the service has, and connect the machine; without a repository,
 the commands that download a package, check it against its sum, and install
-it. For Macs it links to the package attached to the service's GitHub release;
-an unsigned one only staff see. See [macOS](zygote.md#macos).
+it. For Macs it links to the Mac package that the service serves: the one
+that the update lists, or else the one that the service was built with; an
+unsigned one only staff see. See [macOS](zygote.md#macos).
 
 The page of a machine that runs an older htc-zygote from a package shows the
 commands that upgrade it to the version that the service has: for a Mac, those
@@ -1116,8 +1126,8 @@ package of each update itself. The owner and staff change it; each change is
 in the audit log as `fleet.machine.auto_update_on` or
 `fleet.machine.auto_update_off`. The service then sends the Mac the signed
 list of the update's packages with the update, and serves the Mac package at
-`/download/packages/htc-mac-VERSION.pkg` if it is in
-`FLEETD_ZYGOTE_DIR/packages` with the SHA-256 that the list gives. The page
+`/download/packages/htc-mac-VERSION.pkg` if it is beside the builds with the
+SHA-256 that the list gives. The page
 shows the last update that the Mac installed itself, and says when the Mac's
 own settings forbid it. A Mac that installs updates itself counts in the
 rollout as one that updates itself.
@@ -1132,8 +1142,8 @@ With a Windows package, the service serves `/install.ps1` without a sign-in,
 and the Add a machine page shows the line that runs it,
 `irm https://fleet.example.org/install.ps1 | iex`. The script holds the
 service's address, its release keys, and the address and SHA-256 of the MSI
-attached to the service's GitHub release. The page shows an unsigned package
-to staff alone. See [Windows PCs](windows.md).
+that the service serves. The page shows an unsigned package to staff alone.
+See [Windows PCs](windows.md).
 
 A Windows PC is offered only profiles whose release is for Windows PCs
 (`host` `wsl`), and other machines only the others. A new PC gets

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
 	"github.com/bbockelm/htc-fleet/release"
 	"github.com/bbockelm/htc-fleet/version"
@@ -27,30 +28,38 @@ func windowsSeen(t *testing.T, f *fleet) (visitor, member, staff *webWindows) {
 	return v.Windows, m.Windows, s.Windows
 }
 
+// The page and the script name the MSI that the service itself serves.
 func TestWindowsPackage(t *testing.T) {
-	const at = "https://github.com/o/r/releases/download/v1.2.3/"
-	sum := strings.Repeat("c", 64)
-	with := func(name string, signed bool) func(*fleet) {
-		return func(f *fleet) { f.opts.windows = builds.ParseWindows(at+name, sum, signed) }
+	const body = "the MSI"
+	sum := hexSum(body)
+	with := func(name string, signed bool, files map[string]string) []func(*fleet) {
+		return []func(*fleet){func(f *fleet) { f.opts.windows = builds.ParseWindows(name, sum, signed) }, beside(files)}
 	}
 	want := webWindows{Install: "irm https://fleet.example.org/install.ps1 | iex", Version: version.Version, SHA256: sum}
 
 	t.Run("signed", func(t *testing.T) {
-		f := newFleet(t, withHTTPS, with("htc-fleet-wsl-v1.2.3-x64.msi", true))
+		const name = "htc-fleet-wsl-v1.2.3-x64.msi"
+		f := newFleet(t, append(with(name, true, map[string]string{name: body}), withHTTPS)...)
 		want := want
-		want.Name, want.URL, want.Signed = "htc-fleet-wsl-v1.2.3-x64.msi", at+"htc-fleet-wsl-v1.2.3-x64.msi", true
+		want.Name, want.URL, want.Signed = name, "https://fleet.example.org"+api.PackagesPath+name, true
 		v, m, s := windowsSeen(t, f)
 		for _, got := range []*webWindows{v, m, s} {
 			if got == nil || *got != want {
 				t.Errorf("got %+v, want %+v", got, want)
 			}
 		}
+		resp, got := fetch(t, f, "GET", api.PackagesPath+name, "")
+		if resp.StatusCode != 200 || got != body || resp.Header.Get("ETag") != `"`+sum+`"` ||
+			resp.Header.Get("Cache-Control") != "public, no-cache" || resp.Header.Get("Content-Type") != "application/x-msi" {
+			t.Errorf("download: %d %q %v", resp.StatusCode, got, resp.Header)
+		}
 	})
 
 	t.Run("unsigned, for staff alone", func(t *testing.T) {
-		f := newFleet(t, withHTTPS, with("htc-fleet-wsl-v1.2.3-x64-unsigned.msi", false))
+		const name = "htc-fleet-wsl-v1.2.3-x64-unsigned.msi"
+		f := newFleet(t, append(with(name, false, map[string]string{name: body}), withHTTPS)...)
 		want := want
-		want.Name, want.URL = "htc-fleet-wsl-v1.2.3-x64-unsigned.msi", at+"htc-fleet-wsl-v1.2.3-x64-unsigned.msi"
+		want.Name, want.URL = name, "https://fleet.example.org"+api.PackagesPath+name
 		v, m, s := windowsSeen(t, f)
 		if v != nil || m != nil {
 			t.Errorf("others than staff are told of an unsigned MSI: %+v %+v", v, m)
@@ -69,27 +78,47 @@ func TestWindowsPackage(t *testing.T) {
 				t.Errorf("the script lacks %s", part)
 			}
 		}
+		if resp, got := fetch(t, f, "GET", api.PackagesPath+name, ""); resp.StatusCode != 200 || got != body {
+			t.Errorf("download: %d %q", resp.StatusCode, got)
+		}
 	})
 
-	t.Run("none", func(t *testing.T) {
-		f := newFleet(t)
+	none := func(t *testing.T, f *fleet, why string) {
+		t.Helper()
 		v, m, s := windowsSeen(t, f)
 		if v != nil || m != nil || s != nil {
 			t.Errorf("%+v %+v %+v", v, m, s)
 		}
-		if resp, body := fetch(t, f, "GET", "/install.ps1", ""); resp.StatusCode != 404 || !strings.Contains(body, "without a package for Windows") {
+		if resp, body := fetch(t, f, "GET", "/install.ps1", ""); resp.StatusCode != 404 || !strings.Contains(body, why) {
 			t.Errorf("%d %s", resp.StatusCode, body)
 		}
+	}
+
+	t.Run("none", func(t *testing.T) {
+		none(t, newFleet(t), "without a package for Windows")
 	})
+
+	// The program names an MSI that the service does not have, or has
+	// another file of that name.
+	for what, c := range map[string]struct {
+		files map[string]string
+		why   string
+	}{
+		"not beside the builds": {map[string]string{}, "built with htc-fleet-wsl-v1.2.3-x64.msi, but does not have the file"},
+		"another file":          {map[string]string{"htc-fleet-wsl-v1.2.3-x64.msi": "another MSI"}, "built with htc-fleet-wsl-v1.2.3-x64.msi, but cannot offer its copy"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := newFleet(t, append(with("htc-fleet-wsl-v1.2.3-x64.msi", true, c.files), withHTTPS)...)
+			none(t, f, c.why)
+			if resp, _ := fetch(t, f, "GET", api.PackagesPath+"htc-fleet-wsl-v1.2.3-x64.msi", ""); resp.StatusCode != 404 {
+				t.Errorf("download: %d", resp.StatusCode)
+			}
+		})
+	}
 
 	// A PC takes the service's address from the script, which wants https.
 	t.Run("without https", func(t *testing.T) {
-		f := newFleet(t, with("htc-fleet-wsl-v1.2.3-x64.msi", true))
-		if v, m, s := windowsSeen(t, f); v != nil || m != nil || s != nil {
-			t.Errorf("%+v %+v %+v", v, m, s)
-		}
-		if resp, body := fetch(t, f, "GET", "/install.ps1", ""); resp.StatusCode != 404 || !strings.Contains(body, "settings") {
-			t.Errorf("%d %s", resp.StatusCode, body)
-		}
+		const name = "htc-fleet-wsl-v1.2.3-x64.msi"
+		none(t, newFleet(t, with(name, true, map[string]string{name: body})...), "settings")
 	})
 }

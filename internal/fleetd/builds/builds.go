@@ -5,7 +5,8 @@
 // beside them. They all come from the first of these places that has a build:
 // the configured directory, the directory a package installs (build tag
 // package_files), and what is compiled in (build tag embed_zygote). Packages of
-// htc-zygote are in the directory PackagesDir beside builds on disk.
+// htc-zygote are in the directory PackagesDir beside builds on disk; the Mac
+// package and the MSI are there too, or compiled in with the builds.
 package builds
 
 import (
@@ -17,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -51,6 +53,7 @@ func (b *Build) Name() string { return Prefix + b.Arch }
 type Set struct {
 	dirs     []string
 	embedded map[string][]byte // by file name
+	files    fs.FS             // PackagesDir, compiled in; nil if it is not
 
 	mu      sync.Mutex
 	digests map[string]digest
@@ -66,7 +69,9 @@ type digest struct {
 // program carries or was packaged with.
 func New(dir string) (*Set, error) {
 	files, err := embedded()
-	return newSet(files, dir, packageDir), err
+	s := newSet(files, dir, packageDir)
+	s.files = embeddedPackages()
+	return s, err
 }
 
 func newSet(files map[string][]byte, dirs ...string) *Set {
@@ -224,10 +229,13 @@ func (s *Set) sumFile(path string, follow bool) (string, error) {
 		return "", fmt.Errorf("%s is not a regular file", path)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if d, ok := s.digests[path]; ok && d.size == fi.Size() && d.mod.Equal(fi.ModTime()) {
+	d, ok := s.digests[path]
+	s.mu.Unlock()
+	if ok && d.size == fi.Size() && d.mod.Equal(fi.ModTime()) {
 		return d.sum, nil
 	}
+	// Hashed without the lock: a large file that changed holds up nobody
+	// who asks about another.
 	var f *os.File
 	if follow {
 		f, err = os.Open(path) //nolint:gosec // a file in the operator's directory
@@ -242,8 +250,10 @@ func (s *Set) sumFile(path string, follow bool) (string, error) {
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
 	}
-	d := digest{size: fi.Size(), mod: fi.ModTime(), sum: hex.EncodeToString(h.Sum(nil))}
+	d = digest{size: fi.Size(), mod: fi.ModTime(), sum: hex.EncodeToString(h.Sum(nil))}
+	s.mu.Lock()
 	s.digests[path] = d
+	s.mu.Unlock()
 	return d.sum, nil
 }
 

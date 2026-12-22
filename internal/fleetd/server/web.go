@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/mldsa"
 	"encoding/json"
@@ -188,13 +189,14 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 		out.SignedIn, out.Name, out.Principal = true, q.session.Name, q.session.Principal
 		out.Staff, out.MayEnroll, out.CSRF = q.staff, q.mayEnroll, q.session.CSRF
 	}
-	if m := s.mac; m != nil && (m.Signed || q.staff) {
-		out.Mac = &webMacPackage{Name: m.Name, Version: version.Version, SHA256: m.SHA256, URL: m.URL, Signed: m.Signed}
+	if m, signed := s.macPackage(); m != nil && (signed || q.staff) {
+		out.Mac = &webMacPackage{Name: m.Name, Version: cmp.Or(m.Version, version.Version), SHA256: m.SHA256,
+			URL: s.cfg.PublicURL + packagesPath + m.Name, Signed: signed}
 	}
 	if m := s.windows; m != nil && (m.Signed || q.staff) {
-		if _, why := s.windowsScript(); why == "" {
-			out.Windows = &webWindows{Install: "irm " + s.cfg.PublicURL + "/install.ps1 | iex", Name: m.Name, Version: version.Version,
-				SHA256: m.SHA256, URL: m.URL, Signed: m.Signed}
+		if msi, _, why := s.windowsScript(); why == "" {
+			out.Windows = &webWindows{Install: "irm " + s.cfg.PublicURL + "/install.ps1 | iex", Name: msi.Name, Version: version.Version,
+				SHA256: msi.SHA256, URL: s.cfg.PublicURL + packagesPath + msi.Name, Signed: m.Signed}
 		}
 	}
 	if q.staff {

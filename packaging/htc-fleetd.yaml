@@ -44,6 +44,11 @@ contents:
   - src: packaging/staging/share/update.json
     dst: /usr/share/htc-fleet/zygote/update.json
     file_info: {mode: 0644}
+  # The Mac package and the MSI, if there are any. A tree keeps the modes that
+  # make rpm and make deb give them.
+  - src: packaging/staging/share/packages
+    dst: /usr/share/htc-fleet/zygote/packages
+    type: tree
   - src: keys/ci.pub
     dst: /usr/share/htc-fleet/keys/ci.pub
     file_info: {mode: 0644}

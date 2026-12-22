@@ -150,10 +150,12 @@ type Server struct {
 	update   atomic.Pointer[updateState]
 	updating sync.Mutex // held while the update is read or offered
 	// packagesProblem is the last problem with the packages that was
-	// logged.
-	packagesMu      sync.Mutex
-	packagesProblem string
-	promptUpdate    chan struct{}
+	// logged, and installerProblems those with the Mac package and the MSI,
+	// by kind.
+	packagesMu        sync.Mutex
+	packagesProblem   string
+	installerProblems map[string]string
+	promptUpdate      chan struct{}
 
 	stopping chan struct{} // closed when shutdown starts, to end the long polls
 
@@ -282,14 +284,16 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		}
 		s.log.Info("machines are offered packages of htc-zygote", "packages", names)
 	}
-	if s.mac != nil {
-		s.log.Info("Macs are offered a package", "url", s.mac.URL, "signed", s.mac.Signed)
+	if mac, signed := s.macPackage(); mac != nil {
+		s.log.Info("Macs are offered a package", "package", mac.Name, "signed", signed)
+	} else if s.mac != nil {
+		s.log.Info("Macs are not offered a package: it is not beside the builds", "package", s.mac.Name)
 	}
 	if s.windows != nil {
-		if _, why := s.windowsScript(); why != "" {
+		if _, _, why := s.windowsScript(); why != "" {
 			s.log.Info("Windows PCs are not offered an installation", "reason", why)
 		} else {
-			s.log.Info("Windows PCs are offered an installation", "url", s.windows.URL, "signed", s.windows.Signed)
+			s.log.Info("Windows PCs are offered an installation", "package", s.windows.Name, "signed", s.windows.Signed)
 		}
 	}
 	files, err := webui.Export()
