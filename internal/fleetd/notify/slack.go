@@ -118,11 +118,11 @@ var slackWord = regexp.MustCompile(`^[a-z_]{1,40}$`)
 // Send posts m.
 func (s *Slack) Send(ctx context.Context, m *Message) error {
 	addr, err := s.URL()
-	if err != nil {
-		return err
+	if err == nil {
+		err = CheckURL(addr)
 	}
-	if err := CheckURL(addr); err != nil {
-		return err
+	if err != nil {
+		return &addressError{err}
 	}
 	body, err := SlackPayload(m)
 	if err != nil {
@@ -130,7 +130,7 @@ func (s *Slack) Send(ctx context.Context, m *Message) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, addr, bytes.NewReader(body))
 	if err != nil {
-		return errors.New("the webhook's address is not usable")
+		return &addressError{errors.New("the webhook's address is not usable")}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.Client.Do(req)
@@ -140,21 +140,73 @@ func (s *Slack) Send(ctx context.Context, m *Message) error {
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return &RetryError{Err: fmt.Errorf("could not reach Slack: %w", err)}
+		return &RetryError{Err: &reachError{err}}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	text, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	if resp.StatusCode == http.StatusOK {
 		return nil
 	}
-	err = fmt.Errorf("the webhook answered %d", resp.StatusCode)
+	answer := &answerError{status: resp.StatusCode}
 	if w := strings.TrimSpace(string(text)); slackWord.MatchString(w) {
-		err = fmt.Errorf("the webhook answered %d %s", resp.StatusCode, w)
+		answer.word = w
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return &RetryError{After: retryAfter(resp.Header.Get("Retry-After"), time.Now()), Err: err}
+		return &RetryError{After: retryAfter(resp.Header.Get("Retry-After"), time.Now()), Err: answer}
 	}
-	return err
+	return answer
+}
+
+// addressError is a webhook's address that cannot be read or used.
+type addressError struct{ err error }
+
+func (e *addressError) Error() string { return e.err.Error() }
+func (e *addressError) Unwrap() error { return e.err }
+
+// reachError is a post that did not reach Slack.
+type reachError struct{ err error }
+
+func (e *reachError) Error() string { return "could not reach Slack: " + e.err.Error() }
+func (e *reachError) Unwrap() error { return e.err }
+
+// answerError is Slack's answer to a post that it did not take: the status,
+// and the word that came with it, if it is one that may be shown.
+type answerError struct {
+	status int
+	word   string
+}
+
+func (e *answerError) Error() string {
+	if e.word != "" {
+		return fmt.Sprintf("the webhook answered %d %s", e.status, e.word)
+	}
+	return fmt.Sprintf("the webhook answered %d", e.status)
+}
+
+// Reason says in fixed words why a sink did not send a message. Of Slack's
+// answer it gives only the status and a word such as no_service, and it
+// never gives the webhook's address or the file's name.
+func Reason(err error) string {
+	var (
+		addr   *addressError
+		reach  *reachError
+		answer *answerError
+	)
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &addr):
+		return "The webhook's file cannot be read, or does not hold an https address."
+	case errors.As(err, &reach):
+		return "Slack could not be reached."
+	case errors.As(err, &answer) && answer.status == http.StatusTooManyRequests:
+		return "Slack asked to wait before the next message."
+	case errors.As(err, &answer) && answer.word != "":
+		return fmt.Sprintf("Slack refused the message: %d %s.", answer.status, answer.word)
+	case errors.As(err, &answer):
+		return fmt.Sprintf("Slack refused the message: %d.", answer.status)
+	}
+	return "The message could not be sent."
 }
 
 // retryAfter reads a Retry-After header: seconds, or a date.

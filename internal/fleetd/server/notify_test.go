@@ -24,8 +24,15 @@ const slackAddr = "127.0.0.1:8003"
 
 // slackHook is a Slack incoming webhook in the test's network.
 type slackHook struct {
-	mu    sync.Mutex
-	posts []string // the text of each message
+	mu     sync.Mutex
+	posts  []string // the text of each message
+	refuse string   // if not empty, the webhook answers 404 with it
+}
+
+func (h *slackHook) refusing(word string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.refuse = word
 }
 
 func (h *slackHook) got() []string {
@@ -52,7 +59,13 @@ func withSlack(h *slackHook, on bool) func(*fleet) {
 			}
 			h.mu.Lock()
 			h.posts = append(h.posts, p.Blocks[0].Text.Text)
+			refuse := h.refuse
 			h.mu.Unlock()
+			if refuse != "" {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, refuse)
+				return
+			}
 			_, _ = io.WriteString(w, "ok")
 		})}
 		go func() { _ = srv.Serve(ln) }()
@@ -231,9 +244,81 @@ func TestNotifyOff(t *testing.T) {
 		settle()
 		slack.want(t, 0)
 		var c notifications
-		f.staff().get("/configuration", &c)
+		stan := f.staff()
+		stan.get("/configuration", &c)
 		if n := c.Notifications; n.On || n.SentAt != nil || n.FailedAt != nil {
 			t.Errorf("%+v", n)
+		}
+		if text := stan.expect(409, "POST", "/notifications/test", map[string]any{}, nil); !strings.Contains(text, "not_configured") {
+			t.Error(text)
+		}
+		slack.want(t, 0)
+	})
+}
+
+// Staff can have a test message sent at once, and not many in a row.
+func TestNotifyTestMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slack := &slackHook{}
+		f := newFleet(t, withSlack(slack, true))
+		olive := f.owner()
+		sue := f.signIn("Sue <!here>", "staff")
+		const path = "/notifications/test"
+
+		// Not by others, nor with a token.
+		if text := olive.expect(403, "POST", path, map[string]any{}, nil); !strings.Contains(text, "staff_only") {
+			t.Error(text)
+		}
+		if got := f.statusAsHost("POST", webPrefix+path, f.reader(sue).Login.AccessToken); got != 401 {
+			t.Errorf("with a person's token: %d", got)
+		}
+		slack.want(t, 0)
+
+		// While a machine's notice waits for the window.
+		f.signIn("otto").claim(f.host("box"))
+		var res webTestResult
+		sue.expect(200, "POST", path, map[string]any{}, &res)
+		if !res.Sent || res.Problem != "" {
+			t.Errorf("%+v", res)
+		}
+		slack.want(t, 1, "*A test message*", "Sent by Sue &lt;!here&gt; from "+strings.TrimPrefix(f.url, "http://")+" to check that messages reach this channel.",
+			"<"+f.url+"/configuration|Open Configuration>")
+		var c notifications
+		sue.get("/configuration", &c)
+		if n := c.Notifications; n.SentAt == nil || n.FailedAt != nil {
+			t.Errorf("%+v", n)
+		}
+
+		// Not again at once.
+		if text := sue.expect(429, "POST", path, map[string]any{}, nil); !strings.Contains(text, "too_soon") {
+			t.Error(text)
+		}
+		settle()
+		slack.want(t, 2, "A machine is waiting for approval")
+
+		// Slack refuses.
+		slack.refusing("no_service")
+		sue.expect(200, "POST", path, map[string]any{}, &res)
+		if res.Sent || res.Problem != "Slack refused the message: 404 no_service." {
+			t.Errorf("%+v", res)
+		}
+		sue.get("/configuration", &c)
+		if n := c.Notifications; n.FailedAt == nil || n.Problem == "" {
+			t.Errorf("%+v", n)
+		}
+
+		log := f.audit(store.AuditFilter{Events: []string{store.NotificationTested.Name, store.NotificationTestFailed.Name}, Sort: "at", Ascending: true})
+		if len(log) != 2 {
+			t.Fatalf("%+v", log)
+		}
+		for i, want := range []struct{ event, outcome, detail string }{
+			{store.NotificationTested.Name, store.Success, "Slack took it."},
+			{store.NotificationTestFailed.Name, store.Failure, "Slack refused the message: 404 no_service."},
+		} {
+			e := log[i]
+			if e.Event != want.event || e.Outcome != want.outcome || e.Detail != want.detail || e.Actor.Name != "Sue <!here>" || e.Actor.Principal != sue.who.Principal {
+				t.Errorf("%d: %+v", i, e)
+			}
 		}
 	})
 }

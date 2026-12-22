@@ -23,6 +23,7 @@ const (
 	TeamWaiting                    // a new team waits to be made visible
 	JournalCut                     // the audit journal was cut short or replaced
 	TrailBroken                    // a machine's audit trail is broken
+	Test                           // staff asked for a test message
 )
 
 type kindText struct {
@@ -40,6 +41,7 @@ var kinds = map[Kind]kindText{
 	TeamWaiting:    {"A new team is waiting to be made visible", "%d new teams are waiting to be made visible", "/teams", "Open Teams", "team waiting"},
 	JournalCut:     {"The audit journal was cut short or replaced", "The audit journal was cut short or replaced %d times", "/audit", "Open Audit log", "journal cut"},
 	TrailBroken:    {"A machine's audit trail is broken", "%d machines' audit trails are broken", "/audit", "Open Audit log", "trail broken"},
+	Test:           {"A test message", "%d test messages", "/configuration", "Open Configuration", "test"},
 }
 
 func (k Kind) String() string { return kinds[k].name }
@@ -135,6 +137,8 @@ type Notifier struct {
 	last    map[Kind]time.Time // of the last message of each kind
 	status  Status
 	wake    chan struct{}
+	testing bool      // a test message is being sent
+	tested  time.Time // when the last test message was started
 }
 
 // New makes a notifier that sends to sink. base is the service's URL.
@@ -284,4 +288,43 @@ func (n *Notifier) done(k Kind, problem string) {
 	} else {
 		n.status.FailedAt, n.status.Problem = now, problem
 	}
+}
+
+// TestInterval is the least time between the starts of two test messages.
+const TestInterval = 10 * time.Second
+
+// Why Test sent nothing.
+var (
+	ErrOff     = errors.New("there is nowhere to send messages")
+	ErrTooSoon = errors.New("a test message is being sent, or was sent a moment ago")
+)
+
+// Test sends a message that says it is a test, with detail, at once: neither
+// the window nor the gap holds it back, and it is tried only once. It is
+// refused while another is sent and until TestInterval after the last one
+// started. Its outcome is recorded as a message's.
+func (n *Notifier) Test(ctx context.Context, detail string) error {
+	if n == nil {
+		return ErrOff
+	}
+	now := time.Now()
+	n.mu.Lock()
+	if n.testing || !n.tested.IsZero() && now.Sub(n.tested) < TestInterval {
+		n.mu.Unlock()
+		return ErrTooSoon
+	}
+	n.testing, n.tested = true, now
+	n.mu.Unlock()
+	defer func() {
+		n.mu.Lock()
+		n.testing = false
+		n.mu.Unlock()
+	}()
+	m := &Message{Kind: Test, Notices: []Notice{{Kind: Test, Detail: detail}}, Page: n.base + kinds[Test].page}
+	if err := n.sink.Send(ctx, m); err != nil {
+		n.fail(m, err)
+		return err
+	}
+	n.done(Test, "")
+	return nil
 }

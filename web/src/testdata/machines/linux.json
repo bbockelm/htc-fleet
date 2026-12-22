@@ -1036,6 +1036,14 @@
         "text": "refused a commit"
       },
       {
+        "name": "fleet.notifications.tested",
+        "text": "sent a test message to Slack"
+      },
+      {
+        "name": "fleet.notifications.test_failed",
+        "text": "could not send a test message to Slack"
+      },
+      {
         "name": "fleet.audit.journal_cut",
         "text": "found its audit journal cut short or replaced"
       },
