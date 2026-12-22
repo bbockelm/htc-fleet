@@ -17,7 +17,7 @@ import (
 
 // States of a host.
 const (
-	StateAwaiting = "awaiting" // claimed, and waiting for staff
+	StateAwaiting = "awaiting" // claimed or unenrolled, and waiting for approval
 	StateActive   = "active"
 	StateRevoked  = "revoked"
 )
@@ -45,7 +45,12 @@ type Host struct {
 	OfferedAt  time.Time // when it was
 	CreatedAt  time.Time
 	RevokedAt  time.Time
-	Values     map[string]Value
+	// Sponsor is the team or institution that vouched for the machine, or
+	// that a machine waiting for approval asked to.
+	Sponsor Sponsor
+	// AskedAt is when the machine last began to wait for approval.
+	AskedAt time.Time
+	Values  map[string]Value
 	// Distress is the last report of its Windows side, without its log, or
 	// nil.
 	Distress *Distress
@@ -65,7 +70,7 @@ type Value struct {
 }
 
 const hostColumns = `id, label, (SELECT public_key FROM clients WHERE clients.id = client_id), client_id, state, owner, owner_name, profile, suspended, auto_update, machine, status,
-	status_at, seen_at, source_ip, offered, offered_at, created_at, revoked_at,
+	status_at, seen_at, source_ip, offered, offered_at, created_at, revoked_at, sponsor_kind, sponsor_id, asked_at,
 	(SELECT json_group_array(json_object('name', name, 'value', value, 'by_staff', by_staff, 'by', set_by, 'at', set_at, 'principal', set_by_principal))
 		FROM host_values WHERE host_id = hosts.id),
 	COALESCE((SELECT json_object('at', at, 'claimed', claimed_at, 'problem', problem) FROM distress WHERE host_id = hosts.id ORDER BY id DESC LIMIT 1), ''),
@@ -75,11 +80,13 @@ func scanHost(scan func(...any) error) (*Host, error) {
 	h := &Host{Values: map[string]Value{}}
 	var pub []byte
 	var machine, status, values, distress string
-	var statusAt, seen, offered, created, revoked int64
+	var statusAt, seen, offered, created, revoked, asked int64
 	if err := scan(&h.ID, &h.Label, &pub, &h.Thumbprint, &h.State, &h.Owner, &h.OwnerName, &h.Profile, &h.Suspended, &h.AutoUpdate,
-		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked, &values, &distress, &h.Stopped); err != nil {
+		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked, &h.Sponsor.Kind, &h.Sponsor.ID, &asked,
+		&values, &distress, &h.Stopped); err != nil {
 		return nil, err
 	}
+	h.AskedAt = fromMillis(max(asked, created))
 	h.PublicKey = pub
 	h.StatusAt, h.SeenAt, h.CreatedAt, h.RevokedAt = fromMillis(statusAt), fromMillis(seen), fromMillis(created), fromMillis(revoked)
 	h.OfferedAt = fromMillis(offered)
@@ -164,11 +171,14 @@ func (s *Store) HostsOwnedBy(ctx context.Context, principal string) ([]*Host, er
 	return hostsWhere(ctx, s.db, `owner = ?`, principal)
 }
 
-// HostsAwaiting returns the hosts that wait for staff, who have lifetime from
-// the claim to approve them.
+// HostsAwaiting returns the hosts that wait for approval, which may be
+// given for lifetime after they began to wait.
 func (s *Store) HostsAwaiting(ctx context.Context, lifetime time.Duration) ([]*Host, error) {
-	return hostsWhere(ctx, s.db, `state = 'awaiting' AND created_at > ?`, millis(s.now().Add(-lifetime)))
+	return hostsWhere(ctx, s.db, `state = 'awaiting' AND `+askedAfter, millis(s.now().Add(-lifetime)))
 }
+
+// askedAfter is the condition that a host began to wait after a time.
+const askedAfter = `MAX(created_at, asked_at) > ?`
 
 // Labels returns the names of the hosts with some ids.
 func (s *Store) Labels(ctx context.Context, ids []string) (map[string]string, error) {

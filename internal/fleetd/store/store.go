@@ -27,6 +27,8 @@ var (
 	ErrTooMany  = errors.New("too many open requests")
 	ErrTaken    = errors.New("the machine's key is already registered")
 	ErrState    = errors.New("the host is no longer in a state that allows this")
+	ErrInvalid  = errors.New("the request is not valid")
+	ErrTooLong  = errors.New("the appointment would last longer than allowed")
 )
 
 // Store is the database. Changes have one connection, so transactions are
@@ -43,6 +45,10 @@ type Store struct {
 
 	maxContacts int
 	intake      *intakeStatements
+
+	// appointmentLimit is how long an appointment may last; see
+	// SetAppointmentLimit.
+	appointmentLimit time.Duration
 
 	// The sums of all time, of the days that are over.
 	past   pastDays
@@ -442,6 +448,13 @@ var addedColumns = []struct{ table, column string }{
 	{"leaderboard_names", "public INTEGER NOT NULL DEFAULT 0"},
 	// Nor to let a Mac update itself.
 	{"hosts", "auto_update INTEGER NOT NULL DEFAULT 0"},
+	// Staff approved every machine before teams and institutions could, and
+	// a machine waited from when it was claimed.
+	{"hosts", "sponsor_kind TEXT NOT NULL DEFAULT ''"},
+	{"hosts", "sponsor_id TEXT NOT NULL DEFAULT ''"},
+	{"hosts", "asked_at INTEGER NOT NULL DEFAULT 0"},
+	// Admins were for good; SetAppointmentLimit gives them an end.
+	{"institution_admins", "ends_at INTEGER NOT NULL DEFAULT 0"},
 }
 
 // wipeHook, when set, runs before each step of wiping the sessions of an
@@ -483,6 +496,9 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if _, err := db.ExecContext(ctx, appSchema); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, sponsorSchema); err != nil {
 		return err
 	}
 	if err := addPersonClient(ctx, db); err != nil {

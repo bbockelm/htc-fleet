@@ -18,6 +18,10 @@ const (
 	BasisCode  = "code"  // a person confirmed the code that the machine showed
 	BasisList  = "list"  // the key was on a list
 	BasisGrant = "grant" // as BasisCode, by a person whom staff let add machines
+	// As BasisCode, by an approver of the team or institution that vouches
+	// for the machine.
+	BasisTeam        = "team"
+	BasisInstitution = "institution"
 )
 
 // ChangedError means that a list no longer means what a person was shown.
@@ -425,20 +429,33 @@ func (s *Store) withdraw(ctx context.Context, a Actor, id, thumbprint string) (n
 // ApproveHost lets in a host that waits for staff: one that a person claimed
 // who may not add machines. Staff have lifetime from the claim to do so.
 func (s *Store) ApproveHost(ctx context.Context, a Actor, id string, lifetime time.Duration) error {
+	return s.ApproveHostAs(ctx, a, id, lifetime, BasisCode)
+}
+
+// ApproveHostAs is ApproveHost, saying what the approval rests on: BasisCode
+// for staff, or BasisTeam or BasisInstitution for an approver of the machine's
+// sponsor.
+func (s *Store) ApproveHostAs(ctx context.Context, a Actor, id string, lifetime time.Duration, basis string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		h, err := hostBy(ctx, t, `id = ?`, id)
 		if err != nil {
 			return err
 		}
-		return s.approveAwaiting(ctx, t, a, h, lifetime)
+		return s.approveAwaiting(ctx, t, a, h, lifetime, basis)
 	})
 }
 
-func (s *Store) approveAwaiting(ctx context.Context, t *sql.Tx, a Actor, h *Host, lifetime time.Duration) error {
-	if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'active' WHERE id = ? AND state = 'awaiting' AND created_at > ?`,
+func (s *Store) approveAwaiting(ctx context.Context, t *sql.Tx, a Actor, h *Host, lifetime time.Duration, basis string) error {
+	if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'active' WHERE id = ? AND state = 'awaiting' AND `+askedAfter,
 		h.ID, millis(s.now().Add(-lifetime))); err != nil {
 		return err
 	}
-	return s.audit(ctx, t, a, MachineApproved, h.ID, name(h.OwnerName, h.Owner)+" had confirmed its code.",
-		Fields{"Basis": BasisCode, "Key": h.Thumbprint, "Owner": h.Owner})
+	f := Fields{"Basis": basis, "Key": h.Thumbprint, "Owner": h.Owner}
+	if !h.Sponsor.IsZero() {
+		f["Sponsor"], f["SponsorID"] = h.Sponsor.Kind, h.Sponsor.ID
+	}
+	if err := s.audit(ctx, t, a, MachineApproved, h.ID, name(h.OwnerName, h.Owner)+" had confirmed its code.", f); err != nil {
+		return err
+	}
+	return s.sponsored(ctx, t, a, h, h.Sponsor)
 }
