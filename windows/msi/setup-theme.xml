@@ -59,7 +59,8 @@
             <Label X="11" Y="60" Width="-11" Height="30" FontId="2" DisablePrefix="yes">
                 <Text>#(loc.SuccessHeader)</Text>
                 <Text Condition="WixBundleAction = 3 OR WixBundleAction = 4">HTC Fleet is removed</Text>
-                <Text Condition="WixBundleAction = 6">HTC Fleet is installed</Text>
+                <Text Condition="WixBundleAction = 6 AND NOT WixStdBARestartRequired">HTC Fleet is installed</Text>
+                <Text Condition="WixBundleAction = 6 AND WixStdBARestartRequired">Windows must restart</Text>
             </Label>
             <Label X="11" Y="95" Width="-11" Height="68" FontId="3" DisablePrefix="yes" VisibleCondition="WixBundleAction = 6 AND NOT WixStdBARestartRequired">Next, connect this PC to the fleet. A window waits for the PC to be ready, which takes a few minutes the first time, then opens the fleet's page in your browser: sign in there and check that it shows the same code.</Label>
             <Button Name="LaunchButton" X="-91" Y="-11" Width="120" Height="23" TabStop="yes" FontId="0" HideWhenDisabled="yes">&amp;Connect this PC</Button>
