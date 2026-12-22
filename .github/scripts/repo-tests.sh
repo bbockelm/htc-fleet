@@ -47,11 +47,14 @@ docker run -d --name "fleetd-$$" --network "$net" --network-alias fleetd -v "$pu
 # shellcheck disable=SC2016 # expanded in the container
 wait='i=0; until curl -fsS -o /dev/null '$url'/healthz; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done'
 
+# dnf leaves a mirror that sends under 100 kB/s for 15 s, and takes the fastest.
+dnfconf="printf '%s\\n' fastestmirror=True minrate=100k timeout=15 >> /etc/dnf/dnf.conf"
 for dnfimage in fedora:latest rockylinux/rockylinux:9; do
 echo "== dnf on $dnfimage, htc-zygote $version, gpgcheck=$gpgcheck"
 # shellcheck disable=SC2016 # expanded in the container
 docker run --rm --network "$net" "docker.io/$dnfimage" sh -euc "
 $wait
+$dnfconf
 curl -fsSo /etc/yum.repos.d/htc-fleet.repo $url/repo/htc-fleet.repo
 cat /etc/yum.repos.d/htc-fleet.repo
 grep -qx repo_gpgcheck=1 /etc/yum.repos.d/htc-fleet.repo

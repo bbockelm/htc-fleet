@@ -96,9 +96,12 @@ for image in debian:trixie-slim ubuntu:24.04; do
 		apt-get purge -y -qq htc-fleetd htc-zygote > /dev/null
 		test ! -e /etc/htc-fleetd/htc-fleetd.json"
 done
+# dnf leaves a mirror that sends under 100 kB/s for 15 s, and takes the fastest.
+dnfconf="printf '%s\\n' fastestmirror=True minrate=100k timeout=15 >> /etc/dnf/dnf.conf"
 for image in rockylinux/rockylinux:9 fedora:latest; do
 	echo "== $image"
 	docker run --rm --platform "linux/$deb" -e ARCH="$deb" -v "$dir:/packages:ro" "docker.io/$image" sh -euc "
+		$dnfconf
 		dnf install -y -q /packages/htc-fleetd-*.$rpm.rpm /packages/htc-zygote-*.$rpm.rpm > /dev/null
 		$check
 		dnf reinstall -y -q /packages/htc-fleetd-*.$rpm.rpm /packages/htc-zygote-*.$rpm.rpm > /dev/null
@@ -108,6 +111,7 @@ for image in rockylinux/rockylinux:9 fedora:latest; do
 	echo "== $image, upgrade"
 	docker run --rm --platform "linux/$deb" -e ARCH="$deb" -v "$dir:/packages:ro" -v "$previous:/previous:ro" \
 		"docker.io/$image" sh -euc "
+		$dnfconf
 		dnf install -y -q /previous/htc-fleetd-*.$rpm.rpm /previous/htc-zygote-*.$rpm.rpm > /dev/null
 		$edit
 		# A build that is not a release has a lower version. Fedora's rpm
