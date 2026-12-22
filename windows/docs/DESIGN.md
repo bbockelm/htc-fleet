@@ -130,7 +130,7 @@ The service follows sessions through `SERVICE_CONTROL_SESSIONCHANGE` and lists t
 | Windows shutting down | the owner is here |
 | Signed in, with `ZYGOTE_WSL_WHILE_LOGGED_IN = False` | the owner is here |
 | Battery power, with `ZYGOTE_WSL_ON_BATTERY = False` | jobs must leave |
-| A metered network: `INetworkCostManager::GetCost` says fixed, variable, roaming, or near or over the data limit | no job starts |
+| A metered network: the internet connection's cost (WinRT `NetworkInformation`, or else `INetworkCostManager`) is fixed or variable, roaming, or near or over the data limit | no job starts |
 
 It also measures the processor time that Windows spends outside the virtual machine, as `OwnerLoad`: all processors' busy time less that of the processes `vmmem*`, `vmwp.exe`, `vmcompute.exe`, `wslservice.exe`, `wslhost.exe` and `wsl.exe`.
 

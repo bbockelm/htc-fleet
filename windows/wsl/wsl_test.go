@@ -269,6 +269,29 @@ func TestDecide(t *testing.T) {
 	}
 }
 
+func TestConnectionCost(t *testing.T) {
+	for _, c := range []struct {
+		kind                uint32
+		roaming, over, near bool
+		want                uint32
+		metered             bool
+	}{
+		{CostTypeUnknown, false, false, false, 0, false},
+		{CostTypeUnrestricted, false, false, false, CostUnrestricted, false},
+		{CostTypeFixed, false, false, false, CostFixed, true},
+		{CostTypeVariable, false, false, false, CostVariable, true},
+		{CostTypeUnrestricted, true, false, false, CostUnrestricted | CostRoaming, true},
+		{CostTypeUnrestricted, false, true, false, CostUnrestricted | CostOverDataLimit, true},
+		{CostTypeUnrestricted, false, false, true, CostUnrestricted | CostApproachingDataLimit, true},
+		{7, false, false, false, 0, false},
+	} {
+		got := ConnectionCost(c.kind, c.roaming, c.over, c.near)
+		if got != c.want || MeteredCost(got) != c.metered {
+			t.Errorf("%+v: %#x", c, got)
+		}
+	}
+}
+
 func TestMeteredCost(t *testing.T) {
 	for _, c := range []struct {
 		cost uint32

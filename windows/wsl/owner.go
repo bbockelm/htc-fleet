@@ -60,6 +60,28 @@ const (
 	CostApproachingDataLimit = 0x80000
 )
 
+// The values of WinRT's NetworkCostType.
+const (
+	CostTypeUnknown      = 0
+	CostTypeUnrestricted = 1
+	CostTypeFixed        = 2
+	CostTypeVariable     = 3
+)
+
+// ConnectionCost is WinRT's ConnectionCost as NLM_CONNECTION_COST flags.
+func ConnectionCost(kind uint32, roaming, overDataLimit, approachingDataLimit bool) uint32 {
+	cost := map[uint32]uint32{CostTypeUnrestricted: CostUnrestricted, CostTypeFixed: CostFixed, CostTypeVariable: CostVariable}[kind]
+	for _, f := range []struct {
+		on   bool
+		flag uint32
+	}{{roaming, CostRoaming}, {overDataLimit, CostOverDataLimit}, {approachingDataLimit, CostApproachingDataLimit}} {
+		if f.on {
+			cost |= f.flag
+		}
+	}
+	return cost
+}
+
 // MeteredCost says whether a connection of this cost is metered: it has a data
 // plan or a limit, is near or over its limit, or roams. Unknown, 0, is not.
 func MeteredCost(cost uint32) bool {

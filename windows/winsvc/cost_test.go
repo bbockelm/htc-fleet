@@ -13,12 +13,34 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
+// WinRT answers through the method tables and GUIDs in cost.go. A machine
+// without a connection to the internet has no profile, and a cost of 0.
+func TestConnectionCost(t *testing.T) {
+	cost, err := connectionCost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cost == 0 {
+		t.Log("no connection to the internet")
+	} else {
+		t.Logf("cost %#x", cost)
+	}
+}
+
+// verNTWorkstation is VER_NT_WORKSTATION, the product type of a Windows
+// that is not a server.
+const verNTWorkstation = 1
+
 // The Network List Manager answers through the method table and GUIDs in
 // cost.go. Any machine with a network has a cost other than unknown.
+// Windows Server's Network List Manager may lack INetworkCostManager.
 func TestNetworkCost(t *testing.T) {
 	cost, err := networkCost()
 	if err != nil {
 		describeNetworkListManager(t)
+		if product := windows.RtlGetVersion().ProductType; errors.Is(err, syscall.Errno(windows.E_NOINTERFACE)) && product != verNTWorkstation {
+			t.Skipf("E_NOINTERFACE on Windows Server (product type %d): %v", product, err)
+		}
 		t.Fatal(err)
 	}
 	t.Logf("cost %#x", cost)
