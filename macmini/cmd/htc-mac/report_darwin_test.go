@@ -61,6 +61,12 @@ func TestReport(t *testing.T) {
 			blockedBy: []string{"owner"}, reason: "jobs start once this Mac has been unused for 15 minutes; it has been for 5 minutes"},
 		{name: "unused for just long enough, little disk", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, idle: 900}, free: 9999,
 			blockedBy: []string{"disk"}, reason: "9999 MB of disk is free for jobs; they need 10000 MB"},
+		{name: "metered", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, idle: 3600, metered: true}, free: 50000,
+			blockedBy: []string{"metered"}, reason: "the network is metered"},
+		{name: "a job runs on, metered", ads: []map[string]any{busySlot("Busy")}, seen: guardSeen{fresh: true, idle: 3600, metered: true}, free: 50000,
+			blockedBy: []string{"metered"}, reason: "the network is metered", cpus: 12, gpus: 1},
+		{name: "metered, not unused for long enough", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, idle: 300, metered: true}, free: 50000,
+			blockedBy: []string{"owner"}, reason: "jobs start once this Mac has been unused for 15 minutes; it has been for 5 minutes"},
 		{name: "an empty reason", ads: []map[string]any{{"State": "Unclaimed", "Activity": "Idle", "SlotBrokenReason": ""}}, seen: away, free: 50000},
 		{name: "little disk", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, idle: 3600}, free: 9999,
 			blockedBy: []string{"disk"}, reason: "9999 MB of disk is free for jobs; they need 10000 MB"},
@@ -114,6 +120,10 @@ func TestReadSeen(t *testing.T) {
 	writeFile(t, file, "OwnerIdleSeconds = 0\nOwnerBack = true\nOwnerLoggedIn = false\nMacReady = false\n", 0o644)
 	if s := readSeen(file, now); s != (guardSeen{fresh: true, back: true}) {
 		t.Errorf("back: %+v", s)
+	}
+	writeFile(t, file, "OwnerIdleSeconds = 1200\nOwnerBack = false\nOwnerLoggedIn = false\nNetworkMetered = true\nMacReady = false\n", 0o644)
+	if s := readSeen(file, now); s != (guardSeen{fresh: true, metered: true, idle: 1200}) {
+		t.Errorf("metered: %+v", s)
 	}
 	if s := readSeen(file, time.Now().Add(10*time.Second)); s.fresh {
 		t.Errorf("a report of 10 seconds ago: %+v", s)
