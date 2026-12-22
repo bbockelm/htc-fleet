@@ -397,6 +397,138 @@ func TestBadAddress(t *testing.T) {
 	}
 }
 
+// A test message is sent at once, past the window and the gap of others, and
+// counts as a message.
+func TestTestMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHook(t, nil)
+		h.n.Notify(machine("one"))
+		pass(Window)
+		h.n.Notify(machine("two")) // waits for the gap
+		if err := h.n.Test(t.Context(), "Sent by Stan <!channel>."); err != nil {
+			t.Fatal(err)
+		}
+		tries := h.attempts()
+		if len(tries) != 2 {
+			t.Fatalf("%d posts", len(tries))
+		}
+		if got, want := text(tries[1]), "*A test message*\n• Sent by Stan &lt;!channel&gt;.\n<https://fleet.example.org/configuration|Open Configuration>"; got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+		if s := h.n.Status(); !s.OK() || !s.SentAt.Equal(time.Now()) {
+			t.Errorf("%+v", s)
+		}
+		// Not again within TestInterval.
+		pass(TestInterval - time.Second)
+		if err := h.n.Test(t.Context(), "again"); !errors.Is(err, ErrTooSoon) {
+			t.Errorf("%v", err)
+		}
+		pass(time.Second)
+		if err := h.n.Test(t.Context(), "again"); err != nil {
+			t.Error(err)
+		}
+		// The gap of the others is as it was.
+		pass(Gap)
+		if n := len(h.attempts()); n != 4 {
+			t.Errorf("%d posts", n)
+		}
+	})
+}
+
+// One test message at a time, however long Slack takes.
+func TestTestMessageBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		h := newHook(t, func(i int, w http.ResponseWriter, _ *http.Request) {
+			if i == 0 {
+				<-release
+			}
+			_, _ = io.WriteString(w, "ok")
+		})
+		h.n.sink.(*Slack).Client.Timeout = time.Hour
+		first := make(chan error, 1)
+		go func() { first <- h.n.Test(context.Background(), "first") }()
+		pass(2 * TestInterval)
+		if err := h.n.Test(t.Context(), "second"); !errors.Is(err, ErrTooSoon) {
+			t.Errorf("%v", err)
+		}
+		close(release)
+		if err := <-first; err != nil {
+			t.Error(err)
+		}
+		if err := h.n.Test(t.Context(), "third"); err != nil {
+			t.Error(err)
+		}
+		if n := len(h.attempts()); n != 2 {
+			t.Errorf("%d posts", n)
+		}
+	})
+}
+
+// A test message that Slack refuses is not tried again, and the reason is in
+// fixed words.
+func TestTestMessageRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHook(t, func(_ int, w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "Something <b>went</b> wrong at "+secretPath)
+		})
+		err := h.n.Test(t.Context(), "x")
+		if got := Reason(err); got != "Slack refused the message: 503." {
+			t.Errorf("%q", got)
+		}
+		pass(time.Hour)
+		if n := len(h.attempts()); n != 1 {
+			t.Errorf("%d posts", n)
+		}
+		if s := h.n.Status(); s.OK() || s.FailedAt.IsZero() {
+			t.Errorf("%+v", s)
+		}
+	})
+	var n *Notifier
+	if err := n.Test(t.Context(), "x"); !errors.Is(err, ErrOff) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestReason(t *testing.T) {
+	address := func() (string, error) { return "https://hooks.slack.test" + secretPath, nil }
+	unreadable := func() (string, error) { return "", errors.New("open /etc/htc-fleetd/slack: permission denied") }
+	plain := func() (string, error) { return "http://x" + secretPath, nil }
+	for _, c := range []struct {
+		url    func() (string, error)
+		status int // 0: Slack is not reached; -1: nothing is posted
+		body   string
+		want   string
+	}{
+		{unreadable, -1, "", "The webhook's file cannot be read, or does not hold an https address."},
+		{plain, -1, "", "The webhook's file cannot be read, or does not hold an https address."},
+		{address, 0, "", "Slack could not be reached."},
+		{address, 404, "no_service", "Slack refused the message: 404 no_service."},
+		{address, 403, "<html>" + secretPath, "Slack refused the message: 403."},
+		{address, 429, "", "Slack asked to wait before the next message."},
+	} {
+		sink := NewSlack(c.url)
+		sink.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch c.status {
+			case -1:
+				t.Error("posted")
+				return nil, errors.New("no")
+			case 0:
+				return nil, errors.New("dial: connection refused")
+			}
+			return &http.Response{StatusCode: c.status, Body: io.NopCloser(strings.NewReader(c.body)), Header: http.Header{}, Request: r}, nil
+		})
+		err := sink.Send(t.Context(), &Message{Kind: Test, Page: "https://fleet.example.org/configuration"})
+		if got := Reason(err); got != c.want {
+			t.Errorf("%v: %q, want %q", err, got, c.want)
+		}
+	}
+	if Reason(nil) != "" || Reason(errors.New("other")) != "The message could not be sent." {
+		t.Error("Reason")
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {

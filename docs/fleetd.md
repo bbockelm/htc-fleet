@@ -723,6 +723,7 @@ seconds are one message, which lists 10 and counts the rest, and messages of
 one kind are at least 5 minutes apart. A post that fails is tried again for
 15 minutes. What was pending when htc-fleetd starts is not posted. The
 Configuration page shows whether notifications are on and the last delivery.
+There, staff can send a test message, which is posted at once and tried only once, at most one every 10 seconds; the audit log records it as `fleet.notifications.tested` or `fleet.notifications.test_failed`.
 
 To make the webhook, create a Slack app at <https://api.slack.com/apps>, turn
 on Incoming Webhooks, add a webhook to the channel, and copy its address into

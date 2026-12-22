@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
@@ -90,4 +92,43 @@ func (s *Server) notifications() webNotifications {
 		out.Problem = st.Problem
 	}
 	return out
+}
+
+// webTestResult is whether Slack took a test message, and if not, why.
+type webTestResult struct {
+	Sent    bool   `json:"sent"`
+	Problem string `json:"problem,omitempty"`
+}
+
+// webTestNotification sends a test message to Slack now.
+func (s *Server) webTestNotification(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct{}
+	if !webRead(w, r, &in) {
+		return
+	}
+	if s.notify == nil {
+		webError(w, http.StatusConflict, "not_configured", "Slack notifications are not set up.")
+		return
+	}
+	who := display(q.session.Name, q.session.Principal)
+	fleet := s.cfg.PublicURL
+	if u, err := url.Parse(fleet); err == nil && u.Host != "" {
+		fleet = u.Host
+	}
+	// The outcome is recorded even if the page is closed.
+	err := s.notify.Test(context.WithoutCancel(r.Context()), "Sent by "+who+" from "+fleet+" to check that messages reach this channel.")
+	if errors.Is(err, notify.ErrTooSoon) {
+		webError(w, http.StatusTooManyRequests, "too_soon", "A test message was sent a moment ago. Try again in a few seconds.")
+		return
+	}
+	out := webTestResult{Sent: err == nil, Problem: notify.Reason(err)}
+	event, detail := store.NotificationTested, "Slack took it."
+	if err != nil {
+		event, detail = store.NotificationTestFailed, out.Problem
+	}
+	s.log.Info("staff asked for a test message in Slack", "principal", q.session.Principal, "sent", out.Sent)
+	if err := s.store.Audit(context.WithoutCancel(r.Context()), q.actor(), event, "", detail, store.Fields{"Sent": out.Sent}); err != nil {
+		s.log.Error("writing the audit log", "event", event.Name, "err", err)
+	}
+	writeJSON(w, http.StatusOK, out)
 }

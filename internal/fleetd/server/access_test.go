@@ -127,6 +127,7 @@ var rules = map[string]access{
 	"GET /web/v1/configuration":               staffOnly,
 	"POST /web/v1/configuration/check":        staffOnly,
 	"POST /web/v1/configuration/preview":      staffOnly,
+	"POST /web/v1/notifications/test":         staffOnly,
 	"GET /web/v1/updates":                     staffOnly,
 	"POST /web/v1/updates/resume":             staffOnly,
 	"GET /web/v1/audit":                       staffOnly,

@@ -574,6 +574,12 @@ export interface Notifications {
   problem?: string;
 }
 
+/** Whether Slack took a test message, and if not, why. */
+export interface NotificationTest {
+  sent: boolean;
+  problem?: string;
+}
+
 /** A machine that refused its configuration, with the commit that gave it. */
 export interface Refusal {
   id: string;
@@ -999,6 +1005,7 @@ export const api = {
     call<{ machine_id: string }>('POST', '/keys', { public_key, label, profile }),
   configuration: () => call<Configuration>('GET', '/configuration'),
   checkNow: () => call('POST', '/configuration/check'),
+  testNotification: () => call<NotificationTest>('POST', '/notifications/test'),
   previewBranch: (branch: string) => call<BranchPreview>('POST', '/configuration/preview', { branch }),
   updates: () => call<Updates>('GET', '/updates'),
   resumeUpdate: (digest: string) => call('POST', '/updates/resume', { digest }),

@@ -168,6 +168,7 @@ func (s *Server) routes() []route {
 		{"GET", webPrefix + "/configuration", staffOnly, s.webConfiguration},
 		{"POST", webPrefix + "/configuration/check", staffOnly, s.webCheckNow},
 		{"POST", webPrefix + "/configuration/preview", staffOnly, s.webPreviewBranch},
+		{"POST", webPrefix + "/notifications/test", staffOnly, s.webTestNotification},
 		{"GET", webPrefix + "/updates", staffOnly, s.webUpdates},
 		{"POST", webPrefix + "/updates/resume", staffOnly, s.webResumeUpdate},
 		{"GET", webPrefix + "/audit", staffOnly, s.webAudit},

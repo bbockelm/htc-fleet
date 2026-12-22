@@ -97,6 +97,9 @@ var (
 	CommitAccepted = Event{"fleet.configuration.accepted", "accepted a commit", false, Success}
 	CommitRefused  = Event{"fleet.configuration.refused", "refused a commit", false, Denied}
 
+	NotificationTested     = Event{"fleet.notifications.tested", "sent a test message to Slack", true, Success}
+	NotificationTestFailed = Event{"fleet.notifications.test_failed", "could not send a test message to Slack", true, Failure}
+
 	JournalCut   = Event{"fleet.audit.journal_cut", "found its audit journal cut short or replaced", false, Failure}
 	TrailBroken  = Event{"fleet.trail.broken", "found the machine's audit trail broken", false, Failure}
 	TrailTrimmed = Event{"fleet.trail.trimmed", "removed the oldest records of the machine's audit trail to stay within the limit", true, Success}
@@ -138,7 +141,8 @@ var Events = []Event{
 	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn, EnrollGranted, EnrollGrantChanged, EnrollGrantWithdrawn,
 	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused,
 	ToolApproved, ToolRefused, ToolToken, AppApproved, AppRefused, AppToken, AppRevoked, AccessRefused, AssertionRefused, RefusalsOmitted,
-	TokenMinted, UpdateFound, UpdateOffered, UpdateStopped, UpdateResumed, CommitAccepted, CommitRefused, JournalCut, TrailBroken, TrailTrimmed,
+	TokenMinted, UpdateFound, UpdateOffered, UpdateStopped, UpdateResumed, CommitAccepted, CommitRefused,
+	NotificationTested, NotificationTestFailed, JournalCut, TrailBroken, TrailTrimmed,
 	TeamCreated, TeamShown, TeamHidden, TeamAsked, TeamWithdrawn, TeamJoined, TeamDeclined, TeamLeft, TeamRemoved, TeamLead, TeamRenamed, TeamDeleted,
 	MachineTeamChanged,
 	InstitutionCreated, InstitutionAdmins, InstitutionAsked, InstitutionJoined, InstitutionDeclined, InstitutionLeft, InstitutionWithdrawn,
