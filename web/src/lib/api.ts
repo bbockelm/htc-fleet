@@ -126,9 +126,12 @@ export interface Agent {
   current: boolean | null;
   // offered is the version that the service has, if the machine runs another.
   offered?: string;
-  updates: 'on' | 'package' | 'off' | '';
+  // package-on is a Mac that installs newer packages itself.
+  updates: 'on' | 'package' | 'package-on' | 'off' | '';
   text: string;
   error?: string;
+  // last is the last update that a Mac installed itself.
+  last?: { version: string; time: string };
 }
 
 export interface MachineSummary {
@@ -333,6 +336,9 @@ export interface Machine extends MachineSummary {
   held?: string;
   profiles?: string[];
   staff: boolean;
+  // auto_update is set for a Mac: whether it installs new versions itself, as
+  // chosen here, and whether its own settings forbid that or turn it on.
+  auto_update?: { on: boolean; blocked: boolean; local: boolean };
 }
 
 /** What a machine said about its own settings. */
@@ -729,7 +735,7 @@ export interface Contributor extends Lent, Contribution {
 export interface BoardSelf {
   shown: boolean;
   name: string;
-  // public says that the public leaderboard shows the name too.
+  // public is not used: the public leaderboard shows no person.
   public: boolean;
   hidden: boolean;
   machines: number;
@@ -742,51 +748,48 @@ export interface PeopleBoard {
   you: BoardSelf;
 }
 
-// The public leaderboard is for anybody, without signing in. A person there
-// has a name only if they chose to show it there too.
-export interface PublicContributor extends Lent, Contribution {
-  rank: number | null;
-  name?: string;
-}
-
 // PublicGroup is a team, with the title of its institution, or an
-// institution, with the number of its teams.
+// institution, with the number of its teams. other is all else, summed: its
+// products are empty and gpus false, as they are not told.
 export interface PublicGroup extends Lent, Contribution {
   rank: number | null;
   title: string;
+  other?: boolean;
   institution?: string;
   teams?: number;
 }
 
-// PublicTotals add up the people on the public leaderboard in the period, and
-// the machines they lend now.
+// PublicTotals add up the entries, other too: what the fleet's machines gave
+// in the period, and those lent now.
 export interface PublicTotals extends Contribution {
   machines: number;
 }
 
 export interface PublicBoard<E> {
-  unit: 'people' | BoardUnit;
+  unit: BoardUnit;
   period: BoardPeriod;
   by: BoardBy;
   totals: PublicTotals;
   entries: E[];
 }
 
-// BoardSeries is a part of the leaderboard's chart: a visible team, all other
-// teams, or the machines in no team. values are hours, one for each of the
-// chart's hours, and total adds them up.
+// BoardSeries is a part of the leaderboard's chart: a visible team or an
+// institution, or all else. values are hours, one for each of the chart's
+// hours, and total adds them up.
 export interface BoardSeries {
-  kind: 'team' | 'other' | 'none';
+  kind: 'team' | 'institution' | 'other';
   title?: string;
   total: number;
   values: number[];
 }
 
-// BoardChart is what machines gave in each hour of the last 7 days, by team.
+// BoardChart is what machines gave in each hour of the last 7 days, by team
+// or by institution.
 export interface BoardChart {
   from: string;
   to: string;
   by: BoardBy;
+  unit: BoardUnit;
   hours: string[];
   series: BoardSeries[];
 }
@@ -954,6 +957,7 @@ export const api = {
   testSetting: (m: string, name: string, value: string) => call<TestResult>('POST', `/machines/${id(m)}/test`, { name, value }),
   revoke: (m: string) => call('POST', `/machines/${id(m)}/revoke`),
   suspend: (m: string, suspended: boolean) => call('POST', `/machines/${id(m)}/suspended`, { suspended }),
+  setAutoUpdate: (m: string, on: boolean) => call('POST', `/machines/${id(m)}/auto-update`, { on }),
   previewProfile: (m: string, profile: string) => call<ProfileChange>('GET', `/machines/${id(m)}/profile?profile=${id(profile)}`),
   setProfile: (m: string, profile: string, remove: string[]) => call('POST', `/machines/${id(m)}/profile`, { profile, remove }),
   enrollment: (code: string) => call<Enrollment>('GET', `/enrollments/${id(code)}`),
@@ -1025,9 +1029,8 @@ export const api = {
   setBoardName: (shown: boolean, name: string, publicToo: boolean) => call('POST', '/me/leaderboard', { shown, name, public: publicToo }),
   hideOnBoard: (person: string, hidden: boolean) => call('POST', '/leaderboard/people', { person, hidden }),
   board: (unit: BoardUnit, period: BoardPeriod, by: BoardBy) => call<Board>('GET', `/leaderboard/teams?unit=${unit}&period=${period}&by=${by}`),
-  boardHours: (by: BoardBy) => call<BoardChart>('GET', `/leaderboard/hours?by=${by}`),
-  publicBoardHours: (by: BoardBy) => call<BoardChart>('GET', `/public/leaderboard/hours?by=${by}`),
-  publicPeople: (period: BoardPeriod, by: BoardBy) => call<PublicBoard<PublicContributor>>('GET', `/public/leaderboard?unit=people&period=${period}&by=${by}`),
+  boardHours: (by: BoardBy, unit: BoardUnit = 'teams') => call<BoardChart>('GET', `/leaderboard/hours?by=${by}&unit=${unit}`),
+  publicBoardHours: (by: BoardBy, unit: BoardUnit = 'teams') => call<BoardChart>('GET', `/public/leaderboard/hours?by=${by}&unit=${unit}`),
   publicGroups: (unit: BoardUnit, period: BoardPeriod, by: BoardBy) =>
     call<PublicBoard<PublicGroup>>('GET', `/public/leaderboard?unit=${unit}&period=${period}&by=${by}`),
 };

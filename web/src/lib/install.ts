@@ -107,11 +107,13 @@ const managers = { deb: 'With apt (Debian or Ubuntu):', rpm: 'With dnf (RHEL, Fe
 
 // upgradeOf says how to upgrade the htc-zygote of a machine that a package
 // keeps from updating itself. It is null if the machine runs the version that
-// the service has, is not updated by a package, or is a Windows PC.
+// the service has, is not updated by a package, updates itself, or is a
+// Windows PC. A Mac is only ever updated by a package.
 export function upgradeOf(agent: Agent, machine: MachineFacts, session: Session): Upgrade | null {
   const version = agent.offered;
-  if (!version || machine.host || agent.updates !== 'package') return null;
   const mac = machine.platform?.startsWith('darwin/') ?? false;
+  const byHand = agent.updates === 'package' || (mac && agent.updates === 'off');
+  if (!version || machine.host || !byHand) return null;
   if (mac) {
     const pkg = session.mac;
     if (!pkg || pkg.version !== version || machine.arch !== 'arm64') return { version, ways: [] };

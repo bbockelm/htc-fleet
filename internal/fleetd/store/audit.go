@@ -55,6 +55,9 @@ var (
 	MachineValues     = Event{"fleet.machine.values", "changed values", false, Success}
 	SettingTested     = Event{"fleet.machine.tested", "tested a setting from the service", true, Success}
 
+	MachineAutoUpdateOn  = Event{"fleet.machine.auto_update_on", "let the machine update itself", false, Success}
+	MachineAutoUpdateOff = Event{"fleet.machine.auto_update_off", "stopped the machine from updating itself", false, Success}
+
 	ApprovalCreated      = Event{"fleet.approval.created", "approved a list of machines", false, Success}
 	ApprovalWithdrawn    = Event{"fleet.approval.withdrawn", "withdrew a list of machines", false, Success}
 	ApprovalKeyWithdrawn = Event{"fleet.approval.key_withdrawn", "took a machine off a list", false, Success}
@@ -131,7 +134,7 @@ var (
 // Events are all of them, in the order in which people see them.
 var Events = []Event{
 	MachineRequested, MachineAuthorized, MachineRefused, MachineRegistered, MachineApproved, MachineDenied, MachineLapsed, MachineRevoked,
-	MachineRenamed, MachineSuspended, MachineResumed, MachineProfile, MachineValues, SettingTested,
+	MachineRenamed, MachineSuspended, MachineResumed, MachineAutoUpdateOn, MachineAutoUpdateOff, MachineProfile, MachineValues, SettingTested,
 	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn, EnrollGranted, EnrollGrantChanged, EnrollGrantWithdrawn,
 	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused,
 	ToolApproved, ToolRefused, ToolToken, AppApproved, AppRefused, AppToken, AppRevoked, AccessRefused, AssertionRefused, RefusalsOmitted,

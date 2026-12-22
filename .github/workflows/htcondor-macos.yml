@@ -31,6 +31,7 @@ on:
       - internal/setup/**
       - internal/fleetd/demo/**
       - e2e/mac/**
+      - e2e/fleettest/**
       - .github/scripts/unpack-htcondor-macos.sh
       - .github/workflows/htcondor-macos.yml
   schedule:

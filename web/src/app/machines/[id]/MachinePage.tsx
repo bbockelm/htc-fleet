@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { AgentUpgrade } from '@/components/AgentUpgrade';
 import { AuditLog } from '@/components/AuditLog';
+import { AutoUpdate } from '@/components/AutoUpdate';
 import { ComponentStatuses, running } from '@/components/ComponentStatuses';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DataTable } from '@/components/DataTable';
@@ -89,6 +90,7 @@ function Details({ machine: m }: { machine: Machine }) {
             ['Last contact', <Ago key="seen" at={m.seen_at} />],
           ]}
         />
+        {!revoked && !awaiting && <AutoUpdate machine={m} />}
         {!revoked && <AgentUpgrade machine={m} />}
         <ComponentStatuses components={m.components} />
         {m.staff && !revoked && !awaiting && <Suspend machine={m} />}

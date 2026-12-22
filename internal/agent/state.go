@@ -37,6 +37,8 @@ type State struct {
 	// the SHA-256 of a build that did not work here.
 	UpdateEpoch int     `json:"update_epoch,omitempty"`
 	BadUpdate   *Failed `json:"bad_update,omitempty"`
+	// Updated is the last package of an update that a Mac installed itself.
+	Updated *api.Updated `json:"updated,omitempty"`
 	// Profiles are the AppArmor profiles loaded.
 	Profiles []string `json:"profiles,omitempty"`
 	// Awaiting is set while HostID is not: once the owner has accepted this

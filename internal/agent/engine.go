@@ -516,8 +516,8 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	r.isolation, _ = e.iso.trouble()
 	r.status = api.Status{
 		Generation: s.Applied, Refused: d.refused, RolledBack: d.rolledBack, OwnerPaused: s.Paused,
-		SelfUpdate: e.program.mode, UpdateError: e.program.err, SendsLogs: e.cfg.sendsLogs(), ReleaseFormats: release.Formats,
-		ReleaseFeatures: release.Features, InstallProblem: e.program.Notice,
+		SelfUpdate: e.selfUpdate(&s), UpdateError: e.program.err, SendsLogs: e.cfg.sendsLogs(), ReleaseFormats: release.Formats,
+		ReleaseFeatures: release.Features, InstallProblem: e.program.Notice, Updated: s.Updated,
 	}
 	if e.program.err != "" {
 		r.status.UpdateDigest = e.program.about

@@ -1,0 +1,11 @@
+# The root file system of the WSL distribution in which the Windows test runs
+# its fleet service: htc-fleetd for Linux, and git, with which htc-fleetd
+# reads its configuration. DIR holds htc-fleetd, built for linux/amd64:
+#
+#   docker build --platform linux/amd64 -f e2e/wsl/Dockerfile.service \
+#       --output type=tar,dest=e2e-service.tar DIR
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/*
+COPY --chmod=0755 htc-fleetd /usr/sbin/htc-fleetd

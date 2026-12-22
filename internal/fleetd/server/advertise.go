@@ -618,7 +618,7 @@ func (s *Server) hostAd(h *store.Host, st webState, conf applied, lifetime time.
 		ad.InsertAttrBool("FleetRefused", r.Refused != "")
 		ad.InsertAttrBool("FleetRolledBack", r.RolledBack)
 		ad.InsertAttrBool("FleetOwnerPaused", r.OwnerPaused)
-		if slices.Contains([]string{api.SelfUpdateOn, api.SelfUpdatePackage, api.SelfUpdateOff}, r.SelfUpdate) {
+		if slices.Contains([]string{api.SelfUpdateOn, api.SelfUpdatePackage, api.SelfUpdatePackageOn, api.SelfUpdatePackageLocal, api.SelfUpdateOff}, r.SelfUpdate) {
 			str("FleetSelfUpdate", r.SelfUpdate)
 		}
 		ad.InsertAttrBool("FleetUpdateFailing", s.agent(h).Error != "")

@@ -84,6 +84,8 @@ const (
 
 	// DownloadPath is followed by a build's name: "htc-zygote-linux-arm64".
 	DownloadPath = "/download/"
+	// PackagesPath is followed by the file name of a package.
+	PackagesPath = DownloadPath + "packages/"
 )
 
 // Values for the OAuth endpoints.
@@ -206,6 +208,11 @@ type Desired struct {
 	// Update is a signed release.Update. A host that a package manager looks
 	// after, or whose owner turned updates off, ignores it.
 	Update *release.Envelope `json:"update,omitempty"`
+	// AutoUpdate says that the host's owner lets a Mac install the package of
+	// an update itself. Packages, the signed release.PackageList of Update,
+	// goes with it.
+	AutoUpdate bool              `json:"auto_update,omitempty"`
+	Packages   *release.Envelope `json:"packages,omitempty"`
 }
 
 // Status is a host's report, sent on every change and at least every five
@@ -218,7 +225,7 @@ type Status struct {
 	Refused       string            `json:"refused,omitempty"`        // why the desired state was not applied
 	RolledBack    bool              `json:"rolled_back,omitempty"`    // running the previous release because the desired one failed
 	OwnerPaused   bool              `json:"owner_paused"`
-	SelfUpdate    string            `json:"self_update"`             // SelfUpdateOn, SelfUpdatePackage or SelfUpdateOff
+	SelfUpdate    string            `json:"self_update"`             // SelfUpdateOn, SelfUpdatePackage, SelfUpdatePackageOn, SelfUpdatePackageLocal or SelfUpdateOff
 	UpdateError   string            `json:"update_error,omitempty"`  // why the offered update is not installed
 	UpdateDigest  string            `json:"update_digest,omitempty"` // of the update that UpdateError is about
 	SendsLogs     bool              `json:"sends_logs"`              // false if the owner turned it off
@@ -237,6 +244,10 @@ type Status struct {
 	InstallProblem string `json:"install_problem,omitempty"`
 	AuditWaiting   int64  `json:"audit_waiting,omitempty"` // records of the audit trail that the service lacks
 	LogsWaiting    int64  `json:"logs_waiting,omitempty"`  // lines of logs that wait to be sent
+
+	// Updated is the last package of an update that the host installed
+	// itself. Others send none.
+	Updated *Updated `json:"updated,omitempty"`
 
 	// Settings are the host's own. An older host sends none.
 	Settings *Settings `json:"settings,omitempty"`
@@ -283,7 +294,26 @@ const (
 	SelfUpdateOn      = "on"
 	SelfUpdatePackage = "package" // a package manager owns the binary
 	SelfUpdateOff     = "off"     // the owner turned it off
+	// SelfUpdatePackageOn is a package that owns the binary, and that the host
+	// replaces with a newer one itself, as its owner chose. Only a Mac does.
+	SelfUpdatePackageOn = "package-on"
+	// SelfUpdatePackageLocal is a package that the host replaces with a newer
+	// one itself because its own settings say so, whatever the service says.
+	// Only a Mac does.
+	SelfUpdatePackageLocal = "package-local"
 )
+
+// InstallsPackages reports whether a host with this SelfUpdate installs the
+// packages of updates itself.
+func InstallsPackages(selfUpdate string) bool {
+	return selfUpdate == SelfUpdatePackageOn || selfUpdate == SelfUpdatePackageLocal
+}
+
+// Updated is an update that a host installed.
+type Updated struct {
+	Version string    `json:"version"`
+	Time    time.Time `json:"time"`
+}
 
 // ComponentStatus describes one component.
 type ComponentStatus struct {

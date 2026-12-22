@@ -11,8 +11,8 @@ import (
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 )
 
-// boardTop is how many teams the chart of the leaderboard names. The rest
-// are one part, Other.
+// boardTop is how many teams, or institutions, the chart of the leaderboard
+// names. The rest are one part, Other.
 const boardTop = 5
 
 // boardHoursFor is the period of the chart of the leaderboard.
@@ -20,45 +20,55 @@ const boardHoursFor = "7d"
 
 // Kinds of a part of the chart of the leaderboard.
 const (
-	seriesTeam  = "team"
-	seriesOther = "other"
-	seriesNone  = "none"
+	seriesTeam        = "team"
+	seriesInstitution = "institution"
+	seriesOther       = "other"
 )
 
-// webSeries is a part of the chart of the leaderboard: a visible team, all
-// other teams, or the machines that count toward no team. Values are hours of
-// what the chart measures, one for each of its hours; Total adds them up.
+// otherAtLeast is how many machines Other must have in the chart for the
+// chart to show it, so that it is never what one machine did, hour by hour.
+const otherAtLeast = 2
+
+// webSeries is a part of the chart of the leaderboard: a visible team, or an
+// institution, or all else. Values are hours of what the chart measures, one
+// for each of its hours; Total adds them up.
 type webSeries struct {
 	Kind   string    `json:"kind"`
-	Title  string    `json:"title,omitempty"` // of a team
+	Title  string    `json:"title,omitempty"` // of a team or an institution
 	Total  float64   `json:"total"`
 	Values []float64 `json:"values"`
 }
 
-// webBoardChart is what machines gave in each hour, by team: GPU-hours or
-// CPU core-hours.
+// webBoardChart is what machines gave in each hour, by team or by
+// institution: GPU-hours or CPU core-hours.
 type webBoardChart struct {
 	From   time.Time   `json:"from"`
 	To     time.Time   `json:"to"`
 	By     string      `json:"by"`
+	Unit   string      `json:"unit"`
 	Hours  []time.Time `json:"hours"` // when each begins
 	Series []webSeries `json:"series"`
 }
 
 // webBoardHours answers with the chart of the leaderboard. It is the same for
-// everybody: it names only visible teams.
+// everybody: it names only visible teams, and institutions.
 func (s *Server) webBoardHours(w http.ResponseWriter, r *http.Request, _ *request) {
 	s.serveBoardHours(w, r, false)
 }
 
-// serveBoardHours answers with the chart of the leaderboard, which any cache
-// may keep if public.
+// serveBoardHours answers with the chart of the leaderboard. That of the
+// public leaderboard is the same, and any cache may keep it.
 func (s *Server) serveBoardHours(w http.ResponseWriter, r *http.Request, public bool) {
 	by, ok := readBoardBy(w, r)
 	if !ok {
 		return
 	}
-	body, err := s.keptAnswer(r.Context(), "hours "+boardHoursFor+" "+by, func(ctx context.Context) (any, error) { return s.boardHours(ctx, by) })
+	unit, ok := readBoardUnit(w, r)
+	if !ok {
+		return
+	}
+	key := "hours " + boardHoursFor + " " + by + " " + unit
+	body, err := s.keptAnswer(r.Context(), key, func(ctx context.Context) (any, error) { return s.boardHours(ctx, by, unit) })
 	if err != nil {
 		s.webFail(w, r, err)
 		return
@@ -89,23 +99,41 @@ func readBoardBy(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return by, true
 }
 
-// boardHours sums what machines gave in each hour of the period, by team.
-// Each machine counts toward the team it counted toward at the time, as on
-// the leaderboard of teams. What machines gave while in no team counts
-// toward none, except those of people whom staff took off the leaderboard.
-func (s *Server) boardHours(ctx context.Context, by string) (*webBoardChart, error) {
+// readBoardUnit reads whether a request is of teams or of institutions, or
+// answers it and returns false.
+func readBoardUnit(w http.ResponseWriter, r *http.Request) (string, bool) {
+	unit := cmp.Or(r.URL.Query().Get("unit"), "teams")
+	if unit != "teams" && unit != "institutions" {
+		badFilter(w)
+		return "", false
+	}
+	return unit, true
+}
+
+// boardHours sums what machines gave in each hour of the period, by team or
+// by institution. Each machine counts toward the team it counted toward at
+// the time, as on the leaderboard of teams, and toward the institution of
+// that team then, if the team is visible now. All else is Other: what
+// machines gave in teams that are not visible or are gone, toward no
+// institution, and in no team, except what the machines of people whom staff
+// took off the leaderboard gave in no team.
+func (s *Server) boardHours(ctx context.Context, by, unit string) (*webBoardChart, error) {
 	now := time.Now()
 	first := boardFrom(boardHoursFor, now)
-	out := &webBoardChart{From: first, To: now, By: by, Hours: []time.Time{}}
+	out := &webBoardChart{From: first, To: now, By: by, Unit: unit, Hours: []time.Time{}}
 	for at := first; at.Before(now); at = at.Add(time.Hour) {
 		out.Hours = append(out.Hours, at)
 	}
 	spans, err := s.store.CountingSpans(ctx, first, now)
 	var teams []*store.Team
+	var insts []*store.Institution
 	var names map[string]store.BoardName
 	var hosts []*store.Host
 	if err == nil {
 		teams, err = s.store.Teams(ctx)
+	}
+	if err == nil && unit == "institutions" {
+		insts, err = s.store.Institutions(ctx)
 	}
 	if err == nil {
 		names, err = s.store.BoardNames(ctx)
@@ -116,26 +144,20 @@ func (s *Server) boardHours(ctx context.Context, by string) (*webBoardChart, err
 	if err != nil {
 		return nil, err
 	}
-	off := map[string]bool{}
 	var counted []string
 	for _, h := range hosts {
-		if names[h.Owner].Hidden {
-			off[h.ID] = true
-		} else {
+		if h.Owner != "" && !names[h.Owner].Hidden {
 			counted = append(counted, h.ID)
 		}
 	}
-	// Spans are grouped by team and by whether their machine counts toward
-	// no team when it is in none.
-	type key struct {
-		team string
-		off  bool
-	}
+	spans = append(spans, noTeamSpans(counted, spans, first, now)...)
+	// Spans are grouped by machine, team and institution.
+	type key struct{ host, team, institution string }
 	var keys []key
 	index := map[key]int{}
 	group := make([]int, len(spans))
 	for i, sp := range spans {
-		k := key{sp.TeamID, off[sp.HostID]}
+		k := key{sp.HostID, sp.TeamID, sp.InstitutionID}
 		if _, ok := index[k]; !ok {
 			index[k] = len(keys)
 			keys = append(keys, k)
@@ -143,40 +165,61 @@ func (s *Server) boardHours(ctx context.Context, by string) (*webBoardChart, err
 		group[i] = index[k]
 	}
 	got, err := s.store.GroupHours(ctx, spans, group)
-	var all []store.ActivityHour
-	if err == nil && len(counted) > 0 {
-		if len(off) == 0 {
-			counted = nil // all of them
-		}
-		all, err = s.store.ActivitySums(ctx, counted, first, now, false)
-	}
 	if err != nil {
 		return nil, err
 	}
-	parts := make([]teamHour, len(got))
+	visible, shown := map[string]bool{}, map[string]bool{}
+	var named []chartGroup
+	for _, t := range teams {
+		visible[t.ID] = t.Visible
+		shown[t.InstitutionID] = shown[t.InstitutionID] || t.Visible
+		if unit == "teams" {
+			named = append(named, chartGroup{id: t.ID, title: t.Title, visible: t.Visible})
+		}
+	}
+	for _, x := range insts {
+		named = append(named, chartGroup{id: x.ID, title: x.Title, visible: shown[x.ID]})
+	}
+	parts := make([]groupHour, len(got))
 	for i, g := range got {
 		k := keys[g.Group]
-		parts[i] = teamHour{team: k.team, counted: !k.off, hour: g.Hour, did: g.Contribution}
+		part := groupHour{group: k.team, host: k.host, hour: g.Hour, did: g.Contribution}
+		if unit == "institutions" {
+			part.group = ""
+			if visible[k.team] {
+				part.group = k.institution
+			}
+		}
+		parts[i] = part
 	}
-	out.Series = boardSeries(by, first, len(out.Hours), teams, parts, all)
+	kind := seriesTeam
+	if unit == "institutions" {
+		kind = seriesInstitution
+	}
+	out.Series = boardSeries(by, kind, first, len(out.Hours), named, parts)
 	return out, nil
 }
 
-// teamHour is what the machines of a team did in an hour. Counted says that
-// they count toward no team when in none.
-type teamHour struct {
-	team    string
-	counted bool
-	hour    time.Time
-	did     store.Contribution
+// chartGroup is a team or an institution that the chart may name: an
+// institution is visible if a team in it is.
+type chartGroup struct {
+	id, title string
+	visible   bool
+}
+
+// groupHour is what a machine did in an hour toward a team or an institution,
+// or toward none if group is "".
+type groupHour struct {
+	group, host string
+	hour        time.Time
+	did         store.Contribution
 }
 
 // boardSeries splits what machines did in each of n hours from first: the
-// boardTop visible teams that gave the most, then Other, which is all other
-// teams, then None, which is what all, the hours that machines did, less what
-// the counted machines did in teams. Other and None are left out if they are
-// nothing. No team that is not visible is named.
-func boardSeries(by string, first time.Time, n int, teams []*store.Team, parts []teamHour, all []store.ActivityHour) []webSeries {
+// boardTop visible groups that gave the most, then Other, which is all else.
+// Other is left out if it is nothing, or if fewer than otherAtLeast machines
+// gave to it. No group that is not visible is named.
+func boardSeries(by, kind string, first time.Time, n int, groups []chartGroup, parts []groupHour) []webSeries {
 	measure := func(c store.Contribution) (float64, float64) {
 		if by == "cpu" {
 			return c.CPUCoreSeconds / 3600, c.GPUSeconds / 3600
@@ -193,72 +236,67 @@ func boardSeries(by string, first time.Time, n int, teams []*store.Team, parts [
 		return -1
 	}
 	type sums struct {
-		t             *store.Team
+		g             chartGroup
 		values        []float64
 		total, second float64
+		gave          map[string]bool // the machines that gave to it
 	}
 	byID := map[string]*sums{}
-	for _, t := range teams {
-		byID[t.ID] = &sums{t: t, values: make([]float64, n)}
+	for _, g := range groups {
+		byID[g.id] = &sums{g: g, values: make([]float64, n), gave: map[string]bool{}}
 	}
 	other := webSeries{Kind: seriesOther, Values: make([]float64, n)}
-	none := webSeries{Kind: seriesNone, Values: make([]float64, n)}
-	for _, h := range all {
-		if k := at(h.Start); k >= 0 {
-			v, _ := measure(store.Contribution{CPUCoreSeconds: float64(h.CPUCoreSeconds), GPUSeconds: float64(h.GPUSeconds)})
-			none.Values[k] += v
-		}
-	}
+	gave := map[string]bool{} // the machines that gave to Other
 	for _, p := range parts {
 		k := at(p.hour)
 		if k < 0 {
 			continue
 		}
 		v, w := measure(p.did)
-		if p.counted {
-			none.Values[k] -= v
-		}
-		if t := byID[p.team]; t != nil {
-			t.values[k] += v
-			t.total += v
-			t.second += w
+		if g := byID[p.group]; g != nil {
+			g.values[k] += v
+			g.total += v
+			g.second += w
+			if v > 0 {
+				g.gave[p.host] = true
+			}
 		} else {
-			other.Values[k] += v // a team that is gone
+			// In none, or a group that is gone.
+			other.Values[k] += v
+			if v > 0 {
+				gave[p.host] = true
+			}
 		}
 	}
 	var ranked []*sums
-	for _, t := range byID {
-		if t.t.Visible && t.total > 0 {
-			ranked = append(ranked, t)
+	for _, g := range byID {
+		if g.g.visible && g.total > 0 {
+			ranked = append(ranked, g)
 		}
 	}
 	slices.SortFunc(ranked, func(a, b *sums) int {
-		return cmp.Or(cmp.Compare(b.total, a.total), cmp.Compare(b.second, a.second), cmp.Compare(a.t.Title, b.t.Title), cmp.Compare(a.t.ID, b.t.ID))
+		return cmp.Or(cmp.Compare(b.total, a.total), cmp.Compare(b.second, a.second), cmp.Compare(a.g.title, b.g.title), cmp.Compare(a.g.id, b.g.id))
 	})
 	ranked = ranked[:min(len(ranked), boardTop)]
 	out := []webSeries{}
-	for _, t := range ranked {
-		out = append(out, webSeries{Kind: seriesTeam, Title: t.t.Title, Total: t.total, Values: t.values})
+	for _, g := range ranked {
+		out = append(out, webSeries{Kind: kind, Title: g.g.title, Total: g.total, Values: g.values})
 	}
-	for _, team := range teams {
-		if t := byID[team.ID]; !slices.Contains(ranked, t) {
-			for k, v := range t.values {
+	for _, group := range groups {
+		if g := byID[group.id]; !slices.Contains(ranked, g) {
+			for k, v := range g.values {
 				other.Values[k] += v
 			}
+			for h := range g.gave {
+				gave[h] = true
+			}
 		}
 	}
-	for _, x := range []*webSeries{&other, &none} {
-		for k, v := range x.Values {
-			// What is left of a sum less its parts may be a little off.
-			if v < 1e-9 {
-				v = 0
-			}
-			x.Values[k] = v
-			x.Total += v
-		}
-		if x.Total > 0 {
-			out = append(out, *x)
-		}
+	for _, v := range other.Values {
+		other.Total += v
+	}
+	if other.Total > 0 && len(gave) >= otherAtLeast {
+		out = append(out, other)
 	}
 	return out
 }

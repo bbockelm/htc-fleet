@@ -115,6 +115,7 @@ func (s *Server) routes() []route {
 		{"POST", webPrefix + "/machines/{id}/test", ownerOrStaff, s.webTest},
 		{"POST", webPrefix + "/machines/{id}/revoke", ownerOrStaff, s.webRevoke},
 		{"POST", webPrefix + "/machines/{id}/suspended", staffOnly, s.webSuspend},
+		{"POST", webPrefix + "/machines/{id}/auto-update", ownerOrStaff, s.webAutoUpdate},
 		{"GET", webPrefix + "/machines/{id}/profile", staffOnly, s.webProfilePreview},
 		{"POST", webPrefix + "/machines/{id}/profile", staffOnly, s.webProfile},
 		{"GET", webPrefix + "/fleet", staffOnly, s.webFleet},

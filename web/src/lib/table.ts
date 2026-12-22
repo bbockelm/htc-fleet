@@ -84,6 +84,8 @@ export interface Rules<T> {
   filters?: Filter<T>[];
   words?: (row: T) => (string | undefined)[];
   sort: string;
+  // last says that a row comes after the others, however they are sorted.
+  last?: (row: T) => boolean;
 }
 
 // choose applies a view to rows that are all here.
@@ -103,6 +105,10 @@ export function choose<T>(rows: T[], rules: Rules<T>, view: View, size: number):
     const keyed = found.map((r, i) => ({ r, i, v: value(r) }));
     keyed.sort((a, b) => compare(column.kind ?? 'text', a.v, b.v, by.down) || a.i - b.i);
     found.splice(0, found.length, ...keyed.map((k) => k.r));
+  }
+  if (rules.last) {
+    const last = rules.last;
+    found.splice(0, found.length, ...found.filter((r) => !last(r)), ...found.filter(last));
   }
   const pages = Math.max(1, Math.ceil(found.length / size));
   const page = Math.min(pages, Math.max(1, Math.floor(Number(view.get('page'))) || 1));

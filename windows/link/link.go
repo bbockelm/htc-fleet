@@ -28,6 +28,7 @@ type Paths struct {
 	Run       string // /run/htc-wsl
 	WSLConf   string // /etc/wsl.conf
 	ZygoteDir string // /etc/htc-zygote/config.d
+	CA        string // wsl.ZygoteCA
 	Jobs      string // the cgroup that holds the jobs' containers
 	Uptime    string // /proc/uptime
 }
@@ -37,6 +38,7 @@ var DefaultPaths = Paths{
 	Run:       "/run/htc-wsl",
 	WSLConf:   "/etc/wsl.conf",
 	ZygoteDir: "/etc/htc-zygote/config.d",
+	CA:        wsl.ZygoteCA,
 	Jobs:      "/sys/fs/cgroup/htc.slice/htc-jobs.slice",
 	Uptime:    "/proc/uptime",
 }
@@ -204,12 +206,23 @@ func (l *Link) handle(ctx context.Context, r *wsl.Report, commands *sync.WaitGro
 	return fmt.Errorf("a report of kind %q is not read here", r.Kind)
 }
 
-// files writes wsl.conf and htc-zygote's files from Windows, deletes the
-// files of htc-wsl that Windows no longer has, and leaves the rest to zygote.
+// files writes wsl.conf, the certificate authorities and htc-zygote's files
+// from Windows, deletes the files of htc-wsl that Windows no longer has, and
+// leaves the rest to zygote. The certificate authorities are written before
+// the configuration that names them, and deleted after.
 func (l *Link) files(r *wsl.Report) error {
-	conf, zygote, err := wsl.ParseFiles(r)
+	conf, zygote, ca, err := wsl.ParseFiles(r)
 	if err != nil {
 		return err
+	}
+	changed := false
+	if len(ca) > 0 {
+		if l.P.CA == "" {
+			return errors.New("certificate authorities came from Windows, and there is no place for them")
+		}
+		if changed, err = update(l.P.CA, string(ca)); err != nil {
+			return err
+		}
 	}
 	if _, err := update(l.P.WSLConf, conf); err != nil {
 		return err
@@ -217,7 +230,6 @@ func (l *Link) files(r *wsl.Report) error {
 	l.mu.Lock()
 	l.wslConf = conf
 	l.mu.Unlock()
-	changed := false
 	var keep []string
 	for _, f := range zygote {
 		c, err := update(filepath.Join(l.P.ZygoteDir, f[0]), f[1])
@@ -237,6 +249,14 @@ func (l *Link) files(r *wsl.Report) error {
 				return err
 			}
 			changed = true
+		}
+	}
+	if len(ca) == 0 && l.P.CA != "" {
+		switch err := os.Remove(l.P.CA); {
+		case err == nil:
+			changed = true
+		case !errors.Is(err, os.ErrNotExist):
+			return err
 		}
 	}
 	// Never wait for zygote, which may be installing: fold this into what waits.

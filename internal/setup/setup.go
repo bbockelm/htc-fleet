@@ -113,9 +113,14 @@ func (h *host) local() bool {
 }
 
 // SelfUpdate says whether this program may replace itself. On a Mac only a
-// package replaces it.
+// package replaces it: the agent installs one if the machine's owner turns
+// that on in the service, or ZYGOTE_SELF_UPDATE is True here, unless it is
+// False here.
 func SelfUpdate(ctx context.Context, cfg *agent.Config) string {
-	if onMac || Packaged(ctx) {
+	if onMac {
+		return macSelfUpdate(cfg)
+	}
+	if Packaged(ctx) {
 		return api.SelfUpdatePackage
 	}
 	self, err := os.Executable()
@@ -127,6 +132,18 @@ func SelfUpdate(ctx context.Context, cfg *agent.Config) string {
 		return api.SelfUpdateOff
 	}
 	return api.SelfUpdateOn
+}
+
+// macSelfUpdate is SelfUpdate on a Mac. ZYGOTE_SELF_UPDATE = Auto leaves the
+// choice to the service; True and False make it here.
+func macSelfUpdate(cfg *agent.Config) string {
+	switch {
+	case cfg.SelfUpdate == nil:
+		return api.SelfUpdatePackage
+	case *cfg.SelfUpdate:
+		return api.SelfUpdatePackageLocal
+	}
+	return api.SelfUpdateOff
 }
 
 // Stale says what to do if an update of the program needs files around it that

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -91,10 +92,27 @@ func ZygoteFiles(p Places, files []string) ([][2]string, error) {
 	return out, nil
 }
 
+// ZygoteCA is where the certificate authorities of AUTH_SSL_CLIENT_CAFILE
+// on Windows are in the distribution.
+const ZygoteCA = "/etc/htc-zygote/windows-ca.pem"
+
+// zygoteCAConf names ZygoteCA in htc-zygote's configuration. It is read
+// after the files from Windows, whose AUTH_SSL_CLIENT_CAFILE names a file
+// on Windows.
+const zygoteCAConf = ZygotePrefix + "90-ca.conf"
+
 // FilesReport carries wsl.conf and htc-zygote's files from Windows into the
-// distribution. Each file's text is in base64.
-func FilesReport(wslConf string, zygote [][2]string) *Report {
+// distribution, and the certificate authorities of AUTH_SSL_CLIENT_CAFILE,
+// if any, with a file of configuration that names them where they are in
+// the distribution. Each file's text is in base64.
+func FilesReport(wslConf string, zygote [][2]string, ca []byte) *Report {
 	r := NewReport(KindFiles).Set("WslConf", base64.StdEncoding.EncodeToString([]byte(wslConf)))
+	if len(ca) > 0 {
+		r.Set("CA", base64.StdEncoding.EncodeToString(ca))
+		zygote = append(slices.Clone(zygote), [2]string{zygoteCAConf,
+			"# Written by htc-wsl for AUTH_SSL_CLIENT_CAFILE on Windows. Change it there.\n" +
+				"AUTH_SSL_CLIENT_CAFILE = " + ZygoteCA + "\n"})
+	}
 	for i, f := range zygote {
 		r.Set(fmt.Sprintf("Zygote%dName", i), f[0])
 		r.Set(fmt.Sprintf("Zygote%dText", i), base64.StdEncoding.EncodeToString([]byte(f[1])))
@@ -106,8 +124,9 @@ func FilesReport(wslConf string, zygote [][2]string) *Report {
 var zygoteNameRE = regexp.MustCompile(`^` + ZygotePrefix + `[A-Za-z0-9._-]{1,120}\.conf$`)
 
 // ParseFiles reads a report of FilesReport, and refuses a name of a file
-// that is not one of htc-wsl's.
-func ParseFiles(r *Report) (wslConf string, zygote [][2]string, err error) {
+// that is not one of htc-wsl's. ca is empty without certificate
+// authorities.
+func ParseFiles(r *Report) (wslConf string, zygote [][2]string, ca []byte, err error) {
 	text := func(name string) (string, error) {
 		v, ok := r.Get(name)
 		if !ok {
@@ -120,19 +139,29 @@ func ParseFiles(r *Report) (wslConf string, zygote [][2]string, err error) {
 		return string(data), nil
 	}
 	if wslConf, err = text("WslConf"); err != nil {
-		return "", nil, err
+		return "", nil, nil, err
+	}
+	if _, ok := r.Get("CA"); ok {
+		t, err := text("CA")
+		if err != nil {
+			return "", nil, nil, err
+		}
+		if err := checkCA([]byte(t)); err != nil {
+			return "", nil, nil, fmt.Errorf("CA: %w", err)
+		}
+		ca = []byte(t)
 	}
 	for i := 0; ; i++ {
 		name, ok := r.Get(fmt.Sprintf("Zygote%dName", i))
 		if !ok {
-			return wslConf, zygote, nil
+			return wslConf, zygote, ca, nil
 		}
 		if !zygoteNameRE.MatchString(name) {
-			return "", nil, fmt.Errorf("%q is not a name of htc-wsl's files", name)
+			return "", nil, nil, fmt.Errorf("%q is not a name of htc-wsl's files", name)
 		}
 		t, err := text(fmt.Sprintf("Zygote%dText", i))
 		if err != nil {
-			return "", nil, err
+			return "", nil, nil, err
 		}
 		zygote = append(zygote, [2]string{name, t})
 	}

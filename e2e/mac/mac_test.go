@@ -12,24 +12,13 @@
 package mac
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
-	"math/big"
-	"net"
-	"net/http"
-	"net/http/cookiejar"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/e2e/fleettest"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/demo"
 )
 
@@ -64,7 +54,7 @@ func TestMacPackage(t *testing.T) {
 	releaseDir, components := chtcMac(t, dir)
 
 	// The service, with https from a certificate authority of the test.
-	ca, certFile, keyFile := certificates(t, dir)
+	ca, certFile, keyFile := fleettest.Certificates(t, dir)
 	state := filepath.Join(dir, "demo")
 	if err := os.Mkdir(state, 0o700); err != nil {
 		t.Fatal(err)
@@ -84,7 +74,7 @@ func TestMacPackage(t *testing.T) {
 		}
 	})
 	var r demo.Ready
-	eventually(t, "the service", time.Minute, func() (bool, string) {
+	fleettest.Eventually(t, "the service", time.Minute, func() (bool, string) {
 		select {
 		case err := <-done:
 			done <- err
@@ -94,46 +84,49 @@ func TestMacPackage(t *testing.T) {
 		b, err := os.ReadFile(ready) //nolint:gosec // the test's own file
 		return err == nil && json.Unmarshal(b, &r) == nil, fmt.Sprint(err)
 	})
-	f := &fleet{t: t, url: r.URL, roots: x509.NewCertPool()}
-	f.roots.AddCert(ca)
-	olive, stan := f.signIn("olive"), f.signIn("stan")
+	f := fleettest.NewFleet(t, r.URL, ca)
+	olive, stan := f.SignIn("olive"), f.SignIn("stan")
 
 	// The package, and the agent connected to the service.
 	sudo(t, 10*time.Minute, "installer", "-pkg", pkg, "-target", "/")
 	trust(t, ca)
 	sudo(t, 2*time.Minute, zygote, "install", "-service", r.URL, "-release-keys", r.ReleaseKey)
-	id := enroll(t, olive)
+	fleettest.Eventually(t, "the agent", 2*time.Minute, func() (bool, string) {
+		out, err := sudoTry(t, time.Minute, zygote, "status")
+		return err == nil, out
+	})
+	id := fleettest.Enroll(t, olive, "CI Mac", "sudo", "-n", zygote, "enroll")
 	machine := "/machines/" + id
 	t.Cleanup(func() {
 		if t.Failed() {
-			diagnose(t, stan, machine)
+			diagnose(t, f, stan, machine)
 		}
 	})
 
-	var m machineInfo
+	var m fleettest.Machine
 	if !protected && !testBuild(t) {
 		refusesWithoutSIP(t, stan, machine)
 		return
 	}
 
 	// Every component runs, as the service hears it.
-	eventually(t, "every component of chtc-mac running", 10*time.Minute, func() (bool, string) {
-		stan.get(machine, &m)
-		return m.running(components), m.describe()
+	fleettest.Eventually(t, "every component of chtc-mac running", 10*time.Minute, func() (bool, string) {
+		stan.Get(machine, &m)
+		return m.Running(components), m.Describe()
 	})
 
 	// HTCondor runs its daemons, and keeps running.
 	var master int
-	eventually(t, "condor_master starting condor_startd", 5*time.Minute, func() (bool, string) {
+	fleettest.Eventually(t, "condor_master starting condor_startd", 5*time.Minute, func() (bool, string) {
 		log, _ := sudoTry(t, time.Minute, "cat", condorLog+"/MasterLog")
 		master = pid(t, "condor_master")
 		started := regexp.MustCompile(`Started DaemonCore process "[^"]*/condor_startd"`).MatchString(log)
-		return started && master != 0 && pid(t, "condor_startd") != 0, f.components(stan, machine) + "\n" + lastLines(log, 10)
+		return started && master != 0 && pid(t, "condor_startd") != 0, f.Components(stan, machine) + "\n" + fleettest.LastLines(log, 10)
 	})
-	eventually(t, fmt.Sprintf("condor_master %d up for %s", master, condorUp), 2*condorUp+time.Minute, func() (bool, string) {
+	fleettest.Eventually(t, fmt.Sprintf("condor_master %d up for %s", master, condorUp), 2*condorUp+time.Minute, func() (bool, string) {
 		now := pid(t, "condor_master")
 		if now != master {
-			t.Fatalf("condor_master %d is gone; now %d. %s", master, now, f.components(stan, machine))
+			t.Fatalf("condor_master %d is gone; now %d. %s", master, now, f.Components(stan, machine))
 		}
 		up := uptime(t, master)
 		return up >= condorUp, fmt.Sprintf("up %s", up)
@@ -143,9 +136,9 @@ func TestMacPackage(t *testing.T) {
 	} else {
 		t.Errorf("condor_who: %v\n%s", err, who)
 	}
-	stan.get(machine, &m)
-	if !m.running(components) {
-		t.Errorf("after HTCondor started, the service hears: %s", m.describe())
+	stan.Get(machine, &m)
+	if !m.Running(components) {
+		t.Errorf("after HTCondor started, the service hears: %s", m.Describe())
 	}
 	// The startd takes the jobs' directory: else it has a slot of nothing.
 	if log, err := sudoTry(t, time.Minute, "cat", condorLog+"/StartLog"); err != nil {
@@ -223,45 +216,6 @@ func repository(t *testing.T, state, release string) {
 	}
 }
 
-// certificates makes a CA and the service's certificate for localhost.
-func certificates(t *testing.T, dir string) (ca *x509.Certificate, certFile, keyFile string) {
-	t.Helper()
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	must(err)
-	now := time.Now()
-	caTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "htc-fleet e2e " + strconv.FormatInt(now.UnixNano(), 36)},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
-	must(err)
-	ca, err = x509.ParseCertificate(caDER)
-	must(err)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	must(err)
-	leaf := &x509.Certificate{
-		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "localhost"},
-		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, caKey)
-	must(err)
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	must(err)
-	certFile, keyFile = filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
-	must(os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
-	must(os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600))
-	return ca, certFile, keyFile
-}
-
 // trust names the CA in AUTH_SSL_CLIENT_CAFILE, for htc-zygote.
 func trust(t *testing.T, ca *x509.Certificate) {
 	t.Helper()
@@ -276,178 +230,6 @@ func trust(t *testing.T, ca *x509.Certificate) {
 			t.Fatal(err)
 		}
 		sudo(t, time.Minute, "install", "-m", "644", "-o", "root", "-g", "wheel", from, to)
-	}
-}
-
-// enroll connects the agent to the service, as the owner would, and returns
-// the machine's id.
-func enroll(t *testing.T, owner *person) string {
-	t.Helper()
-	eventually(t, "the agent", 2*time.Minute, func() (bool, string) {
-		out, err := sudoTry(t, time.Minute, zygote, "status")
-		return err == nil, out
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "sudo", "-n", zygote, "enroll") //nolint:gosec // the test's own command
-	cmd.WaitDelay = 10 * time.Second
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The goroutine writes said until scanned is closed; enroll's errors go
-	// to stderr.
-	var said, stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	codes, scanned := make(chan string, 1), make(chan struct{})
-	go func() {
-		defer close(scanned)
-		defer close(codes)
-		lines, asked := bufio.NewScanner(stdout), false
-		for lines.Scan() {
-			line := strings.TrimSpace(lines.Text())
-			fmt.Fprintln(&said, line)
-			switch {
-			case strings.Contains(line, "shows this code"):
-				asked = true
-			case asked && line != "":
-				codes <- line
-				asked = false
-			}
-		}
-	}()
-	code, ok := <-codes
-	if !ok {
-		<-scanned
-		err := cmd.Wait()
-		t.Fatalf("htc-zygote enroll showed no code: %v\n%s%s", err, said.String(), stderr.String())
-	}
-	var answer struct {
-		State     string `json:"state"`
-		MachineID string `json:"machine_id"`
-	}
-	owner.post("/enrollments/"+url.PathEscape(code), map[string]any{"accept": true, "label": "CI Mac"}, &answer)
-	<-scanned // all of stdout is read before Wait closes it
-	if err := cmd.Wait(); err != nil || !strings.Contains(said.String(), "This machine is enrolled.") || answer.MachineID == "" {
-		t.Fatalf("htc-zygote enroll: %v, %+v\n%s%s", err, answer, said.String(), stderr.String())
-	}
-	return answer.MachineID
-}
-
-// fleet is the service as people reach it.
-type fleet struct {
-	t     *testing.T
-	url   string
-	roots *x509.CertPool
-}
-
-// person is someone signed in to the service.
-type person struct {
-	f      *fleet
-	client *http.Client
-	csrf   string
-}
-
-// signIn signs in at the demo's identity provider, as its page does.
-func (f *fleet) signIn(who string) *person {
-	f.t.Helper()
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	p := &person{f: f, client: &http.Client{Jar: jar, Timeout: time.Minute,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: f.roots, MinVersion: tls.VersionTLS12}}}}
-	page := p.visit("GET", f.url+"/login", nil, "")
-	if page.Path != "/authorize" {
-		f.t.Fatalf("signing in led to %s", page)
-	}
-	form := url.Values{"user": {who}}
-	for _, k := range []string{"client_id", "redirect_uri", "state", "code_challenge", "scope"} {
-		form.Set(k, page.Query().Get(k))
-	}
-	p.visit("POST", page.Scheme+"://"+page.Host+"/authorize", strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
-	var s struct {
-		SignedIn bool   `json:"signed_in"`
-		CSRF     string `json:"csrf"`
-	}
-	p.get("/session", &s)
-	if !s.SignedIn {
-		f.t.Fatalf("%s is not signed in", who)
-	}
-	p.csrf = s.CSRF
-	return p
-}
-
-// visit sends a request as a browser does, and returns where it led.
-func (p *person) visit(method, address string, body io.Reader, contentType string) *url.URL {
-	p.f.t.Helper()
-	req, err := http.NewRequestWithContext(p.f.t.Context(), method, address, body)
-	if err != nil {
-		p.f.t.Fatal(err)
-	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	if method != "GET" && strings.HasPrefix(address, p.f.url) {
-		req.Header.Set("Origin", p.f.url)
-		req.Header.Set("X-CSRF-Token", p.csrf)
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		p.f.t.Fatalf("%s %s: %v", method, address, err)
-	}
-	_ = resp.Body.Close()
-	return resp.Request.URL
-}
-
-// api sends a request to the web interface's API and reads the answer into out.
-func (p *person) api(method, path string, body, out any) error {
-	var in io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		in = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(p.f.t.Context(), method, p.f.url+"/web/v1"+path, in)
-	if err != nil {
-		return err
-	}
-	if method != "GET" {
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Origin", p.f.url)
-		req.Header.Set("X-CSRF-Token", p.csrf)
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, b)
-	}
-	return json.Unmarshal(b, out)
-}
-
-func (p *person) get(path string, out any) {
-	p.f.t.Helper()
-	if err := p.api("GET", path, nil, out); err != nil {
-		p.f.t.Fatal(err)
-	}
-}
-
-func (p *person) post(path string, body, out any) {
-	p.f.t.Helper()
-	if err := p.api("POST", path, body, out); err != nil {
-		p.f.t.Fatal(err)
 	}
 }
 
@@ -470,16 +252,16 @@ func sipOn(t *testing.T) bool {
 // refusesWithoutSIP checks a Mac without System Integrity Protection: the
 // machine has chtc-mac and a pool token, the guard refuses to start and the
 // service hears why, and HTCondor does not start.
-func refusesWithoutSIP(t *testing.T, stan *person, machine string) {
+func refusesWithoutSIP(t *testing.T, stan *fleettest.Person, machine string) {
 	t.Helper()
 	const why = "this Mac takes no jobs while System Integrity Protection is off"
-	var m machineInfo
-	eventually(t, "the guard's refusal, as the service hears it", 5*time.Minute, func() (bool, string) {
-		stan.get(machine, &m)
-		return m.failed("guard", why), m.describe()
+	var m fleettest.Machine
+	fleettest.Eventually(t, "the guard's refusal, as the service hears it", 5*time.Minute, func() (bool, string) {
+		stan.Get(machine, &m)
+		return m.Failed("guard", why), m.Describe()
 	})
 	if !strings.HasPrefix(m.Release, "chtc-mac ") || len(m.PoolTokens) == 0 {
-		t.Errorf("the machine has %q and %d pool tokens: %s", m.Release, len(m.PoolTokens), m.describe())
+		t.Errorf("the machine has %q and %d pool tokens: %s", m.Release, len(m.PoolTokens), m.Describe())
 	}
 	for _, program := range []string{"condor_master", "condor_startd"} {
 		if p := pid(t, program); p != 0 {
@@ -488,72 +270,9 @@ func refusesWithoutSIP(t *testing.T, stan *person, machine string) {
 	}
 }
 
-// machineInfo is what the service says of the machine.
-type machineInfo struct {
-	State struct {
-		Key  string `json:"key"`
-		Text string `json:"text"`
-	} `json:"state"`
-	Release    string `json:"release"`
-	Components []struct {
-		Name    string `json:"name"`
-		Program string `json:"program"`
-		State   string `json:"state"`
-		Error   string `json:"error"`
-	} `json:"components"`
-	PoolTokens []struct {
-		ID string `json:"id"`
-	} `json:"pool_tokens"`
-}
-
-// failed says whether the component failed with an error that has why in it.
-func (m *machineInfo) failed(name, why string) bool {
-	for _, c := range m.Components {
-		if c.Name == name {
-			return c.State == "failed" && strings.Contains(c.Error, why)
-		}
-	}
-	return false
-}
-
-// running says whether the machine runs the components, each of them.
-func (m *machineInfo) running(names []string) bool {
-	states := map[string]string{}
-	for _, c := range m.Components {
-		states[c.Name] = c.State
-	}
-	for _, n := range names {
-		if states[n] != "running" {
-			return false
-		}
-	}
-	return true
-}
-
-func (m *machineInfo) describe() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s, %s: %s", m.Release, m.State.Key, m.State.Text)
-	for _, c := range m.Components {
-		fmt.Fprintf(&b, "\n  %s (%s): %s", c.Name, c.Program, c.State)
-		if c.Error != "" {
-			fmt.Fprintf(&b, ": %s", c.Error)
-		}
-	}
-	return b.String()
-}
-
-// components says what the service hears of the machine's components.
-func (f *fleet) components(p *person, machine string) string {
-	var m machineInfo
-	if err := p.api("GET", machine, nil, &m); err != nil {
-		return err.Error()
-	}
-	return "The service hears: " + m.describe()
-}
-
 // diagnose shows what the service and the Mac say, for a test that failed.
-func diagnose(t *testing.T, stan *person, machine string) {
-	t.Log(stan.f.components(stan, machine))
+func diagnose(t *testing.T, f *fleettest.Fleet, stan *fleettest.Person, machine string) {
+	t.Log(f.Components(stan, machine))
 	for _, c := range []struct {
 		title string
 		cmd   []string
@@ -634,37 +353,4 @@ func uptime(t *testing.T, pid int) time.Duration {
 		}
 	}
 	return d
-}
-
-// eventually waits until done says yes, and fails with what it said last if
-// that takes longer than limit.
-func eventually(t *testing.T, what string, limit time.Duration, done func() (bool, string)) {
-	t.Helper()
-	began := time.Now()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	report := time.NewTicker(time.Minute)
-	defer report.Stop()
-	for {
-		ok, last := done()
-		if ok {
-			t.Logf("%s after %s", what, time.Since(began).Round(time.Second/10))
-			return
-		}
-		if time.Since(began) > limit {
-			t.Fatalf("no %s after %s. Last:\n%s", what, limit, last)
-		}
-		select {
-		case <-t.Context().Done():
-			t.Fatalf("the test ended while waiting for %s", what)
-		case <-report.C:
-			t.Logf("still waiting for %s: %s", what, last)
-		case <-tick.C:
-		}
-	}
-}
-
-func lastLines(text string, n int) string {
-	lines := strings.Split(strings.TrimSpace(text), "\n")
-	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }

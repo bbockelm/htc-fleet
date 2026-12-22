@@ -265,8 +265,9 @@ func (a *assignment) render() (*release.Release, error) {
 }
 
 // desired is the assignment as the host receives it.
-func (a *assignment) desired(suspended bool, update *release.Envelope) *api.Desired {
-	d := &api.Desired{Suspended: suspended, Update: update}
+func (a *assignment) desired(suspended bool, u hostUpdate) *api.Desired {
+	d := &api.Desired{Suspended: suspended}
+	u.fill(d)
 	if a.Release != nil {
 		d.Release = a.Release.Envelope
 		if len(a.Values) > 0 {
@@ -313,7 +314,7 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 		return nil, "", errUnavailable
 	}
 	if a := assign(snap, h.Profile, h.Values, h); a.ok() {
-		return a.desired(h.Suspended, s.offer(h)), snap.Commit, nil
+		return a.desired(h.Suspended, s.updateFor(h)), snap.Commit, nil
 	}
 	last, err := s.store.LastDesired(ctx, h.ID)
 	if err != nil {
@@ -327,7 +328,8 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 			return nil, "", fmt.Errorf("%w: the release that %s last ran: %w", errUnavailable, h.ID, err)
 		}
 	}
-	last.Suspended, last.Update = h.Suspended, s.offer(h)
+	last.Suspended = h.Suspended
+	s.updateFor(h).fill(last)
 	last.Generation = Generation(last)
 	return last, "", nil // what it was told before keeps its commit
 }
@@ -357,14 +359,14 @@ func impacts(old, next *fleetrepo.Snapshot, hosts []*store.Host) (out []impact) 
 			was = assign(old, h.Profile, h.Values, h)
 			i.From = was.releaseName()
 			if was.ok() {
-				before = was.desired(false, nil).Generation
+				before = was.desired(false, hostUpdate{}).Generation
 			}
 		}
 		a := assign(next, h.Profile, h.Values, h)
 		i.To = a.releaseName()
 		i.Limited = newlyLimited(was, a)
 		if a.ok() {
-			i.Changed = a.desired(false, nil).Generation != before
+			i.Changed = a.desired(false, hostUpdate{}).Generation != before
 		} else {
 			i.Problem = a.why()
 		}

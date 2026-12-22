@@ -5,8 +5,11 @@
 package wsl
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,9 +26,11 @@ import (
 // Prefix starts the names of htc-wsl's own settings.
 const Prefix = "ZYGOTE_WSL_"
 
-// The settings of htc-wsl. FLEETD_URL is htc-zygote's, which htc-wsl reads too.
+// The settings of htc-wsl. FLEETD_URL and AUTH_SSL_CLIENT_CAFILE are
+// htc-zygote's, which htc-wsl reads too.
 const (
 	KnobURL                 = "FLEETD_URL"
+	KnobCAFile              = "AUTH_SSL_CLIENT_CAFILE"
 	KnobWhileLoggedIn       = "ZYGOTE_WSL_WHILE_LOGGED_IN"
 	KnobOnBattery           = "ZYGOTE_WSL_ON_BATTERY"
 	KnobKeepAwake           = "ZYGOTE_WSL_KEEP_AWAKE"
@@ -41,7 +46,7 @@ const (
 )
 
 // Knobs are htc-wsl's settings, in the order that status lists them.
-var Knobs = []string{KnobURL, KnobWhileLoggedIn, KnobOnBattery, KnobKeepAwake, KnobUsersMayPause, KnobSelfUpdate,
+var Knobs = []string{KnobURL, KnobCAFile, KnobWhileLoggedIn, KnobOnBattery, KnobKeepAwake, KnobUsersMayPause, KnobSelfUpdate,
 	KnobMemoryMB, KnobProcessors, KnobSwapMB, KnobDiskGB, KnobMemoryReclaim, KnobVMIdleTimeout, KnobInstanceIdleTimeout}
 
 // Defaults are the values of the settings when the files do not give one.
@@ -49,6 +54,7 @@ var Knobs = []string{KnobURL, KnobWhileLoggedIn, KnobOnBattery, KnobKeepAwake, K
 // of its processors.
 var Defaults = map[string]string{
 	KnobURL:                 "",
+	KnobCAFile:              "",
 	KnobWhileLoggedIn:       "True",
 	KnobOnBattery:           "False",
 	KnobKeepAwake:           "True",
@@ -65,7 +71,11 @@ var Defaults = map[string]string{
 
 // Settings are htc-wsl's settings, read and checked.
 type Settings struct {
-	URL                 string
+	URL string
+	// CAFile is the file of AUTH_SSL_CLIENT_CAFILE, and CA the certificate
+	// authorities in it, in PEM: trusted for the service besides Windows'.
+	CAFile              string
+	CA                  []byte
 	WhileLoggedIn       bool
 	OnBattery           bool
 	KeepAwake           bool
@@ -152,7 +162,95 @@ func Load(p Places) (*Settings, error) {
 			return nil, err
 		}
 	}
-	return fromConf(cc, files)
+	s, err := fromConf(cc, files)
+	if err != nil {
+		return nil, err
+	}
+	if s.CAFile != "" {
+		if s.CA, err = readCA(p, s.CAFile); err != nil {
+			return nil, fmt.Errorf("%s: %w", KnobCAFile, err)
+		}
+	}
+	return s, nil
+}
+
+// maxCA is the largest file of certificate authorities that is read.
+const maxCA = 1 << 20
+
+// readCA reads a file of certificate authorities in PEM, which only the
+// system and the administrators may change, as the settings.
+func readCA(p Places, path string) ([]byte, error) {
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("%q is not the absolute path of a file", path)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("refusing the certificates in %s: not a regular file", path)
+	}
+	if p.Check != nil {
+		if err := p.Check(path, false); err != nil {
+			return nil, fmt.Errorf("refusing the certificates in %s: %w", path, err)
+		}
+	}
+	f, err := os.Open(path) //nolint:gosec // checked above
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxCA+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxCA {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxCA)
+	}
+	if err := checkCA(data); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return data, nil
+}
+
+// checkCA checks that PEM holds certificates, and nothing else.
+func checkCA(data []byte) error {
+	n := 0
+	for rest := data; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("it holds a %s; only certificates belong there", block.Type)
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return err
+		}
+		n++
+	}
+	if n == 0 {
+		return errors.New("it has no certificate in PEM")
+	}
+	return nil
+}
+
+// Roots are the certificate authorities trusted for the service: Windows'
+// and those of AUTH_SSL_CLIENT_CAFILE. They are nil without that setting,
+// for Windows' alone.
+func (s *Settings) Roots() (*x509.CertPool, error) {
+	if len(s.CA) == 0 {
+		return nil, nil //nolint:nilnil // nil roots are the system's
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, err
+	}
+	if !roots.AppendCertsFromPEM(s.CA) {
+		return nil, fmt.Errorf("%s has no certificate in PEM", s.CAFile)
+	}
+	return roots, nil
 }
 
 // readFile reads one file into cc.
@@ -240,6 +338,7 @@ func fromConf(cc *condorconfig.Config, files []string) (*Settings, error) {
 	if s.URL != "" && !strings.HasPrefix(s.URL, "https://") {
 		errs = append(errs, fmt.Errorf("%s = %s: want an https address", KnobURL, s.URL))
 	}
+	s.CAFile = get(KnobCAFile)
 	boolean(KnobWhileLoggedIn, &s.WhileLoggedIn)
 	boolean(KnobOnBattery, &s.OnBattery)
 	boolean(KnobKeepAwake, &s.KeepAwake)
@@ -285,6 +384,7 @@ func location(o condorconfig.Origin) string {
 func (s *Settings) Text() string {
 	values := map[string]string{
 		KnobURL:                 s.URL,
+		KnobCAFile:              s.CAFile,
 		KnobWhileLoggedIn:       titleBool(s.WhileLoggedIn),
 		KnobOnBattery:           titleBool(s.OnBattery),
 		KnobKeepAwake:           titleBool(s.KeepAwake),

@@ -4,10 +4,17 @@ package winsvc
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -113,6 +120,48 @@ func TestCheckAdminOnly(t *testing.T) {
 	if err := CheckAdminOnly(open, true); err == nil || !strings.Contains(err.Error(), "may change") {
 		t.Errorf("a directory that users may change: %v", err)
 	}
+
+	// AUTH_SSL_CLIENT_CAFILE: a file of certificates that only
+	// administrators may change, and one that users may.
+	ca := testCA(t)
+	certs := filepath.Join(t.TempDir(), "certs")
+	if err := mkdirACL(certs, sddlAdmins); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{certs, open} {
+		if err := os.WriteFile(filepath.Join(d, "ca.pem"), ca, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(file, []byte("AUTH_SSL_CLIENT_CAFILE = "+filepath.Join(certs, "ca.pem")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := wsl.Load(wsl.Places{Conf: filepath.Join(dir, "none.conf"), Dir: dir, Check: CheckAdminOnly}); err != nil || string(s.CA) != string(ca) {
+		t.Errorf("certificates only administrators may change: %v", err)
+	}
+	if err := os.WriteFile(file, []byte("AUTH_SSL_CLIENT_CAFILE = "+filepath.Join(open, "ca.pem")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wsl.Load(wsl.Places{Conf: filepath.Join(dir, "none.conf"), Dir: dir, Check: CheckAdminOnly}); err == nil ||
+		!strings.Contains(err.Error(), "may change") {
+		t.Errorf("certificates that users may change: %v", err)
+	}
+}
+
+// testCA is a certificate authority in PEM.
+func testCA(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
 func TestLocalGroups(t *testing.T) {

@@ -110,7 +110,7 @@ ZYGOTE_SEND_LOGS = False
 |---|---|---|
 | `FLEETD_URL` | none | The service, `https` |
 | `FLEET_RELEASE_KEYS` | none | Keys that may sign a release: each entry a key, `ml-dsa-87:...`, or the absolute path of a file with a key on each line |
-| `AUTH_SSL_CLIENT_CAFILE` | none | The absolute path of a file of certificate authorities, in PEM, trusted for the service besides the system's; root's alone, like the configuration |
+| `AUTH_SSL_CLIENT_CAFILE` | none | The absolute path of a file of certificate authorities, in PEM, trusted for the service besides the system's; root's alone, like the configuration. On a Windows PC, a file on Windows that only SYSTEM and the administrators may change ([Windows PCs](windows.md#for-it)) |
 | `ZYGOTE_ALLOWED_IMAGES` | `ghcr.io/bbockelm/htc-ep`, `ghcr.io/bbockelm/chtc-spark` | Repositories; an entry that ends in `/` allows every repository below it |
 | `ZYGOTE_ALLOW_DOCKER_SOCKET` | `True` | Control of Docker |
 | `ZYGOTE_ALLOW_HOST_PID` | `True` | Seeing the machine's processes |
@@ -131,7 +131,7 @@ ZYGOTE_SEND_LOGS = False
 | `ZYGOTE_ALLOWED_USERS` | none | Accounts besides root that a process may run as |
 | `ZYGOTE_ALLOWED_CONDOR_SETTINGS` | none | Names of HTCondor's configuration that a process's files may set |
 | `ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS` | none | Names that a process's files may set to one ClassAd expression |
-| `ZYGOTE_SELF_UPDATE` | `True` | Take updates of htc-zygote from the service |
+| `ZYGOTE_SELF_UPDATE` | `Auto` | Take updates of htc-zygote from the service: `True`, `False` or `Auto`. On a Mac, `Auto` leaves the choice to the machine's page; elsewhere it is `True` |
 | `ZYGOTE_SEND_LOGS` | `True` | Send logs to the service |
 | `ZYGOTE_LOG_BUFFER_MB` | `64` | Logs kept until the service has them, 4 to 65536 |
 
@@ -421,6 +421,21 @@ An agent from a package is left to the package manager, which upgrades it
 from the service's repository. The machine's page on the service shows the
 commands that upgrade it.
 
+A Mac installs the Mac package of an update itself once its owner, or staff,
+turns on automatic updates on the machine's page; it is off for every Mac
+until then. `ZYGOTE_SELF_UPDATE = False` on the Mac forbids it and `True` turns it
+on, whatever the page says, and the page shows that; `Auto`, the default,
+leaves it to the page. The agent downloads the package from the service and installs it only
+if its SHA-256 is the one that the signed update lists, `pkgutil` finds it
+signed by the Developer ID Installer of the team that signs the releases, the
+update's epoch is not below the highest installed, and no component is being
+changed. It runs `installer -pkg FILE -target /` in a session of its own; the
+package's script starts the new version, which reports the update as
+installed. A package that fails the signature check, or whose installer fails
+or takes more than an hour, is not tried again; the machine's page shows why.
+A Mac's agent keeps the package in `/private/var/db/htc-zygote/package/` while
+it is installed.
+
 ## Files
 
 | | |
@@ -551,7 +566,11 @@ downloaded with `curl` has no such mark.
 
 `install` bootstraps the LaunchDaemon `edu.wisc.chtc.htc-zygote`, or makes a
 running agent start the program on disk again. A new version of the package
-does the same once `install` has run. `self_update` is always `package`.
+does the same once `install` has run. `self_update` is `package`;
+`package-on` once the owner has turned on automatic updates on the service;
+`package-local` with `ZYGOTE_SELF_UPDATE = True`; `off` with
+`ZYGOTE_SELF_UPDATE = False`. See
+[Updates of htc-zygote](#updates-of-htc-zygote).
 `sudo launchctl kickstart -k system/edu.wisc.chtc.htc-zygote` restarts the
 agent and its components; `remove` stops both for good, and keeps the
 package's `10-mac.conf`.

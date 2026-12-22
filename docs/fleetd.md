@@ -31,6 +31,10 @@ A host on another machine needs an address that it can reach:
 htc-fleetd demo -listen 0.0.0.0:8380 -idp-listen 0.0.0.0:8381 -public-url http://192.0.2.1:8380
 ```
 
+A host requires https: `-tls-cert` and `-tls-key` name the service's
+certificate and key, and the host's `AUTH_SSL_CLIENT_CAFILE` names the
+authority that signed the certificate, if the host does not trust it already.
+
 The identity provider is always at `localhost`, so sign in from a browser on
 the machine that runs the demo. Do not put the demo on an untrusted network.
 
@@ -668,12 +672,15 @@ machines' names nor the person's identifier. Staff see who each person is. They 
 person off the board: others then do not see the entry, and it has no rank.
 
 The leaderboard's chart shows the last 7 days, hour by hour, in GPU-hours or
-processor core-hours, by team: the 5 visible teams that gave the most, then
-all other teams as Other, then the machines in no team. Machines count toward
-the team of their time, as on the leaderboard of teams. Of the machines in no
-team, those of people whom staff took off the board are left out. The chart
-names no team that is not visible, and nobody. It is the same for everybody,
-and kept for a minute.
+processor core-hours, by team or by institution: the 5 visible teams, or the
+5 institutions with a visible team, that gave the most, then all else as
+Other. Machines count toward the team of their time, as on the leaderboard of
+teams, and toward its institution then if the team is visible. Other is what
+machines gave in all other teams, in teams that are not visible or are gone,
+toward no institution, and in no team. Of the machines in no team, those of
+people whom staff took off the board are left out. Other is shown only if at
+least 2 machines gave to it. The chart names no team that is not visible, and
+nobody. It is the same for everybody, and kept for a minute.
 
 The audit log records `fleet.leaderboard.named`, `fleet.leaderboard.hidden`
 and `fleet.leaderboard.shown`.
@@ -684,14 +691,21 @@ and `fleet.leaderboard.shown`.
 |---|---|---|
 | `FLEETD_PUBLIC_LEADERBOARD` | `False` | Serve the leaderboard to anybody, without signing in, at `/public/leaderboard` |
 
-The public leaderboard has the same rankings, periods and units, and the
-fleet's totals for the period. Its people are "A contributor" unless they show
-a name on the leaderboard and also choose, on the Leaderboard page, to show it
-on the public one; nobody has chosen that until they do. It leaves out the
-people whom staff took off the board, also from the totals, and the teams that
-are not visible. It never shows who a person is, their machines' names, or a
-team's members. It has the leaderboard's chart. An answer is kept for a
-minute. Off, its page and its API answer 404. `fleet.leaderboard.named` records the choice.
+The public leaderboard ranks teams and institutions, with the same rankings
+and periods, and has the fleet's totals for the period and the leaderboard's
+chart, by team or by institution. It shows no person. It names every visible
+team, and every institution with a visible team. All else is one entry
+without a rank, Other teams or Other institutions: what machines did in teams
+that are not visible or are gone, toward no institution, and in no team. It
+has the number of its machines, and not their products. The totals are the
+sum of the entries. A person whom staff took off the board counts in their
+teams, and not in no team. It never shows who a person is, their machines'
+names, or a team's members. The landing page shows it too. An answer is kept
+for a minute. Off, its page and its API answer 404.
+
+`GET /web/v1/public/leaderboard?unit=teams|institutions&period=&by=` and
+`GET /web/v1/public/leaderboard/hours?unit=teams|institutions&by=` are its
+API; `GET /web/v1/leaderboard/hours` takes `unit` too.
 
 ## Reading from the command line
 
@@ -979,7 +993,7 @@ computes when it starts and again when a file changes.
 `/release-keys` lists the release keys of `FLEET_RELEASE_KEYS`, one per line.
 
 The container holds the packages of its release in
-`/usr/share/htc-fleet/zygote/packages`. The `htc-fleetd` packages and the
+`/usr/share/htc-fleet/zygote/packages`, the signed Mac package among them. The `htc-fleetd` packages and the
 single-file build hold none; to offer them, put them in
 `FLEETD_ZYGOTE_DIR/packages`.
 
@@ -1041,6 +1055,17 @@ commands that upgrade it to the version that the service has: for a Mac, those
 that download and install the package; for Linux, those of apt and of dnf for
 its processor, as the Add a machine page has them without the connecting
 steps. Without a package of that version for the machine, it says so.
+
+A Mac's page has a switch, off by default, that has the Mac install the
+package of each update itself. The owner and staff change it; each change is
+in the audit log as `fleet.machine.auto_update_on` or
+`fleet.machine.auto_update_off`. The service then sends the Mac the signed
+list of the update's packages with the update, and serves the Mac package at
+`/download/packages/htc-mac-VERSION.pkg` if it is in
+`FLEETD_ZYGOTE_DIR/packages` with the SHA-256 that the list gives. The page
+shows the last update that the Mac installed itself, and says when the Mac's
+own settings forbid it. A Mac that installs updates itself counts in the
+rollout as one that updates itself.
 
 A machine is offered only profiles whose release runs on its platform; a
 release without `platform` runs on Linux. A new Mac gets

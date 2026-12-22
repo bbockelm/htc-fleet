@@ -189,11 +189,14 @@ jobs:
   # It checks out nothing. It installs rpm if the runner lacks it, and runs
   # gpg, rpmsign and htc-release. The environment holds the keys, and waits for
   # an approval. The RPMs are signed first, so that the update lists the
-  # signed ones.
+  # signed ones. It waits for mac-sign, so that the update lists the signed
+  # Mac package too; without one it lists the Linux packages alone.
   sign:
     name: Sign
-    if: github.event_name == 'release'
-    needs: [build, spark, review]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'release' && needs.build.result == 'success'
+      && needs.spark.result == 'success' && needs.review.result == 'success' }}
+    needs: [build, spark, review, mac-sign]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release-signing
@@ -245,6 +248,17 @@ jobs:
           done
           gpgconf --kill gpg-agent
           rm -rf "$GNUPGHOME"
+      - name: Add the Mac package
+        if: needs.mac-sign.result == 'success'
+        env:
+          NAME: ${{ needs.mac-sign.outputs.name }}
+          SHA256: ${{ needs.mac-sign.outputs.sha256 }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          [ "$NAME" = "htc-mac-$VERSION.pkg" ]
+          echo "$SHA256  in/mac-pkg/$NAME" | sha256sum -c -
+          cp "in/mac-pkg/$NAME" signed/packages/
       - name: Sign
         env:
           KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
