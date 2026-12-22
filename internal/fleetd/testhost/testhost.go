@@ -28,8 +28,10 @@ type Host struct {
 	Key     *mldsa.PrivateKey
 	Machine api.Machine
 	Client  *http.Client
-	// SelfUpdate and UpdateError are what it reports about updates of itself.
+	// SelfUpdate and UpdateError are what it reports about updates of itself,
+	// and PackageUpdates whether it installs packages of updates itself.
 	SelfUpdate, UpdateError string
+	PackageUpdates          bool
 	// SendsLogs is false if its owner turned the logs off.
 	SendsLogs bool
 	// Formats are the release formats it reports, and Features what it knows
@@ -324,7 +326,7 @@ func (h *Host) PoolToken(ctx context.Context) (*api.PoolToken, error) {
 // StatusFor is the report of a host that runs what d says.
 func (h *Host) StatusFor(d *api.Desired) (*api.Status, error) {
 	s := &api.Status{Generation: d.Generation, Machine: h.Machine, Time: time.Now(), Components: []api.ComponentStatus{},
-		SelfUpdate: h.SelfUpdate, UpdateError: h.UpdateError, SendsLogs: h.SendsLogs, ReleaseFormats: h.Formats, ReleaseFeatures: h.Features}
+		SelfUpdate: h.SelfUpdate, UpdateError: h.UpdateError, PackageUpdates: h.PackageUpdates, SendsLogs: h.SendsLogs, ReleaseFormats: h.Formats, ReleaseFeatures: h.Features}
 	if d.Update != nil && s.UpdateError != "" {
 		s.UpdateDigest = d.Update.Digest()
 	}

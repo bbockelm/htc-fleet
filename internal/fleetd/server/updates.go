@@ -166,7 +166,7 @@ func (s *Server) updateQueue(hosts []*store.Host, digest string, included func(p
 		if h.State != store.StateActive || h.Status == nil || !included(h.Profile) {
 			continue
 		}
-		acts := updatesItself(h.Status)
+		acts := takesTurn(h)
 		if acts {
 			total++
 		}
@@ -213,6 +213,19 @@ func updatesItself(st *api.Status) bool {
 // isMac reports whether a host is a Mac.
 func isMac(h *store.Host) bool { return strings.HasPrefix(h.Machine.Platform, "darwin/") }
 
+// installsPackages reports whether a host installs the packages of updates
+// itself where it is let: a Mac, or a Linux machine whose htc-zygote is a
+// package and that says it does.
+func installsPackages(h *store.Host) bool {
+	return isMac(h) || h.Status != nil && h.Status.PackageUpdates
+}
+
+// takesTurn reports whether a host acts on the update that it is offered, or
+// will once it takes up that its owner let it install packages.
+func takesTurn(h *store.Host) bool {
+	return updatesItself(h.Status) || h.AutoUpdate && installsPackages(h) && h.Status != nil && h.Status.SelfUpdate == api.SelfUpdatePackage
+}
+
 // hostUpdate is what a host is told of updates of htc-zygote.
 type hostUpdate struct {
 	update, packages *release.Envelope
@@ -223,7 +236,7 @@ func (u hostUpdate) fill(d *api.Desired) {
 	d.Update, d.Packages, d.AutoUpdate = u.update, u.packages, u.auto
 }
 
-// updateFor is the update for a host, and, for a Mac that installs the
+// updateFor is the update for a host, and, for a machine that installs the
 // update's package because its owner lets it here or its own settings say
 // so, the signed list of packages.
 func (s *Server) updateFor(h *store.Host) hostUpdate {
@@ -256,8 +269,11 @@ type webAgent struct {
 	Updates string `json:"updates"` // api.SelfUpdate*, or "" if unknown
 	Text    string `json:"text"`    // how it is updated
 	Error   string `json:"error,omitempty"`
-	// Last is the last update that a Mac installed itself.
+	// Last is the last update that the machine installed itself.
 	Last *api.Updated `json:"last,omitempty"`
+	// Package says that the machine installs the packages of updates itself
+	// where it is let.
+	Package bool `json:"package,omitempty"`
 }
 
 func (s *Server) agent(h *store.Host) webAgent {
@@ -273,7 +289,7 @@ func (s *Server) agent(h *store.Host) webAgent {
 	if h.Status == nil || h.State != store.StateActive {
 		return out
 	}
-	out.Updates, out.Error, out.Last = h.Status.SelfUpdate, h.Status.UpdateError, h.Status.Updated
+	out.Updates, out.Error, out.Last, out.Package = h.Status.SelfUpdate, h.Status.UpdateError, h.Status.Updated, installsPackages(h)
 	if d := h.Status.UpdateDigest; d != "" && st != nil && st.update != nil && (d != st.update.Digest || runsUpdate(h, st.update)) {
 		out.Error = "" // it is about an update that is no longer offered, or about the installation
 	}
@@ -282,14 +298,14 @@ func (s *Server) agent(h *store.Host) webAgent {
 		out.Text = "Updated by the package manager."
 		if isMac(h) {
 			out.Text = "Updated by installing a newer package."
-			if h.AutoUpdate {
-				out.Text = "Updates turned on here, but the machine does not update itself yet."
-			}
+		}
+		if out.Package && h.AutoUpdate {
+			out.Text = "Updates turned on here, but the machine does not update itself yet."
 		}
 	case api.SelfUpdateOff:
 		out.Text = "Updates turned off by the owner."
-		if isMac(h) && h.AutoUpdate {
-			out.Text = "Updates turned on here, but this Mac's own settings keep it from updating itself."
+		if out.Package && h.AutoUpdate {
+			out.Text = "Updates turned on here, but this machine's own settings keep it from updating itself."
 		}
 	case api.SelfUpdateOn, api.SelfUpdatePackageOn, api.SelfUpdatePackageLocal:
 		out.Text = "Updates automatically."

@@ -38,7 +38,8 @@ sudo dnf install htc-zygote-1.2.3-1
 
 apt and dnf check the repository's signature with the service's repository
 key, and dnf checks the RPM's with the keys that sign releases' RPMs. Upgrades
-come with the system's own updates. A service without a repository offers
+come with the system's own updates, or from the agent once automatic updates
+are on; see [Updates of htc-zygote](#updates-of-htc-zygote). A service without a repository offers
 the packages to download, with their SHA-256 sums; to upgrade, install the
 newer package.
 
@@ -137,7 +138,7 @@ ZYGOTE_SEND_LOGS = False
 | `ZYGOTE_ALLOWED_USERS` | none | Accounts besides root that a process may run as |
 | `ZYGOTE_ALLOWED_CONDOR_SETTINGS` | none | Names of HTCondor's configuration that a process's files may set |
 | `ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS` | none | Names that a process's files may set to one ClassAd expression |
-| `ZYGOTE_SELF_UPDATE` | `Auto` | Take updates of htc-zygote from the service: `True`, `False` or `Auto`. On a Mac, `Auto` leaves the choice to the machine's page; elsewhere it is `True` |
+| `ZYGOTE_SELF_UPDATE` | `Auto` | Take updates of htc-zygote from the service: `True`, `False` or `Auto`. On a Mac, and on Linux with htc-zygote from a deb or RPM, `Auto` leaves the choice to the machine's page; elsewhere it is `True` |
 | `ZYGOTE_SEND_LOGS` | `True` | Send logs to the service |
 | `ZYGOTE_LOG_BUFFER_MB` | `64` | Logs kept until the service has them, 4 to 65536 |
 
@@ -524,9 +525,37 @@ rewrite a unit, slice or guard of another version. If that fails, it goes on
 with the old ones and reports, as a problem with its installation, that the
 installer must be run again. The update counts as installed either way.
 
-An agent from a package is left to the package manager, which upgrades it
-from the service's repository. The machine's page on the service shows the
-commands that upgrade it.
+An agent from a deb or RPM is left to the package manager, which upgrades it
+from the service's repository, until its owner, or staff, turns on automatic
+updates on the machine's page; it is off until then. While it is off, the
+machine's page shows the commands that upgrade it. `ZYGOTE_SELF_UPDATE = False`
+forbids it and `True` turns it on, whatever the page says; `Auto`, the
+default, leaves it to the page. `self_update` is then `package`, `package-on`,
+`package-local` or `off`, as on a Mac. With it on, and an update whose signed list of packages names the
+machine's package, whose epoch is not below the highest installed, and with no
+component being changed, the agent has `systemd-run` start
+`htc-zygote upgrade-package` in the transient unit `htc-zygote-upgrade`, which
+runs, with the version of the update's package:
+
+```
+apt-get update -o Dir::Etc::SourceList=/etc/apt/sources.list.d/htc-fleet.sources -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0 -o DPkg::Lock::Timeout=300
+apt-get install --yes --no-install-recommends --no-remove --allow-downgrades -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold htc-zygote=VERSION
+```
+
+or
+
+```
+dnf --assumeyes --refresh --repo=htc-fleet --setopt=install_weak_deps=False install htc-zygote-VERSION
+```
+
+with `DEBIAN_FRONTEND=noninteractive` and `NEEDRESTART_SUSPEND=1`. The
+package's script reloads the agent, whose new version reports the update as
+installed; containers keep running. A version that the package manager fails
+to install, or that takes more than 15 minutes, is not tried again; the
+machine's page shows why. On a machine without systemd, or without
+`/usr/bin/apt-get` for a deb or `/usr/bin/dnf` for an RPM, the agent leaves
+upgrades to the package manager. The
+agent keeps the output in `/var/lib/htc-zygote/package/` while it runs.
 
 A Mac installs the Mac package of an update itself once its owner, or staff,
 turns on automatic updates on the machine's page; it is off for every Mac

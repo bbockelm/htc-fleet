@@ -23,7 +23,8 @@
       "version": "test",
       "current": null,
       "updates": "on",
-      "text": "Updates automatically."
+      "text": "Updates automatically.",
+      "package": true
     },
     "seen_at": "2000-01-01T02:00:00Z",
     "created_at": "2000-01-01T01:00:00Z",

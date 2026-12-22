@@ -566,6 +566,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		Generation: s.Applied, Refused: d.refused, RolledBack: d.rolledBack, OwnerPaused: s.Paused,
 		SelfUpdate: e.selfUpdate(&s), UpdateError: e.program.err, SendsLogs: e.cfg.sendsLogs(), ReleaseFormats: release.Formats,
 		ReleaseFeatures: release.Features, InstallProblem: e.program.Notice, Updated: s.Updated,
+		PackageUpdates: e.program.Installer != nil,
 	}
 	if e.program.err != "" {
 		r.status.UpdateDigest = e.program.about

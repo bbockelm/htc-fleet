@@ -65,6 +65,14 @@ rpm -q htc-zygote | grep -qx 'htc-zygote-$version.$rpmarch'
 # that the service serves; without, the package has none.
 rpm -q --qf '%{SIGPGP:pgpsig}%{RSAHEADER:pgpsig}\\n' htc-zygote | tee /tmp/sig
 if [ $gpgcheck = 1 ]; then grep -q 'Key ID' /tmp/sig; else grep -qx '(none)(none)' /tmp/sig; fi
+# What the agent has systemd run to install an update itself, here on the
+# package removed.
+cp /usr/sbin/htc-zygote /tmp/htc-zygote
+rpm -e htc-zygote
+/tmp/htc-zygote upgrade-package rpm $version /tmp/upgrade.log /tmp/upgrade.status || { cat /tmp/upgrade.log; exit 1; }
+cat /tmp/upgrade.log
+test \"\$(cat /tmp/upgrade.status)\" = 0
+rpm -q htc-zygote | grep -qx 'htc-zygote-$version.$rpmarch'
 
 # A copy of the repository, as it is, and with repomd.xml changed.
 for copy in good bad; do
@@ -101,6 +109,14 @@ cat /etc/apt/sources.list.d/htc-fleet.sources
 apt-get update -qq
 apt-get install -y -qq htc-zygote=$version > /dev/null
 test \"\$(dpkg-query -W -f '\${Version}' htc-zygote)\" = $version
+# What the agent has systemd run to install an update itself, here on the
+# package removed.
+cp /usr/sbin/htc-zygote /tmp/htc-zygote
+dpkg -r htc-zygote > /dev/null
+/tmp/htc-zygote upgrade-package deb $version /tmp/upgrade.log /tmp/upgrade.status || { cat /tmp/upgrade.log; exit 1; }
+cat /tmp/upgrade.log
+test \"\$(cat /tmp/upgrade.status)\" = 0
+test \"\$(dpkg-query -W -f '\${db:Status-Abbrev}\${Version}' htc-zygote)\" = \"ii $version\"
 
 # Only one copy at a time from here on.
 mkdir /tmp/aside /tmp/copies
@@ -129,4 +145,4 @@ for copy in bad-inrelease bad-packages; do
 done
 "
 done
-echo "dnf and apt installed htc-zygote $version from the repository, and refused changed indexes"
+echo "dnf and apt installed htc-zygote $version from the repository, as the agent does too, and refused changed indexes"

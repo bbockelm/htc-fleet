@@ -113,6 +113,15 @@ func run(args []string) error {
 			return errors.New("run this as root")
 		}
 		return setup.Refresh(ctx)
+	case "upgrade-package":
+		// Not listed: the agent has systemd run it to install an update.
+		if os.Geteuid() != 0 {
+			return errors.New("run this as root")
+		}
+		if fs.NArg() != 4 {
+			return errors.New("want a kind of package, a version, a log file and a status file")
+		}
+		return setup.UpgradePackage(ctx, fs.Arg(0), fs.Arg(1), fs.Arg(2), fs.Arg(3))
 	case "stop-jobs":
 		// Without the settings, or anything else that may be what failed.
 		if os.Geteuid() != 0 {
@@ -250,6 +259,10 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	var installer *agent.Installer
 	if runtime.GOOS == "darwin" {
 		installer = agent.NewInstaller(version.Version, filepath.Join(cfg.StateDir(), "package"))
+	} else if format := setup.PackageFormat(ctx); format != "" {
+		installer = agent.NewPackageInstaller(version.Version, filepath.Join(cfg.StateDir(), "package"), format, func(v, log, status string) error {
+			return setup.StartUpgrade(ctx, format, v, log, status)
+		})
 	}
 	a, unlock, err := agent.New(cfg, agent.Options{Program: &agent.Program{
 		Path: self, Sum: sum, Notice: setup.Stale(), Installer: installer,

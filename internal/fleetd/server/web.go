@@ -634,8 +634,9 @@ func (s *Server) webRevoke(w http.ResponseWriter, r *http.Request, q *request) {
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 
-// webAutoUpdate lets a Mac install the packages of updates itself, or stops
-// it.
+// webAutoUpdate lets a machine install the packages of updates itself, or
+// stops it. A machine that did not act on the update it was offered waits
+// for its turn in the rollout once it is let.
 func (s *Server) webAutoUpdate(w http.ResponseWriter, r *http.Request, q *request) {
 	var in struct {
 		On bool `json:"on"`
@@ -643,11 +644,11 @@ func (s *Server) webAutoUpdate(w http.ResponseWriter, r *http.Request, q *reques
 	if !webRead(w, r, &in) {
 		return
 	}
-	if !isMac(q.host) {
-		webError(w, http.StatusConflict, "not_mac", "Only a Mac can be set to update itself here.")
+	if !installsPackages(q.host) {
+		webError(w, http.StatusConflict, "no_auto_update", "This machine cannot be set to update itself here.")
 		return
 	}
-	if err := s.store.SetAutoUpdate(r.Context(), q.actor(), q.host.ID, in.On); err != nil {
+	if err := s.store.SetAutoUpdate(r.Context(), q.actor(), q.host.ID, in.On, in.On && !updatesItself(q.host.Status)); err != nil {
 		s.webFail(w, r, err)
 		return
 	}

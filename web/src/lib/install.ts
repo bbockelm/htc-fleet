@@ -118,7 +118,7 @@ const managers = { deb: 'With apt (Debian or Ubuntu):', rpm: 'With dnf (RHEL, Fe
 export function upgradeOf(agent: Agent, machine: MachineFacts, session: Session): Upgrade | null {
   const version = agent.offered;
   const mac = machine.platform?.startsWith('darwin/') ?? false;
-  const byHand = agent.updates === 'package' || (mac && agent.updates === 'off');
+  const byHand = agent.updates === 'package' || ((mac || agent.package) && agent.updates === 'off');
   if (!version || machine.host || !byHand) return null;
   if (mac) {
     const pkg = session.mac;

@@ -119,7 +119,7 @@ func TestUpdate(t *testing.T) {
 		}
 		w.until("a report", time.Minute, func() bool {
 			st := w.fleet.Status()
-			return st.SelfUpdate == api.SelfUpdateOn && st.UpdateError == "" && st.InstallProblem == stale
+			return st.SelfUpdate == api.SelfUpdateOn && st.UpdateError == "" && st.InstallProblem == stale && !st.PackageUpdates
 		})
 		time.Sleep(time.Hour)
 		w.docker.mu.Lock()

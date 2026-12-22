@@ -91,6 +91,17 @@ describe('upgradeOf', () => {
     expect(commands(up!.ways[1].steps)).toEqual([`sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo ${service}/repo/htc-fleet.repo`, 'sudo dnf install htc-zygote-1.2.3-1']);
   });
 
+  it('shows the steps for a Linux machine whose package does not update itself', () => {
+    const repository = { deb: `${service}/repo/htc-fleet.sources`, rpm: `${service}/repo/htc-fleet.repo` };
+    const all = { ...session, packages, repository };
+    expect(upgradeOf({ ...behind('package'), package: true }, linux('amd64'), all)?.ways).toHaveLength(2);
+    // Its own settings keep it from updating itself.
+    expect(upgradeOf({ ...behind('off'), package: true }, linux('amd64'), all)?.ways).toHaveLength(2);
+    // It updates itself.
+    expect(upgradeOf({ ...behind('package-on'), package: true }, linux('amd64'), all)).toBeNull();
+    expect(upgradeOf({ ...behind('package-local'), package: true }, linux('amd64'), all)).toBeNull();
+  });
+
   it('says that there is no package for the machine’s processor', () => {
     const amd64 = packages.filter((p) => p.arch === 'amd64');
     expect(upgradeOf(behind('package'), linux('arm64'), { ...session, packages: amd64 })).toEqual({ version: 'v1.2.3', ways: [] });

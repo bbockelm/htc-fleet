@@ -271,7 +271,7 @@ func TestChoosePackage(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := &release.Update{Version: c.version, Epoch: c.epoch}
-			n, s, refusal := choosePackage(u, c.list, "v1", c.had)
+			n, s, refusal := (&Installer{Version: "v1"}).choose(u, c.list, c.had)
 			if n != c.name || refusal != c.refusal || (n != "") != (s == sum("pkg")) {
 				t.Errorf("got %q, %q, %q", n, s, refusal)
 			}
@@ -282,7 +282,7 @@ func TestChoosePackage(t *testing.T) {
 // What the owner chooses in the service counts only where this machine lets
 // it.
 func TestMacSelfUpdatePrecedence(t *testing.T) {
-	in := &Installer{}
+	in, linux := &Installer{}, &Installer{Format: release.Deb}
 	for name, c := range map[string]struct {
 		mode      string // what this machine's settings allow
 		installer *Installer
@@ -298,6 +298,10 @@ func TestMacSelfUpdatePrecedence(t *testing.T) {
 		"on here, no installer":  {api.SelfUpdatePackageLocal, nil, &api.Desired{}, api.SelfUpdatePackage},
 		"forbidden, off":         {api.SelfUpdateOff, in, &api.Desired{}, api.SelfUpdateOff},
 		"Linux package":          {api.SelfUpdatePackage, nil, &api.Desired{AutoUpdate: true}, api.SelfUpdatePackage},
+		"Linux package, on":      {api.SelfUpdatePackage, linux, &api.Desired{AutoUpdate: true}, api.SelfUpdatePackageOn},
+		"Linux package, off":     {api.SelfUpdatePackage, linux, &api.Desired{}, api.SelfUpdatePackage},
+		"Linux package, on here": {api.SelfUpdatePackageLocal, linux, &api.Desired{}, api.SelfUpdatePackageLocal},
+		"Linux package, False":   {api.SelfUpdateOff, linux, &api.Desired{AutoUpdate: true}, api.SelfUpdateOff},
 		"Linux, updates itself":  {api.SelfUpdateOn, nil, &api.Desired{AutoUpdate: true}, api.SelfUpdateOn},
 		"Linux, off by the user": {api.SelfUpdateOff, nil, &api.Desired{AutoUpdate: true}, api.SelfUpdateOff},
 	} {
