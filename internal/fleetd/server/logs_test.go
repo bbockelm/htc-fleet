@@ -11,7 +11,10 @@ import (
 
 // Each form that names a job's user, as the machine's owner sees it.
 func TestJobOwnerForms(t *testing.T) {
-	shown := shownTo(&request{})
+	shown := func(line string) string {
+		text, _ := shownTo(&request{}).Line(line)
+		return text
+	}
 	for line, want := range map[string]string{
 		"slot1_1: Remote owner is alice@chtc.wisc.edu":                         "slot1_1: Remote owner is a user",
 		"Finished releasing claim <1.2.3.4:9618>#1 (owner: 'o'brien@x.edu')":   "Finished releasing claim <1.2.3.4:9618>#1 (owner: 'a user')",
@@ -42,7 +45,7 @@ func TestJobOwnerForms(t *testing.T) {
 }
 
 func BenchmarkShownToOwner(b *testing.B) {
-	shown := shownTo(&request{})
+	shown := shownTo(&request{}).Line
 	lines := []string{strings.Repeat("slot1: State change: Claimed/Busy ", 4), `job=27.0 user=alice@chtc.wisc.edu slot=1`}
 	for i := 0; b.Loop(); i++ {
 		shown(lines[i%2])

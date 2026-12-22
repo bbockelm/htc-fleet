@@ -596,7 +596,19 @@ attributes, `key=value`, `key: value`, JSON and ClassAd comparisons
 (`==`, `!=`, `=?=`, `=!=`, and `is` and `isnt` with a string); the user at the
 end of `AccountingGroup` and `RemoteGroup`; and HTCondor's per-user image tag
 `htcondor.org/<user>/`. Paths, URLs, image names and other text are shown as
-sent. Staff see every line as sent.
+sent.
+
+HTCondor's daemon logs come with the name of their file or daemon in front of
+each line: `MasterLog: `, `StartLog: ` and `StarterLog.slot1: ` from a Mac,
+`master: `, `startd: ` and `starter slot1_1: ` from a Linux execution point.
+The owner sees the master's lines as above. In the startd's, the owner sees
+`[hidden]` in place of HTCondor addresses (`<10.0.0.5:9618?...>`), `user@domain`
+other than a slot's name, job IDs in brackets (`slot1_1[123.0]`), after `job` or
+`job ID is`, and between `#` in a global job ID, and IPv4 and IPv6 addresses.
+Other numbers, times and versions are shown as sent. The owner does not see the
+starters' lines, which hold the jobs' commands and files: each run of them is
+one line, `[N lines of starter logs: visible to staff]`, and searches do not
+find them. Staff see every line as sent.
 
 They are kept as files in `logs/` in `FLEETD_DATA_DIR`. Lines are cut at 8 KiB, and
 control characters are removed. Where a machine dropped lines, the log says how

@@ -27,4 +27,7 @@ if [ "$seen" != "${ids%.*} 755" ]; then
     sleep 60; exit 1
 fi
 [ -S "$var/run/guard" ] || { echo "waiting for the guard"; sleep 5; exit 1; }
+# HTCondor's logs go where this script's output goes, and with it to the fleet
+# service. The copy ends when condor_master, its parent, does.
+/opt/htc-mac/bin/htc-mac follow-logs &
 exec condor_master -f

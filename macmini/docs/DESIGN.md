@@ -17,7 +17,7 @@ Only programs built for macOS on arm64 can run. Linux, Apptainer and CUDA jobs c
 
 "Owner" below means whoever uses the Mac in person or over the network.
 
-`htc-mac` is one Go program. Under other names it is also HTCondor's job wrapper (`job-wrapper`) and its `PREPARE_JOB` hook (`prepare-job`). With other arguments it is the startd cron job that reports the owner (`owner`), the command from which HTCondor reads the settings (`settings`), and the report that says what the Mac does (`report`). `htc-mac-gpu`, a second program, describes the GPU and reports its use.
+`htc-mac` is one Go program. Under other names it is also HTCondor's job wrapper (`job-wrapper`) and its `PREPARE_JOB` hook (`prepare-job`). With other arguments it is the startd cron job that reports the owner (`owner`), the command from which HTCondor reads the settings (`settings`), the report that says what the Mac does (`report`), and the copier of HTCondor's logs (`follow-logs`). `htc-mac-gpu`, a second program, describes the GPU and reports its use.
 
 ## What a lab decides
 
@@ -200,6 +200,8 @@ The guard and HTCondor are the two process components of `chtc-mac`, the release
 The pool knows the Mac as its host name, or its local host name if it has no host name, up to the first dot and with `-scavenge` after it, as it knows a Linux execution point. `UID_DOMAIN` and `FILESYSTEM_DOMAIN` are HTCondor's defaults, that name. `PRIVATE_NETWORK_NAME` is the boot's session UUID, so that HTCondor's tools reach the startd directly. `htc-mac settings` prints all three.
 
 `start-condor` gives the jobs' volume to the user and group of `CONDOR_IDS`, mode 755, and stops with a line that says what it found if the volume then belongs to anybody else or has another mode. An upgrade does not change the volume's owner.
+
+`start-condor` starts `htc-mac follow-logs` beside `condor_master`, as its child. It copies `MasterLog`, `StartLog` and the starters' logs to its output, which is the `condor` component's log that htc-zygote sends to the fleet service. Each line starts with the name of its file. At the start it copies the last 50 lines of `MasterLog` and the last 20 of `StartLog`, and then each new line, through HTCondor's rotations. It copies at most 2 KiB of a line and 8 KiB a second, and says how many lines it left out. It reads the logs as the user that owns their directory, and ends when `condor_master` does. The fleet service shows the starters' lines only to staff, and the startd's to the Mac's owner without users, addresses and job IDs; see [docs/fleetd.md](../../docs/fleetd.md#logs).
 
 The package's `postinstall` allows exactly these programs and directories, and the settings `COLLECTOR_HOST` and `AllowedJobs`, which must be one expression, in `pool.conf`, in `/etc/htc-zygote/config.d/10-mac.conf`. `docs/zygote.md` describes how htc-zygote runs them.
 
