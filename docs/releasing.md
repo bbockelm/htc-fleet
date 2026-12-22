@@ -116,7 +116,7 @@ endorses it: it may sign releases of the names given, each a name or the
 start of one and `*`, for the services given or all, until it expires, at most
 three years after it is issued. Machines and `htc-fleetd` take the endorsement
 from the fleet's repository; see [the repository](fleetd.md#the-repository).
-Machines whose `htc-zygote` is v0.1.0-rc.18 or older keep running releases
+Machines whose `htc-zygote` is v0.1.0-rc.19 or older keep running releases
 signed by the keys in `keys/`, and are not sent those of an endorsed key until
 they update.
 
