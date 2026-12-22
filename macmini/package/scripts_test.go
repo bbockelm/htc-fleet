@@ -143,8 +143,38 @@ func TestStartCondor(t *testing.T) {
 		t.Errorf("start-condor did not start %q before condor_master; the stubs ran:\n%s", follow, ran)
 	}
 	// HTCondor's account, by the numbers that HTCondor is given, owns the jobs' directory.
-	if !strings.Contains(ran, "chown 401:402 "+m.root+"/private/var/htc-mac/execute\n") {
+	// The top of the volume is root's, and the jobs' directory below it HTCondor's.
+	if !strings.Contains(ran, "chown root:wheel "+m.root+"/private/var/htc-mac/execute\n") {
+		t.Errorf("start-condor did not give the top of the jobs' volume to root; the stubs ran:\n%s", ran)
+	}
+	if !strings.Contains(ran, "chown 401:402 "+m.root+"/private/var/htc-mac/execute/execute\n") {
 		t.Errorf("start-condor did not give the jobs' directory to HTCondor's account; the stubs ran:\n%s", ran)
+	}
+	if fi, err := os.Lstat(m.root + "/private/var/htc-mac/execute/execute"); err != nil || !fi.IsDir() {
+		t.Errorf("start-condor did not make the jobs' directory: %v", err)
+	}
+}
+
+// A link where the jobs' directory goes is replaced by a directory, and what it
+// points at is left alone.
+func TestStartCondorReplacesALink(t *testing.T) {
+	m := newMac(t)
+	m.guard()
+	elsewhere := m.root + "/elsewhere"
+	if err := os.Mkdir(elsewhere, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	jobs := m.root + "/private/var/htc-mac/execute/execute"
+	if err := os.Symlink(elsewhere, jobs); err != nil {
+		t.Fatal(err)
+	}
+	out, ok, ran := m.run("start-condor")
+	fi, err := os.Lstat(jobs)
+	if !ok || err != nil || !fi.IsDir() || strings.Contains(ran, elsewhere) {
+		t.Fatalf("with a link for the jobs' directory: succeeded %t, %v\n%s\nthe stubs ran:\n%s", ok, err, out, ran)
+	}
+	if _, err := os.Stat(elsewhere); err != nil {
+		t.Errorf("what the link pointed at is gone: %v", err)
 	}
 }
 
@@ -157,7 +187,7 @@ func TestStartCondorChecksTheJobsDirectory(t *testing.T) {
 		m.execute(seen)
 		out, ok, ran := m.run("start-condor")
 		if ok || strings.Contains(ran, "condor_master") || strings.Count(out, "\n") != 1 ||
-			!strings.Contains(out, "the jobs' directory "+m.root+"/private/var/htc-mac/execute belongs to user ") ||
+			!strings.Contains(out, "the jobs' directory "+m.root+"/private/var/htc-mac/execute/execute belongs to user ") ||
 			!strings.Contains(out, "HTCondor needs user 401 and mode 755") {
 			t.Errorf("with the jobs' directory %q: succeeded %t\n%s\nthe stubs ran:\n%s", seen, ok, out, ran)
 		}
@@ -170,27 +200,23 @@ func TestStartCondorChecksTheJobsDirectory(t *testing.T) {
 	}
 }
 
-// An upgrade does not take the jobs' directory from HTCondor while the jobs'
-// volume is mounted there: postinstall makes it root's only when it is
-// missing, and gives it to HTCondor where the volume is mounted.
+// An upgrade keeps the top of the jobs' volume root's and leaves the jobs'
+// directory below it to start-condor.
 func TestPostinstallLeavesTheJobsDirectory(t *testing.T) {
 	data, err := os.ReadFile("scripts/postinstall")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for line := range strings.Lines(string(data)) {
-		if strings.Contains(line, `"$var/execute"`) && strings.Contains(line, "root") && !strings.HasPrefix(line, `[ -d "$var/execute" ] || `) {
-			t.Errorf("postinstall gives the jobs' directory to root whether or not it is there:\n%s", line)
+		if strings.Contains(line, "$var/execute/") {
+			t.Errorf("postinstall touches the jobs' directory, which start-condor makes:\n%s", line)
+		}
+		if strings.Contains(line, `"$var/execute"`) && strings.Contains(line, "$uid") {
+			t.Errorf("postinstall gives the top of the jobs' volume to HTCondor:\n%s", line)
 		}
 	}
-	text := string(data)
-	if !strings.Contains(text, "\n"+`[ -d "$var/execute" ] || install -d -o root -g wheel -m 755 "$var/execute"`+"\n") {
-		t.Error("postinstall does not make the jobs' directory where it is missing")
-	}
-	mounted := "if mount | grep -q \" on $var/execute (apfs, \"; then\n" +
-		"    chown \"$uid:$uid\" \"$var/execute\" && chmod 755 \"$var/execute\"\nfi\n"
-	if !strings.Contains(text, mounted) {
-		t.Error("postinstall does not give a mounted jobs' volume back to HTCondor")
+	if !strings.Contains(string(data), "\n"+`install -d -o root -g wheel -m 755 "$var/execute"`+"\n") {
+		t.Error("postinstall does not keep the top of the jobs' volume root's")
 	}
 }
 
