@@ -118,12 +118,12 @@ export function Leaderboard() {
           <Link href="/public/leaderboard" prefetch={false} className="link">
             Public leaderboard
           </Link>
-          : anybody can read it, without signing in. It names only the people who chose to show their name there.
+          : anybody can read it, without signing in. It shows teams and institutions, and no person.
         </p>
       )}
-      <BoardHours by={by} />
+      <BoardHours by={by} unit={unit === 'institutions' ? 'institutions' : 'teams'} />
       {unit === 'people' ? (
-        <People period={period} by={by} staff={staff} publicBoard={session?.public_board ?? false} choices={choices} />
+        <People period={period} by={by} staff={staff} choices={choices} />
       ) : (
         <Groups unit={unit} period={period} by={by} staff={staff} choices={choices} />
       )}
@@ -131,19 +131,7 @@ export function Leaderboard() {
   );
 }
 
-function People({
-  period,
-  by,
-  staff,
-  publicBoard,
-  choices,
-}: {
-  period: BoardPeriod;
-  by: BoardBy;
-  staff: boolean;
-  publicBoard: boolean;
-  choices: React.ReactNode;
-}) {
+function People({ period, by, staff, choices }: { period: BoardPeriod; by: BoardBy; staff: boolean; choices: React.ReactNode }) {
   const view = useView();
   const board = useQuery({ queryKey: ['board', 'people', period, by], queryFn: () => api.peopleBoard(period, by), refetchInterval: 60_000 });
   return (
@@ -183,9 +171,7 @@ function People({
               the person see it.
             </p>
           )}
-          {(b.you.machines > 0 || b.entries.some((e) => e.you)) && (
-            <Appear key={`${b.you.shown} ${b.you.public} ${b.you.name}`} you={b.you} publicBoard={publicBoard} />
-          )}
+          {(b.you.machines > 0 || b.entries.some((e) => e.you)) && <Appear key={`${b.you.shown} ${b.you.name}`} you={b.you} />}
         </>
       )}
     </Loaded>
@@ -223,22 +209,20 @@ function HideButton({ entry: e }: { entry: Contributor }) {
   );
 }
 
-// Appear is how the person appears to others, and, if there is a public
-// leaderboard, to anybody there. Only a shown name may be public.
-function Appear({ you, publicBoard }: { you: BoardSelf; publicBoard: boolean }) {
+// Appear is how the person appears to others.
+function Appear({ you }: { you: BoardSelf }) {
   const [shown, setShown] = useState(you.shown);
   const [name, setName] = useState(you.name);
-  const [publicToo, setPublicToo] = useState(you.public);
   const [saved, setSaved] = useState(false);
-  const save = useChange((v: { shown: boolean; name: string; publicToo: boolean }) => api.setBoardName(v.shown, v.name, v.publicToo), () => setSaved(true));
-  const same = shown === you.shown && name.trim() === you.name && (shown && publicToo) === you.public;
+  const save = useChange((v: { shown: boolean; name: string }) => api.setBoardName(v.shown, v.name, false), () => setSaved(true));
+  const same = shown === you.shown && name.trim() === you.name;
   return (
     <Card title="How you appear">
       <form
         className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate({ shown, name: name.trim(), publicToo: shown && publicToo });
+          save.mutate({ shown, name: name.trim() });
         }}
       >
         {you.hidden && <p className="rounded-sm bg-busy-bg p-2 text-sm text-busy">Staff have taken you off the leaderboard. Others do not see you on it.</p>}
@@ -254,24 +238,6 @@ function Appear({ you, publicBoard }: { you: BoardSelf; publicBoard: boolean }) 
           />
           Show my name on the leaderboard
         </label>
-        {publicBoard && (
-          <div className="ms-6">
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                className="size-4"
-                checked={shown && publicToo}
-                disabled={!shown}
-                onChange={(e) => {
-                  setPublicToo(e.target.checked);
-                  setSaved(false);
-                }}
-              />
-              Also show it on the public leaderboard
-            </label>
-            <p className="text-xs text-muted">Anybody can read the public leaderboard, without signing in. There, you are otherwise “A contributor”.</p>
-          </div>
-        )}
         <div className="max-w-sm">
           <label htmlFor="board-name" className="mb-1 block text-sm font-medium">
             Name to show
@@ -359,7 +325,7 @@ function Groups({ unit, period, by, staff, choices }: { unit: BoardUnit; period:
             view={view}
             extra={choices}
             columns={columns}
-            filters={teams ? [{ key: 'institution', head: 'Institution', values: (e) => e.institution?.title ?? 'None' }, machineFilter<BoardEntry>()] : []}
+            filters={teams ? [{ key: 'institution', head: 'Institution', values: (e) => e.institution?.title ?? [] }, machineFilter<BoardEntry>()] : []}
             words={(e) => [e.title, e.institution?.title ?? '']}
             placeholder={teams ? 'Team or institution' : 'Institution'}
             sort="rank"
@@ -378,45 +344,61 @@ function Groups({ unit, period, by, staff, choices }: { unit: BoardUnit; period:
 
 const byUnit: Record<BoardBy, string> = { gpu: 'GPU-hours', cpu: 'CPU core-hours' };
 
+// What the parts of a chart by team, or by institution, are called.
+const groupWords: Record<BoardUnit, { one: string; many: string; Many: string; a: string; other: string }> = {
+  teams: { one: 'team', many: 'teams', Many: 'Teams', a: 'a team', other: 'Other teams' },
+  institutions: { one: 'institution', many: 'institutions', Many: 'Institutions', a: 'an institution', other: 'Other institutions' },
+};
+
 // seriesOf names the parts of the leaderboard's chart.
 export function seriesOf(chart: BoardChart): Series[] {
+  const words = groupWords[chart.unit];
   let named = 0;
   return chart.series.map((s, i) => {
     const key = `${s.kind} ${i}`;
-    if (s.kind === 'team') return { key, name: s.title ?? 'A team', tone: named++, total: s.total, values: s.values };
-    return { key, name: s.kind === 'other' ? 'Other teams' : 'No team', tone: s.kind, total: s.total, values: s.values };
+    if (s.kind === 'other') return { key, name: words.other, tone: 'other', total: s.total, values: s.values };
+    return { key, name: s.title ?? words.one, tone: named++, total: s.total, values: s.values };
   });
 }
 
 // BoardHours charts what machines gave in each hour of the last 7 days, by
-// team, in what the leaderboard ranks by: that of the public leaderboard for
-// anybody.
-export function BoardHours({ by, anybody = false }: { by: BoardBy; anybody?: boolean }) {
+// team or by institution, in what the leaderboard ranks by: that of the public
+// leaderboard for anybody.
+export function BoardHours({ by, unit = 'teams', anybody = false }: { by: BoardBy; unit?: BoardUnit; anybody?: boolean }) {
   const chart = useQuery({
-    queryKey: [anybody ? 'public-board' : 'board', 'hours', by],
-    queryFn: () => (anybody ? api.publicBoardHours(by) : api.boardHours(by)),
+    queryKey: [anybody ? 'public-board' : 'board', 'hours', by, unit],
+    queryFn: () => (anybody ? api.publicBoardHours(by, unit) : api.boardHours(by, unit)),
     refetchInterval: 60_000,
   });
   const [hidden, setHidden] = useState<string[]>([]);
-  const unit = byUnit[by];
+  const measure = byUnit[by];
+  const words = groupWords[unit];
   return (
-    <section aria-label="By team, hour by hour" className="rounded-lg border border-line bg-card p-4 sm:p-5">
+    <section aria-label={`By ${words.one}, hour by hour`} className="rounded-lg border border-line bg-card p-4 sm:p-5">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold text-strong">{unit} by team, hour by hour</h2>
+        <h2 className="text-lg font-semibold text-strong">
+          {measure} by {words.one}, hour by hour
+        </h2>
         <p className="text-sm text-muted">Last 7 days</p>
       </div>
       <Loaded query={chart}>
         {(c) => {
-          const series = seriesOf(c);
+          const series = seriesOf({ ...c, unit });
           if (series.length === 0 || c.hours.length === 0) return <p className="text-sm">No machine has run jobs in the last 7 days.</p>;
           return (
             <div className="space-y-2">
-              <SeriesBars label={`${unit} that jobs used in each hour of the last 7 days, by team`} starts={c.hours} series={series} hidden={hidden} unit={unit} />
-              <SeriesToggles label="Teams: choose which to show" series={series} hidden={hidden} unit={unit} onChange={setHidden} />
+              <SeriesBars
+                label={`${measure} that jobs used in each hour of the last 7 days, by ${words.one}`}
+                starts={c.hours}
+                series={series}
+                hidden={hidden}
+                unit={measure}
+              />
+              <SeriesToggles label={`${words.Many}: choose which to show`} series={series} hidden={hidden} unit={measure} onChange={setHidden} />
               <HowTo>
-                each bar is one hour, oldest on the left. Its height is the {unit} that jobs used in that hour; its colours are the teams the machines counted
-                toward. The 5 teams that gave the most in these 7 days have their own colour. Point at a bar, or move to the chart with Tab and along it with the
-                arrow keys, for that hour. Choose a team in the legend to show or hide it.
+                each bar is one hour, oldest on the left. Its height is the {measure} that jobs used in that hour; its colours are the {words.many} the machines
+                counted toward. The 5 {words.many} that gave the most in these 7 days have their own colour; “{words.other}” is all else, also machines in no {words.one}. Point at a bar, or move to the chart with Tab and
+                along it with the arrow keys, for that hour. Choose {words.a} in the legend to show or hide it.
               </HowTo>
             </div>
           );

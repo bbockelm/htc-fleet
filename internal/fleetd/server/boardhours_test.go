@@ -29,40 +29,39 @@ func seriesText(series []webSeries) string {
 
 func TestBoardSeries(t *testing.T) {
 	first := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	var teams []*store.Team
+	var teams []chartGroup
 	for _, x := range []struct {
 		id, title string
 		visible   bool
 	}{{"a", "Alpha", true}, {"b", "Bravo", true}, {"c", "Charlie", true}, {"d", "Delta", true}, {"e", "Echo", true}, {"f", "Foxtrot", true},
 		{"s", "Secret", false}, {"z", "Zero", true}} {
-		teams = append(teams, &store.Team{ID: x.id, Title: x.title, Visible: x.visible})
+		teams = append(teams, chartGroup{id: x.id, title: x.title, visible: x.visible})
 	}
-	part := func(team string, counted bool, hour int, gpu, cores float64) teamHour {
-		return teamHour{team: team, counted: counted, hour: first.Add(time.Duration(hour) * time.Hour),
+	part := func(team, host string, hour int, gpu, cores float64) groupHour {
+		return groupHour{group: team, host: host, hour: first.Add(time.Duration(hour) * time.Hour),
 			did: store.Contribution{GPUSeconds: gpu * 3600, CPUCoreSeconds: cores * 3600}}
 	}
-	parts := []teamHour{
-		// Alpha has a machine of somebody whom staff took off the board.
-		part("a", true, 0, 6, 0), part("a", false, 1, 4, 0),
-		// Bravo and Charlie tie on GPU-hours; Delta, Echo and Foxtrot on both.
-		part("b", true, 0, 8, 1), part("c", true, 0, 8, 2),
-		part("d", true, 1, 5, 0), part("e", true, 1, 5, 0), part("f", true, 1, 5, 0),
-		// A team that is not visible, and one that is gone, are Other.
-		part("s", true, 0, 100, 0), part("gone", true, 2, 3+1e-9, 0),
+	parts := []groupHour{
+		part("a", "a1", 0, 6, 0), part("a", "a2", 1, 4, 0),
+		// Bravo and Charlie tie on GPU-hours; Delta, Echo and Foxtrot on
+		// both. Charlie has two machines.
+		part("b", "b1", 0, 8, 1), part("c", "c1", 0, 5, 1), part("c", "c2", 0, 3, 1),
+		part("d", "d1", 1, 5, 0), part("e", "e1", 1, 5, 0), part("f", "f1", 1, 5, 0),
+		// A team that is not visible, one that is gone, and machines in no
+		// team are Other.
+		part("s", "s1", 0, 100, 0), part("s", "s2", 0, 0, 0), part("gone", "g1", 2, 3, 0), part("", "n1", 0, 7, 0), part("", "n2", 1, 2, 0),
 		// Hours outside the chart count for nothing.
-		part("a", true, -1, 50, 0), part("a", true, 3, 50, 0),
+		part("a", "a1", -1, 50, 0), part("a", "a3", 3, 50, 0),
 	}
-	hour := func(h int, gpu, cores int64) store.ActivityHour {
-		return store.ActivityHour{Start: first.Add(time.Duration(h) * time.Hour), ActivityTotals: store.ActivityTotals{GPUSeconds: gpu * 3600, CPUCoreSeconds: cores * 3600}}
-	}
-	// All that the counted machines did: in teams, and 7 and 2 in none.
-	all := []store.ActivityHour{hour(-1, 50, 0), hour(0, 6+8+8+100+7, 3), hour(1, 5+5+5+2, 0), hour(2, 3, 0), hour(3, 50, 0)}
-	for _, c := range []struct{ by, want string }{
+	for _, c := range []struct {
+		by   string
+		want string
+	}{
 		{"gpu", "team Alpha 10 [6 4 0]; team Charlie 8 [8 0 0]; team Bravo 8 [8 0 0]; team Delta 5 [0 5 0]; team Echo 5 [0 5 0]; " +
-			"other 108 [100 5 3]; none 9 [7 2 0]"},
+			"other 117 [107 7 3]"},
 		{"cpu", "team Charlie 2 [2 0 0]; team Bravo 1 [1 0 0]"},
 	} {
-		got := boardSeries(c.by, first, 3, teams, parts, all)
+		got := boardSeries(c.by, seriesTeam, first, 3, teams, parts)
 		if s := seriesText(got); s != c.want {
 			t.Errorf("by %s:\n got %s\nwant %s", c.by, s, c.want)
 		}
@@ -70,15 +69,34 @@ func TestBoardSeries(t *testing.T) {
 			if x.Title == "Secret" || x.Kind != seriesTeam && x.Title != "" {
 				t.Errorf("by %s: %+v", c.by, x)
 			}
-			for _, v := range x.Values {
-				if v < 0 {
-					t.Errorf("by %s: %+v", c.by, x)
-				}
-			}
 		}
 	}
-	if got := boardSeries("gpu", first, 2, nil, nil, nil); len(got) != 0 {
+	if got := boardSeries("gpu", seriesTeam, first, 2, nil, nil); len(got) != 0 {
 		t.Errorf("nothing: %+v", got)
+	}
+	// Other of one machine is left out, as are machines that gave nothing.
+	one := []groupHour{part("a", "a1", 0, 1, 0), part("s", "s1", 0, 100, 0), part("s", "s2", 0, 0, 3), part("", "n1", 1, 0, 0)}
+	if s, want := seriesText(boardSeries("gpu", seriesTeam, first, 2, teams, one)), "team Alpha 1 [1 0]"; s != want {
+		t.Errorf("one machine:\n got %s\nwant %s", s, want)
+	}
+	if s, want := seriesText(boardSeries("gpu", seriesTeam, first, 2, teams, append(one, part("", "n1", 1, 1, 0)))), "team Alpha 1 [1 0]; other 101 [100 1]"; s != want {
+		t.Errorf("two machines:\n got %s\nwant %s", s, want)
+	}
+	// The sixth team is Other, and its machines count toward it.
+	six := []groupHour{part("a", "a1", 0, 6, 0), part("b", "b1", 0, 5, 0), part("c", "c1", 0, 4, 0), part("d", "d1", 0, 3, 0), part("e", "e1", 0, 2, 0),
+		part("f", "f1", 0, 1, 0), part("", "n1", 0, 1, 0)}
+	if s, want := seriesText(boardSeries("gpu", seriesTeam, first, 1, teams, six)), "team Alpha 6 [6]; team Bravo 5 [5]; team Charlie 4 [4]; team Delta 3 [3]; "+
+		"team Echo 2 [2]; other 2 [2]"; s != want {
+		t.Errorf("six teams:\n got %s\nwant %s", s, want)
+	}
+
+	// By institution, an institution without a visible team is Other, as is
+	// what counts toward none.
+	unis := []chartGroup{{id: "u", title: "Uni", visible: true}, {id: "v", title: "Hidden U", visible: false}}
+	parts = []groupHour{part("u", "h1", 0, 1, 0), part("u", "h2", 0, 1, 0), part("", "h4", 0, 2, 0), part("", "h5", 0, 5, 0), part("gone", "h6", 0, 1, 0),
+		part("v", "h7", 0, 1, 0)}
+	if s, want := seriesText(boardSeries("gpu", seriesInstitution, first, 1, unis, parts)), "institution Uni 2 [2]; other 9 [9]"; s != want {
+		t.Errorf("institutions:\n got %s\nwant %s", s, want)
 	}
 }
 
@@ -113,15 +131,15 @@ func testBoardHours(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The team that is not visible is Other; Hugo's machine, in no team,
-	// is left out.
+	// The team that is not visible is Other, with Pat's machine in no team;
+	// Hugo's machine, in no team, is left out.
 	var got boardChart
 	raw := pat.expect(http.StatusOK, "GET", "/leaderboard/hours?by=cpu", nil, &got)
 	if n := len(got.Hours); n != 7*24 || !got.Hours[n-1].Equal(time.Now().Add(-time.Hour)) {
 		t.Fatalf("%d hours, the last %v", n, got.Hours[n-1])
 	}
 	end := strings.Repeat("0 ", 7*24-1)
-	if s, want := seriesText(got.Series), "team Olive Lab 1 ["+end+"1]; other 2 ["+end+"2]; none 4 ["+end+"4]"; s != want {
+	if s, want := seriesText(got.Series), "team Olive Lab 1 ["+end+"1]; other 6 ["+end+"6]"; s != want {
 		t.Errorf("got %s\nwant %s", s, want)
 	}
 	for _, secret := range []string{"Quiet", "idp.example.org", "olive", "Olive Lab\",\"id", "mei", "pat", "hugo", "Hugo", "laptop", "desktop", "box", "rig", lab, quiet} {
@@ -129,24 +147,23 @@ func testBoardHours(t *testing.T) {
 			t.Errorf("others read %q: %s", secret, raw)
 		}
 	}
-	if keys := strings.Join(keysOf(t, raw), " "); keys != "by from hours kind series title to total values" {
+	if keys := strings.Join(keysOf(t, raw), " "); keys != "by from hours kind series title to total unit values" {
 		t.Errorf("the members: %s", keys)
 	}
 	var gpu boardChart
 	pat.expect(http.StatusOK, "GET", "/leaderboard/hours", nil, &gpu)
-	if s, want := seriesText(gpu.Series), "team Olive Lab 1 ["+end+"1]; other 1 ["+end+"1]; none 1 ["+end+"1]"; s != want {
+	if s, want := seriesText(gpu.Series), "team Olive Lab 1 ["+end+"1]; other 2 ["+end+"2]"; s != want {
 		t.Errorf("by GPU: got %s\nwant %s", s, want)
 	}
-	// Staff, and anybody, read the same.
+	// Staff read the same, and so does anybody.
+	if again := stan.expect(http.StatusOK, "GET", "/leaderboard/hours?by=cpu", nil, nil); again != raw {
+		t.Errorf("staff: %s", again)
+	}
 	nobody := &browser{f: f}
-	for _, p := range []*browser{stan, nobody} {
-		path := "/leaderboard/hours?by=cpu"
-		if p == nobody {
-			path = "/public" + path
-		}
-		if again := p.expect(http.StatusOK, "GET", path, nil, nil); again != raw {
-			t.Errorf("%s: %s", path, again)
-		}
+	var public boardChart
+	text := nobody.expect(http.StatusOK, "GET", "/public/leaderboard/hours?by=cpu", nil, &public)
+	if text != raw {
+		t.Errorf("public: got %s\nwant %s", text, raw)
 	}
 	if _, _, h := nobody.do("GET", webPrefix+"/public/leaderboard/hours", nil); h.Get("Cache-Control") != "public, max-age=60" {
 		t.Errorf("Cache-Control %q", h.Get("Cache-Control"))
@@ -155,19 +172,76 @@ func testBoardHours(t *testing.T) {
 		t.Error("a cache may keep the signed-in answer")
 	}
 	for _, p := range []*browser{pat, nobody} {
-		path := "/leaderboard/hours?by=x"
-		if p == nobody {
-			path = "/public" + path
+		for _, bad := range []string{"by=x", "unit=people", "unit=x"} {
+			path := "/leaderboard/hours?" + bad
+			if p == nobody {
+				path = "/public" + path
+			}
+			p.expect(http.StatusBadRequest, "GET", path, nil, nil)
 		}
-		p.expect(http.StatusBadRequest, "GET", path, nil, nil)
+	}
+	// By institution: Olive Lab is in none, so all is Other.
+	var insts boardChart
+	pat.expect(http.StatusOK, "GET", "/leaderboard/hours?by=cpu&unit=institutions", nil, &insts)
+	if s, want := seriesText(insts.Series), "other 7 ["+end+"7]"; s != want {
+		t.Errorf("institutions: got %s\nwant %s", s, want)
 	}
 	nobody.expect(http.StatusUnauthorized, "GET", "/leaderboard/hours", nil, nil)
 	// Once staff show the team, it has its name.
 	stan.post("/teams/"+quiet+"/visible", map[string]any{"visible": true})
 	time.Sleep(publicBoardFor)
 	pat.expect(http.StatusOK, "GET", "/leaderboard/hours?by=cpu", nil, &got)
-	// A minute later, the chart has begun another hour.
-	if s, want := seriesText(got.Series), "team Quiet Team 2 ["+end+"2 0]; team Olive Lab 1 ["+end+"1 0]; none 4 ["+end+"4 0]"; s != want {
+	// A minute later, the chart has begun another hour. Other is only Pat's
+	// machine now: it is left out.
+	if s, want := seriesText(got.Series), "team Quiet Team 2 ["+end+"2 0]; team Olive Lab 1 ["+end+"1 0]"; s != want {
 		t.Errorf("shown: got %s\nwant %s", s, want)
+	}
+}
+
+func TestPublicBoardHours(t *testing.T) { synctest.Test(t, testPublicBoardHours) }
+
+// The chart of the public leaderboard names visible teams and institutions,
+// and nobody. Other, here only the machine of the team that is not visible,
+// is left out: it would be what one machine did.
+func testPublicBoardHours(t *testing.T) {
+	p := newPublicFleet(t)
+	nobody := &browser{f: p.f}
+	end := strings.Repeat("0 ", 7*24-1)
+	for path, want := range map[string]string{
+		"by=cpu":                   "team Olive Lab 4 [" + end + "4]; team Small Lab 4 [" + end + "4]",
+		"by=cpu&unit=institutions": "institution Example University 4 [" + end + "4]; institution Tiny College 4 [" + end + "4]",
+		"unit=institutions":        "institution Example University 2 [" + end + "2]; institution Tiny College 1 [" + end + "1]",
+	} {
+		var got boardChart
+		raw := nobody.expect(http.StatusOK, "GET", "/public/leaderboard/hours?"+path, nil, &got)
+		if s := seriesText(got.Series); s != want {
+			t.Errorf("%s:\n got %s\nwant %s", path, s, want)
+		}
+		scrubbed := named.Replace(raw)
+		for _, secret := range p.secrets() {
+			if strings.Contains(scrubbed, secret) {
+				t.Errorf("%s: anybody reads %q: %s", path, secret, raw)
+			}
+		}
+		if keys := strings.Join(keysOf(t, raw), " "); keys != "by from hours kind series title to total unit values" {
+			t.Errorf("%s: the members: %s", path, keys)
+		}
+		// Signed in, the chart is the same.
+		if again := p.mei.expect(http.StatusOK, "GET", "/leaderboard/hours?"+path, nil, nil); again != raw {
+			t.Errorf("%s: signed in %s", path, again)
+		}
+	}
+	// Once Pat's other machine runs jobs in no team, Other has two.
+	p.works(p.hosts[5], 0, 1, 1)
+	time.Sleep(publicBoardFor)
+	for path, want := range map[string]string{
+		"by=cpu":                   "team Olive Lab 4 [" + end + "4 0]; team Small Lab 4 [" + end + "4 0]; other 9 [" + end + "9 0]",
+		"by=cpu&unit=institutions": "institution Example University 4 [" + end + "4 0]; institution Tiny College 4 [" + end + "4 0]; other 9 [" + end + "9 0]",
+	} {
+		var got boardChart
+		nobody.expect(http.StatusOK, "GET", "/public/leaderboard/hours?"+path, nil, &got)
+		if s := seriesText(got.Series); s != want {
+			t.Errorf("%s:\n got %s\nwant %s", path, s, want)
+		}
 	}
 }

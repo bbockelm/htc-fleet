@@ -559,8 +559,8 @@ export function HourBars({
 }
 
 // SeriesTone is the colour of a part of a chart: the first, second… of those
-// that are named, or of all the others, or of what belongs to none.
-export type SeriesTone = number | 'other' | 'none';
+// that are named, or of all the others.
+export type SeriesTone = number | 'other';
 
 // Series is a part of a chart, with a value for each of its hours.
 export interface Series {
@@ -574,8 +574,8 @@ export interface Series {
 // The classes are written out, so that the stylesheet has them.
 const seriesFills = ['fill-se-1', 'fill-se-2', 'fill-se-3', 'fill-se-4', 'fill-se-5'];
 const seriesBacks = ['bg-se-1', 'bg-se-2', 'bg-se-3', 'bg-se-4', 'bg-se-5'];
-const toneFill = (t: SeriesTone) => (typeof t === 'number' ? seriesFills[t % seriesFills.length] : t === 'other' ? 'fill-st-paused' : 'fill-st-off-b');
-const toneBack = (t: SeriesTone) => (typeof t === 'number' ? seriesBacks[t % seriesBacks.length] : t === 'other' ? 'bg-st-paused' : 'bg-st-off-b');
+const toneFill = (t: SeriesTone) => (typeof t === 'number' ? seriesFills[t % seriesFills.length] : 'fill-st-paused');
+const toneBack = (t: SeriesTone) => (typeof t === 'number' ? seriesBacks[t % seriesBacks.length] : 'bg-st-paused');
 
 export function SeriesSwatch({ tone }: { tone: SeriesTone }) {
   return <span aria-hidden="true" className={`swatch ${toneBack(tone)}`} />;
