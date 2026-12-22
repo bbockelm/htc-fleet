@@ -1,0 +1,52 @@
+<!--
+  htc-fleet-setup-VERSION-x64.exe: the setup program that a person runs, a
+  WiX 5 bundle around the MSI. build.ps1 -Setup builds it. It is the same for
+  every fleet: the person types the fleet's address, or it comes on the
+  command line, and the release keys are the build's, as in the Mac package.
+
+    htc-fleet-setup-v1.2.3-x64.exe SERVICE=https://fleet.example.org /quiet /norestart /log setup.log
+    htc-fleet-setup-v1.2.3-x64.exe /uninstall /quiet
+
+  The chain:
+  1. htc-wsl prepare: install.ps1's checks and steps before the MSI. It runs
+     on each install; when Windows must restart (3010), setup restarts it and
+     carries on after the next sign-in.
+  2. The MSI, with FLEETD_URL and FLEET_RELEASE_KEYS when an address was
+     given; without one, the PC keeps its settings.
+  Then "Connect this PC" runs htc-wsl connect, as an administrator.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle Name="HTC Fleet" Manufacturer="htc-fleet" Version="$(Version)"
+          UpgradeCode="{25F58966-81DE-4696-AEA6-6338902FA2D3}" AboutUrl="https://github.com/bbockelm/htc-fleet">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" ThemeFile="$(Theme)"
+          SuppressOptionsUI="yes" SuppressRepair="yes"
+          LaunchTarget="[ProgramFiles64Folder]htc-fleet\htc-wsl.exe" LaunchTargetElevatedId="HtcWsl" LaunchArguments="connect" />
+    </BootstrapperApplication>
+    <!-- The MSI writes where htc-wsl.exe is. -->
+    <ApprovedExeForElevation Id="HtcWsl" Key="SOFTWARE\HTC Fleet" Value="Program" Bitness="always64" />
+
+    <bal:Condition Condition="WindowsBuildNumber &gt;= 22621"
+                   Message="HTC Fleet needs Windows 11, version 22H2 or later. Windows 10 cannot run it." />
+    <bal:Condition Condition="NativeMachine = 34404" Message="HTC Fleet needs a 64-bit Intel or AMD processor." />
+
+    <!-- The fleet's address. It is kept for after a restart. -->
+    <Variable Name="SERVICE" bal:Overridable="yes" Persisted="yes" />
+    <!-- 4 when the window shows: prepare then shows why it stops. -->
+    <SetVariable Id="SetupUILevel" Variable="SetupUILevel" Value="[WixBundleUILevel]" Type="numeric" />
+
+    <Chain>
+      <ExePackage Id="Prepare" DisplayName="Windows and WSL" SourceFile="$(BinDir)\htc-wsl.exe"
+                  PerMachine="yes" Permanent="yes" Vital="yes" LogPathVariable="PrepareLog"
+                  InstallArguments="prepare -service &quot;[SERVICE]&quot; -ui [SetupUILevel] -log &quot;[PrepareLog]&quot;">
+        <ExitCode Value="3010" Behavior="forceReboot" />
+      </ExePackage>
+      <MsiPackage Id="HtcFleet" SourceFile="$(Msi)" Vital="yes">
+        <MsiProperty Name="FLEETD_URL" Value="[SERVICE]" Condition="SERVICE" />
+        <MsiProperty Name="FLEET_RELEASE_KEYS" Value="$(ReleaseKeys)" Condition="SERVICE" />
+        <!-- Settings, Apps lists the setup program, not the MSI as well. -->
+        <MsiProperty Name="ARPSYSTEMCOMPONENT" Value="1" />
+      </MsiPackage>
+    </Chain>
+  </Bundle>
+</Wix>
