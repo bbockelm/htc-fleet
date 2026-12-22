@@ -99,7 +99,8 @@ class Decide(unittest.TestCase):
         for change, why in (({"OwnerIdleSeconds": 900}, "active 15 min ago"), ({"OwnerIdleSeconds": 60}, "active 1 min ago"),
                             ({"OwnerLoad": 2.1}, "load is 2.1"), ({"OwnerLoad": None}, "load is unknown"),
                             ({"HostMemAvailableMb": 300}, "300 MB of memory"), ({"HostMemAvailableMb": 200}, "200 MB of memory"),
-                            ({"HostMemAvailableMb": None}, "memory is unknown"), ({"draining": True}, "no more jobs"), ({"connected": False}, "no connection")):
+                            ({"HostMemAvailableMb": None}, "memory is unknown"), ({"draining": True}, "no more jobs"), ({"connected": False}, "no connection"),
+                            ({"NetworkMetered": True}, "the network is metered")):
             *what, text = self.decide(**change)
             self.assertEqual(what, [False, False, False], change)
             self.assertIn(why, text)
@@ -115,6 +116,10 @@ class Decide(unittest.TestCase):
             self.assertEqual(what, [False, True, False], change)
             self.assertIn(why, text)
 
+    def test_a_network_not_known_to_be_metered_is_not(self):
+        for metered in (False, None):
+            self.assertTrue(self.decide(NetworkMetered=metered)[0], metered)
+
     def test_what_the_cache_may_still_take_is_not_the_owners(self):
         limits = dict(LIMITS, OWNER_DISK_MB="3000", CACHE_DISK_MB="2000")
         self.assertTrue(self.decide(disk=1001, limits=limits)[0])
@@ -128,6 +133,7 @@ class Decide(unittest.TestCase):
                              ({"OwnerIdleSeconds": None, "OwnerLoad": None}, ["unseen"]), ({"HostMemAvailableMb": 250}, ["memory"]),
                              ({"disk": 10}, ["disk"]), ({"OwnerLoad": 3.0}, ["load"]), ({"fault": "no network x"}, ["fault"]),
                              ({"connected": False}, ["vpn"]), ({"draining": True}, ["draining"]), ({"limits": {}}, ["fault"]),
+                             ({"NetworkMetered": True}, ["metered"]), ({"NetworkMetered": True, "OwnerOnBattery": True}, ["owner", "metered"]),
                              ({"OwnerIdleSeconds": 120, "HostMemAvailableMb": 150, "draining": True}, ["memory", "owner", "draining"])):
             self.assertEqual(blocked(**change), want, change)
 
@@ -146,7 +152,7 @@ class Decide(unittest.TestCase):
 
     def test_an_old_report_says_nothing(self):
         text = "OwnerPaused = False\nOwnerIdleSeconds = 70\nOwnerGpuProcs = undefined\nOwnerLoad = 0.1\nTime = 100\n"
-        for uptime, want in ((110, [False, 70, None, 0.1, None, None]), (200, [None] * 6)):
+        for uptime, want in ((110, [False, 70, None, 0.1, None, None, None]), (200, [None] * 7)):
             with mock.patch.object(cs, "read", return_value=text), mock.patch.object(cs, "uptime", return_value=uptime):
                 self.assertEqual(list(probe.seen_by_watch().values()), want)
 
