@@ -15,6 +15,7 @@ const (
 	kindNetworks  = "networks"  // string: IPv4 or IPv6 networks, separated by commas
 	kindPool      = "pool"      // string: a central manager, host[:port]
 	kindBroker    = "broker"    // string: a broker's wss:// address
+	kindHours     = "hours"     // string: hours of the week, as internal/lending reads them
 )
 
 // knobKinds are the kinds of the knobs that releases are known to declare:
@@ -37,6 +38,7 @@ var knobKinds = map[string]struct {
 	"HTC_EP_PELICAN_CACHE_SIZE": {kindMegabytes, "int"},
 	"HTC_EP_ALLOWED_NETWORKS":   {kindNetworks, "string"},
 	"HTC_EP_BLOCKED_NETWORKS":   {kindNetworks, "string"},
+	"HTC_EP_LENDING_HOURS":      {kindHours, "string"},
 }
 
 // knobKind is the kind of a release's variable, or "" if it has none or

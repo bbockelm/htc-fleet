@@ -605,6 +605,9 @@ func knobValues(r *fleetrepo.Release, changes map[string]*string) (bad []fleetre
 			name = typed // refused later, unless it is taken back
 		} else if value != nil {
 			n, err := fleetrepo.NormalizeValue(name, v, *value)
+			if err == nil {
+				err = fleetrepo.CheckKnob(r.Format, name, v, n)
+			}
 			if err != nil {
 				bad = append(bad, fleetrepo.Problem{Variable: name, Reason: err.Error()})
 				continue
