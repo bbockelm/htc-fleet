@@ -218,9 +218,17 @@ func TestPoolCheck(t *testing.T) {
 			}
 		}
 
-		// The Mac's ads are gone: not a problem after one round, but after
-		// two, for its owner and staff, on its page and in the fleet.
+		// The Mac's ads are gone, and its HTCondor log says why: not a problem
+		// after one round, but after two, for its owner and staff, on its
+		// page and in the fleet.
 		ads(other)
+		logged := time.Now()
+		_, err := mac.SendLogs(t.Context(), api.LogBatch{StreamID: "c", Source: "condor", First: 1, Lines: []api.LogLine{
+			{Time: logged.Add(-time.Minute), Text: "12/23/26 10:00:00 Failed to send non-blocking update to <192.0.2.9:9618?addrs=192.0.2.9-9618&alias=cm.example.org>."},
+			{Time: logged, Text: "12/23/26 10:01:00 Failed to start non-blocking update to <192.0.2.7:9618?addrs=192.0.2.7-9618&alias=cm.example.org>."},
+			{Time: logged, Text: "12/23/26 10:01:00 failed to update the job's update count"},
+		}})
+		must(t, err)
 		round()
 		if st := stateOf(olive, mac); st.Key != "running" {
 			t.Errorf("after one round: %+v", st)
@@ -244,22 +252,15 @@ func TestPoolCheck(t *testing.T) {
 		}
 		settle()
 		slack.want(t, 1, "A machine is missing from its pool", "<"+f.url+"/machines/"+mac.Token.HostID+"|mac.example.org>",
-			"cm.example.org has no ad from this machine. (owned by olive)", "<"+f.url+"/fleet|Open Fleet>")
+			"cm.example.org has no ad from this machine. HTCondor on the machine logged: Failed to start non-blocking update to &lt;192.0.2.7:9618&gt;. (owned by olive)",
+			"<"+f.url+"/fleet|Open Fleet>")
 
-		// Its HTCondor log says why. Staff are not told again.
-		logged := time.Now()
-		_, err := mac.SendLogs(t.Context(), api.LogBatch{StreamID: "c", Source: "condor", First: 1, Lines: []api.LogLine{
-			{Time: logged.Add(-time.Minute), Text: "12/23/26 10:00:00 Failed to send non-blocking update to <192.0.2.9:9618?addrs=192.0.2.9-9618&alias=cm.example.org>."},
-			{Time: logged, Text: "12/23/26 10:01:00 Failed to start non-blocking update to <192.0.2.7:9618?addrs=192.0.2.7-9618&alias=cm.example.org>."},
-			{Time: logged, Text: "12/23/26 10:01:00 failed to update the job's update count"},
-		}})
-		must(t, err)
+		// The log is for staff: the state does not quote it, nor does the
+		// ad of the collector. Staff are not told again.
 		round()
-		want.Text += " HTCondor on the machine logged: Failed to start non-blocking update to <192.0.2.7:9618>."
 		if st := stateOf(olive, mac); st != want {
-			t.Errorf("with its log: %+v", st)
+			t.Errorf("a round later: %+v", st)
 		}
-		// The ad of the collector does not quote the machine.
 		if text := adStateText(want); strings.Contains(text, "192.0.2") || strings.Contains(text, "cm.example.org") {
 			t.Errorf("the ad's text: %s", text)
 		}

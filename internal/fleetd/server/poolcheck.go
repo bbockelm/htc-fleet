@@ -230,10 +230,7 @@ func (p *poolChecker) round(ctx context.Context) {
 	}
 	p.misses = misses
 	maps.DeleteFunc(p.collectors, func(addr string, _ *htcondor.Collector) bool { return at[addr] == nil })
-	for id := range problems {
-		problems[id] += p.reason(ctx, id)
-	}
-	p.publish(problems, byID)
+	p.publish(ctx, problems, byID)
 }
 
 // expected reports whether a machine should be in its pool now: it is
@@ -449,8 +446,10 @@ func updateFailure(line string) string {
 }
 
 // publish makes problems the machines' problems, logs those that come and
-// go, and tells staff of those that come.
-func (p *poolChecker) publish(problems map[string]string, hosts map[string]*store.Host) {
+// go, and tells staff of those that come, with what the machine's HTCondor
+// log says of its updates. The log is for staff alone, so the problem that
+// owners see does not quote it.
+func (p *poolChecker) publish(ctx context.Context, problems map[string]string, hosts map[string]*store.Host) {
 	p.mu.Lock()
 	old := p.problems
 	p.problems = problems
@@ -459,13 +458,14 @@ func (p *poolChecker) publish(problems map[string]string, hosts map[string]*stor
 		if _, was := old[id]; was {
 			continue
 		}
-		p.s.log.Warn("a machine is missing from its pool", "host", id, "problem", problems[id])
+		why := problems[id] + p.reason(ctx, id)
+		p.s.log.Warn("a machine is missing from its pool", "host", id, "problem", why)
 		if t, ok := p.toldAt[id]; ok && time.Since(t) < poolTellQuiet {
 			continue
 		}
 		if h := hosts[id]; h != nil {
 			p.toldAt[id] = time.Now()
-			p.s.notifyNotInPool(h, problems[id])
+			p.s.notifyNotInPool(h, why)
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(old)) {

@@ -376,8 +376,9 @@ machine's host name, whole or followed by `-`.
 A machine that the collector lacks in two rounds in a row has a problem, such
 as "cm.example.org has no ad from this machine." If the machine's HTCondor
 log (`condor` on a Mac, `ep` on Linux and WSL) has a line from the last 30
-minutes that an update did not reach a collector, the text adds it, with the
-collector's address and port alone. The problem ends at the first round that
+minutes that an update did not reach a collector, the notice to staff and
+htc-fleetd's log add it, with the collector's address and port alone; the
+state does not. The problem ends at the first round that
 finds the machine, or in which it should not be in its pool. A collector that
 cannot be asked gives no machine a problem, and ends those of its machines;
 htc-fleetd logs a warning at most every 10 minutes while that lasts. The ad of
