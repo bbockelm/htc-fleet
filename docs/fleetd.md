@@ -192,9 +192,10 @@ again. Somebody who leaves a group keeps its rights until the session ends, for
 at most `FLEETD_SESSION_LIFETIME`.
 
 Anybody whom the identity provider lets sign in may ask to add a machine. If
-they are in neither kind of group, the machine waits for staff. It is connected
-then, and says so, but gets nothing until staff approve it on the Approvals
-page. If they turn it down, or do not decide within `FLEETD_APPROVAL_LIFETIME`, the
+they are in neither kind of group, the machine waits for approval: by staff,
+or by a team or institution they choose (see
+[Approvers](#approvers-of-teams-and-institutions)). It is connected then, and
+says so, but gets nothing until it is approved on the Approvals page. If they turn it down, or do not decide within `FLEETD_APPROVAL_LIFETIME`, the
 service forgets the machine; its owner can ask again with
 `sudo htc-zygote enroll`. Meanwhile its owner can withdraw it on its page.
 
@@ -485,6 +486,44 @@ The audit log records each change: `fleet.team.created`, `fleet.team.shown`,
 `fleet.institution.joined`, `fleet.institution.declined`,
 `fleet.institution.left`, `fleet.institution.renamed` and
 `fleet.institution.deleted`.
+
+### Approvers of teams and institutions
+
+A team or institution can approve the machines of its people. Staff appoint
+the admins of an institution; staff and an institution's admins appoint its
+approvers and those of its teams; only staff appoint approvers of a team in no
+institution. Leads are not approvers. An appointment names a person, who must
+have signed in once, or a group, and ends at a time no more than
+`FLEETD_MAX_APPOINTMENT` away; it can be extended, or ended at once, on the
+Approvers page. Admins named before appointments
+had ends get one `FLEETD_MAX_APPOINTMENT` after the service first starts with
+this knob.
+
+Someone who may not add machines themselves chooses, when accepting a machine,
+whether staff or one of their teams, or a team's institution, approves it. The
+owner can change the choice on the machine's page while it waits. Approvers of
+the team or institution asked, and staff, approve or turn it down on the
+Approvals page; an owner who approves for what they ask has the machine join
+at once. Staff are notified only of machines that ask staff.
+
+An approved machine is held by the team or institution that approved it, and
+by the team's institution. It counts toward that team, or a team of that
+institution, and only staff move it out. Its owner, staff, and approvers of a
+team or institution that holds it can unenroll it: it stops and waits for
+approval again, with its key. A machine stays held by the teams and
+institutions that it was in while held, so each of them can unenroll it.
+
+When a team leaves its institution, its machines stay with the team, and the
+institution still holds them. Approvers that the institution's admins
+appointed for the team end; those that staff appointed stay. When the owner
+leaves the machine's team, the machine leaves the team and stays approved. A
+deleted team or institution no longer holds machines; they stay approved.
+
+The audit log records each appointment and each new end (`fleet.appointment.made`),
+each end (`fleet.appointment.ended`), each ask (`fleet.machine.sponsor`), and
+each unenrollment (`fleet.machine.unenrolled`). An approval by an approver is
+`fleet.machine.authorized` with `Basis` `team` or `institution` and the
+`Sponsor`.
 
 ## Lists of known machines
 

@@ -26,7 +26,12 @@ export interface Session {
   // windows is the installation of Windows PCs. Only staff are told of one
   // that is not signed.
   windows?: WindowsPackage;
+  // awaiting counts the machines that wait for this person's approval.
   awaiting?: number;
+  // approves says that the person approves machines for a team or
+  // institution; admin that they are an admin of an institution.
+  approves?: boolean;
+  admin?: boolean;
   // public_board says that the public leaderboard is on.
   public_board?: boolean;
   // apps says that people may connect apps that read as them.
@@ -355,6 +360,13 @@ export interface Machine extends MachineSummary {
   // whether it does, as chosen here, and whether its own settings forbid that
   // or turn it on.
   auto_update?: { on: boolean; blocked: boolean; local: boolean };
+  // asked is the team or institution asked to approve a machine that waits;
+  // null for staff.
+  asked: Sponsor | null;
+  // sponsors vouched for the machine, or hold it now.
+  sponsors: Sponsor[];
+  // sponsor_options are what its owner may ask while it waits.
+  sponsor_options: SponsorOption[];
 }
 
 /** What a machine said about its own settings. */
@@ -374,6 +386,78 @@ export interface Enrollment {
   expires_at: string;
   state: 'open' | 'expired' | 'refused' | 'awaiting' | 'joined' | 'revoked';
   machine_id?: string;
+  // sponsors are the teams and institutions the person may ask to approve
+  // the machine.
+  sponsors: SponsorOption[];
+}
+
+// Sponsor is a team or institution that vouches for a machine.
+export interface Sponsor {
+  kind: 'team' | 'institution';
+  id: string;
+  title: string;
+}
+
+export interface SponsorOption extends Sponsor {
+  // institution is the institution of a team, if it is in one.
+  institution?: { id: string; title: string };
+  // approves says that the person approves for it, so the machine joins at
+  // once.
+  approves: boolean;
+}
+
+// Sponsored is an approved machine that a team or institution vouched for.
+export interface Sponsored {
+  id: string;
+  label: string;
+  owner: string;
+  sponsors: Sponsor[];
+  team: { id: string; title: string } | null;
+}
+
+// Appointment is an admin of an institution, or an approver of a team or
+// institution.
+export interface Appointment {
+  role: 'admin' | 'approver';
+  kind: 'person' | 'group';
+  value: string;
+  person?: Person;
+  by?: string;
+  ends: string | null;
+  live: boolean;
+}
+
+export interface AppointmentTeam {
+  id: string;
+  title: string;
+  visible: boolean;
+  approvers: Appointment[];
+  may_appoint: boolean;
+}
+
+export interface AppointmentInstitution {
+  id: string;
+  title: string;
+  admins: Appointment[];
+  approvers: Appointment[];
+  teams: AppointmentTeam[];
+  may_admins: boolean;
+  may_appoint: boolean;
+}
+
+export interface Appointments {
+  institutions: AppointmentInstitution[];
+  teams: AppointmentTeam[];
+  latest_end: string;
+}
+
+export interface AppointmentChange {
+  role: 'admin' | 'approver';
+  scope_kind: 'team' | 'institution';
+  scope_id: string;
+  kind: 'person' | 'group';
+  value: string;
+  ends?: string;
 }
 
 // ToolLogin is a command-line tool's request to read machines as the person.
@@ -428,6 +512,8 @@ export interface Approval {
   created_at: string;
   thumbprint: string;
   first_seen: string | null;
+  asked_at: string;
+  sponsor: Sponsor | null;
 }
 
 // What the service knows of a key from the requests that it signed.
@@ -995,8 +1081,8 @@ export const api = {
   previewProfile: (m: string, profile: string) => call<ProfileChange>('GET', `/machines/${id(m)}/profile?profile=${id(profile)}`),
   setProfile: (m: string, profile: string, remove: string[]) => call('POST', `/machines/${id(m)}/profile`, { profile, remove }),
   enrollment: (code: string) => call<Enrollment>('GET', `/enrollments/${id(code)}`),
-  decideEnrollment: (code: string, accept: boolean, label: string) =>
-    call<{ state: string; machine_id?: string }>('POST', `/enrollments/${id(code)}`, { accept, label }),
+  decideEnrollment: (code: string, accept: boolean, label: string, sponsor: { kind: string; id: string } | null = null) =>
+    call<{ state: string; machine_id?: string }>('POST', `/enrollments/${id(code)}`, { accept, label, sponsor }),
   toolLogin: (code: string) => call<ToolLogin>('GET', `/tool-logins/${id(code)}`),
   decideToolLogin: (code: string, accept: boolean) => call<{ state: ToolLogin['state'] }>('POST', `/tool-logins/${id(code)}`, { accept }),
   appLogin: (request: string) => call<AppLogin>('GET', `/app-logins/${id(request)}`),
@@ -1004,8 +1090,13 @@ export const api = {
     call<{ state: 'approved' | 'refused'; redirect: string }>('POST', `/app-logins/${id(request)}`, { accept }),
   connectedApps: (everyone: boolean) => call<{ apps: ConnectedApp[] }>('GET', everyone ? '/apps?everyone=true' : '/apps').then((r) => r.apps),
   revokeApp: (app: string) => call('POST', `/apps/${id(app)}/revoke`),
-  approvals: () => call<{ machines: Approval[] }>('GET', '/approvals').then((r) => r.machines),
+  approvals: () => call<{ machines: Approval[]; sponsored: Sponsored[] | null }>('GET', '/approvals'),
   decideApproval: (m: string, approve: boolean) => call('POST', `/approvals/${id(m)}`, { approve }),
+  unenroll: (m: string) => call('POST', `/machines/${id(m)}/unenroll`, {}),
+  askSponsor: (m: string, sponsor: { kind: string; id: string } | null) => call<{ state: string }>('POST', `/machines/${id(m)}/sponsor`, { sponsor }),
+  appointments: () => call<Appointments>('GET', '/appointments'),
+  appoint: (a: AppointmentChange) => call('POST', '/appointments', a),
+  endAppointment: (a: AppointmentChange) => call('POST', '/appointments/end', a),
   grants: () => call<{ grants: Grant[] }>('GET', '/grants').then((r) => r.grants),
   grant: (principal: string, expires: string | null) => call('POST', '/grants', { principal, expires }),
   withdrawGrant: (principal: string) => call('POST', '/grants/withdraw', { principal }),
