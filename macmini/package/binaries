@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds the package's programs for arm64 into DIR, which must not exist:
-# htc-mac, htc-mac-gpu, htc-zygote, htc-fleet-app, the Mac app's program, and
-# htc-ccb, from the golang-ccb release that spark/ccb.env names.
+# htc-mac, htc-mac-gpu, htc-zygote, htc-collector-relay, htc-fleet-app, the Mac
+# app's program, and htc-ccb, from the golang-ccb release that spark/ccb.env
+# names.
 #
 #   package/binaries VERSION DIR
 #
@@ -9,7 +10,7 @@
 # build tags for htc-mac: htc_mac_ci_sip_off is for tests on Macs without
 # System Integrity Protection, and a release refuses it.
 set -euo pipefail
-[ $# = 2 ] || { sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# = 2 ] || { sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 version=$1
@@ -32,6 +33,7 @@ build "$here/.." 1 "$out/htc-mac-gpu" ./cmd/htc-mac-gpu -ldflags=-s
 module=github.com/bbockelm/htc-fleet
 build "$repo" 0 "$out/htc-zygote" ./cmd/htc-zygote \
     -ldflags="-s -w -X $module/version.Version=$version -X $module/version.Commit=${COMMIT:-}"
+build "$repo" 0 "$out/htc-collector-relay" ./cmd/htc-collector-relay -ldflags="-s -w"
 # htc-ccb from the module's source, which the Go checksum database vouches for.
 ccb=$(sed -n 's/^CCB_VERSION=\(v[0-9A-Za-z.-]*\)$/\1/p' "$repo/spark/ccb.env")
 [ -n "$ccb" ] || { echo "spark/ccb.env names no CCB_VERSION"; exit 1; }

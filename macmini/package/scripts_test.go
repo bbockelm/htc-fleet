@@ -43,7 +43,7 @@ func newMac(t *testing.T) *mac {
 	m.write(opt+"/etc/volume", oldVolume+"\n", 0o644)
 	m.write(opt+"/etc/condor_config", "", 0o644)
 	m.write(opt+"/etc/installed.conf", "CONDOR_IDS = 401.402\n", 0o644)
-	for _, name := range []string{"start-condor", "make-jobs-dir", "jobs-volume", "reload-condor", "restart-condor", "check-pool", "ccb-token"} {
+	for _, name := range []string{"start-condor", "make-jobs-dir", "jobs-volume", "reload-condor", "restart-condor", "check-pool", "ccb-token", "collector-relay"} {
 		m.write(opt+"/libexec/"+name, m.script(name), 0o755)
 	}
 	// As in HTCondor's release: the daemons in sbin, the tools in bin.
@@ -57,10 +57,13 @@ func newMac(t *testing.T) *mac {
 	m.write(opt+"/bin/htc-mac", "#!/bin/sh\nif [ \"$1\" = settings ]; then cat "+root+"/settings 2>/dev/null; exit 0; fi\n"+
 		m.recorder("htc-mac", `"parent=$PPID"`)[len("#!/bin/sh\n"):], 0o755)
 	m.write(opt+"/condor/bin/condor_who", "#!/bin/sh\nexit 0\n", 0o755)
-	// HTCondor's configuration, as 85-outbound.conf has it.
+	// HTCondor's configuration, as 85-outbound.conf has it. HTC_MAC_COLLECTOR_RELAY,
+	// which htc-mac settings prints, is what root/relay says, or false.
 	m.write(opt+"/condor/bin/condor_config_val", "#!/bin/sh\n[ \"$CONDOR_CONFIG\" = "+opt+"/etc/condor_config ] || exit 1\n"+
 		"on=$(awk 'tolower($0) ~ /^[[:blank:]]*use_outbound_ccb[[:blank:]]*=/ { v = $0; sub(/^[^=]*=[[:blank:]]*/, \"\", v); on = tolower(v) } END { print on }' "+v+"/pool.d/pool.conf)\n"+
 		"case $1 in\nHTC_MAC_READY_FILE) [ \"$on\" = true ] && echo "+v+"/run/ready.conf && exit 0 ;;\n"+
+		"HTC_MAC_COLLECTOR_RELAY) cat "+root+"/relay 2>/dev/null || echo false; exit 0 ;;\n"+
+		"COLLECTOR_HOST) sed -n 's/^COLLECTOR_HOST = //p' "+v+"/pool.d/pool.conf | tail -n 1; exit 0 ;;\n"+
 		"SHARED_PORT_DAEMON_AD_FILE) echo "+v+"/lock/shared_port_ad; exit 0 ;;\nesac\necho \"Not defined: $1\" >&2\nexit 1\n", 0o755)
 	// The jobs' volume is mounted as start-condor mounts it.
 	m.write(m.stubs+"/mount", "#!/bin/sh\necho \"/dev/disk3s7 on "+v+"/execute (apfs, local, nodev, nosuid, journaled, nobrowse, protect)\"\n", 0o755)
@@ -193,11 +196,12 @@ func (m *mac) guard() {
 	m.t.Cleanup(func() { _ = ln.Close() })
 }
 
-// run runs a script of the package with the PATH of htc-zygote's hooks, and
-// returns its output, whether it succeeded, and what the stubs recorded.
+// run runs a script of the package with the PATH and the umask of
+// htc-zygote's hooks, and returns its output, whether it succeeded, and what
+// the stubs recorded.
 func (m *mac) run(name string) (out string, ok bool, ran string) {
 	m.t.Helper()
-	cmd := exec.CommandContext(m.t.Context(), "bash", m.root+"/opt/htc-mac/libexec/"+name) //nolint:gosec // the test's own copy
+	cmd := exec.CommandContext(m.t.Context(), "bash", "-c", `umask 077 && exec bash "$0"`, m.root+"/opt/htc-mac/libexec/"+name) //nolint:gosec // the test's own copy
 	cmd.Env = []string{"PATH=" + m.stubs + ":/usr/bin:/bin:/usr/sbin:/sbin"}
 	b, err := cmd.CombinedOutput()
 	r, _ := os.ReadFile(m.root + "/ran") //nolint:gosec // the test's own file
@@ -456,6 +460,97 @@ func TestCCBToken(t *testing.T) {
 	}
 	if _, err := os.Lstat(v + "/ccb-tokens.d"); !os.IsNotExist(err) {
 		t.Errorf("without the pool's token, the copy's directory is there: %v", err)
+	}
+}
+
+// With HTC_MAC_COLLECTOR_RELAY and the pool's token, start-condor and
+// reload-condor name the pool's collector in collector.conf and give htc-mac
+// collector-relay, which runs as HTCondor's account, a copy of the token;
+// otherwise there is neither.
+func TestCollectorRelay(t *testing.T) {
+	m := newMac(t)
+	m.guard()
+	v := m.root + "/private/var/htc-mac"
+	conf, dir := v+"/run/collector.conf", v+"/relay-tokens.d"
+	m.write(v+"/tokens.d/pool", "the token\n", 0o600)
+	m.write(m.root+"/relay", "True\n", 0o644)
+	m.pool("COLLECTOR_HOST = <192.0.2.1:9618?sock=collector>, cm.example.org:9619\nAllowedJobs = True\n")
+	for _, script := range []string{"start-condor", "reload-condor"} {
+		_ = os.RemoveAll(dir)
+		_ = os.Remove(conf)
+		out, ok, ran := m.run(script)
+		if !ok {
+			t.Fatalf("%s: failed\n%s\nthe stubs ran:\n%s", script, out, ran)
+		}
+		if b, err := os.ReadFile(conf); err != nil || string(b) != "HTC_MAC_POOL_COLLECTOR = <192.0.2.1:9618?sock=collector>, cm.example.org:9619\n" { //nolint:gosec // the test's own file
+			t.Errorf("%s: collector.conf holds %q: %v", script, b, err)
+		}
+		// HTCondor's account reads it, whatever the umask of htc-zygote's hooks.
+		if fi, err := os.Stat(conf); err != nil || fi.Mode().Perm() != 0o644 {
+			t.Errorf("%s: collector.conf is %v: %v", script, fi.Mode(), err)
+		}
+		if want := "chown root:402 " + dir + "\nchown 401:402 " + dir + "/pool.new\n"; !strings.Contains(ran, want) {
+			t.Errorf("%s did not give the copy to HTCondor's account; the stubs ran:\n%s", script, ran)
+		}
+		if b, err := os.ReadFile(dir + "/pool"); err != nil || string(b) != "the token\n" { //nolint:gosec // the test's own file
+			t.Errorf("%s: the copy holds %q: %v", script, b, err)
+		}
+		if fi, err := os.Stat(dir + "/pool"); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: the copy is %v: %v", script, fi.Mode(), err)
+		}
+		if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o750 {
+			t.Errorf("%s: the copy's directory is %v: %v", script, fi.Mode(), err)
+		}
+	}
+	// A link in its place is replaced, and what it points at is left alone.
+	_ = os.RemoveAll(dir)
+	elsewhere := m.root + "/elsewhere"
+	if err := os.Mkdir(elsewhere, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, dir); err != nil {
+		t.Fatal(err)
+	}
+	if out, ok, ran := m.run("reload-condor"); !ok || strings.Contains(ran, elsewhere) {
+		t.Fatalf("with a link for the copy's directory: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		t.Errorf("the link is still there: %v", err)
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+		t.Errorf("the copy went where the link pointed: %v", entries)
+	}
+	// Turned off, without the token, or with more than an address in
+	// COLLECTOR_HOST, both go, and the scripts run what they ran before.
+	for _, tc := range []struct{ relay, pool, token, out string }{
+		{relay: "False\n", pool: "COLLECTOR_HOST = cm.example.org\n", token: "the token\n"},
+		{relay: "", pool: "COLLECTOR_HOST = cm.example.org\n", token: "the token\n"},
+		{relay: "true\n", pool: "COLLECTOR_HOST = cm.example.org\n"},
+		{relay: "true\n", pool: "COLLECTOR_HOST = $(OTHER)\n", token: "the token\n",
+			out: "the collector relay is off: COLLECTOR_HOST is not an address: $(OTHER)\n"},
+	} {
+		_ = os.Remove(m.root + "/relay")
+		if tc.relay != "" {
+			m.write(m.root+"/relay", tc.relay, 0o644)
+		}
+		_ = os.Remove(v + "/tokens.d/pool")
+		if tc.token != "" {
+			m.write(v+"/tokens.d/pool", tc.token, 0o600)
+		}
+		m.pool(tc.pool)
+		m.write(conf, "HTC_MAC_POOL_COLLECTOR = old.example.org\n", 0o644)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if out, _, ran := m.run("reload-condor"); ran != "pkill -HUP -U root -x condor_master\n" || out != tc.out {
+			t.Errorf("with %+v, reload-condor said %q and ran:\n%s", tc, out, ran)
+		}
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			t.Errorf("with %+v the copy is still there: %v", tc, err)
+		}
+		if _, err := os.Lstat(conf); !os.IsNotExist(err) {
+			t.Errorf("with %+v collector.conf is still there: %v", tc, err)
+		}
 	}
 }
 

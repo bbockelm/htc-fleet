@@ -32,6 +32,7 @@ func TestFollowLogs(t *testing.T) {
 	writeFile(t, filepath.Join(logs, "MasterLog"), master.String(), 0o600)
 	writeFile(t, filepath.Join(logs, "StartLog"), start.String(), 0o600)
 	writeFile(t, filepath.Join(logs, "CcbLog"), ccb.String(), 0o600)
+	writeFile(t, filepath.Join(logs, "CollectorRelayLog"), "time=2026-12-22T10:00:00Z level=WARN msg=\"forwarding to the collector failed\"\n", 0o600)
 	writeFile(t, filepath.Join(logs, "StarterLog.slot1.old"), "old\n", 0o600)
 	polls := 0
 	alive := func() bool {
@@ -48,7 +49,7 @@ func TestFollowLogs(t *testing.T) {
 	got := out.String()
 	for _, want := range []string{"MasterLog: master 10\n", "MasterLog: master 59\nStartLog: start 40\n", "StartLog: start 59\n",
 		"CcbLog: time=2026-12-22T10:00:00Z level=INFO msg=\"ccb 40\"\n", "CcbLog: time=2026-12-22T10:00:00Z level=INFO msg=\"ccb 59\"\n",
-		"SlotType1Log.slot1: a job\n"} {
+		"SlotType1Log.slot1: a job\n", "CollectorRelayLog: time=2026-12-22T10:00:00Z level=WARN msg=\"forwarding to the collector failed\"\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %q:\n%s", want, got)
 		}

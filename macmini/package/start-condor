@@ -9,6 +9,7 @@ export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config PATH=/opt/htc-mac/condor/bin
 # condor_master reads pool.d as root.
 /opt/htc-mac/libexec/check-pool "$var/pool.d" || { sleep 60; exit 1; }
 /opt/htc-mac/libexec/ccb-token || { sleep 60; exit 1; }
+/opt/htc-mac/libexec/collector-relay || { sleep 60; exit 1; }
 
 # The quota holds jobs to their share of the disk, and HTCondor's Disk is what is
 # free under it; nosuid makes a setuid program harmless. Before HTCondor starts,

@@ -1,0 +1,46 @@
+#!/bin/bash
+# With HTC_MAC_COLLECTOR_RELAY and the pool's token, writes run/collector.conf,
+# which names the pool's collector for 90-collector-relay.conf, and gives
+# htc-collector-relay, which runs as HTCondor's account, its copy of the
+# token in relay-tokens.d. Otherwise it removes both, and the master and the
+# startd advertise to the collector themselves. Run as root, after check-pool.
+set -u
+var=/private/var/htc-mac
+dir=$var/relay-tokens.d
+conf=$var/run/collector.conf
+export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config
+ccv=/opt/htc-mac/condor/bin/condor_config_val
+off() {
+    rm -rf "$dir"
+    rm -f "$conf" "$conf.new"
+    exit "$1"
+}
+
+on=$("$ccv" HTC_MAC_COLLECTOR_RELAY 2> /dev/null)
+if [ "$(printf %s "$on" | tr '[:upper:]' '[:lower:]')" != true ] || [ ! -f "$var/tokens.d/pool" ]; then
+    off 0
+fi
+# The address that tools use, which pool.conf sets. A value with more than an
+# address in it is not copied.
+collector=$("$ccv" COLLECTOR_HOST 2> /dev/null)
+if [ -z "$collector" ] || ! printf %s "$collector" | LC_ALL=C grep -Eqx '[][A-Za-z0-9.:,<>?=&_ -]+'; then
+    echo "the collector relay is off: COLLECTOR_HOST is not an address: $collector"
+    off 0
+fi
+ids=$(sed -n 's/^CONDOR_IDS = \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' /opt/htc-mac/etc/installed.conf)
+[ -n "$ids" ] || { echo "the installer did not say which account HTCondor runs as; install htc-mac again"; exit 1; }
+
+# The directory is root's, so that only root puts files in it; HTCondor's
+# account owns the copy, and its group may list the directory.
+if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
+    rm -f "$dir" || exit 1
+fi
+[ -d "$dir" ] || mkdir "$dir" || exit 1
+chown "root:${ids#*.}" "$dir" && chmod 750 "$dir" || exit 1
+umask 077
+rm -f "$dir/pool.new"
+cp "$var/tokens.d/pool" "$dir/pool.new" && chown "${ids%.*}:${ids#*.}" "$dir/pool.new" && mv -f "$dir/pool.new" "$dir/pool" || exit 1
+
+# HTCondor's daemons read it, the relay as HTCondor's account.
+rm -f "$conf.new"
+printf 'HTC_MAC_POOL_COLLECTOR = %s\n' "$collector" > "$conf.new" && chmod 644 "$conf.new" && mv -f "$conf.new" "$conf"
