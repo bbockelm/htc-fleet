@@ -18,11 +18,12 @@ import { MachineTeamChoice } from '@/components/MachineTeam';
 import { PersonName } from '@/components/Person';
 import { ProfileForm } from '@/components/ProfileForm';
 import { SettingsForm, type Changes as NewValues } from '@/components/SettingsForm';
+import { MachineSponsors } from '@/components/Sponsors';
 import { WindowsReports } from '@/components/WindowsReports';
 import { AgentVersion, Ago, ErrorText, Facts, Loaded, Notice, Page, NowBadge, Section, SignedElsewhere, StaffOnly } from '@/components/ui';
 import { api, type Machine } from '@/lib/api';
 import { count, dateTime, memory, shortKey } from '@/lib/format';
-import { useChange } from '@/lib/hooks';
+import { useChange, useSession } from '@/lib/hooks';
 import type { Column } from '@/lib/table';
 import { useResolvedParams } from '@/lib/useResolvedParams';
 import { useView } from '@/lib/useView';
@@ -47,6 +48,7 @@ const sends = (m: Machine) => m.state.key !== 'awaiting';
 function Details({ machine: m }: { machine: Machine }) {
   const revoked = m.state.key === 'revoked';
   const awaiting = m.state.key === 'awaiting';
+  const mine = useSession().data?.principal === m.principal;
   const save = useChange((changes: NewValues) => api.setValues(m.id, changes));
   // A section whose view is in the address, as a link to a log gives, starts open.
   const params = useSearchParams();
@@ -110,11 +112,16 @@ function Details({ machine: m }: { machine: Machine }) {
         </Section>
       )}
 
+      <MachineSponsors machine={m} own={mine} />
+
       {!revoked && !awaiting && (
         <Section title="Team">
           <p className="mb-2 text-sm text-muted">
             The team this machine counts toward, among its owner&apos;s teams. A change applies from now; earlier hours stay with the team they counted toward.
           </p>
+          {m.sponsors.length > 0 && !m.staff && (
+            <p className="mb-2 text-sm text-muted">Approved for {m.sponsors.map((s) => s.title).join(' and ')}; only staff can move it out.</p>
+          )}
           <MachineTeamChoice machine={m.id} label={m.label || m.id} staff={m.staff} />
         </Section>
       )}

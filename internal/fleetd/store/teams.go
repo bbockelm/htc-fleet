@@ -176,6 +176,7 @@ type Institution struct {
 	CreatedAt time.Time
 	People    []string // principals of its admins
 	Groups    []string // groups whose members are its admins
+	Ends      []AdminEnd
 }
 
 // InstitutionRequest is a team asking to join an institution.
@@ -406,6 +407,9 @@ func (s *Store) deleteTeam(ctx context.Context, t *sql.Tx, a Actor, teamID, titl
 		return err
 	}
 	if _, err := t.ExecContext(ctx, `UPDATE team_institution_history SET to_ms = ? WHERE team_id = ? AND to_ms = 0`, now, teamID); err != nil {
+		return err
+	}
+	if err := sponsorsLeft(ctx, t, Sponsor{Kind: SponsorTeam, ID: teamID}); err != nil {
 		return err
 	}
 	if _, err := t.ExecContext(ctx, `DELETE FROM teams WHERE id = ?`, teamID); err != nil {
@@ -796,7 +800,8 @@ func (s *Store) MachineTeams(ctx context.Context, owner string) (map[string]Mach
 func (s *Store) SetMachineTeam(ctx context.Context, a Actor, hostID, teamID string, wait time.Duration, anyTime bool) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		var owner, state string
-		err := t.QueryRowContext(ctx, `SELECT owner, state FROM hosts WHERE id = ?`, hostID).Scan(&owner, &state)
+		var sp Sponsor
+		err := t.QueryRowContext(ctx, `SELECT owner, state, sponsor_kind, sponsor_id FROM hosts WHERE id = ?`, hostID).Scan(&owner, &state, &sp.Kind, &sp.ID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -805,6 +810,11 @@ func (s *Store) SetMachineTeam(ctx context.Context, a Actor, hostID, teamID stri
 		}
 		if state != string(StateActive) {
 			return ErrState
+		}
+		if !anyTime {
+			if err := mayMoveSponsored(ctx, t, sp, teamID); err != nil {
+				return err
+			}
 		}
 		title := ""
 		if teamID != "" {
@@ -832,32 +842,20 @@ func (s *Store) SetMachineTeam(ctx context.Context, a Actor, hostID, teamID stri
 			return &TooSoonError{Until: until}
 		}
 		ms := millis(now)
-		if _, err := t.ExecContext(ctx, `UPDATE machine_team_history SET to_ms = ? WHERE host_id = ? AND to_ms = 0`, ms, hostID); err != nil {
-			return err
-		}
-		if teamID != "" {
-			if _, err := t.ExecContext(ctx, `INSERT INTO machine_team_history (host_id, team_id, from_ms) VALUES (?,?,?)
-				ON CONFLICT (host_id, from_ms) DO UPDATE SET team_id = excluded.team_id, to_ms = 0`, hostID, teamID, ms); err != nil {
+		if !sp.IsZero() && mayMoveSponsored(ctx, t, sp, teamID) != nil {
+			// Staff moved it out of what vouched for it.
+			if err := staffMoved(ctx, t, hostID, teamID, ms); err != nil {
 				return err
 			}
 		}
-		if _, err := t.ExecContext(ctx, `INSERT INTO machine_teams (host_id, team_id, since, changed_at) VALUES (?,?,?,?)
-			ON CONFLICT (host_id) DO UPDATE SET team_id = excluded.team_id, since = excluded.since, changed_at = excluded.changed_at`,
-			hostID, teamID, ms, ms); err != nil {
-			return err
-		}
-		text := fmt.Sprintf("Made the machine count toward the team %s.", quote(title))
-		if teamID == "" {
-			text = "Made the machine count toward no team."
-		}
-		return s.audit(ctx, t, a, MachineTeamChanged, hostID, text, Fields{"Team": teamID, "Title": title, "Previous": was})
+		return s.putMachineTeam(ctx, t, a, hostID, teamID, title, ms)
 	})
 }
 
 // Institutions.
 
 // scanInstitutions reads one institution, or all if id is "".
-func scanInstitutions(ctx context.Context, q *sql.DB, id string) ([]*Institution, error) {
+func scanInstitutions(ctx context.Context, q *sql.DB, id string, now time.Time) ([]*Institution, error) {
 	rows, err := q.QueryContext(ctx, `SELECT id, title, created_by, created_name, created_at FROM institutions
 		WHERE ?1 = '' OR id = ?1 ORDER BY title_key`, id)
 	if err != nil {
@@ -879,33 +877,48 @@ func scanInstitutions(ctx context.Context, q *sql.DB, id string) ([]*Institution
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	admins, err := q.QueryContext(ctx, `SELECT institution_id, kind, value FROM institution_admins ORDER BY value`)
+	// Only admins whose time is not over count.
+	admins, err := q.QueryContext(ctx, `SELECT institution_id, kind, value, ends_at FROM institution_admins WHERE `+liveAdmin+` ORDER BY value`,
+		millis(now))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = admins.Close() }()
 	for admins.Next() {
 		var id, kind, value string
-		if err := admins.Scan(&id, &kind, &value); err != nil {
+		var ends int64
+		if err := admins.Scan(&id, &kind, &value, &ends); err != nil {
 			return nil, err
 		}
-		if x := byID[id]; x != nil && kind == "person" {
+		x := byID[id]
+		if x == nil {
+			continue
+		}
+		if kind == "person" {
 			x.People = append(x.People, value)
-		} else if x != nil {
+		} else {
 			x.Groups = append(x.Groups, value)
 		}
+		x.Ends = append(x.Ends, AdminEnd{Kind: kind, Value: value, Ends: fromMillis(ends)})
 	}
 	return out, admins.Err()
 }
 
+// AdminEnd is when an admin's appointment ends; zero for one from before
+// appointments ended.
+type AdminEnd struct {
+	Kind, Value string
+	Ends        time.Time
+}
+
 // Institutions returns every institution, by title.
 func (s *Store) Institutions(ctx context.Context) ([]*Institution, error) {
-	return scanInstitutions(ctx, s.read, "")
+	return scanInstitutions(ctx, s.read, "", s.now())
 }
 
 // Institution returns one institution, or ErrNotFound.
 func (s *Store) Institution(ctx context.Context, id string) (*Institution, error) {
-	found, err := scanInstitutions(ctx, s.read, id)
+	found, err := scanInstitutions(ctx, s.read, id, s.now())
 	if err != nil {
 		return nil, err
 	}
@@ -923,7 +936,30 @@ func (x *Institution) IsAdmin(principal string, groups []string) bool {
 
 // setAdmins replaces an institution's admins. Every person must have signed
 // in; it returns ErrNotFound otherwise.
-func setAdmins(ctx context.Context, t *sql.Tx, id string, people, groups []string) error {
+func (s *Store) setAdmins(ctx context.Context, t *sql.Tx, id string, people, groups []string) error {
+	// Those who stay keep their end; the others, and those whose
+	// appointment ended, get the longest there is.
+	keep := map[[2]string]int64{}
+	if err := each(ctx, t, func(scan func(...any) error) error {
+		var kind, value string
+		var ends int64
+		if err := scan(&kind, &value, &ends); err != nil {
+			return err
+		}
+		keep[[2]string{kind, value}] = ends
+		return nil
+	}, `SELECT kind, value, ends_at FROM institution_admins WHERE institution_id = ? AND `+liveAdmin, id, millis(s.now())); err != nil {
+		return err
+	}
+	ends := func(kind, value string) int64 {
+		if e, ok := keep[[2]string{kind, value}]; ok {
+			return e
+		}
+		if s.appointmentLimit > 0 {
+			return millis(s.now().Add(s.appointmentLimit))
+		}
+		return 0
+	}
 	if _, err := t.ExecContext(ctx, `DELETE FROM institution_admins WHERE institution_id = ?`, id); err != nil {
 		return err
 	}
@@ -935,12 +971,14 @@ func setAdmins(ctx context.Context, t *sql.Tx, id string, people, groups []strin
 		if n == 0 {
 			return ErrNotFound
 		}
-		if _, err := t.ExecContext(ctx, `INSERT OR IGNORE INTO institution_admins (institution_id, kind, value) VALUES (?, 'person', ?)`, id, p); err != nil {
+		if _, err := t.ExecContext(ctx, `INSERT OR IGNORE INTO institution_admins (institution_id, kind, value, ends_at) VALUES (?, 'person', ?, ?)`,
+			id, p, ends("person", p)); err != nil {
 			return err
 		}
 	}
 	for _, g := range groups {
-		if _, err := t.ExecContext(ctx, `INSERT OR IGNORE INTO institution_admins (institution_id, kind, value) VALUES (?, 'group', ?)`, id, g); err != nil {
+		if _, err := t.ExecContext(ctx, `INSERT OR IGNORE INTO institution_admins (institution_id, kind, value, ends_at) VALUES (?, 'group', ?, ?)`,
+			id, g, ends("group", g)); err != nil {
 			return err
 		}
 	}
@@ -961,7 +999,7 @@ func (s *Store) CreateInstitution(ctx context.Context, a Actor, title string, pe
 			}
 			return err
 		}
-		if err := setAdmins(ctx, t, x.ID, people, groups); err != nil {
+		if err := s.setAdmins(ctx, t, x.ID, people, groups); err != nil {
 			return err
 		}
 		return s.audit(ctx, t, a, InstitutionCreated, "", fmt.Sprintf("Created the institution %s.", quote(title)),
@@ -986,7 +1024,7 @@ func (s *Store) SetInstitutionAdmins(ctx context.Context, a Actor, id string, pe
 		if err != nil {
 			return err
 		}
-		if err := setAdmins(ctx, t, id, people, groups); err != nil {
+		if err := s.setAdmins(ctx, t, id, people, groups); err != nil {
 			return err
 		}
 		return s.audit(ctx, t, a, InstitutionAdmins, "", fmt.Sprintf("Changed the admins of the institution %s.", quote(title)),
@@ -1145,6 +1183,25 @@ func (s *Store) DeleteInstitution(ctx context.Context, a Actor, id string) error
 			millis(s.now()), id); err != nil {
 			return err
 		}
+		var teams []string
+		if err := each(ctx, t, func(scan func(...any) error) error {
+			var tid string
+			if err := scan(&tid); err != nil {
+				return err
+			}
+			teams = append(teams, tid)
+			return nil
+		}, `SELECT id FROM teams WHERE institution_id = ?`, id); err != nil {
+			return err
+		}
+		for _, tid := range teams {
+			if err := teamLeftInstitution(ctx, t, tid, id, millis(s.now())); err != nil {
+				return err
+			}
+		}
+		if err := sponsorsLeft(ctx, t, Sponsor{Kind: SponsorInstitution, ID: id}); err != nil {
+			return err
+		}
 		if _, err := t.ExecContext(ctx, `UPDATE teams SET institution_id = '' WHERE institution_id = ?`, id); err != nil {
 			return err
 		}
@@ -1183,6 +1240,9 @@ func (s *Store) DecideInstitutionRequest(ctx context.Context, a Actor, instituti
 			ON CONFLICT (team_id, from_ms) DO UPDATE SET institution_id = excluded.institution_id, to_ms = 0`, teamID, institutionID, now); err != nil {
 			return err
 		}
+		if err := teamJoinedInstitution(ctx, t, teamID, institutionID, now); err != nil {
+			return err
+		}
 		return s.audit(ctx, t, a, InstitutionJoined, "", fmt.Sprintf("Took the team %s into the institution %s.", quote(title), quote(name)), f)
 	})
 }
@@ -1196,6 +1256,9 @@ func (s *Store) LeaveInstitution(ctx context.Context, a Actor, teamID, instituti
 			return err
 		}
 		if _, err := t.ExecContext(ctx, `UPDATE team_institution_history SET to_ms = ? WHERE team_id = ? AND to_ms = 0`, millis(s.now()), teamID); err != nil {
+			return err
+		}
+		if err := teamLeftInstitution(ctx, t, teamID, institutionID, millis(s.now())); err != nil {
 			return err
 		}
 		var title, name string

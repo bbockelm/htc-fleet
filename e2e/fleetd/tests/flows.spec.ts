@@ -101,7 +101,7 @@ test('a machine of an outsider waits for staff', async ({ page, demo, browser })
   const host = demo.host('garage');
   await signIn(page, demo, 'otto');
   await authorize(page, host, 'Ask staff to approve');
-  await expect(page.getByText('This machine needs staff approval.')).toBeVisible();
+  await expect(page.getByText('This machine needs approval.')).toBeVisible();
   await page.getByRole('link', { name: 'See the machine' }).click();
   await expect(page.getByText('Awaiting approval')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Withdraw' })).toBeVisible();

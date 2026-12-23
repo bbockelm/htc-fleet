@@ -309,6 +309,14 @@ type webMachineInfo struct {
 	Distress []webDistress `json:"distress"`
 	Profiles []string      `json:"profiles,omitempty"` // for staff
 	Staff    bool          `json:"staff"`
+	// Asked is the team or institution asked to approve a machine that
+	// waits; nil for staff.
+	Asked *webSponsor `json:"asked"`
+	// Sponsors are the teams and institutions that vouched for it, or hold
+	// it now.
+	Sponsors []webSponsor `json:"sponsors"`
+	// SponsorOptions are what its owner may ask while it waits.
+	SponsorOptions []webSponsorOption `json:"sponsor_options"`
 	// AutoUpdate is set for a machine that installs the packages of updates
 	// itself once it is let.
 	AutoUpdate *webAutoUpdate `json:"auto_update,omitempty"`
@@ -355,6 +363,9 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 	out := &webMachineInfo{webHost: s.summary(h, names, who, q), Principal: h.Owner, Key: h.Thumbprint, Fingerprint: release.Fingerprint(pub), SourceIP: h.SourceIP,
 		Suspended: h.Suspended, RevokedAt: timeOrNil(h.RevokedAt), Machine: h.Machine, Components: []api.ComponentStatus{},
 		Settings: []webSetting{}, Rendered: []webRendered{}, PoolTokens: []webPoolToken{}, Events: []webEvent{}, Distress: []webDistress{}, Staff: q.staff}
+	if err := s.machineSponsors(ctx, q, out); err != nil {
+		return nil, err
+	}
 	if installsPackages(h) && h.State != store.StateRevoked {
 		out.AutoUpdate = &webAutoUpdate{On: h.AutoUpdate, Blocked: h.Status != nil && h.Status.SelfUpdate == api.SelfUpdateOff,
 			Local: h.Status != nil && h.Status.SelfUpdate == api.SelfUpdatePackageLocal}

@@ -124,8 +124,13 @@ type webSessionInfo struct {
 	Mac *webMacPackage `json:"mac,omitempty"`
 	// Windows is the installation of Windows PCs. Only staff are told of one
 	// whose MSI is not signed.
-	Windows  *webWindows `json:"windows,omitempty"`
-	Awaiting int         `json:"awaiting,omitempty"` // for staff
+	Windows *webWindows `json:"windows,omitempty"`
+	// Awaiting counts the machines that wait for the person's approval.
+	Awaiting int `json:"awaiting,omitempty"`
+	// Approves says that the person approves machines for a team or
+	// institution; Admin that they are an admin of an institution.
+	Approves bool `json:"approves,omitempty"`
+	Admin    bool `json:"admin,omitempty"`
 	// PublicBoard says that the public leaderboard is on.
 	PublicBoard bool `json:"public_board,omitempty"`
 	// Apps says that people may connect apps that read as them.
@@ -215,13 +220,11 @@ func (s *Server) webSession(w http.ResponseWriter, r *http.Request, q *request) 
 			}
 		}
 	}
-	if q.staff {
-		waiting, err := s.store.HostsAwaiting(r.Context(), s.cfg.Enrollment.ApprovalLifetime.D())
-		if err != nil {
+	if q.session != nil {
+		if err := s.sessionRoles(r.Context(), q, &out); err != nil {
 			s.webFail(w, r, err)
 			return
 		}
-		out.Awaiting = len(waiting)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -402,7 +405,7 @@ func owners(hosts []*store.Host) []string {
 	return out
 }
 
-// webWaiting is a machine that waits for staff.
+// webWaiting is a machine that waits for approval.
 type webWaiting struct {
 	ID        string      `json:"id"`
 	Label     string      `json:"label"`
@@ -415,30 +418,150 @@ type webWaiting struct {
 	// Thumbprint is the machine's key, which first asked at FirstSeen.
 	Thumbprint string     `json:"thumbprint"`
 	FirstSeen  *time.Time `json:"first_seen"`
+	// AskedAt is when it began to wait; Sponsor the team or institution
+	// asked to approve it, if one was.
+	AskedAt time.Time   `json:"asked_at"`
+	Sponsor *webSponsor `json:"sponsor"`
+}
+
+// webSponsored is an approved machine that a team or institution vouched
+// for.
+type webSponsored struct {
+	ID       string       `json:"id"`
+	Label    string       `json:"label"`
+	Owner    string       `json:"owner"`
+	Sponsors []webSponsor `json:"sponsors"`
+	Team     *webRef      `json:"team"`
 }
 
 func (s *Server) webApprovals(w http.ResponseWriter, r *http.Request, q *request) {
-	out, err := s.awaiting(r.Context(), q)
+	ctx := r.Context()
+	scopes, err := s.approverScopes(ctx, q)
 	if err != nil {
 		s.webFail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"machines": out})
+	if !q.staff && len(scopes) == 0 {
+		s.refused(r, q.actor(), store.AccessRefused, "", "approvers_only", "Only staff and approvers can do this.")
+		webError(w, http.StatusForbidden, "approvers_only", "Only staff, and those who approve machines for a team or institution, can see this page.")
+		return
+	}
+	out, err := s.awaiting(ctx, q)
+	var sponsored []webSponsored
+	if err == nil {
+		sponsored, err = s.sponsored(ctx, scopes)
+	}
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"machines": out, "sponsored": sponsored})
 }
 
-// awaiting are the machines that wait for staff, for staff.
-func (s *Server) awaiting(ctx context.Context, q *request) ([]webWaiting, error) {
+// sponsored are the approved machines that scopes vouched for, or hold now.
+func (s *Server) sponsored(ctx context.Context, scopes []store.Sponsor) ([]webSponsored, error) {
+	hosts, err := s.store.HostsSponsoredBy(ctx, scopes)
+	var titles *scopeTitles
+	if err == nil {
+		titles, err = s.scopeTitles(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]webSponsored, 0, len(hosts))
+	for _, h := range hosts {
+		held, err := s.store.MachineSponsors(ctx, h.ID)
+		if err != nil {
+			return nil, err
+		}
+		m, err := s.store.MachineTeam(ctx, h.ID)
+		if err != nil {
+			return nil, err
+		}
+		v := webSponsored{ID: h.ID, Label: h.Label, Owner: display(h.OwnerName, "somebody"), Sponsors: []webSponsor{}}
+		for _, sp := range held {
+			v.Sponsors = append(v.Sponsors, *titles.ref(sp))
+		}
+		if m.TeamID != "" {
+			v.Team = &webRef{ID: m.TeamID, Title: titles.teams[m.TeamID]}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// sessionRoles tells the person what they may approve and appoint.
+func (s *Server) sessionRoles(ctx context.Context, q *request, out *webSessionInfo) error {
+	scopes, err := s.approverScopes(ctx, q)
+	if err != nil {
+		return err
+	}
+	out.Approves = len(scopes) > 0
+	insts, err := s.store.Institutions(ctx)
+	if err != nil {
+		return err
+	}
+	admin, err := s.adminOf(ctx, q, insts)
+	if err != nil {
+		return err
+	}
+	out.Admin = len(admin) > 0
+	if q.staff || out.Approves {
+		waiting, err := s.awaitingHosts(ctx, q, scopes)
+		if err != nil {
+			return err
+		}
+		out.Awaiting = len(waiting)
+	}
+	return nil
+}
+
+// awaitingHosts are the machines that wait for q's approval: all of them for
+// staff, else those that a team or institution q approves for was asked to
+// approve.
+func (s *Server) awaitingHosts(ctx context.Context, q *request, scopes []store.Sponsor) ([]*store.Host, error) {
 	hosts, err := s.store.HostsAwaiting(ctx, s.cfg.Enrollment.ApprovalLifetime.D())
+	if err != nil || q.staff {
+		return hosts, err
+	}
+	titles, err := s.scopeTitles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(hosts, func(h *store.Host) bool { return !store.Covers(scopes, h.Sponsor, titles.institutionOf) }), nil
+}
+
+// awaiting are the machines that wait for q's approval.
+func (s *Server) awaiting(ctx context.Context, q *request) ([]webWaiting, error) {
+	var scopes []store.Sponsor
+	var err error
+	if !q.staff {
+		if scopes, err = s.approverScopes(ctx, q); err != nil {
+			return nil, err
+		}
+	}
+	hosts, err := s.awaitingHosts(ctx, q, scopes)
 	var who people
+	var titles *scopeTitles
 	if err == nil {
 		who, err = s.people(ctx, owners(hosts)...)
+	}
+	if err == nil {
+		titles, err = s.scopeTitles(ctx)
 	}
 	if err != nil {
 		return nil, err
 	}
 	out := make([]webWaiting, len(hosts))
 	for i, h := range hosts {
-		out[i] = webWaiting{h.ID, h.Label, display(h.OwnerName, h.Owner), h.Owner, who.show(q, h.Owner, h.OwnerName), h.Machine, h.SourceIP, h.CreatedAt, h.Thumbprint, nil}
+		out[i] = webWaiting{ID: h.ID, Label: h.Label, Owner: display(h.OwnerName, h.Owner), Principal: h.Owner,
+			OwnerWho: who.show(q, h.Owner, h.OwnerName), Machine: h.Machine, SourceIP: h.SourceIP, CreatedAt: h.CreatedAt,
+			Thumbprint: h.Thumbprint, AskedAt: h.AskedAt, Sponsor: titles.ref(h.Sponsor)}
+		if !q.staff {
+			// Approvers see what staff see of the machine, but only the
+			// owner's name.
+			out[i].Owner, out[i].Principal, out[i].SourceIP = display(h.OwnerName, "somebody"), "", ""
+		}
 		c, err := s.store.ContactOf(ctx, h.Thumbprint)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
@@ -457,17 +580,44 @@ func (s *Server) webDecideApproval(w http.ResponseWriter, r *http.Request, q *re
 	if !webRead(w, r, &in) {
 		return
 	}
-	var err error
+	ctx := r.Context()
+	if !s.loadMachine(w, r, q, r.PathValue("id")) {
+		return
+	}
+	var scopes []store.Sponsor
+	titles, err := s.scopeTitles(ctx)
+	if err == nil && !q.staff {
+		scopes, err = s.approverScopes(ctx, q)
+	}
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	basis := basisFor(q, scopes, q.host.Sponsor, titles.institutionOf)
+	if basis == "" {
+		s.refused(r, q.actor(), store.AccessRefused, q.host.ID, "not_approver", "Only staff, or those who approve for the team or institution asked, can decide.")
+		noMachine(w)
+		return
+	}
 	switch {
+	case !in.Approve && q.staff:
+		err = s.store.Deny(ctx, q.actor(), q.host.ID)
 	case !in.Approve:
-		err = s.store.Deny(r.Context(), q.actor(), q.host.ID)
+		err = s.store.DenyAsked(ctx, q.actor(), q.host.ID, q.host.Sponsor)
 	case s.lapsed(q.host):
 		webError(w, http.StatusConflict, "lapsed", "The approval period for this machine has expired.")
 		return
 	default:
-		err = s.store.ApproveHost(r.Context(), q.actor(), q.host.ID, s.cfg.Enrollment.ApprovalLifetime.D())
+		err = s.store.ApproveHostAs(ctx, q.actor(), q.host.ID, s.cfg.Enrollment.ApprovalLifetime.D(), basis, q.host.Sponsor)
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, store.ErrState):
+		webError(w, http.StatusConflict, "state", "The machine no longer waits for this approval. Reload the page.")
+		return
+	case errors.Is(err, store.ErrNotMember):
+		webError(w, http.StatusConflict, "not_member", "The machine's owner is no longer in the team or institution asked. They can ask again.")
+		return
+	case err != nil:
 		s.webFail(w, r, err)
 		return
 	}
@@ -486,6 +636,9 @@ type webEnrollmentInfo struct {
 	// State is "open", "expired", "refused", "awaiting", "joined" or "revoked".
 	State     string `json:"state"`
 	MachineID string `json:"machine_id,omitempty"` // if this person may see it
+	// Sponsors are the teams and institutions that the person may ask to
+	// approve the machine, while the request is open.
+	Sponsors []webSponsorOption `json:"sponsors"`
 }
 
 // findEnrollment finds the request that shows a code, and its host if it has
@@ -545,15 +698,28 @@ func (s *Server) enrollment(w http.ResponseWriter, r *http.Request, q *request) 
 }
 
 func (s *Server) webEnrollment(w http.ResponseWriter, r *http.Request, q *request) {
-	if e, _ := s.enrollment(w, r, q); e != nil {
-		writeJSON(w, http.StatusOK, e)
+	e, _ := s.enrollment(w, r, q)
+	if e == nil {
+		return
 	}
+	e.Sponsors = []webSponsorOption{}
+	if e.State == "open" {
+		var err error
+		if e.Sponsors, err = s.sponsorOptions(r.Context(), q); err != nil {
+			s.webFail(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, e)
 }
 
 func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *request) {
 	var in struct {
 		Accept bool   `json:"accept"`
 		Label  string `json:"label"`
+		// Sponsor is the team or institution asked to approve it; nil for
+		// staff.
+		Sponsor *webSponsor `json:"sponsor"`
 	}
 	if !webRead(w, r, &in) {
 		return
@@ -578,12 +744,25 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 		s.webFail(w, r, err)
 		return
 	}
+	sp := readSponsor(in.Sponsor)
 	basis := ""
 	switch {
 	case q.grant != nil:
 		basis = store.BasisGrant
 	case q.mayEnroll:
 		basis = store.BasisCode
+	case !sp.IsZero():
+		scopes, err := s.approverScopes(r.Context(), q)
+		var titles *scopeTitles
+		if err == nil {
+			titles, err = s.scopeTitles(r.Context())
+		}
+		if err != nil {
+			s.webFail(w, r, err)
+			return
+		}
+		// The owner approves for what they ask.
+		basis = basisFor(&request{session: q.session}, scopes, sp, titles.institutionOf)
 	}
 	label := cleanText(in.Label, maxLabel)
 	if label == "" {
@@ -593,9 +772,12 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 		label = "unnamed machine"
 	}
 	h, err := s.answer(r.Context(), q.actor(), info.Code, e, func(ctx context.Context) (*store.Host, error) {
-		return s.store.Claim(ctx, q.actor(), e, label, s.profileOfNew(s.snapshot(), &e.Machine), basis)
+		return s.store.ClaimFor(ctx, q.actor(), e, label, s.profileOfNew(s.snapshot(), &e.Machine), basis, sp)
 	})
 	switch {
+	case errors.Is(err, store.ErrNotMember), errors.Is(err, store.ErrInvalid):
+		s.sponsorError(w, r, err)
+		return
 	case notOpen(err):
 		webError(w, http.StatusConflict, "closed", "This request is no longer open. Reload the page.")
 		return
@@ -610,7 +792,9 @@ func (s *Server) webDecideEnrollment(w http.ResponseWriter, r *http.Request, q *
 	state := "joined"
 	if h.State == store.StateAwaiting {
 		state = "awaiting"
-		s.notifyWaiting(h)
+		if sp.IsZero() {
+			s.notifyWaiting(h) // staff are asked
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"state": state, "machine_id": h.ID})
 }

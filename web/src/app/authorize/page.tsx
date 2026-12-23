@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { MachineFactsList } from '@/components/MachineFactsList';
+import { SponsorPicker, sponsorOf } from '@/components/Sponsors';
 import { Ago, Card, ErrorText, Loaded, Notice, Page, SignedElsewhere } from '@/components/ui';
 import { api, type Enrollment } from '@/lib/api';
 import { useChange, useSession } from '@/lib/hooks';
@@ -31,7 +32,9 @@ const closed: Record<string, string> = {
 function Request({ request: r }: { request: Enrollment }) {
   const session = useSession().data;
   const [label, setLabel] = useState(r.machine.hostname);
-  const decide = useChange((accept: boolean) => api.decideEnrollment(r.code, accept, label));
+  const [sponsorKey, setSponsorKey] = useState('');
+  const sponsor = session?.may_enroll ? null : sponsorOf(r.sponsors, sponsorKey);
+  const decide = useChange((accept: boolean) => api.decideEnrollment(r.code, accept, label, sponsor));
   const seen = (
     <MachineFactsList
       machine={r.machine}
@@ -43,9 +46,9 @@ function Request({ request: r }: { request: Enrollment }) {
   );
   if (r.state === 'joined' || r.state === 'awaiting') {
     return (
-      <Notice tone={r.state === 'joined' ? 'good' : 'busy'} title={r.state === 'joined' ? 'The machine is authorized.' : 'This machine needs staff approval.'}>
+      <Notice tone={r.state === 'joined' ? 'good' : 'busy'} title={r.state === 'joined' ? 'The machine is authorized.' : 'This machine needs approval.'}>
         <p className="mb-2">
-          {r.state === 'joined' ? 'It will connect within a few seconds.' : 'Leave it on. It connects once staff approve it; you do not need to come back here.'}
+          {r.state === 'joined' ? 'It will connect within a few seconds.' : 'Leave it on. It connects once it is approved; you do not need to come back here.'}
         </p>
         {r.machine_id && (
           <Link href={`/machines/${r.machine_id}`} prefetch={false} className="underline">
@@ -86,11 +89,20 @@ function Request({ request: r }: { request: Enrollment }) {
             the machine.
           </p>
           <SignedElsewhere />
-          {session && !session.may_enroll && <Notice tone="busy">You are not in a group that may add machines, so staff must approve this one.</Notice>}
+          {session && !session.may_enroll && (
+            <>
+              <Notice tone="busy">
+                {r.sponsors.length > 0
+                  ? 'You are not in a group that may add machines, so staff, or a team or institution you belong to, must approve this one.'
+                  : 'You are not in a group that may add machines, so staff must approve this one.'}
+              </Notice>
+              {r.sponsors.length > 0 && <SponsorPicker id="enroll" options={r.sponsors} value={sponsorKey} onChange={setSponsorKey} />}
+            </>
+          )}
           <ErrorText error={decide.error} />
           <div className="flex flex-wrap gap-2">
             <button type="submit" className="btn btn-primary" disabled={decide.isPending}>
-              {session?.may_enroll ? 'Authorize' : 'Ask staff to approve'}
+              {session?.may_enroll || sponsor?.approves ? 'Authorize' : sponsor ? `Ask ${sponsor.title} to approve` : 'Ask staff to approve'}
             </button>
             <button type="button" className="btn" disabled={decide.isPending} onClick={() => decide.mutate(false)}>
               This is not my machine

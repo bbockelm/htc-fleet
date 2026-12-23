@@ -19,12 +19,22 @@ const mine: [string, string][] = [
 const staff: [string, string][] = [
   ['/fleet', 'Fleet'],
   ['/approvals', 'Approvals'],
+  ['/approvers', 'Approvers'],
   ['/lists', 'Machine lists'],
   ['/grants', 'Grants'],
   ['/register', 'Register a key'],
   ['/configuration', 'Configuration'],
   ['/audit', 'Audit log'],
 ];
+
+// approving are the pages of those who approve machines for a team or
+// institution, and of an institution's admins, who are not staff.
+const approving = (s: Session): [string, string][] => [
+  ...(s.approves ? ([['/approvals', 'Approvals']] as [string, string][]) : []),
+  ...(s.admin ? ([['/approvers', 'Approvers']] as [string, string][]) : []),
+];
+
+const under = (path: string, href: string) => path === href || path.startsWith(href + '/');
 
 // safeReturn keeps a path on this site.
 function safeReturn(path: string | null): string {
@@ -59,7 +69,7 @@ function Shell({ path, children }: { path: string; children: React.ReactNode }) 
         if (!s.signed_in) {
           return <SignIn session={s} returnTo={path + (search.size > 0 ? '?' + search : '')} />;
         }
-        const refused = !s.staff && staff.some(([href]) => path === href || path.startsWith(href + '/'));
+        const refused = !s.staff && staff.some(([href]) => under(path, href)) && !approving(s).some(([href]) => under(path, href));
         return (
           <Frame session={s} path={path}>
             {refused ? (
@@ -116,11 +126,18 @@ function Frame({ session, path, children }: { session: Session; path: string; ch
       >
         <p className="hidden px-3 pt-2 pb-4 text-lg font-semibold text-white md:block">Fleet</p>
         <ul className="space-y-1">{mine.filter(([href]) => href !== '/apps' || session.apps).map(item)}</ul>
-        {session.staff && (
+        {session.staff ? (
           <>
             <p className="px-3 pt-5 pb-1 text-xs font-semibold text-ink-300">Staff</p>
             <ul className="space-y-1">{staff.map(item)}</ul>
           </>
+        ) : (
+          approving(session).length > 0 && (
+            <>
+              <p className="px-3 pt-5 pb-1 text-xs font-semibold text-ink-300">Approving</p>
+              <ul className="space-y-1">{approving(session).map(item)}</ul>
+            </>
+          )
         )}
         <div className="mt-6 space-y-2 border-t border-ink-700 px-3 pt-3 md:mt-auto">
           <Link

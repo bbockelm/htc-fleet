@@ -189,7 +189,10 @@ func (d *Database) DirectoryKeys() ([]string, error) {
 // Enrollment is about machines nobody has authorized yet.
 type Enrollment struct {
 	Comment
-	ApprovalLifetime Duration `json:"approval_lifetime"` // how long a claim waits for staff
+	ApprovalLifetime Duration `json:"approval_lifetime"` // how long a claim waits for approval
+	// MaxAppointment is the longest that admins and approvers are appointed
+	// for at once.
+	MaxAppointment Duration `json:"max_appointment"`
 }
 
 // Audit is how much is kept of the audit log and of machines' audit trails.
@@ -352,6 +355,7 @@ func (c *Config) Finish() error {
 	setDefault(&c.PoolTokens.Identity, "{host}@"+c.PoolTokens.TrustDomain)
 	setDefault(&c.PoolTokens.Lifetime, Duration(4*time.Hour))
 	setDefault(&c.Enrollment.ApprovalLifetime, Duration(14*24*time.Hour))
+	setDefault(&c.Enrollment.MaxAppointment, Duration(365*24*time.Hour))
 	setDefault(&c.MCP.AppIdle, Duration(14*24*time.Hour))
 	setDefault(&c.MCP.AppLifetime, Duration(90*24*time.Hour))
 	const day = 24 * time.Hour
@@ -601,6 +605,9 @@ func (c *Config) checkRest() error {
 	}
 	if c.Enrollment.ApprovalLifetime <= 0 {
 		errs = append(errs, errors.New(n("enrollment.approval_lifetime")+" must be positive"))
+	}
+	if c.Enrollment.MaxAppointment <= 0 {
+		errs = append(errs, errors.New(n("enrollment.max_appointment")+" must be positive"))
 	}
 	a, l := c.Audit, c.Logs
 	if a.KeepRoutine.D() < time.Hour || a.KeepPeople.D() < time.Hour || a.KeepMachines.D() < time.Hour || l.Keep.D() < time.Hour {

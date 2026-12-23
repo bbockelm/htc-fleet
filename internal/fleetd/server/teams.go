@@ -636,6 +636,9 @@ func (s *Server) webMachineTeam(w http.ResponseWriter, r *http.Request, q *reque
 	case errors.As(err, &soon):
 		webError(w, http.StatusConflict, "too_soon", "A machine's team can change once every 7 days. This one can change again after "+
 			soon.Until.UTC().Format("2 Jan 2006 15:04 UTC")+".")
+	case errors.Is(err, store.ErrSponsored):
+		webError(w, http.StatusConflict, "sponsored", "A team or institution approved this machine, so only staff can move it out. "+
+			"Unenroll it to have it approved again.")
 	case errors.Is(err, store.ErrNotMember):
 		// The same for a team that is not there, or that is hidden.
 		webError(w, http.StatusConflict, "not_member", "The machine's owner is not in that team.")

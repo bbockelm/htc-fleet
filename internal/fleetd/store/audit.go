@@ -55,6 +55,11 @@ var (
 	MachineValues     = Event{"fleet.machine.values", "changed values", false, Success}
 	SettingTested     = Event{"fleet.machine.tested", "tested a setting from the service", true, Success}
 
+	MachineUnenrolled   = Event{"fleet.machine.unenrolled", "unenrolled the machine", false, Success}
+	MachineSponsorAsked = Event{"fleet.machine.sponsor", "asked a team or institution to approve the machine", false, Success}
+	AppointmentMade     = Event{"fleet.appointment.made", "appointed an admin or approver", false, Success}
+	AppointmentEnded    = Event{"fleet.appointment.ended", "ended an appointment", false, Success}
+
 	MachineAutoUpdateOn  = Event{"fleet.machine.auto_update_on", "let the machine update itself", false, Success}
 	MachineAutoUpdateOff = Event{"fleet.machine.auto_update_off", "stopped the machine from updating itself", false, Success}
 
@@ -137,6 +142,7 @@ var (
 // Events are all of them, in the order in which people see them.
 var Events = []Event{
 	MachineRequested, MachineAuthorized, MachineRefused, MachineRegistered, MachineApproved, MachineDenied, MachineLapsed, MachineRevoked,
+	MachineUnenrolled, MachineSponsorAsked,
 	MachineRenamed, MachineSuspended, MachineResumed, MachineAutoUpdateOn, MachineAutoUpdateOff, MachineProfile, MachineValues, SettingTested,
 	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn, EnrollGranted, EnrollGrantChanged, EnrollGrantWithdrawn,
 	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused,
@@ -146,7 +152,7 @@ var Events = []Event{
 	TeamCreated, TeamShown, TeamHidden, TeamAsked, TeamWithdrawn, TeamJoined, TeamDeclined, TeamLeft, TeamRemoved, TeamLead, TeamRenamed, TeamDeleted,
 	MachineTeamChanged,
 	InstitutionCreated, InstitutionAdmins, InstitutionAsked, InstitutionJoined, InstitutionDeclined, InstitutionLeft, InstitutionWithdrawn,
-	InstitutionRenamed, InstitutionDeleted,
+	InstitutionRenamed, InstitutionDeleted, AppointmentMade, AppointmentEnded,
 	BoardNamed, BoardHidden, BoardShown,
 }
 

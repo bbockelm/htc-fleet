@@ -203,7 +203,7 @@ func (h *Host) ApprovalEnds(lifetime time.Duration) time.Time {
 	if h.State != StateAwaiting {
 		return time.Time{}
 	}
-	return h.CreatedAt.Add(lifetime)
+	return h.AskedAt.Add(lifetime)
 }
 
 // ApproveRequest marks a request as approved.
@@ -244,8 +244,21 @@ const maxAwaitingPerOwner = 20
 // staff. The caller records the answer to the request in the same
 // transaction.
 func (s *Store) Claim(ctx context.Context, a Actor, e *Enrollment, label, profile, basis string) (*Host, error) {
+	return s.ClaimFor(ctx, a, e, label, profile, basis, Sponsor{})
+}
+
+// ClaimFor is Claim, for a machine that sp vouches for, or asks to; the zero
+// Sponsor is none. With a basis the machine is approved, else it waits. It
+// returns ErrNotMember if a may not ask sp.
+func (s *Store) ClaimFor(ctx context.Context, a Actor, e *Enrollment, label, profile, basis string, sp Sponsor) (*Host, error) {
+	if !sp.valid() {
+		return nil, ErrInvalid
+	}
 	var h *Host
 	err := s.tx(ctx, func(t *sql.Tx) error {
+		if _, err := mayAsk(ctx, t, a.Principal, sp); err != nil {
+			return err
+		}
 		state, event := StateActive, MachineAuthorized
 		if basis == "" {
 			state, event = StateAwaiting, MachineRequested
@@ -263,12 +276,21 @@ func (s *Store) Claim(ctx context.Context, a Actor, e *Enrollment, label, profil
 		if err != nil {
 			return err
 		}
-		if err := s.audit(ctx, t, a, event, id, "It called itself "+quote(e.Machine.Hostname)+", from "+e.SourceIP+".",
-			Fields{"Name": label, "Hostname": e.Machine.Hostname, "Address": e.SourceIP, "Key": e.ClientID, "Profile": profile, "Basis": basis}); err != nil {
+		if _, err := t.ExecContext(ctx, `UPDATE hosts SET sponsor_kind = ?, sponsor_id = ? WHERE id = ?`, sp.Kind, sp.ID, id); err != nil {
+			return err
+		}
+		f := Fields{"Name": label, "Hostname": e.Machine.Hostname, "Address": e.SourceIP, "Key": e.ClientID, "Profile": profile, "Basis": basis}
+		if !sp.IsZero() {
+			f["Sponsor"], f["SponsorID"] = sp.Kind, sp.ID
+		}
+		if err := s.audit(ctx, t, a, event, id, "It called itself "+quote(e.Machine.Hostname)+", from "+e.SourceIP+".", f); err != nil {
 			return err
 		}
 		h, err = hostBy(ctx, t, `id = ?`, id)
-		return err
+		if err != nil || state != StateActive {
+			return err
+		}
+		return s.sponsored(ctx, t, a, h, sp)
 	})
 	return h, err
 }
