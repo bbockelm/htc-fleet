@@ -148,7 +148,7 @@ func publicGroupsOf(t *testing.T, got publicBoardPage) string {
 
 // publicFleet has a team that is visible, in an institution; another that
 // is visible, in another institution; one that is not visible; and machines
-// in no team, of whom one person is off the board.
+// in no team.
 type publicFleet struct {
 	f                     *fleet
 	olive, mei, pat, hugo *browser
@@ -226,12 +226,10 @@ func newPublicFleet(t *testing.T, change ...func(*fleet)) *publicFleet {
 			t.Fatal(err)
 		}
 	}
-	// Olive and Hugo show their names, also on the public leaderboard, but
-	// staff took Hugo off the board.
+	// Olive and Hugo show their names, also on the public leaderboard.
 	p.olive.post("/me/leaderboard", map[string]any{"shown": true, "name": "Ollie", "public": true})
 	p.mei.post("/me/leaderboard", map[string]any{"shown": true, "name": "Mei M"})
 	p.hugo.post("/me/leaderboard", map[string]any{"shown": true, "name": "Hugo H", "public": true})
-	p.stan.post("/leaderboard/people", map[string]any{"person": p.hugo.who.Principal, "hidden": true})
 	return p
 }
 
@@ -256,14 +254,13 @@ func testPublicBoard(t *testing.T) {
 	f := p.f
 	got, raw := f.publicBoard("")
 	// Every visible team, also Small Lab, whose spares ran no jobs. Other is
-	// Quiet Team, which is not visible, and Pat's machine in no team; Hugo's
-	// is left out.
+	// Quiet Team, which is not visible, and Pat's and Hugo's machines in no
+	// team.
 	if s, want := publicGroupsOf(t, got), "1 Olive Lab of Example University 2/4 5 jobs 3 machines, 2 Small Lab of Tiny College 1/4 5 jobs 3 machines, "+
-		"- (other) 1/8 1 jobs 2 machines"; s != want {
+		"- (other) 2/9 2 jobs 3 machines"; s != want {
 		t.Errorf("teams:\n got %s\nwant %s", s, want)
 	}
-	// All machines but Hugo's.
-	if want := (publicTotals{Machines: 8, webContribution: webContribution{GPUHours: 4, CoreHours: 16, Hours: 5, OfferedHours: 7, Jobs: 11}}); got.Totals != want {
+	if want := (publicTotals{Machines: 9, webContribution: webContribution{GPUHours: 5, CoreHours: 17, Hours: 6, OfferedHours: 8, Jobs: 12}}); got.Totals != want {
 		t.Errorf("totals: %+v, want %+v", got.Totals, want)
 	}
 	if keys := strings.Join(keysOf(t, raw), " "); keys !=
@@ -271,7 +268,7 @@ func testPublicBoard(t *testing.T) {
 		t.Errorf("the members: %s", keys)
 	}
 	// Of Other, how many machines, and not what they are.
-	if !strings.Contains(raw, `"other":true,"machines":2,"products":[],"gpus":false`) {
+	if !strings.Contains(raw, `"other":true,"machines":3,"products":[],"gpus":false`) {
 		t.Errorf("other: %s", raw)
 	}
 	_, byCPU := f.publicBoard("unit=teams&by=cpu&period=all")
@@ -287,7 +284,7 @@ func testPublicBoard(t *testing.T) {
 	// Quiet Team is in Tiny College, but not visible: it is Other here too.
 	got, _ = f.publicBoard("unit=institutions")
 	if s, want := publicGroupsOf(t, got), "1 Example University 2/4 5 jobs 3 machines, 2 Tiny College 1/4 5 jobs 3 machines, "+
-		"- (other) 1/8 1 jobs 2 machines"; s != want {
+		"- (other) 2/9 2 jobs 3 machines"; s != want {
 		t.Errorf("institutions:\n got %s\nwant %s", s, want)
 	}
 	if !strings.Contains(insts, `"teams":1`) {
@@ -353,13 +350,12 @@ func near(a, b publicTotals) bool {
 }
 
 // The totals are what the entries add up to, Other too, by team and by
-// institution, in each period. A person whom staff took off the board counts
-// in their team, and not in no team.
+// institution, in each period.
 func TestPublicBoardTotals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newPublicFleet(t)
-		// Hugo puts his rig in Olive Lab; what it did in no team before is
-		// left out.
+		// Hugo puts his rig in Olive Lab; what it did in no team before stays
+		// in Other.
 		join(p.hugo, p.olive, p.lab)
 		rig := p.hosts[6]
 		p.hugo.post("/machines/"+rig.Token.HostID+"/team", map[string]any{"team": p.lab})
@@ -386,12 +382,12 @@ func TestPublicBoardTotals(t *testing.T) {
 				t.Errorf("%s: totals %+v, by team %+v", q, got.Totals, first)
 			}
 		}
-		// Hugo's rig counts in Olive Lab, and not otherwise.
+		// Hugo's rig counts in Olive Lab now, and in Other before.
 		for q, want := range map[string]string{
 			"unit=teams": "1 Olive Lab of Example University 2/6 12 jobs 4 machines, 2 Small Lab of Tiny College 1/4 5 jobs 3 machines, " +
-				"3 Lone Team 1/3 2 jobs 1 machines, - (other) 1/8 1 jobs 2 machines",
+				"3 Lone Team 1/3 2 jobs 1 machines, - (other) 2/9 2 jobs 2 machines",
 			"unit=institutions": "1 Example University 2/6 12 jobs 4 machines, 2 Tiny College 1/4 5 jobs 3 machines, " +
-				"- (other) 2/11 3 jobs 3 machines",
+				"- (other) 3/12 4 jobs 3 machines",
 		} {
 			if got, _ := p.f.publicBoard(q); publicGroupsOf(t, got) != want {
 				t.Errorf("%s:\n got %s\nwant %s", q, publicGroupsOf(t, got), want)

@@ -152,7 +152,6 @@ function People({ period, by, staff, choices }: { period: BoardPeriod; by: Board
               rank<Contributor>(),
               { key: 'name', head: 'Contributor', sort: (e) => (e.you ? '' : (e.name ?? '~')), cell: (e) => <Name entry={e} you={b.you} staff={staff} /> },
               ...figures<Contributor>(),
-              ...(staff ? [{ key: 'hide', head: '', cell: (e: Contributor) => e.person?.principal && <HideButton entry={e} /> }] : []),
             ]}
             filters={[machineFilter<Contributor>()]}
             words={(e) => [e.name ?? 'A contributor', ...(e.you ? ['you'] : []), ...(e.person ? [personText(e.person)] : [])]}
@@ -165,12 +164,7 @@ function People({ period, by, staff, choices }: { period: BoardPeriod; by: Board
             processor cores in use by jobs, times hours. Offered: hours the machines were ready for jobs, with or without one running; it is shown, not ranked.
             Jobs you send to your own machine count. People who have not chosen a name appear as “A contributor”.
           </HowTo>
-          {staff && (
-            <p className="text-[0.8125rem] text-muted">
-              Staff see who each person is, also those who have not chosen to show a name, and can hide an entry. A hidden entry has no rank, and only staff and
-              the person see it.
-            </p>
-          )}
+          {staff && <p className="text-[0.8125rem] text-muted">Staff see who each person is, also those who have not chosen to show a name.</p>}
           {(b.you.machines > 0 || b.entries.some((e) => e.you)) && <Appear key={`${b.you.shown} ${b.you.name}`} you={b.you} />}
         </>
       )}
@@ -191,21 +185,7 @@ function Name({ entry: e, you, staff }: { entry: Contributor; you: BoardSelf; st
         shown
       )}
       {staff && e.person && !e.you && <span className="text-xs text-muted">· {personText(e.person)}</span>}
-      {e.hidden && <Badge tone="busy">Hidden by staff</Badge>}
     </span>
-  );
-}
-
-function HideButton({ entry: e }: { entry: Contributor }) {
-  const hide = useChange(() => api.hideOnBoard(e.person?.principal ?? '', !e.hidden));
-  const who = e.name || (e.person ? personText(e.person) : 'this person');
-  return (
-    <>
-      <button type="button" className="btn" disabled={hide.isPending} aria-label={`${e.hidden ? 'Show' : 'Hide'} ${who}`} onClick={() => hide.mutate(undefined)}>
-        {e.hidden ? 'Show' : 'Hide'}
-      </button>
-      <ErrorText error={hide.error} />
-    </>
   );
 }
 
@@ -225,7 +205,6 @@ function Appear({ you }: { you: BoardSelf }) {
           save.mutate({ shown, name: name.trim() });
         }}
       >
-        {you.hidden && <p className="rounded-sm bg-busy-bg p-2 text-sm text-busy">Staff have taken you off the leaderboard. Others do not see you on it.</p>}
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"

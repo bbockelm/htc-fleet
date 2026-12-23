@@ -860,7 +860,6 @@ export interface Contributor extends Lent, Contribution {
   you: boolean;
   name?: string;
   person?: Person;
-  hidden?: boolean;
 }
 
 // BoardSelf is how the person who reads the leaderboard appears on it.
@@ -869,7 +868,6 @@ export interface BoardSelf {
   name: string;
   // public is not used: the public leaderboard shows no person.
   public: boolean;
-  hidden: boolean;
   machines: number;
 }
 
@@ -1168,7 +1166,6 @@ export const api = {
     call<{ days: Record<string, ActivityBucket[]> }>('POST', '/fleet/activity/days', { hosts, offset: clockOffset() }).then((r) => r.days),
   peopleBoard: (period: BoardPeriod, by: BoardBy) => call<PeopleBoard>('GET', `/leaderboard?period=${period}&by=${by}`),
   setBoardName: (shown: boolean, name: string, publicToo: boolean) => call('POST', '/me/leaderboard', { shown, name, public: publicToo }),
-  hideOnBoard: (person: string, hidden: boolean) => call('POST', '/leaderboard/people', { person, hidden }),
   board: (unit: BoardUnit, period: BoardPeriod, by: BoardBy) => call<Board>('GET', `/leaderboard/teams?unit=${unit}&period=${period}&by=${by}`),
   boardHours: (by: BoardBy, unit: BoardUnit = 'teams') => call<BoardChart>('GET', `/leaderboard/hours?by=${by}&unit=${unit}`),
   publicBoardHours: (by: BoardBy, unit: BoardUnit = 'teams') => call<BoardChart>('GET', `/public/leaderboard/hours?by=${by}&unit=${unit}`),

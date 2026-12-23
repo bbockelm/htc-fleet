@@ -118,7 +118,6 @@ var rules = map[string]access{
 	"POST /web/v1/institutions/{inst}/decide": signedIn,
 	"POST /web/v1/institutions/{inst}/remove": signedIn,
 	"GET /web/v1/leaderboard":                 signedIn,
-	"POST /web/v1/leaderboard/people":         staffOnly,
 	"POST /web/v1/me/leaderboard":             signedIn,
 	"GET /web/v1/leaderboard/teams":           signedIn,
 	"GET /web/v1/leaderboard/hours":           signedIn,
