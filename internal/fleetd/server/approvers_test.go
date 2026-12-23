@@ -39,8 +39,8 @@ type sponsorFleet struct {
 	chen, solo, uw             string
 }
 
-func newSponsorFleet(t *testing.T) *sponsorFleet {
-	f := newFleet(t)
+func newSponsorFleet(t *testing.T, change ...func(*fleet)) *sponsorFleet {
+	f := newFleet(t, change...)
 	x := &sponsorFleet{f: f, stan: f.staff(), mei: f.signIn("mei"), olive: f.signIn("olive"), ana: f.signIn("ana"), pat: f.signIn("pat"), dan: f.signIn("dan")}
 	x.chen = x.mei.createTeam("Chen Lab")
 	x.solo = x.mei.createTeam("Solo")

@@ -360,6 +360,9 @@ export interface Machine extends MachineSummary {
   // whether it does, as chosen here, and whether its own settings forbid that
   // or turn it on.
   auto_update?: { on: boolean; blocked: boolean; local: boolean };
+  // may_update_now says that the person may have the update offered to the
+  // machine now, out of its turn.
+  may_update_now: boolean;
   // asked is the team or institution asked to approve a machine that waits;
   // null for staff.
   asked: Sponsor | null;
@@ -1087,6 +1090,7 @@ export const api = {
   revoke: (m: string) => call('POST', `/machines/${id(m)}/revoke`),
   suspend: (m: string, suspended: boolean) => call('POST', `/machines/${id(m)}/suspended`, { suspended }),
   setAutoUpdate: (m: string, on: boolean) => call('POST', `/machines/${id(m)}/auto-update`, { on }),
+  updateNow: (m: string) => call('POST', `/machines/${id(m)}/update-now`),
   previewProfile: (m: string, profile: string) => call<ProfileChange>('GET', `/machines/${id(m)}/profile?profile=${id(profile)}`),
   setProfile: (m: string, profile: string, remove: string[]) => call('POST', `/machines/${id(m)}/profile`, { profile, remove }),
   enrollment: (code: string) => call<Enrollment>('GET', `/enrollments/${id(code)}`),

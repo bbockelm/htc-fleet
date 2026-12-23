@@ -75,6 +75,7 @@ var rules = map[string]access{
 	"POST /web/v1/machines/{id}/revoke":       ownerOrStaff,
 	"POST /web/v1/machines/{id}/suspended":    staffOnly,
 	"POST /web/v1/machines/{id}/auto-update":  ownerOrStaff,
+	"POST /web/v1/machines/{id}/update-now":   ownerOrStaff,
 	"GET /web/v1/machines/{id}/profile":       staffOnly,
 	"POST /web/v1/machines/{id}/profile":      staffOnly,
 	"GET /web/v1/fleet":                       staffOnly,

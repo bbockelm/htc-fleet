@@ -62,6 +62,7 @@ var (
 
 	MachineAutoUpdateOn  = Event{"fleet.machine.auto_update_on", "let the machine update itself", false, Success}
 	MachineAutoUpdateOff = Event{"fleet.machine.auto_update_off", "stopped the machine from updating itself", false, Success}
+	MachineUpdateNow     = Event{"fleet.machine.update_now", "offered the machine the update of htc-zygote out of its turn", false, Success}
 
 	ApprovalCreated      = Event{"fleet.approval.created", "approved a list of machines", false, Success}
 	ApprovalWithdrawn    = Event{"fleet.approval.withdrawn", "withdrew a list of machines", false, Success}
@@ -143,7 +144,7 @@ var (
 var Events = []Event{
 	MachineRequested, MachineAuthorized, MachineRefused, MachineRegistered, MachineApproved, MachineDenied, MachineLapsed, MachineRevoked,
 	MachineUnenrolled, MachineSponsorAsked,
-	MachineRenamed, MachineSuspended, MachineResumed, MachineAutoUpdateOn, MachineAutoUpdateOff, MachineProfile, MachineValues, SettingTested,
+	MachineRenamed, MachineSuspended, MachineResumed, MachineAutoUpdateOn, MachineAutoUpdateOff, MachineUpdateNow, MachineProfile, MachineValues, SettingTested,
 	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn, EnrollGranted, EnrollGrantChanged, EnrollGrantWithdrawn,
 	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused,
 	ToolApproved, ToolRefused, ToolToken, AppApproved, AppRefused, AppToken, AppRevoked, AccessRefused, AssertionRefused, RefusalsOmitted,
