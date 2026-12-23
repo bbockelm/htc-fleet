@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 """Decide whether jobs may run here now. The startd runs this every few seconds and acts
-on JobsMayStart, JobsMustLeave and JobsMustDie. JobsReason says why, in the machine's ad
+on JobsMayStart, JobsMustLeave, JobsMustDie and OwnerBack. JobsReason says why, in the machine's ad
 and, whenever the answer changes, in the log. JobsBlockedBy says the same as categories:
 owner, unseen, memory, disk, load, metered, fault, vpn and draining. JobsBlockedReason says why
 for the categories that decide the machine's state for htc-zygote: a problem first,
@@ -97,6 +97,12 @@ def reasons(seen, disk, fault, draining, limits, connected=True):
     return leave, wait
 
 
+def owner_back(leave):
+    """Whether the owner is here, or cannot be seen, so that jobs must leave for them:
+    the slot is then in HTCondor's Owner state, as on a Mac."""
+    return any(category in ("owner", "unseen") for category, _ in leave)
+
+
 def blocked_by(leave, wait):
     """The categories of what keeps jobs off, each once, in order."""
     return list(dict.fromkeys(category for category, _ in leave + wait))
@@ -134,7 +140,7 @@ def main():
     first = "; ".join(text for _, text in cs.first_blocked(leave + wait))
     for name, value in seen.items():
         print(f"{name} = {'undefined' if value is None else value}")
-    print(f"HostDiskFreeMb = {disk}\nJobsMayStart = {may_start}\nJobsMustLeave = {must_leave}\n"
+    print(f"HostDiskFreeMb = {disk}\nJobsMayStart = {may_start}\nJobsMustLeave = {must_leave}\nOwnerBack = {owner_back(leave)}\n"
           f"JobsMustDie = {must_die}\nJobsReason = \"{why}\"\nJobsBlockedBy = \"{', '.join(categories)}\"\n"
           f"JobsBlockedReason = \"{first}\"\n-")
 

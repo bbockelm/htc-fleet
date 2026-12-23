@@ -129,6 +129,7 @@ The owner counts as back on any of these: a key or the mouse, input to a termina
 1. The guard notices within half a second and tells the startd through a startd cron job.
 2. `PREEMPT` becomes true. The job gets `SIGTERM`, and HTCondor saves its files if it asked for `ON_EXIT_OR_EVICT`.
 3. Whatever still runs after 10 seconds is killed by the guard, whatever state HTCondor is in.
+4. The slot stays in HTCondor's Owner state until the owner is away again.
 
 Jobs are never suspended, because a suspended job keeps its memory. A new job starts after 15 minutes without use.
 
