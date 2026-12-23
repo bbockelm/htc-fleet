@@ -11,6 +11,7 @@ import (
 
 	"github.com/bbockelm/htc-fleet/api"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/notify"
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
 	"github.com/bbockelm/htc-fleet/release"
@@ -400,6 +401,71 @@ func (s *Server) updateInfo(ctx context.Context) (*webUpdateInfo, error) {
 		}
 	}
 	return out, nil
+}
+
+// updateNowRefusal is why a host may not be offered the update out of its
+// turn, as an error's code and message; both are empty if it may.
+func updateNowRefusal(st *updateState, snap *fleetrepo.Snapshot, h *store.Host) (code, message string) {
+	switch {
+	case st == nil || st.update == nil:
+		return "no_update", "There is no update to offer."
+	case !st.rollout.StoppedAt.IsZero():
+		return "update_stopped", "The update is stopped."
+	case h.State != store.StateActive || h.Status == nil:
+		return "not_active", "The machine is not active."
+	case snap == nil || !snap.Fleet.Updates.For(h.Profile):
+		return "not_included", "This machine is not included in the update."
+	case h.Machine.Zygote == st.update.Version || runsUpdate(h, st.update):
+		return "current", "The machine already runs this version."
+	case h.Offered == st.update.Digest:
+		return "already_offered", "The machine was already offered the update."
+	case !takesTurn(h):
+		return "not_self_updating", "This machine does not install updates itself."
+	}
+	return "", ""
+}
+
+// mayUpdateNow says whether the person may have the update offered to the
+// host out of its turn, and the service would.
+func (s *Server) mayUpdateNow(q *request, h *store.Host) bool {
+	if q.session == nil || !q.staff && h.Owner != q.session.Principal {
+		return false
+	}
+	code, _ := updateNowRefusal(s.update.Load(), s.snapshot(), h)
+	return code == ""
+}
+
+// webUpdateNow offers the update to a machine out of its turn, as its turn
+// in advanceUpdate would, without moving the turns of the others.
+func (s *Server) webUpdateNow(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct{}
+	if !webRead(w, r, &in) {
+		return
+	}
+	ctx := r.Context()
+	s.updating.Lock()
+	defer s.updating.Unlock()
+	st, err := s.readUpdate(ctx)
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	h, err := s.store.Host(ctx, q.host.ID)
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	if code, message := updateNowRefusal(st, s.snapshot(), h); code != "" {
+		webError(w, http.StatusConflict, code, message)
+		return
+	}
+	if err := s.store.OfferNow(ctx, q.actor(), st.update.Digest, st.update.Version, h.ID); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	s.log.Info("offered the update of htc-zygote out of turn", "version", st.update.Version, "host", h.ID, "by", q.session.Principal)
+	s.hub.changed(h.ID)
+	writeJSON(w, http.StatusOK, struct{}{})
 }
 
 func (s *Server) webResumeUpdate(w http.ResponseWriter, r *http.Request, q *request) {

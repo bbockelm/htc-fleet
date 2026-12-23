@@ -3,6 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
+import { AgentUpdates } from '@/components/AgentUpdates';
 import { AgentUpgrade } from '@/components/AgentUpgrade';
 import { AuditLog } from '@/components/AuditLog';
 import { AutoUpdate } from '@/components/AutoUpdate';
@@ -87,7 +88,7 @@ function Details({ machine: m }: { machine: Machine }) {
             ['Running', m.running || 'nothing'],
             ['Held', m.held],
             ['htc-zygote', <AgentVersion key="v" agent={m.agent} />],
-            ['Updates', m.agent.text],
+            ['Updates', m.agent.text && <AgentUpdates key="updates" machine={m} />],
             ['Update error', m.agent.error],
             ['Last contact', <Ago key="seen" at={m.seen_at} />],
           ]}

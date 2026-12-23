@@ -1027,6 +1027,11 @@ Settings for the whole fleet:
 `FLEET_UPDATE_SPREAD` is a duration such as `90m` or `24h`, with the units `h`,
 `m`, `s`, `ms`, `us` and `ns`.
 
+The page of a machine that waits for its turn has an Update now button for
+its owner and staff. It offers the machine the update at once and leaves the
+turns of the others as they were; each is in the audit log as
+`fleet.machine.update_now`.
+
 ### Profiles in JSON
 
 A profile in JSON:

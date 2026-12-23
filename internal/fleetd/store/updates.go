@@ -58,6 +58,23 @@ func (s *Store) Offer(ctx context.Context, digest, version string, hosts []strin
 	})
 }
 
+// OfferNow offers an update to one active host that has yet to be offered
+// it, as a person asked, without counting toward the turns of the others.
+func (s *Store) OfferNow(ctx context.Context, a Actor, digest, version, id string) error {
+	now := millis(s.now())
+	f := Fields{"Version": version, "Digest": digest}
+	return s.tx(ctx, func(t *sql.Tx) error {
+		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET offered = ?, offered_at = ? WHERE id = ? AND state = 'active' AND offered != ?`,
+			digest, now, id, digest); err != nil {
+			return err
+		}
+		if err := s.audit(ctx, t, a, MachineUpdateNow, id, "Version "+version+".", f); err != nil {
+			return err
+		}
+		return s.audit(ctx, t, Service, UpdateOffered, id, "Version "+version+".", f)
+	})
+}
+
 // StopUpdate takes an update back from every host.
 func (s *Store) StopUpdate(ctx context.Context, r *Rollout, reason string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {

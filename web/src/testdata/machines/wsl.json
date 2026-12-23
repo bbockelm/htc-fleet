@@ -523,7 +523,8 @@
     "staff": true,
     "asked": null,
     "sponsors": [],
-    "sponsor_options": []
+    "sponsor_options": [],
+    "may_update_now": false
   },
   "/machines/wsl/activity": {
     "from": "1999-12-31T03:00:00Z",
@@ -926,6 +927,10 @@
       {
         "name": "fleet.machine.auto_update_off",
         "text": "stopped the machine from updating itself"
+      },
+      {
+        "name": "fleet.machine.update_now",
+        "text": "offered the machine the update of htc-zygote out of its turn"
       },
       {
         "name": "fleet.machine.profile",

@@ -320,6 +320,9 @@ type webMachineInfo struct {
 	// AutoUpdate is set for a machine that installs the packages of updates
 	// itself once it is let.
 	AutoUpdate *webAutoUpdate `json:"auto_update,omitempty"`
+	// MayUpdateNow says that the person may have the update offered to the
+	// machine now, out of its turn.
+	MayUpdateNow bool `json:"may_update_now"`
 }
 
 // webAutoUpdate is whether a machine installs the packages of updates itself.
@@ -366,6 +369,7 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 	if err := s.machineSponsors(ctx, q, out); err != nil {
 		return nil, err
 	}
+	out.MayUpdateNow = s.mayUpdateNow(q, h)
 	if installsPackages(h) && h.State != store.StateRevoked {
 		out.AutoUpdate = &webAutoUpdate{On: h.AutoUpdate, Blocked: h.Status != nil && h.Status.SelfUpdate == api.SelfUpdateOff,
 			Local: h.Status != nil && h.Status.SelfUpdate == api.SelfUpdatePackageLocal}
