@@ -1,5 +1,6 @@
 'use client';
 
+import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useState } from 'react';
 import { api, type Team } from '@/lib/api';
@@ -99,9 +100,12 @@ function AskButton({ team: t }: { team: Team }) {
 }
 
 // CreateTeam makes a team, which nobody else sees until staff make it visible.
+// Staff may put it into an institution too.
 export function CreateTeam({ onCreated }: { onCreated: (t: Team) => void }) {
+  const staff = useSession().data?.staff ?? false;
   const [title, setTitle] = useState('');
-  const create = useChange(() => api.createTeam(title), onCreated);
+  const [inst, setInst] = useState('');
+  const create = useChange(() => api.createTeam(title, staff ? inst : ''), onCreated);
   return (
     <form
       className="space-y-3"
@@ -117,10 +121,47 @@ export function CreateTeam({ onCreated }: { onCreated: (t: Team) => void }) {
         </label>
         <input id="team-title" className="field" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} />
       </div>
+      {staff && <InstitutionChoice id="team-new-inst" label="Institution (optional)" value={inst} onChange={setInst} none="None" />}
       <button type="submit" className="btn btn-primary" disabled={!title.trim() || create.isPending}>
         Create
       </button>
       <ErrorText error={create.error} />
     </form>
+  );
+}
+
+// InstitutionChoice picks an institution, leaving out except.
+export function InstitutionChoice({
+  id,
+  label,
+  value,
+  onChange,
+  none,
+  except,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (id: string) => void;
+  none: string;
+  except?: string;
+}) {
+  const list = useQuery({ queryKey: ['institutions'], queryFn: api.institutions });
+  const all = (list.data ?? []).filter((i) => i.id !== except);
+  return (
+    <div className="max-w-96">
+      <label htmlFor={id} className="mb-1 block text-sm font-medium">
+        {label}
+      </label>
+      <select id={id} className="field" value={value} disabled={!list.data} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{none}</option>
+        {all.map((i) => (
+          <option key={i.id} value={i.id}>
+            {i.title}
+          </option>
+        ))}
+      </select>
+      <ErrorText error={list.error} />
+    </div>
   );
 }

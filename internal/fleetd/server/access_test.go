@@ -106,6 +106,7 @@ var rules = map[string]access{
 	"POST /web/v1/teams/{team}/rename":        staffOnly,
 	"POST /web/v1/teams/{team}/delete":        staffOnly,
 	"POST /web/v1/teams/{team}/institution":   signedIn,
+	"POST /web/v1/teams/{team}/place":         staffOnly,
 	"GET /web/v1/machines/{id}/team":          ownerOrStaff,
 	"POST /web/v1/machines/{id}/team":         ownerOrStaff,
 	"GET /web/v1/institutions":                signedIn,

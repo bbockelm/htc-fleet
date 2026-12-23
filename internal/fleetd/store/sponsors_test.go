@@ -352,6 +352,74 @@ func TestTeamLeavesInstitution(t *testing.T) {
 	}
 }
 
+// Staff put a team into an institution at once: its request is gone, and a
+// team in another institution moves, as if it left that one and joined.
+func TestPlaceTeamInInstitution(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	w := newSponsorWorld(x)
+	mir, err := x.CreateInstitution(ctx, w.stan, "Morgridge", nil, nil)
+	noErr(t, err)
+	if err := x.PlaceTeamInInstitution(ctx, w.stan, "t-none", mir.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such team: %v", err)
+	}
+	if err := x.PlaceTeamInInstitution(ctx, w.stan, w.solo.ID, "i-none"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such institution: %v", err)
+	}
+
+	// A team in none, which asked another.
+	noErr(t, x.AskInstitution(ctx, w.mei, w.solo.ID, w.uw.ID, ""))
+	t0 := x.at
+	noErr(t, x.PlaceTeamInInstitution(ctx, w.stan, w.solo.ID, mir.ID))
+	if got, _ := x.Team(ctx, w.solo.ID); got.InstitutionID != mir.ID {
+		t.Errorf("placed: %+v", got)
+	}
+	if _, err := x.TeamInstitutionRequest(ctx, w.solo.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the request stays: %v", err)
+	}
+	joined := x.audited(InstitutionJoined)
+	if len(joined) != 2 || joined[0].Actor.Principal != w.stan.Principal || joined[0].Detail != `Put the team "Solo" into the institution "Morgridge".` {
+		t.Fatalf("%+v", joined)
+	}
+	noErr(t, x.PlaceTeamInInstitution(ctx, w.stan, w.solo.ID, mir.ID)) // no change, no entry
+	if len(x.audited(InstitutionJoined)) != 2 {
+		t.Error("placed again")
+	}
+
+	// A team in another institution, with a machine that it holds for it.
+	h, err := x.claimFor(w.mei, "spark", BasisInstitution, institution(w.uw.ID))
+	noErr(t, err)
+	x.at = t0.Add(time.Hour)
+	t1 := x.at
+	noErr(t, x.PlaceTeamInInstitution(ctx, w.stan, w.chen.ID, mir.ID))
+	if got, _ := x.Team(ctx, w.chen.ID); got.InstitutionID != mir.ID {
+		t.Errorf("moved: %+v", got)
+	}
+	got, _ := x.Host(ctx, h.ID)
+	if got.Sponsor != team(w.chen.ID) {
+		t.Errorf("held by %+v", got.Sponsor)
+	}
+	if s := x.sponsorsOf(h.ID); !slices.Contains(s, institution(w.uw.ID)) || !slices.Contains(s, institution(mir.ID)) {
+		t.Errorf("sponsors %v", s)
+	}
+	joined = x.audited(InstitutionJoined)
+	if f := fields(t, joined[0]); f["Previous"] != w.uw.ID || f["PreviousTitle"] != "UW" || f["Institution"] != mir.ID ||
+		joined[0].Detail != `Moved the team "Chen Lab" from the institution "UW" to the institution "Morgridge".` {
+		t.Errorf("%+v %v", joined[0], f)
+	}
+	spans, err := x.CountingSpans(ctx, t1.Add(-time.Minute), t1.Add(time.Minute))
+	noErr(t, err)
+	var insts []string
+	for _, sp := range spans {
+		if sp.HostID == h.ID {
+			insts = append(insts, sp.InstitutionID)
+		}
+	}
+	if !slices.Equal(insts, []string{w.uw.ID, mir.ID}) {
+		t.Errorf("spans %+v", spans)
+	}
+}
+
 // A machine whose owner leaves its team leaves the team too, and stays held
 // by it; one whose team is deleted is staff's.
 func TestSponsorGoesAway(t *testing.T) {

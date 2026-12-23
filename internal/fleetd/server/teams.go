@@ -196,9 +196,11 @@ func (s *Server) webTeams(w http.ResponseWriter, r *http.Request, q *request) {
 	writeJSON(w, http.StatusOK, map[string]any{"teams": out})
 }
 
+// webCreateTeam makes a team. Staff may put it into an institution too.
 func (s *Server) webCreateTeam(w http.ResponseWriter, r *http.Request, q *request) {
 	var in struct {
-		Title string `json:"title"`
+		Title       string `json:"title"`
+		Institution string `json:"institution"`
 	}
 	if !webRead(w, r, &in) {
 		return
@@ -207,8 +209,23 @@ func (s *Server) webCreateTeam(w http.ResponseWriter, r *http.Request, q *reques
 	if !ok {
 		return
 	}
-	t, err := s.store.CreateTeam(r.Context(), q.actor(), title)
+	if in.Institution != "" && !q.staff {
+		s.refused(r, q.actor(), store.AccessRefused, "", "staff_only", "Only staff can put a team into an institution.")
+		webError(w, http.StatusForbidden, "staff_only", "Only staff can put a team into an institution.")
+		return
+	}
+	var t *store.Team
+	err := s.store.InTx(r.Context(), func(ctx context.Context) error {
+		var err error
+		if t, err = s.store.CreateTeam(ctx, q.actor(), title); err != nil || in.Institution == "" {
+			return err
+		}
+		return s.store.PlaceTeamInInstitution(ctx, q.actor(), t.ID, in.Institution)
+	})
 	switch {
+	case errors.Is(err, store.ErrNotFound):
+		webError(w, http.StatusNotFound, "not_found", "There is no such institution.")
+		return
 	case errors.Is(err, store.ErrNameTaken):
 		webError(w, http.StatusConflict, "title_taken", "A visible team, or another of your teams, has a name that looks the same.")
 		return
@@ -224,7 +241,16 @@ func (s *Server) webCreateTeam(w http.ResponseWriter, r *http.Request, q *reques
 		s.notify.Notify(notify.Notice{Kind: notify.TeamWaiting, Name: t.Title, Link: s.page("/teams/" + t.ID),
 			Detail: "created by " + display(q.session.Name, q.session.Principal)})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"team": webTeam{ID: t.ID, Title: t.Title, Member: true, Lead: true}})
+	out := webTeam{ID: t.ID, Title: t.Title, Member: true, Lead: true}
+	if in.Institution != "" {
+		insts, err := s.institutionsByID(r.Context())
+		if err != nil {
+			s.webFail(w, r, err)
+			return
+		}
+		out.Institution = refOf(insts, in.Institution)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"team": out})
 }
 
 func (s *Server) webTeam(w http.ResponseWriter, r *http.Request, q *request) {
@@ -575,6 +601,34 @@ func (s *Server) webTeamInstitution(w http.ResponseWriter, r *http.Request, q *r
 		return
 	}
 	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// webPlaceTeam is for staff: it puts the team into an institution at once,
+// out of any other it is in.
+func (s *Server) webPlaceTeam(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Institution string `json:"institution"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	if in.Institution == "" {
+		webError(w, http.StatusUnprocessableEntity, "no_institution", "Choose an institution.")
+		return
+	}
+	v, ok := s.loadTeam(w, r, q)
+	if !ok {
+		return
+	}
+	err := s.store.PlaceTeamInInstitution(r.Context(), q.actor(), v.team.ID, in.Institution)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		webError(w, http.StatusNotFound, "not_found", "There is no such institution.")
+	case err != nil:
+		s.webFail(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
 }
 
 // webMachineTeamInfo is the team a machine counts toward, and the teams its

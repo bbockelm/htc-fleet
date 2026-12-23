@@ -8,7 +8,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DataTable } from '@/components/DataTable';
 import { PersonName, personWords } from '@/components/Person';
 import { StaffTitle } from '@/components/StaffTitle';
-import { role } from '@/components/Teams';
+import { InstitutionChoice, role } from '@/components/Teams';
 import { Ago, Badge, Card, ErrorText, Facts, Loaded, Page } from '@/components/ui';
 import { api, type Team, type TeamDetail, type TeamMember, type TeamRequest } from '@/lib/api';
 import { count, day, personText } from '@/lib/format';
@@ -58,7 +58,7 @@ function TeamView({ detail: d, staff }: { detail: TeamDetail; staff: boolean }) 
       {!t.member && <Ask team={t} />}
       {d.requests && <Requests team={t} requests={d.requests} />}
       {d.members && <Members team={t} members={d.members} manage={t.lead || staff} />}
-      {(t.lead || staff) && <InstitutionCard detail={d} />}
+      {(t.lead || staff) && <InstitutionCard detail={d} staff={staff} />}
       {t.member && <Leave team={t} members={d.members ?? []} />}
       {staff && <Staff detail={d} />}
     </>
@@ -230,7 +230,7 @@ function Manage({ team: t, member: m, only }: { team: Team; member: TeamMember; 
   );
 }
 
-function InstitutionCard({ detail: d }: { detail: TeamDetail }) {
+function InstitutionCard({ detail: d, staff }: { detail: TeamDetail; staff: boolean }) {
   const t = d.team;
   const ask = d.institution_request;
   const [asking, setAsking] = useState(false);
@@ -254,17 +254,22 @@ function InstitutionCard({ detail: d }: { detail: TeamDetail }) {
               pending={leave.isPending}
               error={leave.error}
             >
-              <p>The team stops counting toward it from now. To join again, its admins must approve.</p>
+              <p>The team stops counting toward it from now.{!staff && ' To join again, its admins must approve.'}</p>
             </ConfirmDialog>
           )}
+          {staff && <PlaceInstitution team={t} />}
         </>
       ) : (
         <>
           {ask && <Asked team={t} institution={ask.institution.title} at={ask.asked_at} />}
-          <AskInstitution team={t} />
+          {staff ? <PlaceInstitution team={t} /> : <AskInstitution team={t} />}
         </>
       )}
-      <p className="mt-3 text-sm text-muted">A team belongs to at most one institution. To move, leave and ask another; its admins decide.</p>
+      <p className="mt-3 text-sm text-muted">
+        {staff
+          ? 'A team belongs to at most one institution. Staff put it into one, or move it, at once.'
+          : 'A team belongs to at most one institution. To move, leave and ask another; its admins decide.'}
+      </p>
     </Card>
   );
 }
@@ -331,6 +336,57 @@ function AskInstitution({ team: t }: { team: Team }) {
         )
       }
     </Loaded>
+  );
+}
+
+// PlaceInstitution is for staff: it puts the team into an institution at
+// once, or moves it from the one it is in.
+function PlaceInstitution({ team: t }: { team: Team }) {
+  const [inst, setInst] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  const list = useQuery({ queryKey: ['institutions'], queryFn: api.institutions });
+  const place = useChange(
+    () => api.placeTeam(t.id, inst),
+    () => {
+      setInst('');
+      setConfirming(false);
+    },
+  );
+  const from = t.institution;
+  const to = list.data?.find((i) => i.id === inst)?.title ?? '';
+  return (
+    <>
+      <form
+        className="mt-4 flex flex-wrap items-end gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (from) setConfirming(true);
+          else place.mutate(undefined);
+        }}
+      >
+        <InstitutionChoice id="team-place" label={from ? 'Move to' : 'Institution'} value={inst} onChange={setInst} none="Choose one" except={from?.id} />
+        <button type="submit" className="btn btn-primary" disabled={!inst || place.isPending}>
+          {from ? 'Move to institution' : 'Put in institution'}
+        </button>
+        <div className="w-full">
+          <ErrorText error={place.error} />
+        </div>
+      </form>
+      {confirming && from && (
+        <ConfirmDialog
+          title={`Move ${t.title} from ${from.title} to ${to}?`}
+          confirmLabel="Move"
+          onConfirm={() => place.mutate(undefined)}
+          onClose={() => setConfirming(false)}
+          pending={place.isPending}
+          error={place.error}
+        >
+          <p>
+            From now, the team counts toward {to} and no longer toward {from.title}. What it did until now stays with {from.title}.
+          </p>
+        </ConfirmDialog>
+      )}
+    </>
   );
 }
 

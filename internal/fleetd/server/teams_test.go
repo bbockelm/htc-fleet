@@ -345,6 +345,50 @@ func TestInstitutionRules(t *testing.T) {
 	}
 }
 
+// Staff put a team into an institution at once, when they create it or
+// later, and move it from one to another.
+func TestStaffPlacesTeam(t *testing.T) {
+	f := newFleet(t)
+	mei, ana, stan := f.signIn("mei"), f.signIn("ana"), f.staff()
+	var made struct{ Institution webRef }
+	stan.expect(200, "POST", "/institutions", map[string]any{"title": "UW", "people": []string{ana.who.Principal}}, &made)
+	uw := made.Institution.ID
+	stan.expect(200, "POST", "/institutions", map[string]any{"title": "Morgridge"}, &made)
+	mir := made.Institution.ID
+
+	// Only staff, and only into an institution that there is.
+	mei.expect(403, "POST", "/teams", map[string]any{"title": "Chen Lab", "institution": uw}, nil)
+	stan.expect(404, "POST", "/teams", map[string]any{"title": "Chen Lab", "institution": "i-none"}, nil)
+	if len(stan.teams()) != 0 {
+		t.Error("a team was created for an institution that is not there")
+	}
+	var created struct{ Team webTeam }
+	stan.expect(200, "POST", "/teams", map[string]any{"title": "Staff Lab", "institution": uw}, &created)
+	if created.Team.Institution == nil || created.Team.Institution.ID != uw || stan.team(created.Team.ID).Team.Institution.ID != uw {
+		t.Errorf("created: %+v", created.Team)
+	}
+
+	chen := mei.createTeam("Chen Lab")
+	mei.post("/teams/"+chen+"/institution", map[string]any{"institution": mir})
+	mei.expect(403, "POST", "/teams/"+chen+"/place", map[string]any{"institution": uw}, nil)
+	stan.expect(422, "POST", "/teams/"+chen+"/place", map[string]any{"institution": ""}, nil)
+	stan.expect(404, "POST", "/teams/"+chen+"/place", map[string]any{"institution": "i-none"}, nil)
+	stan.expect(404, "POST", "/teams/t-none/place", map[string]any{"institution": uw}, nil)
+	stan.post("/teams/"+chen+"/place", map[string]any{"institution": uw})
+	if p := mei.team(chen); p.Team.Institution == nil || p.Team.Institution.ID != uw || p.InstitutionRequest != nil {
+		t.Errorf("placed: %+v %+v", p.Team, p.InstitutionRequest)
+	}
+	stan.post("/teams/"+chen+"/place", map[string]any{"institution": mir})
+	if p := mei.team(chen); p.Team.Institution == nil || p.Team.Institution.ID != mir {
+		t.Errorf("moved: %+v", p.Team)
+	}
+	var page struct{ Requests *[]webInstitutionAsk }
+	stan.get("/institutions/"+mir, &page)
+	if page.Requests == nil || len(*page.Requests) != 0 {
+		t.Errorf("requests %+v", page.Requests)
+	}
+}
+
 func TestTeamBoard(t *testing.T) { synctest.Test(t, testTeamBoard) }
 
 func testTeamBoard(t *testing.T) {
