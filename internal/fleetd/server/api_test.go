@@ -464,7 +464,7 @@ func TestPoolToken(t *testing.T) {
 	if c.Sub != h.Token.HostID+"@pool.example.org" || c.Iss != "pool.example.org" || c.Scope != "condor:/ADVERTISE_STARTD" {
 		t.Errorf("claims = %+v", c)
 	}
-	if d := time.Until(tok.Expires); d > 24*time.Hour || d < 23*time.Hour {
+	if d := time.Until(tok.Expires); d > 4*time.Hour || d < 3*time.Hour {
 		t.Errorf("lifetime %v", d)
 	}
 	if m := olive.machine(h.Token.HostID); len(m.PoolTokens) != 1 || m.PoolTokens[0].ID != c.Jti {

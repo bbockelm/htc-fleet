@@ -350,7 +350,7 @@ func (c *Config) Finish() error {
 	setDefault(&c.Git.Branch, "main")
 	setDefault(&c.Git.TokenUser, "x-access-token")
 	setDefault(&c.PoolTokens.Identity, "{host}@"+c.PoolTokens.TrustDomain)
-	setDefault(&c.PoolTokens.Lifetime, Duration(24*time.Hour))
+	setDefault(&c.PoolTokens.Lifetime, Duration(4*time.Hour))
 	setDefault(&c.Enrollment.ApprovalLifetime, Duration(14*24*time.Hour))
 	setDefault(&c.MCP.AppIdle, Duration(14*24*time.Hour))
 	setDefault(&c.MCP.AppLifetime, Duration(90*24*time.Hour))

@@ -249,7 +249,7 @@ which to join a pool.
 | `TRUST_DOMAIN` | HTCondor's, `$(UID_DOMAIN)` | The pool's `TRUST_DOMAIN` |
 | `FLEETD_POOL_TOKEN_IDENTITY` | `{host}@$(TRUST_DOMAIN)` | `{host}` is the machine's identifier here |
 | `FLEETD_POOL_TOKEN_AUTHZ` | `ADVERTISE_STARTD` | Authorization levels of a token. `DAEMON`, `ADMINISTRATOR`, `CONFIG` and `NEGOTIATOR` are refused |
-| `SEC_ISSUED_TOKEN_EXPIRATION` | `24 * $(HOUR)` | How long each token is good for. In HTCondor it is the most that a daemon grants, and unset by default |
+| `SEC_ISSUED_TOKEN_EXPIRATION` | `4 * $(HOUR)` | How long each token is good for. In HTCondor it is the most that a daemon grants, and unset by default |
 
 Make a key with `htc-fleetd keygen FILE`, and copy it under the same name to
 `SEC_PASSWORD_DIRECTORY` on the central manager. With pool tokens off, a key

@@ -478,7 +478,7 @@
         "id": "pool-token-1-of-linux",
         "subject": "linux@pool.example.org",
         "issued_at": "2000-01-01T01:00:00Z",
-        "expires": "2000-01-02T01:00:00Z"
+        "expires": "2000-01-01T05:00:00Z"
       }
     ],
     "sends_logs": true,
@@ -797,12 +797,12 @@
         "outcome": "success",
         "host": "linux",
         "label": "linux.example.org",
-        "detail": "Token pool-token-1-of-linux, for 24h0m0s.",
+        "detail": "Token pool-token-1-of-linux, for 4h0m0s.",
         "fields": {
-          "Expires": 946774800,
+          "Expires": 946702800,
           "Id": "pool-token-1-of-linux",
           "Identity": "linux@pool.example.org",
-          "Lifetime": 86400
+          "Lifetime": 14400
         }
       },
       {

@@ -482,7 +482,7 @@
         "id": "pool-token-1-of-wsl",
         "subject": "wsl@pool.example.org",
         "issued_at": "2000-01-01T03:00:00Z",
-        "expires": "2000-01-02T03:00:00Z"
+        "expires": "2000-01-01T07:00:00Z"
       }
     ],
     "sends_logs": true,
@@ -810,12 +810,12 @@
         "outcome": "success",
         "host": "wsl",
         "label": "wsl.example.org",
-        "detail": "Token pool-token-1-of-wsl, for 24h0m0s.",
+        "detail": "Token pool-token-1-of-wsl, for 4h0m0s.",
         "fields": {
-          "Expires": 946782000,
+          "Expires": 946710000,
           "Id": "pool-token-1-of-wsl",
           "Identity": "wsl@pool.example.org",
-          "Lifetime": 86400
+          "Lifetime": 14400
         }
       },
       {
