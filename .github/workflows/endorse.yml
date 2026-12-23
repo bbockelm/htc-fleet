@@ -109,11 +109,22 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # It checks out nothing. The environment holds the key, and waits for an
-  # approval.
+  # release-approval waits for a person; release-signing, which holds the key,
+  # asks nobody.
+  approve:
+    name: Approve signing
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-approval
+    permissions: {}
+    steps:
+      - run: echo "Signing approved."
+
+  # It checks out nothing. The environment holds the key.
   sign:
     name: Sign
-    needs: build
+    needs: [build, approve]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release-signing

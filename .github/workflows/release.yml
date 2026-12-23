@@ -186,17 +186,31 @@ jobs:
           EPOCH: ${{ needs.build.outputs.epoch }}
         run: .github/scripts/review.sh releases zygote zygote-packages >> "$GITHUB_STEP_SUMMARY"
 
+  # The one approval of a release. release-approval waits for a person;
+  # release-signing, which holds the keys, admits only release tags and asks
+  # nobody, so each job that signs needs this one.
+  approve:
+    name: Approve signing
+    if: github.event_name == 'release'
+    needs: review
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-approval
+    permissions: {}
+    steps:
+      - run: echo "Signing approved."
+
   # It checks out nothing. It installs rpm if the runner lacks it, and runs
-  # gpg, rpmsign and htc-release. The environment holds the keys, and waits for
-  # an approval. The RPMs are signed first, so that the update lists the
+  # gpg, rpmsign and htc-release. The environment holds the keys. The RPMs are signed first, so that the update lists the
   # signed ones. It waits for mac-sign, so that the update lists the signed
   # Mac package too; without one it lists the Linux packages alone.
   sign:
     name: Sign
     if: >-
       ${{ !cancelled() && github.event_name == 'release' && needs.build.result == 'success'
-      && needs.spark.result == 'success' && needs.review.result == 'success' }}
-    needs: [build, spark, review, mac-sign]
+      && needs.spark.result == 'success' && needs.review.result == 'success'
+      && needs.approve.result == 'success' }}
+    needs: [build, spark, review, approve, mac-sign]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release-signing
@@ -557,7 +571,7 @@ jobs:
   windows-sign:
     name: Sign the Windows MSI and setup program
     if: github.event_name == 'release' && vars.WINDOWS_SIGNING == 'true'
-    needs: [build, windows-stage, review]
+    needs: [build, windows-stage, review, approve]
     runs-on: windows-2025
     timeout-minutes: 45
     environment: release-signing
@@ -726,7 +740,7 @@ jobs:
   mac-sign:
     name: Sign and notarize the Mac package
     if: github.event_name == 'release' && vars.MACOS_SIGNING == 'true'
-    needs: [build, mac-htcondor, mac-stage, review]
+    needs: [build, mac-htcondor, mac-stage, review, approve]
     runs-on: macos-latest
     timeout-minutes: 45
     environment: release-signing
