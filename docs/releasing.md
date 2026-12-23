@@ -9,7 +9,7 @@
 4. The workflow builds `htc-zygote` and its packages, then waits. Its summary
    shows the checksums of `htc-zygote` and its packages, and what changed in the
    Spark, WSL and Mac releases since the last signed one. Read it, then approve
-   `release-signing`.
+   `release-approval`, once; every job that signs waits for that job.
 5. The signing job signs the RPMs, then the Spark, WSL and Mac releases and the update,
    which lists every package of `htc-zygote` with its SHA-256 as signed.
 6. The workflow checks the signatures against `keys/ci.pub` and
@@ -42,8 +42,9 @@ The `release-signing` environment holds the key `keys/ci.pub` belongs to, as
 `RELEASE_SIGNING_KEY`, and the signing subkey of
 `keys/htc-fleet-packages.asc`, as `PACKAGE_SIGNING_KEY` (an armored export of
 the secret subkey) and `PACKAGE_SIGNING_PASSPHRASE`. Its primary key is held
-outside GitHub. The environment has a required reviewer and admits only `v*`
-tags. The job that signs checks out no code. It installs `rpm` if the runner
+outside GitHub. The environment admits only `v*` tags and has no reviewer:
+each job in it needs the job `approve`, in `release-approval`, which has the
+required reviewer and also admits only `v*` tags. The job that signs checks out no code. It installs `rpm` if the runner
 lacks it, and runs `rpmsign`, with `gpg` in a temporary `GNUPGHOME`, and
 `htc-release`. The job names the signing subkey's fingerprint, and checks the
 secret and the signatures against it.
@@ -78,7 +79,7 @@ one. The tests of what is embedded, of the packages and of the image require
 the Mac package and the MSI that the job chose, with their SHA-256, and
 nothing else.
 
-`mac-sign` runs in `release-signing` too, and waits for an approval. `sign`
+`mac-sign` runs in `release-signing` too, after `approve`. `sign`
 waits for it, so that the update lists the signed Mac package, which Macs
 install themselves; without it the update lists the Linux packages alone. Read the
 summary of `mac-stage` first. The job checks out the release's commit,
@@ -110,7 +111,7 @@ release keys of `keys/`; its summary shows the SHA-256 of the MSI, of the two
 files and of the setup program.
 
 `windows-sign` runs only when the repository variable `WINDOWS_SIGNING` is
-`true`, in `release-signing`, and waits for an approval. It checks out the
+`true`, in `release-signing`, after `approve`. It checks out the
 release's commit, takes the two files from `windows-stage` after checking them
 against those digests, and signs with Azure Artifact Signing, each file before
 the next one packs it: `htc-wsl.exe`, the MSI, the setup program's engine
@@ -167,7 +168,7 @@ htc-release verify -pub keys/ci.pub -endorsement example.json -fleet https://fle
 
 To endorse it with the key of `keys/ci.pub`, run the `Endorse a release key`
 workflow on a release tag, with the content of `fleet.key.pub`, the names,
-and the fleets, then approve `release-signing`. The workflow refuses to run
+and the fleets, then approve `release-approval`. The workflow refuses to run
 without fleets unless `all_fleets` is chosen. Its artifact `endorsement` is
 the file for the fleet's `endorsements/`. With the key of `keys/offline.pub`,
 on the machine that holds it:
