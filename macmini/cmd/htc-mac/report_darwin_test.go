@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // The slot of a Mac whose jobs' directory HTCondor refused, as the collector had it.

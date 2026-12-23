@@ -16,9 +16,9 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/clearsign"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/pkgrepo"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
-	"github.com/bbockelm/htc-fleet/keys"
+	"github.com/htcondor/htc-fleet/internal/fleetd/pkgrepo"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/keys"
 )
 
 // fakeTools write, in place of createrepo_c and apt-ftparchive, the names of

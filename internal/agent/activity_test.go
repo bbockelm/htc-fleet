@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // reporting is the sample release, with a component that reports.

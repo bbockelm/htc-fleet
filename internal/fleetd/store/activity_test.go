@@ -11,8 +11,8 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 func keep(s string, _ int) string { return s }

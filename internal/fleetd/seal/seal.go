@@ -32,7 +32,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secfile"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secfile"
 )
 
 const (

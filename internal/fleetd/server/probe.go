@@ -23,9 +23,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Tests of a central manager or a broker, from the service. Only a person who

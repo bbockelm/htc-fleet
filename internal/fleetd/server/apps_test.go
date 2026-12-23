@@ -23,9 +23,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secret"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 const (

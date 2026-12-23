@@ -18,12 +18,12 @@ import (
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/pkgrepo"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secfile"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
-	"github.com/bbockelm/htc-fleet/keys"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/internal/fleetd/builds"
+	"github.com/htcondor/htc-fleet/internal/fleetd/pkgrepo"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secfile"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/keys"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // The repository of htc-zygote is in repoDir in the data directory. Its key is

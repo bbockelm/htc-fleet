@@ -8,9 +8,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/approvals"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/approvals"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secret"
 )
 
 // What an approval rests on, as the audit log has it.

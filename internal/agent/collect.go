@@ -13,8 +13,8 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-fleet/internal/docker"
-	"github.com/bbockelm/htc-fleet/internal/panics"
+	"github.com/htcondor/htc-fleet/internal/docker"
+	"github.com/htcondor/htc-fleet/internal/panics"
 )
 
 const (

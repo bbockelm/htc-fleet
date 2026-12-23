@@ -12,8 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/testhost"
 )
 
 // withPublicBoard turns the public leaderboard on.

@@ -27,7 +27,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Prefix starts the name of every build.

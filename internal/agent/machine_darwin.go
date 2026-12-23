@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // describePlatform adds what a Mac says about itself.

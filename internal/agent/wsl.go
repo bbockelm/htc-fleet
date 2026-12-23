@@ -12,10 +12,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/docker"
-	"github.com/bbockelm/htc-fleet/release"
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/docker"
+	"github.com/htcondor/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 const (

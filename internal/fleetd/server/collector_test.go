@@ -20,8 +20,8 @@ import (
 	"github.com/htcondor/cedar/commands"
 	htcondor "github.com/htcondor/golang-htcondor"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
+	"github.com/htcondor/htc-fleet/internal/fleetd/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/mint"
 )
 
 // fleetIdentity is htc-fleetd's at the collector: outside the pool's trust

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/policy"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/policy"
 )
 
 // The machine's page shows where its settings come from, and what it allows.

@@ -18,9 +18,9 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/bbockelm/htc-fleet/installer"
-	"github.com/bbockelm/htc-fleet/windows/winsvc"
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/installer"
+	"github.com/htcondor/htc-fleet/windows/winsvc"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // displayFull is the setup program's WixBundleUILevel when it shows its

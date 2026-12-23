@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // TestRoundTrip: what one side writes, the other reads as it was, with the

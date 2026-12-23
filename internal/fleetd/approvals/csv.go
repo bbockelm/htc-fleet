@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // MaxBytes is the largest list that Parse reads.

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // agentHost is this machine's Docker with an agent of its own. The agent runs in
@@ -71,7 +71,7 @@ func newAgentHost(t *testing.T) *agentHost {
 		}
 	}
 	// Directories and names of this test's own, which are fixed in a real build.
-	const agent = "github.com/bbockelm/htc-fleet/internal/agent."
+	const agent = "github.com/htcondor/htc-fleet/internal/agent."
 	copyIn(build(t, "v1", goarch, agent+"stateDir="+h.dir+"/state", agent+"runDir="+h.runDir, agent+"containerPrefix="+run+"-"), "htc-zygote")
 	copyIn(h.s.ca, "ca.pem")
 	address, _, _ := strings.Cut(h.reg.ref["1"], "/")

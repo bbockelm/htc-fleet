@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetclient"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/htcondor/htc-fleet/internal/fleetclient"
+	"github.com/htcondor/htc-fleet/internal/fleetd/testhost"
 )
 
 // Staff read every source of a machine's logs. Its owner reads htc-zygote's

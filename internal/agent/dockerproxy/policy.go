@@ -16,8 +16,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/bbockelm/htc-fleet/policy"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/policy"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Policy is what one component may do through its socket. The agent keeps it

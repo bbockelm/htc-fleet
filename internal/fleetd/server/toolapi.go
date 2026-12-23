@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/logstore"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/logstore"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // What a person reads with a tool's token: what the web interface shows them,

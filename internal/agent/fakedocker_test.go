@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/htcondor/htc-fleet/internal/docker"
 )
 
 // fakeDocker is a Docker daemon in memory. It notes every violation of what
@@ -63,8 +63,8 @@ type fakeDocker struct {
 	// stops held so.
 	stopHangs map[string]chan struct{}
 	stopsHeld int
-	log            []string // every change, in order
-	problems       []string
+	log       []string // every change, in order
+	problems  []string
 	// panics counts the calls, by name, that are to panic.
 	panics map[string]int
 }

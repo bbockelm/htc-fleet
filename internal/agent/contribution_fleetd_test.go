@@ -12,10 +12,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/server"
-	fleetstore "github.com/bbockelm/htc-fleet/internal/fleetd/store"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/internal/fleetd/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/server"
+	fleetstore "github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // realFleet puts the service itself in the place of the world's. It assigns r

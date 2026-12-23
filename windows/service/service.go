@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // Conn is a running link: its standard input and output.

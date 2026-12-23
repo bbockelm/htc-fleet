@@ -13,10 +13,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
-	"github.com/bbockelm/htc-fleet/release"
-	"github.com/bbockelm/htc-fleet/windows/distress"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/windows/distress"
 )
 
 // A machine that staff registered by its key says what it is in its first

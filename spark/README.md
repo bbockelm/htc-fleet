@@ -1,6 +1,6 @@
 # The Spark release
 
-An [htc-fleet](https://github.com/bbockelm/htc-fleet) release that lends an
+An [htc-fleet](https://github.com/htcondor/htc-fleet) release that lends an
 NVIDIA DGX Spark, or another GB10 machine, to the
 [CHTC](https://chtc.cs.wisc.edu) pool while its owner is away. Every job runs in
 a Docker container of its own.

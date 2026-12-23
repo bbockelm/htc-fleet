@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secret"
 )
 
 // teamSchema holds teams, institutions, and which team each machine counts

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // crashes ends the agent without a clean exit n times, starting it again

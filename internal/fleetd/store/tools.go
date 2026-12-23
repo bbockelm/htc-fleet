@@ -8,7 +8,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // People's command-line tools are one public client, api.PersonClientID. Its

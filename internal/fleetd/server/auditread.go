@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
 	"github.com/htcondor/cedar/commands"
 	"github.com/htcondor/cedar/security"
 	cedarserver "github.com/htcondor/cedar/server"
@@ -13,6 +12,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 	"github.com/htcondor/golang-htcondor/authz"
 	condorconfig "github.com/htcondor/golang-htcondor/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/config"
 	"golang.org/x/net/netutil"
 )
 

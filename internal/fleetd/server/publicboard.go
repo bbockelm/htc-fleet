@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/webui"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/webui"
 )
 
 // The public leaderboard is the leaderboard of teams and institutions for

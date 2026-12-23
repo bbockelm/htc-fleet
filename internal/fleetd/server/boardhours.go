@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // boardTop is how many teams, or institutions, the chart of the leaderboard

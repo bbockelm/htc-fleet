@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secret"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Host is one pretend machine.

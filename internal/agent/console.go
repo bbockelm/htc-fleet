@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // ConsoleSocket is where the person at the screen asks how the machine is,

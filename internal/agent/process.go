@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/internal/docker"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/internal/docker"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Runtime runs the components: Docker on Linux, launchd on a Mac.

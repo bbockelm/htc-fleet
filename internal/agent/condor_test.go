@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/policy"
+	"github.com/htcondor/htc-fleet/policy"
 )
 
 // The defaults in HTCondor's language allow what the JSON default allows.

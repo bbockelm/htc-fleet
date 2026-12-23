@@ -14,7 +14,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // readHost reads Windows' IPv4 routes and addresses.

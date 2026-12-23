@@ -18,11 +18,11 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
-	"github.com/bbockelm/htc-fleet/internal/docker"
-	"github.com/bbockelm/htc-fleet/internal/panics"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/agent/dockerproxy"
+	"github.com/htcondor/htc-fleet/internal/docker"
+	"github.com/htcondor/htc-fleet/internal/panics"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 const (

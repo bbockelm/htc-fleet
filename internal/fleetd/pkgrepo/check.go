@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/htcondor/htc-fleet/internal/fleetd/builds"
 )
 
 // checkPackage reads enough of the package at path, of a format (builds.RPM

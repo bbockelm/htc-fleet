@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // wslExe is the WSL command.

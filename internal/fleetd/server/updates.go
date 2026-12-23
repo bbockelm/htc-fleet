@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/notify"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/builds"
+	"github.com/htcondor/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/htcondor/htc-fleet/internal/fleetd/notify"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // updateEvery is how often the service looks whether more hosts are due for

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/agent"
+	"github.com/htcondor/htc-fleet/internal/agent"
 )
 
 func TestServiceAddress(t *testing.T) {

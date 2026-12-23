@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 func signed(t *testing.T, version string) *release.Envelope {

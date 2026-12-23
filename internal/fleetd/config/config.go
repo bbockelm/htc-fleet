@@ -19,10 +19,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/seal"
-	"github.com/bbockelm/htc-fleet/release"
 	condorconfig "github.com/htcondor/golang-htcondor/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/mint"
+	"github.com/htcondor/htc-fleet/internal/fleetd/seal"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Comment is a member named "//", which may hold anything and is ignored.

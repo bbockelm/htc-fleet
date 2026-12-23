@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/windows/service"
-	"github.com/bbockelm/htc-fleet/windows/setup"
-	"github.com/bbockelm/htc-fleet/windows/winsvc"
+	"github.com/htcondor/htc-fleet/windows/service"
+	"github.com/htcondor/htc-fleet/windows/setup"
+	"github.com/htcondor/htc-fleet/windows/winsvc"
 )
 
 func run(command string, args []string) int {

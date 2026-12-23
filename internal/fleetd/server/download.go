@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/installer"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/installer"
+	"github.com/htcondor/htc-fleet/internal/fleetd/builds"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // distribution returns the agent builds and the script that installs them. If

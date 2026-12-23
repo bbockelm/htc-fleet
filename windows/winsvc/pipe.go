@@ -20,7 +20,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/bbockelm/htc-fleet/windows/service"
+	"github.com/htcondor/htc-fleet/windows/service"
 )
 
 // pipePrefix begins the name of the service's pipe. The rest is random and

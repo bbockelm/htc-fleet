@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // Paths are where the link writes. Tests have their own.
@@ -82,8 +82,8 @@ type Link struct {
 
 	mu      sync.Mutex
 	out     io.Writer
-	wslConf string // what the last files report said wsl.conf should be
-	problem string // why htc-zygote does not run with the settings from Windows
+	wslConf string                        // what the last files report said wsl.conf should be
+	problem string                        // why htc-zygote does not run with the settings from Windows
 	running map[string]context.CancelFunc // the commands that run, by Id
 }
 

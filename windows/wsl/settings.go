@@ -20,7 +20,7 @@ import (
 
 	condorconfig "github.com/htcondor/golang-htcondor/config"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Prefix starts the names of htc-wsl's own settings.

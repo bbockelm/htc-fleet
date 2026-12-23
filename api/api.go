@@ -62,8 +62,8 @@ import (
 	"encoding/base64"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/policy"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/policy"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Paths, relative to the service's base URL.

@@ -17,7 +17,7 @@
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
   <Bundle Name="HTC Fleet" Manufacturer="htc-fleet" Version="$(Version)"
-          UpgradeCode="{25F58966-81DE-4696-AEA6-6338902FA2D3}" AboutUrl="https://github.com/bbockelm/htc-fleet">
+          UpgradeCode="{25F58966-81DE-4696-AEA6-6338902FA2D3}" AboutUrl="https://github.com/htcondor/htc-fleet">
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" ThemeFile="$(Theme)"
           SuppressOptionsUI="yes" SuppressRepair="yes"

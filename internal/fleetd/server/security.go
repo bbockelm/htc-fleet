@@ -12,9 +12,9 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/webui"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secret"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/webui"
 )
 
 // withHeaders sets the security headers of every response. The web interface

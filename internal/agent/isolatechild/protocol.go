@@ -18,7 +18,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Version is the protocol's.

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/release"
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 func TestReport(t *testing.T) {

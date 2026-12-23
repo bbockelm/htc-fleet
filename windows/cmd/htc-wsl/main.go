@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 const usage = `usage: htc-wsl COMMAND

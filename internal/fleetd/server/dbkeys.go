@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/seal"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/mint"
+	"github.com/htcondor/htc-fleet/internal/fleetd/seal"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // signingKeys are the HTCondor signing keys under which the database's key is

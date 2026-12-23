@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Policy is what the administrator lets a release do. What it does not mention

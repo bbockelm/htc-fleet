@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // logBuffer keeps what the service logs.

@@ -17,9 +17,9 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 	condorconfig "github.com/htcondor/golang-htcondor/config"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/internal/fleetd/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // journaled returns the events in the journal by the number of their entry.

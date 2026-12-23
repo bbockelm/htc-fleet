@@ -20,7 +20,7 @@ import (
 	condorconfig "github.com/htcondor/golang-htcondor/config"
 	"golang.org/x/sys/unix"
 
-	"github.com/bbockelm/htc-fleet/internal/acl"
+	"github.com/htcondor/htc-fleet/internal/acl"
 )
 
 // The settings are HTCondor configuration in etc, beside the directory that

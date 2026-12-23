@@ -1,6 +1,6 @@
 [Unit]
 Description=Web service for a fleet of hosts
-Documentation=https://github.com/bbockelm/htc-fleet/blob/main/docs/fleetd.md
+Documentation=https://github.com/htcondor/htc-fleet/blob/main/docs/fleetd.md
 Wants=network-online.target
 After=network-online.target
 

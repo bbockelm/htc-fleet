@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/macmini/condorlog"
+	"github.com/htcondor/htc-fleet/macmini/condorlog"
 )
 
 // What follow-logs copies of the logs it finds when it starts: enough of

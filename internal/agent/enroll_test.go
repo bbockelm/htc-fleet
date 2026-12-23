@@ -18,9 +18,9 @@ import (
 
 	"authelia.com/provider/jose"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleettest"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleettest"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // newcomer is a host whose key the service does not know.

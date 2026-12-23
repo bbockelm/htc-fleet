@@ -9,7 +9,7 @@
 # skipped.
 set -euo pipefail
 dir=${1:?usage: previous-packages.sh DIR}
-repo=${GITHUB_REPOSITORY:-bbockelm/htc-fleet}
+repo=${GITHUB_REPOSITORY:-htcondor/htc-fleet}
 case $(uname -m) in
 x86_64) deb=amd64 rpm=x86_64 ;;
 aarch64 | arm64) deb=arm64 rpm=aarch64 ;;

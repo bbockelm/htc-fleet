@@ -12,8 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/pkgrepo"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/internal/fleetd/pkgrepo"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 func TestUpgradeCommands(t *testing.T) {

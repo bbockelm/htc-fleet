@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secret"
 )
 
 // Login is a sign-in in flight: the browser is at the identity provider.

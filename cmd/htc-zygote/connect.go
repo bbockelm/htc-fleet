@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/agent"
-	"github.com/bbockelm/htc-fleet/internal/setup"
+	"github.com/htcondor/htc-fleet/internal/agent"
+	"github.com/htcondor/htc-fleet/internal/setup"
 )
 
 // macKeys are the release keys of the Mac package.

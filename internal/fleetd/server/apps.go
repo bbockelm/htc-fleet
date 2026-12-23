@@ -14,9 +14,9 @@ import (
 	"authelia.com/provider/oauth2/handler/cimd"
 	"github.com/hashicorp/go-retryablehttp"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secret"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // Apps such as Claude read what a person may see at mcpPath. An app is an

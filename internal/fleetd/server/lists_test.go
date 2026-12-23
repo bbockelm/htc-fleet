@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/approvals"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/htcondor/htc-fleet/internal/fleetd/approvals"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/testhost"
 )
 
 // Machines on a list that staff approved join without a person; one that

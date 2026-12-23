@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
-	"github.com/bbockelm/htc-fleet/internal/isolation"
+	"github.com/htcondor/htc-fleet/internal/agent/isolatechild"
+	"github.com/htcondor/htc-fleet/internal/isolation"
 )
 
 // fakeHost is the host's nftables, routes, name servers and lookups for the

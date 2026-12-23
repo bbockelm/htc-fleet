@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/internal/acl"
+	"github.com/htcondor/htc-fleet/internal/acl"
 )
 
 // An access control entry that lets another user write makes a path no

@@ -1,6 +1,6 @@
 [Unit]
 Description=Runs work for others on this machine, as its owner allows
-Documentation=https://github.com/bbockelm/htc-fleet
+Documentation=https://github.com/htcondor/htc-fleet
 # Not Requires: the agent waits for Docker and carries on when it restarts.
 Wants=docker.service network-online.target
 After=docker.service network-online.target

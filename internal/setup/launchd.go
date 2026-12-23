@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/internal/agent"
+	"github.com/htcondor/htc-fleet/internal/agent"
 )
 
 //go:embed htc-zygote.plist

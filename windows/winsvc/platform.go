@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/release"
-	"github.com/bbockelm/htc-fleet/windows/service"
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/windows/service"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // Platform is Windows, for package service.

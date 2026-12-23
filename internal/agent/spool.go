@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // spool keeps the lines of all logs on disk until the service has them:

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // fakeLaunchd is launchd's system domain in memory, and the host's programs.

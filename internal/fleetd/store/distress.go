@@ -8,8 +8,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // distressSchema holds the keys that the Windows side of hosts signs its

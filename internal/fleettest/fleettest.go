@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // Server is the service. Its URL is the issuer.

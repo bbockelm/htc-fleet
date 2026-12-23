@@ -1,5 +1,5 @@
 // Pins the programs that CI builds. See tools.go.
-module github.com/bbockelm/htc-fleet/citools
+module github.com/htcondor/htc-fleet/citools
 
 go 1.27.0
 
