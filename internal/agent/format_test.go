@@ -215,7 +215,7 @@ func TestSparkReloads(t *testing.T) {
 	}
 	for name, value := range map[string]string{
 		"RESERVED_MEMORY": "2048", "RESERVED_DISK": "2048", "CONDOR_HOST": "cm.example.org",
-		"HTC_EP_JOB_NETWORK": "none", "DEFAULT_CONTAINER_IMAGE": `"docker://ghcr.io/x/y:1"`,
+		"HTC_EP_JOB_NETWORK": "none", "HTC_EP_DEFAULT_IMAGE": "docker://ghcr.io/x/y:1",
 	} {
 		after := hashes(name, value)
 		if after["ep"] == before["ep"] {
