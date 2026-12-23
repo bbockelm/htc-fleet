@@ -22,7 +22,8 @@ import (
 // jobs have. JobsBlockedBy and JobsReason say why no job may start: HTCondor
 // cannot use the Mac, has not started (and what its logs say of that), or does
 // not answer, the guard's report is missing, the owner is back, the Mac has
-// not been unused for long enough, or too little disk is free.
+// not been unused for long enough, the network is metered, or too little disk
+// is free.
 
 // reportLimit is how long the report may take.
 const reportLimit = 12 * time.Second
@@ -35,6 +36,7 @@ type guardSeen struct {
 	fresh    bool // the guard wrote it in the last 10 seconds
 	back     bool // somebody uses the Mac
 	loggedIn bool
+	metered  bool
 	ready    bool
 	idle     int // seconds that nobody has used it
 }
@@ -58,6 +60,8 @@ func readSeen(file string, now time.Time) guardSeen {
 			s.back = value != "false"
 		case "OwnerLoggedIn":
 			s.loggedIn = value == "true"
+		case "NetworkMetered":
+			s.metered = value == "true"
 		case "MacReady":
 			s.ready = value == "true"
 		case "OwnerIdleSeconds":
@@ -324,6 +328,8 @@ func judgeReport(c *config, ads []map[string]any, slotsErr error, s guardSeen, f
 	case s.idle < c.IdleSeconds:
 		r.blockedBy, r.reason = "owner", fmt.Sprintf("jobs start once this Mac has been unused for %s; it has been for %s",
 			minutes(c.IdleSeconds), minutes(s.idle))
+	case s.metered:
+		r.blockedBy, r.reason = "metered", "the network is metered"
 	case free < c.FreeDiskMB:
 		r.blockedBy, r.reason = "disk", fmt.Sprintf("%d MB of disk is free for jobs; they need %d MB", free, c.FreeDiskMB)
 	default:

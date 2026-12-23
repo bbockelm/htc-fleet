@@ -256,9 +256,59 @@ func TestDecide(t *testing.T) {
 	if o := Decide(Inputs{Now: now, Boot: boot, Battery: true}, &Settings{WhileLoggedIn: true, OnBattery: true}); o.OnBattery {
 		t.Errorf("battery allowed: %+v", o)
 	}
+	// A metered network keeps jobs waiting, and is no sign of the owner.
+	if o := Decide(Inputs{Now: now, Boot: boot, Metered: true}, s); !o.Metered || o.IdleSeconds != 3600 || o.Reason != "" {
+		t.Errorf("metered: %+v", o)
+	}
 	r := Owner{IdleSeconds: -1, Load: -1, Sessions: 2}.Report()
-	if r.Text() != "OwnerIdleSeconds = undefined\nOwnerLoad = undefined\nOwnerOnBattery = False\nSessions = 2\n" {
+	if r.Text() != "OwnerIdleSeconds = undefined\nOwnerLoad = undefined\nOwnerOnBattery = False\nNetworkMetered = False\nSessions = 2\n" {
 		t.Error(r.Text())
+	}
+	if r := (Owner{Metered: true}).Report(); !strings.Contains(r.Text(), "\nNetworkMetered = True\n") {
+		t.Error(r.Text())
+	}
+}
+
+func TestConnectionCost(t *testing.T) {
+	for _, c := range []struct {
+		kind                uint32
+		roaming, over, near bool
+		want                uint32
+		metered             bool
+	}{
+		{CostTypeUnknown, false, false, false, 0, false},
+		{CostTypeUnrestricted, false, false, false, CostUnrestricted, false},
+		{CostTypeFixed, false, false, false, CostFixed, true},
+		{CostTypeVariable, false, false, false, CostVariable, true},
+		{CostTypeUnrestricted, true, false, false, CostUnrestricted | CostRoaming, true},
+		{CostTypeUnrestricted, false, true, false, CostUnrestricted | CostOverDataLimit, true},
+		{CostTypeUnrestricted, false, false, true, CostUnrestricted | CostApproachingDataLimit, true},
+		{7, false, false, false, 0, false},
+	} {
+		got := ConnectionCost(c.kind, c.roaming, c.over, c.near)
+		if got != c.want || MeteredCost(got) != c.metered {
+			t.Errorf("%+v: %#x", c, got)
+		}
+	}
+}
+
+func TestMeteredCost(t *testing.T) {
+	for _, c := range []struct {
+		cost uint32
+		want bool
+	}{
+		{0, false}, // unknown
+		{CostUnrestricted, false},
+		{CostUnrestricted | CostCongested, false},
+		{CostFixed, true},
+		{CostVariable, true},
+		{CostUnrestricted | CostOverDataLimit, true},
+		{CostUnrestricted | CostRoaming, true},
+		{CostUnrestricted | CostApproachingDataLimit, true},
+	} {
+		if got := MeteredCost(c.cost); got != c.want {
+			t.Errorf("%#x: %v", c.cost, got)
+		}
 	}
 }
 

@@ -43,7 +43,7 @@ type giving struct {
 
 // knobGiving are the directions of the knobs that releases are known to
 // declare. The others, such as CONDOR_HOST, CCB_OUTBOUND_NEXT_HOP and
-// DEFAULT_CONTAINER_IMAGE, have none.
+// HTC_EP_DEFAULT_IMAGE, have none.
 var knobGiving = map[string]giving{
 	"START": {way: wayAdds},
 

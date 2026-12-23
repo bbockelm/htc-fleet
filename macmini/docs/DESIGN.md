@@ -129,8 +129,11 @@ The owner counts as back on any of these: a key or the mouse, input to a termina
 1. The guard notices within half a second and tells the startd through a startd cron job.
 2. `PREEMPT` becomes true. The job gets `SIGTERM`, and HTCondor saves its files if it asked for `ON_EXIT_OR_EVICT`.
 3. Whatever still runs after 10 seconds is killed by the guard, whatever state HTCondor is in.
+4. The slot stays in HTCondor's Owner state until the owner is away again.
 
 Jobs are never suspended, because a suspended job keeps its memory. A new job starts after 15 minutes without use.
+
+No job starts while macOS counts the network as expensive, as over an iPhone's Personal Hotspot or a cellular modem, or as constrained by Low Data Mode. Jobs that are running finish.
 
 ### Sleep, power and restarts
 
@@ -195,7 +198,7 @@ The guard and HTCondor are the two process components of `chtc-mac`, the release
  "report": ["/opt/htc-mac/bin/htc-mac", "report"]}
 ```
 
-`htc-mac report` tells htc-zygote what the Mac does, as `ep report` does on Linux: `CpusBusy` and `GpusBusy` of a running job, and `JobsBlockedBy` and `JobsReason` when no job may start. The categories are `fault` (HTCondor's own reason that it cannot use the Mac, HTCondor not started or not answering, or wrong settings), `unseen` (the guard's report is missing or older than 10 seconds), `owner` (somebody uses the Mac or is logged in, or it has not been unused for `HTC_MAC_IDLE_SECONDS`), `disk` (less than `HTC_MAC_FREE_DISK_MB` free) and `starting`. It asks the startd with HTCondor's `condor_status -direct`, within 12 seconds.
+`htc-mac report` tells htc-zygote what the Mac does, as `ep report` does on Linux: `CpusBusy` and `GpusBusy` of a running job, and `JobsBlockedBy` and `JobsReason` when no job may start. The categories are `fault` (HTCondor's own reason that it cannot use the Mac, HTCondor not started or not answering, or wrong settings), `unseen` (the guard's report is missing or older than 10 seconds), `owner` (somebody uses the Mac or is logged in, or it has not been unused for `HTC_MAC_IDLE_SECONDS`), `metered` (the network is metered), `disk` (less than `HTC_MAC_FREE_DISK_MB` free) and `starting`. It asks the startd with HTCondor's `condor_status -direct`, within 12 seconds.
 
 The pool knows the Mac as its host name, or its local host name if it has no host name, up to the first dot and with `-scavenge` after it, as it knows a Linux execution point. `UID_DOMAIN` and `FILESYSTEM_DOMAIN` are HTCondor's defaults, that name. `PRIVATE_NETWORK_NAME` is the boot's session UUID, so that HTCondor's tools reach the startd directly. `htc-mac settings` prints all three.
 
@@ -221,6 +224,8 @@ With `USE_OUTBOUND_CCB = true`, `85-outbound.conf` adds `htc-ccb`, from the gola
 With `USE_OUTBOUND_CCB`, `condor_master` starts without the startd: `85-outbound.conf` has `DAEMON_LIST = MASTER, CCB $(HTC_MAC_READY_DAEMONS)` and includes `run/ready.conf` if it is there. `start-condor` removes the shared port's address file, `lock/shared_port_ad`, writes `ready.conf` with no daemons, and starts `htc-mac await-ccb` beside `condor_master`, as its child. It says that it waits for the pool's CCB, naming `CCB_OUTBOUND_NEXT_HOP`, and says it again every 5 minutes. When the shared port's log says that it registered with the CCB, `await-ccb` sends `condor_master` SIGHUP, at which the shared port writes its address again; the shared port also writes it every 5 minutes. Once that address names the CCB, `await-ccb` writes `HTC_MAC_READY_DAEMONS = , STARTD` to `ready.conf`, sends `condor_master` SIGHUP, and ends; the startd starts with an address through the pool's CCB. `await-ccb` also ends when `condor_master` does. The shared port's first registration comes before `htc-ccb` runs and fails after 20 seconds; the second, 10 seconds later, succeeds, and the startd starts about 30 seconds after `condor_master`. `await-ccb` reads the address file and the log as root, and only files that are not links and have one name. When a reload turns `USE_OUTBOUND_CCB` on, `reload-condor` writes `ready.conf` with the startd if there is none, and the startd keeps running. Without `USE_OUTBOUND_CCB`, `start-condor` removes `ready.conf` and starts no `await-ccb`.
 
 Updates are new versions of the package. Jamf, or a person, installs them; or, once the Mac's owner turns on automatic updates on its page in the fleet service, htc-zygote installs the signed package of each update itself. `ZYGOTE_SELF_UPDATE` in `/etc/htc-zygote/config.d` decides instead of the page when it is `False` (never) or `True` (always); `Auto`, the default, leaves it to the page. See [docs/zygote.md](../../docs/zygote.md#updates-of-htc-zygote).
+
+The package's `postinstall` ends a running HTCondor with `restart-condor`, and launchd then runs the new `start-condor`. `restart-condor` runs `condor_off -master -drain`: the startd drains, which evicts a running job at once and shows in `condor_status` as `Drained`, and exits, and then `condor_master` exits. Without a startd, `condor_master` exits at once. A `condor_master` that does not take the drain gets SIGTERM, and one that still runs two minutes later SIGQUIT; `postinstall` waits that long at most. `60-accounts.conf` lets root, by FS alone, send HTCondor's administrative commands.
 
 ### Enrolling a lab
 

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/macmini/guard"
+	"github.com/bbockelm/htc-fleet/macmini/network"
 	"github.com/bbockelm/htc-fleet/macmini/owner"
 )
 
@@ -102,13 +103,21 @@ func judge(idle, wanted int) (away, unused bool) {
 	return unused || idle >= 60, unused
 }
 
+// ready says whether a job may start: the Mac has been unused for long
+// enough, enough disk is free, and the network is not metered.
+func ready(unused bool, free, wanted int64, metered bool) bool {
+	return unused && free >= wanted && !metered
+}
+
 func (g *keeper) look() {
 	var seen owner.Presence
+	metered := false
 	if g.c.SimulateIdle != "" {
 		text, _ := os.ReadFile(g.c.SimulateIdle)
 		seen = owner.Simulate(string(text))
 	} else {
 		seen = g.watcher.Look()
+		metered = network.Metered()
 	}
 	idle := seen.Idle(g.c.WhileLoggedIn)
 	g.mu.Lock()
@@ -130,8 +139,8 @@ func (g *keeper) look() {
 	for _, p := range g.members {
 		memory += p.Memory()
 	}
-	report := fmt.Sprintf("OwnerIdleSeconds = %d\nOwnerBack = %v\nOwnerLoggedIn = %v\nMacReady = %v\nJobMemoryMb = %d\nGuardTime = %d\n",
-		idle, !g.ownerBack.IsZero(), seen.LoggedIn, unused && freeMB(g.c.Execute) >= g.c.FreeDiskMB, memory>>20, now.Unix())
+	report := fmt.Sprintf("OwnerIdleSeconds = %d\nOwnerBack = %v\nOwnerLoggedIn = %v\nNetworkMetered = %v\nMacReady = %v\nJobMemoryMb = %d\nGuardTime = %d\n",
+		idle, !g.ownerBack.IsZero(), seen.LoggedIn, metered, ready(unused, freeMB(g.c.Execute), g.c.FreeDiskMB, metered), memory>>20, now.Unix())
 	if err := replace(g.c.OwnerFile, report); err != nil {
 		log.Print(err)
 	}

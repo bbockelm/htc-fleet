@@ -29,6 +29,7 @@ type Owner struct {
 	IdleSeconds int
 	Load        float64 // processors that Windows keeps busy outside the virtual machine; -1 if unknown
 	OnBattery   bool    // only when battery power keeps jobs off
+	Metered     bool    // the network is metered: no job starts
 	Sessions    int
 	Reason      string // why the owner counts as here, for the log; empty if away
 }
@@ -44,7 +45,47 @@ type Inputs struct {
 	Sessions []Session
 	Load     float64 // -1 if unknown
 	Battery  bool    // running on battery power
+	Metered  bool    // the network is metered
 	Leaving  bool    // Windows is shutting down
+}
+
+// The flags of NLM_CONNECTION_COST, which INetworkCostManager.GetCost gives.
+const (
+	CostUnrestricted         = 0x1
+	CostFixed                = 0x2
+	CostVariable             = 0x4
+	CostOverDataLimit        = 0x10000
+	CostCongested            = 0x20000
+	CostRoaming              = 0x40000
+	CostApproachingDataLimit = 0x80000
+)
+
+// The values of WinRT's NetworkCostType.
+const (
+	CostTypeUnknown      = 0
+	CostTypeUnrestricted = 1
+	CostTypeFixed        = 2
+	CostTypeVariable     = 3
+)
+
+// ConnectionCost is WinRT's ConnectionCost as NLM_CONNECTION_COST flags.
+func ConnectionCost(kind uint32, roaming, overDataLimit, approachingDataLimit bool) uint32 {
+	cost := map[uint32]uint32{CostTypeUnrestricted: CostUnrestricted, CostTypeFixed: CostFixed, CostTypeVariable: CostVariable}[kind]
+	for _, f := range []struct {
+		on   bool
+		flag uint32
+	}{{roaming, CostRoaming}, {overDataLimit, CostOverDataLimit}, {approachingDataLimit, CostApproachingDataLimit}} {
+		if f.on {
+			cost |= f.flag
+		}
+	}
+	return cost
+}
+
+// MeteredCost says whether a connection of this cost is metered: it has a data
+// plan or a limit, is near or over its limit, or roams. Unknown, 0, is not.
+func MeteredCost(cost uint32) bool {
+	return cost&(CostFixed|CostVariable|CostOverDataLimit|CostRoaming|CostApproachingDataLimit) != 0
 }
 
 // Decide works out the owner from what the service saw and the settings.
@@ -89,6 +130,7 @@ func Decide(in Inputs, s *Settings) Owner {
 	if in.Battery && !s.OnBattery {
 		o.OnBattery = true
 	}
+	o.Metered = in.Metered
 	if o.Reason == "" && o.IdleSeconds < 60 {
 		o.Reason = fmt.Sprintf("input %d s ago", o.IdleSeconds)
 	}
@@ -116,6 +158,7 @@ func (o Owner) Report() *Report {
 		r.Set("OwnerLoad", strconv.FormatFloat(o.Load, 'f', 2, 64))
 	}
 	r.Set("OwnerOnBattery", titleBool(o.OnBattery))
+	r.Set("NetworkMetered", titleBool(o.Metered))
 	r.Set("Sessions", strconv.Itoa(o.Sessions))
 	return r
 }

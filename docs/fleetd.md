@@ -917,7 +917,7 @@ that gives the fleet the same or less. Staff may choose any value.
 A knob in the table that the release declares with another type may only
 have the limit's value. One with no value from the profile or the release
 only staff may set. Other variables in `SETTABLE_ATTRS_OWNER`, such as
-`CONDOR_HOST`, `CCB_OUTBOUND_NEXT_HOP` and `DEFAULT_CONTAINER_IMAGE`, have no
+`CONDOR_HOST`, `CCB_OUTBOUND_NEXT_HOP` and `HTC_EP_DEFAULT_IMAGE`, have no
 limit. A value beyond the limit is not saved. When a new profile or commit makes an
 owner's saved value give more than the limit, the owner's value is kept but the
 limit's is in effect; for `HTC_EP_ALLOWED_NETWORKS` the machine gets the

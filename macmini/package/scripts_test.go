@@ -43,7 +43,7 @@ func newMac(t *testing.T) *mac {
 	m.write(opt+"/etc/volume", oldVolume+"\n", 0o644)
 	m.write(opt+"/etc/condor_config", "", 0o644)
 	m.write(opt+"/etc/installed.conf", "CONDOR_IDS = 401.402\n", 0o644)
-	for _, name := range []string{"start-condor", "make-jobs-dir", "jobs-volume", "reload-condor", "check-pool", "ccb-token"} {
+	for _, name := range []string{"start-condor", "make-jobs-dir", "jobs-volume", "reload-condor", "restart-condor", "check-pool", "ccb-token"} {
 		m.write(opt+"/libexec/"+name, m.script(name), 0o755)
 	}
 	// As in HTCondor's release: the daemons in sbin, the tools in bin.
@@ -655,22 +655,84 @@ func TestPackageHasTheApp(t *testing.T) {
 	}
 }
 
-// An upgrade ends a running HTCondor, for launchd to start this version's
-// start-condor, unless a job runs.
-func TestPostinstallRestartsAnIdleHTCondor(t *testing.T) {
+// An upgrade has restart-condor end HTCondor, for launchd to start this
+// version's start-condor.
+func TestPostinstallRestartsHTCondor(t *testing.T) {
 	data, err := os.ReadFile("scripts/postinstall")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "if pgrep -U root -x condor_master > /dev/null && ! pgrep -x condor_starter > /dev/null; then\n" +
-		"    pkill -TERM -U root -x condor_master\nfi\n"
 	text := string(data)
-	i := strings.Index(text, want)
+	i := strings.Index(text, "\n/opt/htc-mac/libexec/restart-condor\n")
 	if i < 0 {
-		t.Fatal("postinstall does not end an idle HTCondor")
+		t.Fatal("postinstall does not restart HTCondor")
 	}
 	if j := strings.Index(text, "make-jobs-dir"); j < 0 || j > i {
 		t.Error("postinstall ends HTCondor before it makes the jobs' directory")
+	}
+	if strings.Contains(text, "pkill") {
+		t.Error("postinstall ends HTCondor itself, not by restart-condor")
+	}
+}
+
+// restarting is what restart-condor finds: condor_master is seen by the first
+// seen calls of pgrep, and condor_off says answer.
+type restarting struct {
+	seen   int
+	answer string
+}
+
+// restart runs restart-condor. It returns its output, whether it succeeded,
+// and what the stubs recorded.
+func (m *mac) restart(r restarting) (out string, ok bool, ran string) {
+	m.t.Helper()
+	m.write(m.root+"/seen", strconv.Itoa(r.seen)+"\n", 0o644)
+	m.write(m.stubs+"/pgrep", "#!/bin/sh\n[ \"$*\" = \"-U root -x condor_master\" ] || exit 2\n"+
+		"n=$(cat "+m.root+"/seen)\n[ \"$n\" -gt 0 ] || exit 1\necho $((n - 1)) > "+m.root+"/seen\necho 4242\n", 0o755)
+	m.write(m.root+"/opt/htc-mac/condor/sbin/condor_off", m.recorder("condor_off", `"CONDOR_CONFIG=$CONDOR_CONFIG"`)+
+		"cat <<'EOF'\n"+r.answer+"EOF\n", 0o755)
+	return m.run("restart-condor")
+}
+
+// condor_master drains the startd and exits, and launchd starts this
+// version's start-condor. Without the drain, condor_master is ended; and
+// after two minutes, ended at once.
+func TestRestartCondor(t *testing.T) {
+	off := "condor_off -master -drain -reason htc-mac is being upgraded CONDOR_CONFIG="
+	drained := "Response to MASTER_OFF command from master <127.0.0.1:9618>\n\tDraining = [ STARTD = \"1\" ]\n\tSuccess = true\n"
+	denied := "ERROR\nSECMAN:2010:Received \"DENIED\" from server for user root@mac-scavenge using method FS.\n" +
+		"No response for Shutdown-Daemons command to local master\nSent \"Shutdown-Daemons\" command to local master\n"
+	gone := "No response for Shutdown-Daemons command to local master\nSent \"Shutdown-Daemons\" command to local master\n"
+	for _, c := range []struct {
+		name string
+		r    restarting
+		ran  string // after condor_off
+		says string // first
+		out  string // the last line
+	}{
+		{"drained", restarting{seen: 3, answer: drained}, "sleep 1\nsleep 1\n", "HTCondor drains the startd", "HTCondor stopped"},
+		{"without a startd", restarting{seen: 1, answer: gone}, "", "HTCondor stopped", "HTCondor stopped"},
+		{"refused", restarting{seen: 3, answer: denied}, "pkill -TERM -U root -x condor_master\nsleep 1\n",
+			`HTCondor did not take the drain, and is stopped: ERROR SECMAN:2010:Received "DENIED" from server`, "HTCondor stopped"},
+		{"an answer that is not success", restarting{seen: 2, answer: "\tSuccess = false\n"}, "pkill -TERM -U root -x condor_master\n",
+			"HTCondor did not take the drain", "HTCondor stopped"},
+		{"never stopping", restarting{seen: 1000, answer: drained}, strings.Repeat("sleep 1\n", 120) + "pkill -QUIT -U root -x condor_master\n",
+			"HTCondor drains the startd", "HTCondor did not stop within two minutes, and is ended"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := newMac(t)
+			out, ok, ran := m.restart(c.r)
+			want := off + m.root + "/opt/htc-mac/etc/condor_config\n" + c.ran
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			if !ok || ran != want || !strings.HasPrefix(lines[0], c.says) || lines[len(lines)-1] != c.out {
+				t.Errorf("succeeded %t\n%s\nthe stubs ran:\n%s\nwant:\n%s", ok, out, ran, want)
+			}
+		})
+	}
+	// Without HTCondor there is nothing to do.
+	m := newMac(t)
+	if out, ok, ran := m.restart(restarting{answer: drained}); !ok || ran != "" || out != "" {
+		t.Errorf("without HTCondor: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
 	}
 }
 

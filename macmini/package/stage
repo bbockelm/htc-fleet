@@ -49,7 +49,7 @@ ln -s htc-mac "$opt/bin/job-wrapper"
 ln -s htc-mac "$opt/bin/prepare-job"
 install -m 644 "$here/../condor/"*.conf "$opt/etc/condor/"
 install -m 644 "$here/condor_config" "$here/htc-mac.conf" "$opt/etc/"
-install -m 755 "$here/start-condor" "$here/make-jobs-dir" "$here/jobs-volume" "$here/reload-condor" "$here/check-pool" "$here/ccb-token" "$here/remove" "$opt/libexec/"
+install -m 755 "$here/start-condor" "$here/make-jobs-dir" "$here/jobs-volume" "$here/reload-condor" "$here/restart-condor" "$here/check-pool" "$here/ccb-token" "$here/remove" "$opt/libexec/"
 for d in bin sbin lib libexec; do cp -R "$condor/$d" "$opt/condor/"; done
 
 cp -R "$here/scripts" "$out/scripts"

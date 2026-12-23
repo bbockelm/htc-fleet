@@ -65,7 +65,7 @@ func (j *Job) Key() string {
 }
 
 // BlockedBy are the categories of JobsBlockedBy that htc-zygote knows.
-var BlockedBy = []string{"owner", "memory", "disk", "load", "draining", "starting", "fault", "unseen", "selftest", "vpn"}
+var BlockedBy = []string{"owner", "memory", "disk", "load", "metered", "draining", "starting", "fault", "unseen", "selftest", "vpn"}
 
 // OtherBlock stands for any category that BlockedBy does not list.
 const OtherBlock = "other"

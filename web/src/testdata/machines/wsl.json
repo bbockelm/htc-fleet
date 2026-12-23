@@ -89,21 +89,9 @@
         "owner_may_set": false
       },
       {
-        "name": "DEFAULT_CONTAINER_IMAGE",
-        "type": "string",
-        "description": "The image for jobs that name none",
-        "pattern": "\"docker://[a-z0-9][A-Za-z0-9._:/@-]+\"",
-        "inherited": "\"docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\"",
-        "from": "release",
-        "own": null,
-        "editable": true,
-        "removable": false,
-        "owner_may_set": false
-      },
-      {
         "name": "DrainRetirement",
         "type": "int",
-        "description": "Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on, unless the owner needs the machine. At most 2 minutes less than the ep component's drain_limit_seconds.",
+        "description": "How long a running job may go on after a drain starts, as when the execution point is replaced, unless the owner needs the machine. At most 2 minutes less than the ep component's drain_limit_seconds.",
         "min": 0,
         "max": 14280,
         "kind": "duration",
@@ -122,7 +110,7 @@
       {
         "name": "EvictFreeMemory",
         "type": "int",
-        "description": "Free memory, in MB, below which the job is asked to leave, with a minute to save its work. At most a 16th of the virtual machine's memory.",
+        "description": "Free memory below which the job is asked to leave, with a minute to save its work. At most a 16th of the virtual machine's memory.",
         "min": 512,
         "kind": "megabytes",
         "inherited": "1024",
@@ -174,6 +162,18 @@
         }
       },
       {
+        "name": "HTC_EP_DEFAULT_IMAGE",
+        "type": "string",
+        "description": "The image for jobs that name none",
+        "pattern": "docker://[a-z0-9][A-Za-z0-9._:/@-]+",
+        "inherited": "docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false
+      },
+      {
         "name": "HTC_EP_JOB_NETWORK",
         "type": "enum",
         "description": "What jobs can reach. nat: the internet, from the owner's address, but not this machine or its networks. none: nothing.",
@@ -201,7 +201,7 @@
       {
         "name": "HTC_EP_PELICAN_CACHE_SIZE",
         "type": "int",
-        "description": "Disk space, in MB, for a cache of the public OSDF objects that jobs download. 0: no cache. It gets half of the disk space that is free above RESERVED_DISK if that is less.",
+        "description": "Disk space for a cache of the public OSDF objects that jobs download. 0: no cache. It gets half of the disk space that is free above RESERVED_DISK if that is less.",
         "min": 0,
         "kind": "megabytes",
         "inherited": "0",
@@ -219,7 +219,7 @@
       {
         "name": "HurryFreeMemory",
         "type": "int",
-        "description": "Free memory, in MB, below which the job is killed. At most a 24th of the virtual machine's memory.",
+        "description": "Free memory below which the job is killed. At most a 24th of the virtual machine's memory.",
         "min": 512,
         "kind": "megabytes",
         "inherited": "768",
@@ -237,7 +237,7 @@
       {
         "name": "KillFreeMemory",
         "type": "int",
-        "description": "Free memory, in MB, below which jobs are killed without waiting for Docker. At most a 32nd of the virtual machine's memory.",
+        "description": "Free memory below which jobs are killed without waiting for Docker. At most a 32nd of the virtual machine's memory.",
         "min": 256,
         "kind": "megabytes",
         "inherited": "512",
@@ -255,7 +255,7 @@
       {
         "name": "RESERVED_DISK",
         "type": "int",
-        "description": "Free disk space, in MB, below which no job runs",
+        "description": "Free disk space below which no job runs",
         "min": 1024,
         "kind": "megabytes",
         "inherited": "8192",
@@ -273,7 +273,7 @@
       {
         "name": "RESERVED_MEMORY",
         "type": "int",
-        "description": "Memory, in MB, that jobs are never offered. At most an eighth of the virtual machine's memory, or 1536 if that is more.",
+        "description": "Memory that jobs are never offered. At most an eighth of the virtual machine's memory, or 1536 if that is more.",
         "min": 1024,
         "kind": "megabytes",
         "inherited": "4096",
@@ -307,7 +307,7 @@
       {
         "name": "StartFreeMemory",
         "type": "int",
-        "description": "Free memory, in MB, that a job needs before it may start. At most a quarter of the virtual machine's memory.",
+        "description": "Free memory that a job needs before it may start. At most a quarter of the virtual machine's memory.",
         "min": 1024,
         "kind": "megabytes",
         "inherited": "8192",
@@ -325,7 +325,7 @@
       {
         "name": "StartIdleTime",
         "type": "int",
-        "description": "Seconds without the owner before a job may start",
+        "description": "Time without the owner before a job may start",
         "min": 60,
         "max": 86400,
         "kind": "duration",
@@ -442,11 +442,11 @@
           },
           {
             "path": "/etc/htc-ep/condor.d/20-policy.conf",
-            "text": "# Execution point policy: run interruptible GPU jobs while the owner is away, or\n# interruptible jobs of any kind on a machine without a GPU. owner-probe\n# decides when that is, from StartIdleTime and the *FreeMemory settings.\n\n# is_resumable is how CHTC users say a job may be interrupted.\nWantsThisMachine = ((TARGET.is_resumable ?: False) \u0026\u0026 \\\n    ((TARGET.RequestGPUs ?: 0) \u003e 0 || (MY.TotalGPUs ?: 0) == 0))\n\n# Jobs that cannot run here should go elsewhere, not go on hold.\nCanRunHere = (TARGET.JobUniverse == 5 \u0026\u0026 (TARGET.DockerSendCredentials ?: False) == False \u0026\u0026 \\\n    (TARGET.ContainerServiceNames ?: \"\") == \"\")\n\n# A profile may narrow START, as in START = $(START) \u0026\u0026 (TARGET.WantTestMachines =?= true).\n# 90-release.conf adds the conditions above to whatever START it leaves.\nSTART = True\nPREEMPT = JobsMustLeave =!= False\nIS_OWNER = False\n\n# Evict rather than suspend: a suspended job keeps its GPU memory.\nWANT_SUSPEND = False\nSUSPEND = False\nCONTINUE = True\n# While HTCondor drains the machine, as when the execution point is replaced, a running\n# job may go on for DrainRetirement seconds from the start of the drain, a release\n# setting, unless the owner needs the machine. JobStart and the drain's start are the\n# slot's, so this is the time left of the drain.\nMaxJobRetirementTime = ifThenElse((Draining ?: False) \u0026\u0026 JobsMustLeave =?= False, \\\n    LastDrainStartTime + $(DrainRetirement) - JobStart, 0)\nMachineMaxVacateTime = 60\nWANT_VACATE = JobsMustDie =!= True\nKILL = JobsMustDie =?= True\nCLAIM_WORKLIFE = 1200\n"
+            "text": "# Execution point policy: run interruptible GPU jobs while the owner is away, or\n# interruptible jobs of any kind on a machine without a GPU. owner-probe\n# decides when that is, from StartIdleTime and the *FreeMemory settings.\n\n# is_resumable is how CHTC users say a job may be interrupted.\nWantsThisMachine = ((TARGET.is_resumable ?: False) \u0026\u0026 \\\n    ((TARGET.RequestGPUs ?: 0) \u003e 0 || (MY.TotalGPUs ?: 0) == 0))\n\n# Jobs that cannot run here should go elsewhere, not go on hold.\nCanRunHere = (TARGET.JobUniverse == 5 \u0026\u0026 (TARGET.DockerSendCredentials ?: False) == False \u0026\u0026 \\\n    (TARGET.ContainerServiceNames ?: \"\") == \"\")\n\n# A profile may narrow START, as in START = $(START) \u0026\u0026 (TARGET.WantTestMachines =?= true).\n# 90-release.conf adds the conditions above to whatever START it leaves.\nSTART = True\nPREEMPT = JobsMustLeave =!= False\n# The slot is in Owner state while the owner is here, so condor_status shows it.\nIS_OWNER = OwnerBack =?= True\n\n# Evict rather than suspend: a suspended job keeps its GPU memory.\nWANT_SUSPEND = False\nSUSPEND = False\nCONTINUE = True\n# While HTCondor drains the machine, as when the execution point is replaced, a running\n# job may go on for DrainRetirement seconds from the start of the drain, a release\n# setting, unless the owner needs the machine. JobStart and the drain's start are the\n# slot's, so this is the time left of the drain.\nMaxJobRetirementTime = ifThenElse((Draining ?: False) \u0026\u0026 JobsMustLeave =?= False, \\\n    LastDrainStartTime + $(DrainRetirement) - JobStart, 0)\nMachineMaxVacateTime = 60\nWANT_VACATE = JobsMustDie =!= True\nKILL = JobsMustDie =?= True\nCLAIM_WORKLIFE = 1200\n"
           },
           {
             "path": "/etc/htc-ep/condor.d/30-defaults.conf",
-            "text": "# Written by htc-zygote: the release's defaults.\nCONDOR_HOST = cm.chtc.wisc.edu\nDEFAULT_CONTAINER_IMAGE = \"docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\"\nDrainRetirement = 14280\nEvictFreeMemory = 1024\nHTC_EP_ALLOWED_NETWORKS = \nHTC_EP_BLOCKED_NETWORKS = \nHTC_EP_JOB_NETWORK = nat\nHTC_EP_PELICAN_CACHE_SIZE = 0\nHurryFreeMemory = 768\nKillFreeMemory = 512\nRESERVED_DISK = 8192\nRESERVED_MEMORY = 4096\nSTART = ($(START))\nStartFreeMemory = 8192\nStartIdleTime = 900\n"
+            "text": "# Written by htc-zygote: the release's defaults.\nCONDOR_HOST = cm.chtc.wisc.edu\nDrainRetirement = 14280\nEvictFreeMemory = 1024\nHTC_EP_ALLOWED_NETWORKS = \nHTC_EP_BLOCKED_NETWORKS = \nHTC_EP_DEFAULT_IMAGE = docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\nHTC_EP_JOB_NETWORK = nat\nHTC_EP_PELICAN_CACHE_SIZE = 0\nHurryFreeMemory = 768\nKillFreeMemory = 512\nRESERVED_DISK = 8192\nRESERVED_MEMORY = 4096\nSTART = ($(START))\nStartFreeMemory = 8192\nStartIdleTime = 900\n"
           },
           {
             "path": "/etc/htc-ep/condor.d/40-profile.conf",
@@ -470,7 +470,7 @@
           },
           {
             "path": "/etc/htc-ep/condor.d/90-release.conf",
-            "text": "# Read after the values that htc-zygote writes, so that they cannot loosen these conditions.\nSTART = ($(START)) \u0026\u0026 $(WantsThisMachine) \u0026\u0026 $(CanRunHere) \u0026\u0026 JobsMayStart =?= True\n\n# What the Pelican cache may still take is not for jobs. owner-probe takes it off again.\nRESERVED_DISK = $(RESERVED_DISK) + $(PelicanCacheUnfilled)\n"
+            "text": "# Read after the values that htc-zygote writes, so that they cannot loosen these conditions.\nSTART = ($(START)) \u0026\u0026 $(WantsThisMachine) \u0026\u0026 $(CanRunHere) \u0026\u0026 JobsMayStart =?= True\n\n# What the Pelican cache may still take is not for jobs. owner-probe takes it off again.\nRESERVED_DISK = $(RESERVED_DISK) + $(PelicanCacheUnfilled)\n\n# HTCondor reads the image as a ClassAd string.\nDEFAULT_CONTAINER_IMAGE = \"$(HTC_EP_DEFAULT_IMAGE)\"\n"
           }
         ],
         "token_file": "/etc/condor/tokens.d/pool"
