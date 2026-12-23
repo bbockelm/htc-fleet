@@ -1,0 +1,59 @@
+#!/bin/bash
+# Makes the jobs' volume if it is missing. With "again", also makes it anew when
+# HTC_MAC_JOBS_DISK_MB asks for another size and nothing has it open. The
+# installer runs it, and start-condor with "again" before HTCondor starts.
+set -u
+etc=/opt/htc-mac/etc
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+mode=${1:-}
+
+# The size that the settings ask for, in bytes; empty for none.
+mb=$(/opt/htc-mac/bin/htc-mac settings 2> /dev/null | sed -n 's/^HTC_MAC_JOBS_DISK_MB = \([0-9][0-9]*\)$/\1/p')
+bytes=
+if [ -n "$mb" ] && [ "$mb" -gt 0 ]; then bytes=$((mb * 1048576)); fi
+
+# quota prints the quota of the volume $1 in bytes, from its container's list.
+quota() {
+    local container list n i
+    container=$(diskutil info -plist "$1" | plutil -extract APFSContainerReference raw -o - -) || return 1
+    list=$(diskutil apfs list -plist "$container") || return 1
+    n=$(plutil -extract Containers.0.Volumes raw -o - - <<< "$list") || return 1
+    for ((i = 0; i < n; i++)); do
+        if [ "$(plutil -extract "Containers.0.Volumes.$i.APFSVolumeUUID" raw -o - - <<< "$list")" = "$1" ]; then
+            plutil -extract "Containers.0.Volumes.$i.CapacityQuota" raw -o - - <<< "$list"
+            return
+        fi
+    done
+    return 1
+}
+
+volume=$(cat "$etc/volume" 2> /dev/null)
+if [ -n "$volume" ] && info=$(diskutil info -plist "$volume" 2> /dev/null); then
+    [ "$mode" = again ] && [ -n "$bytes" ] || exit 0
+    have=$(quota "$volume") || { echo "the jobs' volume's size is unknown; it stays as it is"; exit 0; }
+    [ "$have" != "$bytes" ] || exit 0
+    name=$(plutil -extract VolumeName raw -o - - <<< "$info")
+    [ "$name" = HTCJobs ] || { echo "the volume $volume is named $name, not HTCJobs; it stays as it is"; exit 0; }
+    # A program with a file open there keeps the volume as it is.
+    mounted=$(plutil -extract MountPoint raw -o - - <<< "$info" 2> /dev/null)
+    if [ -n "$mounted" ] && ! diskutil unmount "$volume" > /dev/null 2>&1; then
+        echo "the jobs' volume is in use; it stays at $((have / 1048576)) MB, not $mb MB"
+        exit 0
+    fi
+    echo "making the jobs' volume anew with $mb MB, not $((have / 1048576)) MB"
+    diskutil apfs deleteVolume "$volume" > /dev/null || { echo "the jobs' volume could not be deleted"; exit 1; }
+fi
+
+# Beside the Mac's own data. Without a setting it cannot grow over a third of the
+# disk's free space. It is known by its UUID, because anybody can plug in a disk
+# with the same name.
+container=$(diskutil info -plist /System/Volumes/Data | plutil -extract APFSContainerReference raw -o - -) || exit 1
+if [ -z "$bytes" ]; then
+    free=$(df -m /System/Volumes/Data | awk 'END { print $4 }') || exit 1
+    bytes=$((free * 1048576 / 3))
+fi
+disk=$(diskutil apfs addVolume "$container" APFS HTCJobs -quota "${bytes}B" -nomount |
+    sed -n 's/.*Created new APFS Volume \(disk[0-9s]*\).*/\1/p')
+[ -n "$disk" ] || { echo "the jobs' volume could not be made"; exit 1; }
+uuid=$(diskutil info -plist "$disk" | plutil -extract VolumeUUID raw -o - -) || exit 1
+echo "$uuid" > "$etc/volume.new" && mv -f "$etc/volume.new" "$etc/volume"
