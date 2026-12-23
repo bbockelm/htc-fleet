@@ -696,7 +696,7 @@ processor core-hours and GPU-hours of jobs, how many jobs finished or had to
 stop, and the data that jobs moved; and the jobs that ended, each with its
 access point, job ID and project, when it started and ended, and whether it
 finished or had to stop. The states are `working` (jobs run),
-`paused` (by the owner or by staff), `problem`, `updating`, `owner` (jobs are
+`paused` (by the owner or by staff, or outside the machine's lending hours), `problem`, `updating`, `owner` (jobs are
 kept off for the owner) and `ready`. A time that no machine's record covers is
 `off`.
 
@@ -936,6 +936,7 @@ that gives the fleet the same or less. Staff may choose any value.
 | `DrainRetirement`, `HTC_EP_PELICAN_CACHE_SIZE` | the limit or lower |
 | `HTC_EP_JOB_NETWORK` | the limit or before it in `none`, `vpn`, `nat` |
 | `HTC_EP_ALLOWED_NETWORKS` | networks within the limit's |
+| `HTC_EP_LENDING_HOURS` | hours within the limit's |
 | `HTC_EP_BLOCKED_NETWORKS` | the limit's networks, and any others |
 | `START` | `$(START) && (conditions)`: the limit with more conditions |
 
@@ -946,8 +947,8 @@ only staff may set. Other variables in `SETTABLE_ATTRS_OWNER`, such as
 limit. A value beyond the limit is not saved. When a new profile or commit makes an
 owner's saved value give more than the limit, the owner's value is kept but the
 limit's is in effect; for `HTC_EP_ALLOWED_NETWORKS` the machine gets the
-networks that both allow, and for `HTC_EP_BLOCKED_NETWORKS` those that either
-blocks, unless the release refuses that value; then the limit's is in effect. htc-fleetd logs each such value, and the machine's page shows both.
+networks that both allow, for `HTC_EP_BLOCKED_NETWORKS` those that either
+blocks, and for `HTC_EP_LENDING_HOURS` the hours of both, unless the release refuses that value; then the limit's is in effect. htc-fleetd logs each such value, and the machine's page shows both.
 
 A machine's page shows each variable under Settings, with its value and where
 it comes from. In a release of format 2 some knobs have fields of their own:
@@ -955,7 +956,26 @@ it comes from. In a release of format 2 some knobs have fields of their own:
 `2h30m` and are stored as seconds; `RESERVED_MEMORY`, `RESERVED_DISK`,
 `StartFreeMemory`, `EvictFreeMemory`, `HurryFreeMemory`, `KillFreeMemory` and
 `HTC_EP_PELICAN_CACHE_SIZE` take MB or GB, where 1 GB is 1024 MB; `HTC_EP_ALLOWED_NETWORKS` and
-`HTC_EP_BLOCKED_NETWORKS` take one network at a time.
+`HTC_EP_BLOCKED_NETWORKS` take one network at a time; `HTC_EP_LENDING_HOURS`
+shows what its value means, such as "Weekdays 6 pm to 8 am; all weekend", or
+what is wrong with it, as it is typed.
+
+`HTC_EP_LENDING_HOURS` is when the machine is lent, in its own time zone:
+entries separated by commas, each days and maybe a time range.
+
+```
+HTC_EP_LENDING_HOURS = Mon-Fri 18:00-08:00, Sat-Sun
+```
+
+Days are `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat` and `Sun`, in any case, one
+or a range such as `Mon-Fri` or `Fri-Mon`. A day without a time range is the
+whole day. A time range is `HH:MM-HH:MM`, from `00:00` to `23:59`; one that
+ends at or before it starts ends the next day, so `Fri 18:00-08:00` lasts
+until Saturday 08:00. An empty value is every hour, and `never` is none.
+htc-fleetd refuses a value that it cannot read, from staff, an owner or a
+profile, and says what is wrong. Outside the hours no job starts, and a
+running job leaves as it does when the owner comes back. Inside them the
+other rules apply.
 
 `CONDOR_HOST` and `CCB_OUTBOUND_NEXT_HOP` have a Test button for whoever may
 set them on the machine. htc-fleetd, not the machine, resolves the name and

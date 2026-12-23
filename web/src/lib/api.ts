@@ -198,8 +198,9 @@ export interface Setting {
   max?: number;
   pattern?: string;
   // kind says what the value means beyond its type: a duration in seconds,
-  // a size in MB, a list of networks, a central manager or a broker.
-  kind?: 'duration' | 'megabytes' | 'networks' | 'pool' | 'broker';
+  // a size in MB, a list of networks, a central manager, a broker, or the
+  // hours of the week when the machine is lent.
+  kind?: 'duration' | 'megabytes' | 'networks' | 'pool' | 'broker' | 'hours';
   inherited: string | null;
   from: 'profile' | 'release' | '';
   own: string | null;
@@ -225,8 +226,9 @@ export interface Setting {
 export interface SettingLimit {
   // way is how values compare: at_least, as a higher value gives less;
   // at_most; subset, as fewer networks give less; superset; order; adds,
-  // as $(NAME) && (conditions); or exact, the limit's value only.
-  way: 'at_least' | 'at_most' | 'subset' | 'superset' | 'order' | 'adds' | 'exact';
+  // as $(NAME) && (conditions); hours, as fewer hours give less; or exact,
+  // the limit's value only.
+  way: 'at_least' | 'at_most' | 'subset' | 'superset' | 'order' | 'adds' | 'hours' | 'exact';
   value: string;
   // order, for way order, are the values from the one that gives least.
   order?: string[];

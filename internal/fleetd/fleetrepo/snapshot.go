@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
+	"github.com/bbockelm/htc-fleet/internal/lending"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -406,6 +407,8 @@ func Problems(r *release.Release, values map[string]string) []Problem {
 			out = append(out, Problem{Variable: n, Undeclared: true, Reason: "this release has no such setting"})
 		} else if err := v.CheckAs(r.Format, n, values[n]); err != nil {
 			out = append(out, Problem{Variable: n, Reason: err.Error()})
+		} else if err := CheckKnob(r.Format, n, v, values[n]); err != nil {
+			out = append(out, Problem{Variable: n, Reason: err.Error()})
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(r.Variables)) {
@@ -414,6 +417,24 @@ func Problems(r *release.Release, values map[string]string) []Problem {
 		}
 	}
 	return out
+}
+
+// knobChecks read the values of knobs that releases are known to declare,
+// beyond what the release itself checks, by name in upper case.
+var knobChecks = map[string]struct {
+	typ   string
+	check func(string) error
+}{
+	"HTC_EP_LENDING_HOURS": {"string", func(v string) error { _, err := lending.Parse(v); return err }},
+}
+
+// CheckKnob checks, in a release whose variables are knobs, what a known
+// knob's value must be beyond what the release says.
+func CheckKnob(format int, name string, v release.Variable, value string) error {
+	if k, ok := knobChecks[strings.ToUpper(name)]; ok && format == release.FormatConf && v.Type == k.typ {
+		return k.check(value)
+	}
+	return nil
 }
 
 // strict decodes one JSON value, refusing unknown fields and anything after.

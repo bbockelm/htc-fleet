@@ -2,6 +2,7 @@
 // networks, between what people type and what the service stores.
 
 import type { Setting } from './api';
+import { describeHours, hoursProblem } from './hours';
 
 export type Parsed = { value: string; error?: undefined } | { value?: undefined; error: string };
 
@@ -163,6 +164,7 @@ export function show(s: Pick<Setting, 'type' | 'kind'>, v: string): string {
   if (s.kind === 'duration') return showDuration(v);
   if (s.kind === 'megabytes') return showMegabytes(v);
   if (s.kind === 'networks') return splitList(v).join(', ') || 'none';
+  if (s.kind === 'hours') return v.trim() === '' ? 'at any hour' : describeHours(v) ? `${v} (${describeHours(v)})` : v;
   return v === '' ? '(empty)' : v;
 }
 
@@ -176,6 +178,7 @@ export function problem(s: Setting, value: string): string {
       .find(Boolean);
     return bad || patternProblem(s, splitList(value).join(','));
   }
+  if (s.type === 'string' && s.kind === 'hours') return hoursProblem(value) || patternProblem(s, value);
   if (s.type === 'string') return patternProblem(s, value);
   if (s.type === 'expr' && value.trim() === '') return 'An expression may not be empty.';
   return '';

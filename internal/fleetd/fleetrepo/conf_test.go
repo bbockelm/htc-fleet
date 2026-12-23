@@ -295,3 +295,31 @@ func TestNormalizeValue(t *testing.T) {
 		}
 	}
 }
+
+// Lending hours that cannot be read are refused, saying what is wrong.
+func TestLendingHoursProblems(t *testing.T) {
+	empty := ""
+	r := &release.Release{Format: release.FormatConf, Variables: map[string]release.Variable{
+		"HTC_EP_LENDING_HOURS": {Type: "string", Pattern: "[A-Za-z0-9 :,-]*", Default: &empty},
+	}}
+	for value, want := range map[string]string{
+		"Mon-Fri 18:00-08:00, Sat-Sun": "",
+		"":                             "",
+		"Mon-Fry":                      `HTC_EP_LENDING_HOURS: "Fry" is not a day; write Mon, Tue, Wed, Thu, Fri, Sat or Sun`,
+		"Mon 18:00":                    `HTC_EP_LENDING_HOURS: cannot read "Mon 18:00"`,
+		"Mon;":                         "does not match",
+	} {
+		got := ""
+		for _, p := range Problems(r, map[string]string{"HTC_EP_LENDING_HOURS": value}) {
+			got += p.Error()
+		}
+		if want == "" && got != "" || !strings.Contains(got, want) {
+			t.Errorf("%q: %q, want %q", value, got, want)
+		}
+	}
+	// In a release of format 1, the variable is the release's own.
+	r.Format = 1
+	if p := Problems(r, map[string]string{"HTC_EP_LENDING_HOURS": "Mon-Fry"}); len(p) != 0 {
+		t.Errorf("format 1: %v", p)
+	}
+}

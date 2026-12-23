@@ -12,6 +12,7 @@ import (
 	"github.com/PelicanPlatform/classad/parser"
 
 	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/bbockelm/htc-fleet/internal/lending"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -29,6 +30,7 @@ const (
 	waySubset   way = "subset"   // networks that jobs may reach: fewer give less
 	waySuperset way = "superset" // networks that jobs may not reach: more give less
 	wayOrder    way = "order"    // one of a list, ordered from what gives least
+	wayHours    way = "hours"    // hours of the week when the machine is lent: fewer give less
 	// An expression that refers to itself: only $(NAME) && (conditions).
 	wayAdds way = "adds"
 	// Only the limit's value: a knob with a direction but not of the type
@@ -63,6 +65,8 @@ var knobGiving = map[string]giving{
 	// none: nothing; vpn: what the broker's exit allows, from its address;
 	// nat: the internet, from the owner's address, over the owner's network.
 	"HTC_EP_JOB_NETWORK": {way: wayOrder, order: []string{"none", "vpn", "nat"}},
+
+	"HTC_EP_LENDING_HOURS": {way: wayHours}, // empty: every hour
 }
 
 // limit is what the profile allows of one knob.
@@ -99,7 +103,7 @@ func (a *assignment) limitOf(name string) (*limit, bool) {
 	switch g.way {
 	case wayAtLeast, wayAtMost:
 		ok = v.Type == "int"
-	case waySubset, waySuperset:
+	case waySubset, waySuperset, wayHours:
 		ok = v.Type == "string"
 	case wayOrder:
 		ok = v.Type == "string" || v.Type == "enum"
@@ -145,6 +149,10 @@ func (l *limit) within(value string) bool {
 	case waySubset, waySuperset:
 		_, ok := l.outside(value)
 		return ok
+	case wayHours:
+		v, err1 := lending.Parse(value)
+		edge, err2 := lending.Parse(l.value)
+		return err1 == nil && err2 == nil && v.Within(edge)
 	}
 	return false
 }
@@ -172,8 +180,16 @@ func (l *limit) outside(value string) (string, bool) {
 
 // tighter is the value in effect for an owner's value that is not within the
 // limit: the limit's, or for networks, those that both allow or that either
-// blocks.
+// blocks, and for hours, those of both.
 func (l *limit) tighter(value string) string {
+	if l.way == wayHours {
+		v, err1 := lending.Parse(value)
+		edge, err2 := lending.Parse(l.value)
+		if err1 != nil || err2 != nil {
+			return l.value
+		}
+		return v.Intersect(edge).String()
+	}
 	nets, _, ok1 := parseNetList(value)
 	edge, _, ok2 := parseNetList(l.value)
 	if !ok1 || !ok2 {
@@ -221,7 +237,9 @@ func (l *limit) refusal(value string) string {
 		return whose + showKnob(l.kind, l.value) + ". You can only choose the same value."
 	}
 	text := whose + showKnob(l.kind, l.value) + ". You can only choose a value that gives the same or less: " + l.choices() + "."
-	if bad := badNet(value); bad != "" && (l.way == waySubset || l.way == waySuperset) {
+	if _, err := lending.Parse(value); err != nil && l.way == wayHours {
+		text += " " + sentence(err.Error()) + "."
+	} else if bad := badNet(value); bad != "" && (l.way == waySubset || l.way == waySuperset) {
 		text += " " + bad + " is not an IPv4 or IPv6 network."
 	} else if n, _ := l.outside(value); n != "" {
 		if l.way == waySubset {
@@ -269,8 +287,18 @@ func (l *limit) choices() string {
 			return "any networks"
 		}
 		return "these networks and any others"
+	case wayHours:
+		return "hours within these"
 	}
 	return shown
+}
+
+// sentence begins text with a capital letter.
+func sentence(text string) string {
+	if text == "" {
+		return text
+	}
+	return strings.ToUpper(text[:1]) + text[1:]
 }
 
 // limited is an owner's value that gives more than the profile allows, and
@@ -408,6 +436,8 @@ func showKnob(kind, v string) string {
 			return strings.Join(items, ", ")
 		}
 		return "none"
+	case kind == kindHours && strings.TrimSpace(v) == "":
+		return "every hour"
 	case v == "":
 		return "(empty)"
 	}

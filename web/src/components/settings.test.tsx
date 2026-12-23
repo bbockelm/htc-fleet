@@ -221,6 +221,134 @@ describe('SettingsForm', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
 
+  const hours: Setting = { ...base, name: 'HTC_EP_LENDING_HOURS', type: 'string', kind: 'hours', pattern: '[A-Za-z0-9 :,-]*', min: undefined, max: undefined,
+    inherited: '', from: 'release' };
+  const hoursGroup = () => screen.getByRole('radiogroup', { name: 'HTC_EP_LENDING_HOURS' });
+  const asText = () => screen.getByLabelText('Hours as text');
+  const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+  const days = (n: number) => within(screen.getByRole('group', { name: `Days of hours ${n}` }));
+  const pressed = (n: number) => days(n).getAllByRole('button').filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent).join(' ');
+
+  it('reads the lending hours in words, or says what is wrong, as they are typed', () => {
+    render(<SettingsForm {...props} settings={[hours]} />);
+    const field = hoursGroup();
+    expect(field).toHaveAccessibleDescription(/^At any hour\./);
+    expect(screen.getByRole('radio', { name: 'Any time' })).toBeChecked();
+    expect(screen.queryByLabelText('Hours as text')).toBeNull();
+    click('Edit as text');
+    type('Hours as text', 'Mon-Fri 18:00');
+    expect(field).toBeInvalid();
+    expect(asText()).toBeInvalid();
+    expect(asText()).toHaveAccessibleDescription(/Cannot read "Mon-Fri 18:00"; write days, as Mon-Fri, and hours unless all day, as Mon-Fri 18:00-08:00\./);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    type('Hours as text', 'Mon-Fri 18:00-08:00, Sat-Sun ');
+    expect(field).toBeValid();
+    expect(field).toHaveAccessibleDescription(/^Weekdays 6 pm to 8 am; all weekend\./);
+    expect(screen.getByRole('radio', { name: 'Only at certain hours' })).toBeChecked();
+    expect(pressed(1)).toBe('Mon Tue Wed Thu Fri');
+    expect(screen.getByLabelText('From, hours 1')).toHaveValue('18:00');
+    expect(screen.getByLabelText('To, hours 1')).toHaveAccessibleDescription('the next day');
+    expect(pressed(2)).toBe('Sat Sun');
+    save();
+    expect(saved()).toEqual({ HTC_EP_LENDING_HOURS: 'Mon-Fri 18:00-08:00, Sat-Sun' });
+  });
+
+  it('chooses lending at any time, never, or at certain hours', () => {
+    render(<SettingsForm {...props} settings={[{ ...hours, own: 'Sat-Sun' }]} />);
+    expect(screen.getByRole('radio', { name: 'Only at certain hours' })).toBeChecked();
+    expect(pressed(1)).toBe('Sat Sun');
+    expect(screen.getByRole('checkbox', { name: 'All day' })).toBeChecked();
+    click('Edit as text');
+    fireEvent.click(screen.getByRole('radio', { name: 'Never' }));
+    expect(asText()).toHaveValue('never');
+    expect(hoursGroup()).toHaveAccessibleDescription(/^Never\./);
+    expect(screen.queryByRole('group', { name: 'Days of hours 1' })).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'Any time' }));
+    expect(asText()).toHaveValue('');
+    // The hours chosen before come back.
+    fireEvent.click(screen.getByRole('radio', { name: 'Only at certain hours' }));
+    expect(asText()).toHaveValue('Sat-Sun');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('radio', { name: 'Any time' }));
+    save();
+    expect(saved()).toEqual({ HTC_EP_LENDING_HOURS: '' });
+  });
+
+  it('makes the lending hours from days and times', () => {
+    render(<SettingsForm {...props} settings={[hours]} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Only at certain hours' }));
+    click('Edit as text');
+    expect(asText()).toHaveValue('Mon-Fri 18:00-08:00, Sat-Sun');
+    click('Weekends');
+    expect(asText()).toHaveValue('Sat-Sun');
+    expect(screen.queryByRole('group', { name: 'Days of hours 2' })).toBeNull();
+    click('Add more hours');
+    expect(screen.getByText('Choose the days. Until then, these hours are left out.')).toBeInTheDocument();
+    fireEvent.click(days(2).getByRole('button', { name: 'Mon' }));
+    fireEvent.click(days(2).getByRole('button', { name: 'Wed' }));
+    expect(hoursGroup()).toBeInvalid();
+    expect(hoursGroup()).toHaveAccessibleDescription(/Give each row a time to start and a time to end, or choose All day\./);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    type('From, hours 2', '18:00');
+    type('To, hours 2', '22:00');
+    expect(hoursGroup()).toBeValid();
+    expect(asText()).toHaveValue('Sat-Sun, Mon 18:00-22:00, Wed 18:00-22:00');
+    expect(screen.queryByText('the next day')).toBeNull();
+    type('To, hours 2', '06:00');
+    expect(screen.getByText('the next day')).toBeInTheDocument();
+    fireEvent.click(days(2).getByRole('button', { name: 'Wed' }));
+    fireEvent.click(days(2).getByRole('button', { name: 'Tue' }));
+    expect(asText()).toHaveValue('Sat-Sun, Mon-Tue 18:00-06:00');
+    click('Remove hours 1');
+    expect(asText()).toHaveValue('Mon-Tue 18:00-06:00');
+    expect(hoursGroup()).toHaveAccessibleDescription(/^Monday to Tuesday 6 pm to 6 am\./);
+    expect(screen.queryByRole('button', { name: /^Remove hours/ })).toBeNull();
+    save();
+    expect(saved()).toEqual({ HTC_EP_LENDING_HOURS: 'Mon-Tue 18:00-06:00' });
+  });
+
+  it('shows text typed for the lending hours as days and times, and back', () => {
+    render(<SettingsForm {...props} settings={[hours]} />);
+    click('Edit as text');
+    type('Hours as text', 'fri-mon 20:00-4:00, Wed');
+    expect(pressed(1)).toBe('Mon Fri Sat Sun');
+    expect(screen.getByLabelText('From, hours 1')).toHaveValue('20:00');
+    expect(screen.getByLabelText('To, hours 1')).toHaveValue('04:00');
+    expect(pressed(2)).toBe('Wed');
+    // What was typed is kept until the days or times change.
+    expect(asText()).toHaveValue('fri-mon 20:00-4:00, Wed');
+    fireEvent.click(days(2).getByRole('button', { name: 'Thu' }));
+    expect(asText()).toHaveValue('Fri-Mon 20:00-04:00, Wed-Thu');
+    save();
+    expect(saved()).toEqual({ HTC_EP_LENDING_HOURS: 'Fri-Mon 20:00-04:00, Wed-Thu' });
+  });
+
+  it('refuses lending hours beyond the profile\'s', () => {
+    const s: Setting = { ...hours, inherited: 'Mon-Fri 18:00-08:00, Sat-Sun', from: 'profile', limit: { way: 'hours', value: 'Mon-Fri 18:00-08:00, Sat-Sun', binds: true } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    const field = hoursGroup();
+    expect(field).toHaveAccessibleDescription(/Profile: Mon-Fri 18:00-08:00, Sat-Sun \(Weekdays 6 pm to 8 am; all weekend\). You may choose hours within these./);
+    expect(screen.getByRole('radio', { name: 'Any time' })).toBeDisabled();
+    expect(screen.getByText('Not allowed by the profile')).toBeInTheDocument();
+    expect(screen.queryByText('Chosen, but not allowed')).toBeNull();
+    type('From, hours 1', '17:00');
+    expect(field).toBeInvalid();
+    expect(field).toHaveAccessibleDescription(/You can only choose a value that gives the same or less: hours within these./);
+    expect(screen.getByText('Chosen, but not allowed')).toBeInTheDocument();
+    click('Edit as text');
+    type('Hours as text', 'Sat-Sun');
+    expect(field).toBeValid();
+    save();
+    expect(saved()).toEqual({ HTC_EP_LENDING_HOURS: 'Sat-Sun' });
+  });
+
+  it('says which lending hours are in effect when the profile allows fewer', () => {
+    const s: Setting = { ...base, name: 'HTC_EP_LENDING_HOURS', type: 'string', kind: 'hours', min: undefined, max: undefined,
+      inherited: 'Sat-Sun', from: 'profile', own: 'Fri-Sun', effective: 'Sat-Sun', limit: { way: 'hours', value: 'Sat-Sun', binds: true } };
+    render(<SettingsForm {...props} settings={[s]} />);
+    expect(screen.getByText(/^In effect: Sat-Sun \(All weekend\), the profile's value. This machine's value, Fri-Sun \(All day Friday to Sunday\), gives more/)).toBeInTheDocument();
+  });
+
   it('lets staff choose anything, and says what the owner may', () => {
     const s: Setting = { ...base, name: 'StartIdleTime', kind: 'duration', inherited: '120', from: 'profile', min: 60, max: undefined, limit: { way: 'at_least', value: '120', binds: false } };
     render(<SettingsForm {...props} settings={[s]} />);

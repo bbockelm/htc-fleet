@@ -68,6 +68,21 @@ func TestLimitWithin(t *testing.T) {
 		}},
 		{"superset of none", limit{giving: giving{way: waySuperset}, value: ""},
 			[]check{{"", true}, {"10.0.0.0/8", true}, {"nonsense", false}}},
+		{"hours", limit{giving: knobGiving["HTC_EP_LENDING_HOURS"], value: "Mon-Fri 18:00-08:00, Sat-Sun"}, []check{
+			{"Mon-Fri 18:00-08:00, Sat-Sun", true},
+			{"sat-sun", true},
+			{"Fri 18:00-08:00", true},
+			{"Mon-Fri 20:00-06:00", true},
+			{"never", true},
+			{"Sun 20:00-06:00", false}, // Monday morning is not lent
+			{"Mon-Fri 17:00-08:00", false},
+			{"", false},
+			{"Monday", false},
+		}},
+		{"hours, every hour", limit{giving: knobGiving["HTC_EP_LENDING_HOURS"], value: ""},
+			[]check{{"", true}, {"Mon-Sun", true}, {"Mon 09:00-17:00", true}, {"Mon,", false}}},
+		{"hours, never", limit{giving: knobGiving["HTC_EP_LENDING_HOURS"], value: "never"},
+			[]check{{"never", true}, {"NEVER", true}, {"Mon 09:00-09:01", false}}},
 	} {
 		for _, k := range c.checks {
 			if got := c.l.within(k.value); got != k.ok {
@@ -96,6 +111,11 @@ func TestLimitTighter(t *testing.T) {
 		{waySuperset, "10.0.0.0/8", "", "10.0.0.0/8"},
 		// What cannot be read gives way to the limit.
 		{waySuperset, "10.0.0.0/8", "nonsense", "10.0.0.0/8"},
+		// The hours of both, which may be none.
+		{wayHours, "Mon-Fri 18:00-08:00, Sat-Sun", "Sun 20:00-06:00", "Sun 20:00-00:00"},
+		{wayHours, "Mon-Fri 18:00-08:00", "", "Mon 18:00-08:00, Tue 18:00-08:00, Wed 18:00-08:00, Thu 18:00-08:00, Fri 18:00-08:00"},
+		{wayHours, "Sat-Sun", "Mon-Fri", "never"},
+		{wayHours, "Sat-Sun", "Monday", "Sat-Sun"},
 	} {
 		l := limit{giving: giving{way: c.way, order: knobGiving["HTC_EP_JOB_NETWORK"].order}, value: c.limit}
 		if l.within(c.value) {
@@ -143,6 +163,10 @@ func TestLimitRefusal(t *testing.T) {
 			"You can only add conditions to the default START, written as $(START) && (conditions)."},
 		{limit{giving: giving{way: wayExact}, kind: kindDuration, value: "120", fromProfile: true}, "600",
 			"The profile's value is 2m. You can only choose the same value."},
+		{limit{giving: knobGiving["HTC_EP_LENDING_HOURS"], kind: kindHours, value: "Sat-Sun", fromProfile: true}, "Fri-Sun",
+			"The profile's value is Sat-Sun. You can only choose a value that gives the same or less: hours within these."},
+		{limit{giving: knobGiving["HTC_EP_LENDING_HOURS"], kind: kindHours, value: ""}, "Monday",
+			`The default is every hour. You can only choose a value that gives the same or less: hours within these. "Monday" is not a day; write Mon, Tue, Wed, Thu, Fri, Sat or Sun.`},
 	} {
 		if got := c.l.refusal(c.value); got != c.want {
 			t.Errorf("refusal(%q) =\n%s\nwant\n%s", c.value, got, c.want)
@@ -452,5 +476,57 @@ func TestOwnerLimitsFailClosed(t *testing.T) {
 	}
 	if s := setting(olive.machine(id), "START"); s.Effective == nil || s.Limit == nil || s.Limit.Way != "adds" {
 		t.Errorf("START: %+v", s)
+	}
+}
+
+// An owner may choose lending hours within the profile's; a value that
+// cannot be read is refused for everybody, and saying what is wrong; and
+// when the profile changes, the hours of both are in effect.
+func TestOwnerLendingHours(t *testing.T) {
+	f := newFleet(t)
+	olive, stan := f.owner(), f.staff()
+	h := f.joined(olive, "one")
+	id := h.Token.HostID
+	r := knobRelease()
+	r.Variables["HTC_EP_LENDING_HOURS"] = release.Variable{Type: "string", Pattern: "[A-Za-z0-9 :,-]*", Default: ptr("")}
+	const settable = "FLEET_RELEASE = k/1\nSETTABLE_ATTRS_OWNER = HTC_EP_LENDING_HOURS\n"
+	f.commit(map[string]any{
+		"releases/k1.json":      r,
+		"profiles/default.json": nil,
+		"profiles/default.conf": settable + "HTC_EP_LENDING_HOURS = Mon-Fri 18:00-08:00, Sat-Sun\n",
+	})
+	f.srv.Sync(t.Context())
+	reportFormats(t, h, f.desired(h), release.Formats)
+	refused := func(who *browser, value, says string) {
+		t.Helper()
+		body := who.expect(422, "POST", "/machines/"+id+"/values", map[string]any{"changes": map[string]any{"HTC_EP_LENDING_HOURS": value}}, nil)
+		if !strings.Contains(body, says) {
+			t.Errorf("%q: %s", value, body)
+		}
+	}
+	refused(olive, "Mon-Fri 17:00-08:00", "The profile's value is Mon-Fri 18:00-08:00, Sat-Sun. You can only choose a value that gives the same or less: hours within these.")
+	refused(olive, "", "hours within these")
+	refused(olive, "Monday", `\"Monday\" is not a day; write Mon, Tue, Wed, Thu, Fri, Sat or Sun`)
+	refused(stan, "Mon 18:00", `cannot read \"Mon 18:00\"`)
+	olive.set(200, id, map[string]any{"HTC_EP_LENDING_HOURS": "Mon-Fri 20:00-06:00, Sat-Sun"})
+	m := olive.machine(id)
+	if s := setting(m, "HTC_EP_LENDING_HOURS"); s.Kind != kindHours || s.Limit == nil || s.Limit.Way != "hours" || s.Limit.Value != "Mon-Fri 18:00-08:00, Sat-Sun" {
+		t.Errorf("setting %+v, limit %+v", s, s.Limit)
+	}
+
+	// Nights end at midnight: of the owner's hours, those of both are in effect.
+	f.commit(map[string]any{"profiles/default.conf": settable + "HTC_EP_LENDING_HOURS = Mon-Fri 18:00-00:00, Sat-Sun\n"})
+	f.srv.Sync(t.Context())
+	want := "Mon 20:00-00:00, Tue 20:00-00:00, Wed 20:00-00:00, Thu 20:00-00:00, Fri 20:00-00:00, Sat-Sun"
+	if d := f.desired(h); d.MachineValues["HTC_EP_LENDING_HOURS"] != want {
+		t.Errorf("machine values = %v", d.MachineValues)
+	}
+	if s := setting(olive.machine(id), "HTC_EP_LENDING_HOURS"); s.Effective == nil || *s.Effective != want || s.Own == nil || *s.Own != "Mon-Fri 20:00-06:00, Sat-Sun" {
+		t.Errorf("setting %+v", s)
+	}
+	// Staff may choose any hours.
+	stan.set(200, id, map[string]any{"HTC_EP_LENDING_HOURS": ""})
+	if d := f.desired(h); d.MachineValues["HTC_EP_LENDING_HOURS"] != "" || d.Values["HTC_EP_LENDING_HOURS"] != "" {
+		t.Errorf("values = %v, machine values = %v", d.Values, d.MachineValues)
 	}
 }

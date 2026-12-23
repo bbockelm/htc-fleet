@@ -164,7 +164,7 @@ class Decide(unittest.TestCase):
 
     def test_an_old_report_says_nothing(self):
         text = "OwnerPaused = False\nOwnerIdleSeconds = 70\nOwnerGpuProcs = undefined\nOwnerLoad = 0.1\nTime = 100\n"
-        for uptime, want in ((110, [False, 70, None, 0.1, None, None, None]), (200, [None] * 7)):
+        for uptime, want in ((110, [False, 70, None, 0.1, None, None, None, None]), (200, [None] * 8)):
             with mock.patch.object(cs, "read", return_value=text), mock.patch.object(cs, "uptime", return_value=uptime):
                 self.assertEqual(list(probe.seen_by_watch().values()), want)
 

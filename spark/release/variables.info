@@ -23,6 +23,13 @@ type=int
 range=60,86400
 description=Time without the owner before a job may start
 
+[HTC_EP_LENDING_HOURS]
+reload=true
+default=
+type=string
+pattern=[A-Za-z0-9 :,-]*
+description=When jobs may run, in the machine's local time: days, and hours unless all day, separated by commas, such as Mon-Fri 18:00-08:00, Sat-Sun. Hours that end at or before they start end the next day. Empty: at any hour. Outside these hours a running job leaves.
+
 [DrainRetirement]
 reload=true
 default=14280

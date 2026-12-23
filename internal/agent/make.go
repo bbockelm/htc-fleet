@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -32,6 +33,7 @@ import (
 // of them are programs.
 type shared struct {
 	run, state string
+	localtime  string     // the machine's time zone
 	recordsMu  sync.Mutex // the record files, which makers and the engine write
 
 	ownerMu sync.Mutex // RUN/host/owner
@@ -40,7 +42,7 @@ type shared struct {
 }
 
 func openShared(cfg *Config) (*shared, error) {
-	r := &shared{run: cfg.runDir, state: cfg.stateDir}
+	r := &shared{run: cfg.runDir, state: cfg.stateDir, localtime: "/etc/localtime"}
 	return r, errors.Join(
 		makeDir(r.run, 0o755),
 		makeDir(filepath.Join(r.run, "host"), 0o755),
@@ -130,6 +132,44 @@ func (r *shared) writeOwner() error {
 	}
 	return writeFile(r.run, filepath.Join(r.run, "host", "owner"),
 		[]byte("OwnerPaused = "+word(r.paused)+"\nNetworkMetered = "+word(r.metered)+"\n"), 0o644)
+}
+
+// maxLocaltime is the most of a time zone file that is copied.
+const maxLocaltime = 64 << 10
+
+// setLocaltime gives components the machine's time zone, in host/localtime:
+// a copy of /etc/localtime, or an empty file, which means UTC, where there is
+// none. A copy that cannot be made is removed.
+func (r *shared) setLocaltime() (err error) {
+	target := filepath.Join(r.run, "host", "localtime")
+	defer func() {
+		if err == nil {
+			return
+		}
+		if gone := os.Remove(target); gone != nil && !errors.Is(gone, fs.ErrNotExist) {
+			err = errors.Join(err, gone)
+		}
+	}()
+	var data []byte
+	f, err := os.Open(r.localtime)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// A link to a zone that is not installed says nothing.
+		if _, lerr := os.Lstat(r.localtime); lerr == nil {
+			return err
+		}
+	case err != nil:
+		return err
+	default:
+		defer func() { _ = f.Close() }()
+		if data, err = io.ReadAll(io.LimitReader(f, maxLocaltime+1)); err != nil {
+			return err
+		}
+		if len(data) > maxLocaltime {
+			return fmt.Errorf("%s is over %d bytes", r.localtime, maxLocaltime)
+		}
+	}
+	return writeFile(r.run, target, data, 0o644)
 }
 
 // reloadHash covers the files that can change under a running component.

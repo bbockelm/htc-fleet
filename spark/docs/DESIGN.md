@@ -84,6 +84,14 @@ paused. It also holds `NetworkMetered`, from NetworkManager. While the network i
 metered no job starts, and jobs that are running finish; a network that is not
 known to be metered is not.
 
+`watch` reports `HostUtcOffset`, the machine's offset from UTC now, from
+`/run/htc-zygote/host/localtime`, htc-zygote's copy of the machine's
+`/etc/localtime`; an empty copy is UTC. `owner-probe` reads
+`HTC_EP_LENDING_HOURS` in that time: outside the hours it makes jobs leave, in
+the category `schedule`. A value it cannot read is a `fault`, and an unknown
+offset is `unseen`; both make jobs leave. On the day the clocks change, the
+hours are those of the clock on the wall.
+
 ## Memory
 
 `cudaMalloc` memory on GB10 has been
@@ -260,7 +268,7 @@ bytes that file transfer moved since the container started (the startd's
 `TotalTransferInputMB` and `TotalTransferOutputMB`, plus what it counted
 before it last started, kept in `/run/htc-ep-local`), and `JobsBlockedBy` and
 `JobsReason`. These are the categories that decide the machine's state (a
-problem, then draining, then the owner) and owner-probe's `JobsBlockedReason`
+problem, then draining, then the lending hours, then the owner) and owner-probe's `JobsBlockedReason`
 for them; `starting` before owner-probe has run; before the startd runs,
 `selftest` or `vpn`.
 It also counts the jobs that ran and ended since the container started, from

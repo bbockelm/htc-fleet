@@ -62,6 +62,9 @@ Settings are lines `NAME = value` in a file in `C:\ProgramData\htc-fleet\config.
 such as `50-site.conf`, which only administrators may change. The rest are in
 [the design](../windows/docs/DESIGN.md#settings).
 
+With `HTC_EP_LENDING_HOURS` from the profile or the PC's page in the service,
+jobs run only in those hours of the week, in Windows' time zone.
+
 ## Commands
 
 In a terminal:

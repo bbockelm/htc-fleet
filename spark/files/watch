@@ -7,17 +7,24 @@ runs next to HTCondor can be read by jobs through file transfer.
 In WSL the owner is on Windows, whose report, /run/htc-wsl/owner, says how long they have
 been idle, how busy they keep the processors, whether the PC runs on its battery, and
 whether its network is metered. Elsewhere htc-zygote says whether the network is metered.
+
+HostUtcOffset is the machine's time zone now, in seconds east of UTC, from the copy of
+/etc/localtime that htc-zygote keeps.
 """
 
+import datetime
 import glob
+import io
 import os
 import re
 import shutil
 import subprocess
 import time
+import zoneinfo
 
 REPORT = "/run/htc-ep/owner"
 AGENT = "/run/htc-zygote/host/owner"       # whether the owner has paused this machine, and the network is metered
+LOCALTIME = "/run/htc-zygote/host/localtime"   # the machine's /etc/localtime; empty for UTC
 SESSIONS = "/run/systemd/sessions"
 OURS = "/host/cgroup"                      # /sys/fs/cgroup/htc.slice, where everything of CHTC's runs
 TERMINALS = ("/host/dev/pts/[0-9]*", "/host/dev/tty[0-9]*")
@@ -50,6 +57,23 @@ def paused():
 def metered():
     """Whether the agent says that the network is metered; False unless it does."""
     return bool(re.search(r"^NetworkMetered = True$", read(AGENT) or "", re.M))
+
+
+def utc_offset(now=None, path=LOCALTIME):
+    """The machine's offset from UTC at now, in seconds; None if it cannot be known."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(1 << 16)
+    except OSError:
+        return None
+    if not data:
+        return 0
+    try:
+        zone = zoneinfo.ZoneInfo.from_file(io.BytesIO(data))
+        when = datetime.datetime.fromtimestamp(time.time() if now is None else now, zone)
+        return int(when.utcoffset().total_seconds())
+    except (ValueError, OSError, OverflowError):
+        return None
 
 
 def mem_available_mb(text=None):
@@ -274,6 +298,7 @@ def main():
             # Windows' GPUs are not lent, and nobody but the jobs uses the distribution.
             values = {"OwnerPaused": paused(), "OwnerGpuProcs": 0, **windows}
         values["HostMemAvailableMb"] = mem_available_mb()
+        values["HostUtcOffset"] = utc_offset()
         values["Time"] = (read("/proc/uptime") or "0").split()[0]
         report(values)
         line = presence.update(values, time.monotonic())
