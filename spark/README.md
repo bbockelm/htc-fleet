@@ -83,7 +83,7 @@ lists them.
 | `KillFreeMemory` | 6144 | Free memory, in MB, below which jobs are killed without the startd or Docker |
 | `HTC_EP_ALLOWED_NETWORKS` | | Private or local networks, or networks of the machine's VPNs, that jobs may reach anyway. The pool's `CONDOR_HOST` needs none, and the broker of `CCB_OUTBOUND_NEXT_HOP` none at a public address. |
 | `HTC_EP_BLOCKED_NETWORKS` | | More networks that jobs may not reach |
-| `DEFAULT_CONTAINER_IMAGE` | `"docker://` the release's own image `"` | The image for jobs that name none |
+| `HTC_EP_DEFAULT_IMAGE` | `docker://` the release's own image | The image for jobs that name none |
 
 `chtc-wsl` and `chtc-wsl-vpn`, for [Windows PCs](../windows/docs/DESIGN.md), have other
 defaults. There the memory is the virtual machine's, and each memory setting is at most

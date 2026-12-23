@@ -21,60 +21,60 @@ reload=true
 default=15 * $(MINUTE)
 type=int
 range=60,86400
-description=Seconds without the owner before a job may start
+description=Time without the owner before a job may start
 
 [DrainRetirement]
 reload=true
 default=14280
 type=int
 range=0,14280
-description=Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on, unless the owner needs the machine. At most 2 minutes less than the ep component's drain_limit_seconds.
+description=How long a running job may go on after a drain starts, as when the execution point is replaced, unless the owner needs the machine. At most 2 minutes less than the ep component's drain_limit_seconds.
 
 [RESERVED_MEMORY]
 default=24576
 type=int
 range=1024,
-description=Memory, in MB, that jobs are never offered
+description=Memory that jobs are never offered
 
 [RESERVED_DISK]
 default=102400
 type=int
 range=1024,
-description=Free disk space, in MB, below which no job runs
+description=Free disk space below which no job runs
 
 [HTC_EP_PELICAN_CACHE_SIZE]
 default=0
 type=int
 range=0,
-description=Disk space, in MB, for a cache of the public OSDF objects that jobs download. 0: no cache. It gets half of the disk space that is free above RESERVED_DISK if that is less.
+description=Disk space for a cache of the public OSDF objects that jobs download. 0: no cache. It gets half of the disk space that is free above RESERVED_DISK if that is less.
 
 [StartFreeMemory]
 reload=true
 default=32768
 type=int
 range=1024,
-description=Free memory, in MB, that a job needs before it may start
+description=Free memory that a job needs before it may start
 
 [EvictFreeMemory]
 reload=true
 default=16384
 type=int
 range=512,
-description=Free memory, in MB, below which the job is asked to leave, with a minute to save its work
+description=Free memory below which the job is asked to leave, with a minute to save its work
 
 [HurryFreeMemory]
 reload=true
 default=10240
 type=int
 range=512,
-description=Free memory, in MB, below which the job is killed
+description=Free memory below which the job is killed
 
 [KillFreeMemory]
 reload=true
 default=6144
 type=int
 range=256,
-description=Free memory, in MB, below which jobs are killed without waiting for Docker
+description=Free memory below which jobs are killed without waiting for Docker
 
 [HTC_EP_JOB_NETWORK]
 default=nat
@@ -96,8 +96,8 @@ type=string
 pattern=([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?
 description=More networks that they may not reach
 
-[DEFAULT_CONTAINER_IMAGE]
-default="docker://@IMAGE@"
+[HTC_EP_DEFAULT_IMAGE]
+default=docker://@IMAGE@
 type=string
-pattern="docker://[a-z0-9][A-Za-z0-9._:/@-]+"
+pattern=docker://[a-z0-9][A-Za-z0-9._:/@-]+
 description=The image for jobs that name none

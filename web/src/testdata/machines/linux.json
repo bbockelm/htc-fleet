@@ -89,21 +89,9 @@
         "owner_may_set": false
       },
       {
-        "name": "DEFAULT_CONTAINER_IMAGE",
-        "type": "string",
-        "description": "The image for jobs that name none",
-        "pattern": "\"docker://[a-z0-9][A-Za-z0-9._:/@-]+\"",
-        "inherited": "\"docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\"",
-        "from": "release",
-        "own": null,
-        "editable": true,
-        "removable": false,
-        "owner_may_set": false
-      },
-      {
         "name": "DrainRetirement",
         "type": "int",
-        "description": "Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on, unless the owner needs the machine. At most 2 minutes less than the ep component's drain_limit_seconds.",
+        "description": "How long a running job may go on after a drain starts, as when the execution point is replaced, unless the owner needs the machine. At most 2 minutes less than the ep component's drain_limit_seconds.",
         "min": 0,
         "max": 14280,
         "kind": "duration",
@@ -122,7 +110,7 @@
       {
         "name": "EvictFreeMemory",
         "type": "int",
-        "description": "Free memory, in MB, below which the job is asked to leave, with a minute to save its work",
+        "description": "Free memory below which the job is asked to leave, with a minute to save its work",
         "min": 512,
         "kind": "megabytes",
         "inherited": "16384",
@@ -174,6 +162,18 @@
         }
       },
       {
+        "name": "HTC_EP_DEFAULT_IMAGE",
+        "type": "string",
+        "description": "The image for jobs that name none",
+        "pattern": "docker://[a-z0-9][A-Za-z0-9._:/@-]+",
+        "inherited": "docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false
+      },
+      {
         "name": "HTC_EP_JOB_NETWORK",
         "type": "enum",
         "description": "What jobs can reach. nat: the internet, from the owner's address, but not this machine or its networks. none: nothing.",
@@ -201,7 +201,7 @@
       {
         "name": "HTC_EP_PELICAN_CACHE_SIZE",
         "type": "int",
-        "description": "Disk space, in MB, for a cache of the public OSDF objects that jobs download. 0: no cache. It gets half of the disk space that is free above RESERVED_DISK if that is less.",
+        "description": "Disk space for a cache of the public OSDF objects that jobs download. 0: no cache. It gets half of the disk space that is free above RESERVED_DISK if that is less.",
         "min": 0,
         "kind": "megabytes",
         "inherited": "0",
@@ -219,7 +219,7 @@
       {
         "name": "HurryFreeMemory",
         "type": "int",
-        "description": "Free memory, in MB, below which the job is killed",
+        "description": "Free memory below which the job is killed",
         "min": 512,
         "kind": "megabytes",
         "inherited": "10240",
@@ -237,7 +237,7 @@
       {
         "name": "KillFreeMemory",
         "type": "int",
-        "description": "Free memory, in MB, below which jobs are killed without waiting for Docker",
+        "description": "Free memory below which jobs are killed without waiting for Docker",
         "min": 256,
         "kind": "megabytes",
         "inherited": "6144",
@@ -255,7 +255,7 @@
       {
         "name": "RESERVED_DISK",
         "type": "int",
-        "description": "Free disk space, in MB, below which no job runs",
+        "description": "Free disk space below which no job runs",
         "min": 1024,
         "kind": "megabytes",
         "inherited": "102400",
@@ -273,7 +273,7 @@
       {
         "name": "RESERVED_MEMORY",
         "type": "int",
-        "description": "Memory, in MB, that jobs are never offered",
+        "description": "Memory that jobs are never offered",
         "min": 1024,
         "kind": "megabytes",
         "inherited": "24576",
@@ -307,7 +307,7 @@
       {
         "name": "StartFreeMemory",
         "type": "int",
-        "description": "Free memory, in MB, that a job needs before it may start",
+        "description": "Free memory that a job needs before it may start",
         "min": 1024,
         "kind": "megabytes",
         "inherited": "32768",
@@ -325,7 +325,7 @@
       {
         "name": "StartIdleTime",
         "type": "int",
-        "description": "Seconds without the owner before a job may start",
+        "description": "Time without the owner before a job may start",
         "min": 60,
         "max": 86400,
         "kind": "duration",
@@ -446,7 +446,7 @@
           },
           {
             "path": "/etc/htc-ep/condor.d/30-defaults.conf",
-            "text": "# Written by htc-zygote: the release's defaults.\nCONDOR_HOST = cm.chtc.wisc.edu\nDEFAULT_CONTAINER_IMAGE = \"docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\"\nDrainRetirement = 14280\nEvictFreeMemory = 16384\nHTC_EP_ALLOWED_NETWORKS = \nHTC_EP_BLOCKED_NETWORKS = \nHTC_EP_JOB_NETWORK = nat\nHTC_EP_PELICAN_CACHE_SIZE = 0\nHurryFreeMemory = 10240\nKillFreeMemory = 6144\nRESERVED_DISK = 102400\nRESERVED_MEMORY = 24576\nSTART = ($(START))\nStartFreeMemory = 32768\nStartIdleTime = 900\n"
+            "text": "# Written by htc-zygote: the release's defaults.\nCONDOR_HOST = cm.chtc.wisc.edu\nDrainRetirement = 14280\nEvictFreeMemory = 16384\nHTC_EP_ALLOWED_NETWORKS = \nHTC_EP_BLOCKED_NETWORKS = \nHTC_EP_DEFAULT_IMAGE = docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\nHTC_EP_JOB_NETWORK = nat\nHTC_EP_PELICAN_CACHE_SIZE = 0\nHurryFreeMemory = 10240\nKillFreeMemory = 6144\nRESERVED_DISK = 102400\nRESERVED_MEMORY = 24576\nSTART = ($(START))\nStartFreeMemory = 32768\nStartIdleTime = 900\n"
           },
           {
             "path": "/etc/htc-ep/condor.d/40-profile.conf",
@@ -466,7 +466,7 @@
           },
           {
             "path": "/etc/htc-ep/condor.d/90-release.conf",
-            "text": "# Read after the values that htc-zygote writes, so that they cannot loosen these conditions.\nSTART = ($(START)) \u0026\u0026 $(WantsThisMachine) \u0026\u0026 $(CanRunHere) \u0026\u0026 JobsMayStart =?= True\n\n# What the Pelican cache may still take is not for jobs. owner-probe takes it off again.\nRESERVED_DISK = $(RESERVED_DISK) + $(PelicanCacheUnfilled)\n"
+            "text": "# Read after the values that htc-zygote writes, so that they cannot loosen these conditions.\nSTART = ($(START)) \u0026\u0026 $(WantsThisMachine) \u0026\u0026 $(CanRunHere) \u0026\u0026 JobsMayStart =?= True\n\n# What the Pelican cache may still take is not for jobs. owner-probe takes it off again.\nRESERVED_DISK = $(RESERVED_DISK) + $(PelicanCacheUnfilled)\n\n# HTCondor reads the image as a ClassAd string.\nDEFAULT_CONTAINER_IMAGE = \"$(HTC_EP_DEFAULT_IMAGE)\"\n"
           }
         ],
         "token_file": "/etc/condor/tokens.d/pool"
