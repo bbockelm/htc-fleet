@@ -53,6 +53,13 @@ func (s *Server) notifyDistress(h *store.Host, problem string) {
 		Detail: problem + " (owned by " + display(h.OwnerName, h.Owner) + ")"})
 }
 
+// notifyNotInPool tells staff of a machine that the collector of its pool
+// lacks.
+func (s *Server) notifyNotInPool(h *store.Host, problem string) {
+	s.notify.Notify(notify.Notice{Kind: notify.NotInPool, Name: h.Label, Link: s.page("/machines/" + h.ID),
+		Detail: problem + " (owned by " + display(h.OwnerName, h.Owner) + ")"})
+}
+
 // trailBrokenQuiet is how long after a machine's trail was found broken
 // another break of it is not told.
 const trailBrokenQuiet = 24 * time.Hour

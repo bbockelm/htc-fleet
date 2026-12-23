@@ -50,8 +50,10 @@ type Options struct {
 
 	// enrollment replaces the fixed limits of enrollment in tests.
 	enrollment *enrollmentLimits
-	// advertise replaces the sending of ads to the collectors in tests.
+	// advertise replaces the sending of ads to the collectors, and
+	// queryPool the pool check's queries, in tests.
 	advertise sendAds
+	queryPool queryPool
 	// tools replace the programs that write the repository's indexes,
 	// releasePackageKeys the keys that sign RPMs of releases, and
 	// repoKeyBits the size of a new repository key, in tests.
@@ -107,6 +109,7 @@ type Server struct {
 	logs       *logstore.Store
 	reader     *auditReader // nil if the journal is not served
 	advertiser *advertiser  // nil if machines are not advertised
+	poolCheck  *poolChecker // nil if the machines' pools are not asked
 	repo       *fleetrepo.Repo
 	minter     *mint.Minter // nil if the service issues no pool tokens
 	oauth      *authServer
@@ -125,6 +128,7 @@ type Server struct {
 	poll       time.Duration // between checks of the repository
 	enroll     enrollmentLimits
 	sendAds    sendAds          // if not nil, replaces the advertiser's sending
+	queryPool  queryPool        // if not nil, replaces the pool check's queries
 	notify     *notify.Notifier // nil if staff are not told
 
 	pkgRepo            atomic.Pointer[repository] // nil if there is none
@@ -214,11 +218,12 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 			TokenSetting: cfg.Setting("git.token_file")},
 		oidc: &oidcProvider{cfg: cfg.OIDC, secretSetting: cfg.Setting("oidc.client_secret_file"),
 			client: &http.Client{Timeout: 30 * time.Second}},
-		hub:     newHub(),
-		https:   strings.HasPrefix(cfg.PublicURL, "https://"),
-		poll:    cmp.Or(opts.PollInterval, repoPollInterval),
-		enroll:  enroll,
-		sendAds: opts.advertise,
+		hub:       newHub(),
+		https:     strings.HasPrefix(cfg.PublicURL, "https://"),
+		poll:      cmp.Or(opts.PollInterval, repoPollInterval),
+		enroll:    enroll,
+		sendAds:   opts.advertise,
+		queryPool: opts.queryPool,
 
 		tools: opts.tools, releasePackageKeys: opts.releasePackageKeys, repoKeyBits: opts.repoKeyBits,
 		prompt:   make(chan struct{}, 1),
@@ -367,6 +372,11 @@ func (s *Server) open(ctx context.Context) error {
 		}
 		s.hub.onChange = s.advertiseSoon
 	}
+	if s.cfg.PoolCheck.Enabled {
+		if s.poolCheck, err = newPoolChecker(s, s.cfg); err != nil {
+			return err
+		}
+	}
 	if err := s.loadConfiguration(ctx); err != nil {
 		return err
 	}
@@ -435,6 +445,10 @@ func (s *Server) Run(ctx context.Context, ln net.Listener) error {
 		s.log.Info("advertising machines", "collectors", strings.Join(s.cfg.Advertise.Collectors, ", "),
 			"interval", s.advertiser.interval.String())
 		wg.Go(func() { s.advertiser.run(background) })
+	}
+	if s.poolCheck != nil {
+		s.log.Info("checking that machines are in their pools", "interval", s.poolCheck.interval.String())
+		wg.Go(func() { s.poolCheck.run(background) })
 	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()

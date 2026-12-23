@@ -51,7 +51,7 @@ const (
 
 // hostStates are the keys of describe, which the self ad counts.
 var hostStates = []string{"running", "updating", "unassigned", "paused", "suspended", "failed", "rolled-back", "refused",
-	"offline", "new", "attention", "distress", "unknown", "awaiting", "revoked"}
+	"offline", "new", "attention", "distress", "unknown", "awaiting", "revoked", stateNotInPool}
 
 // sendAds sends ads to one collector with one command, and returns an error
 // for each ad that did not go.
@@ -59,7 +59,6 @@ type sendAds func(ctx context.Context, collector string, ads []*classad.ClassAd,
 
 // advertiser sends the ads.
 type advertiser struct {
-	s        *Server
 	sec      *security.SecurityConfig
 	targets  []*target
 	interval time.Duration
@@ -67,8 +66,7 @@ type advertiser struct {
 	send     sendAds
 
 	// The rest belongs to run.
-	applied   map[string]applied          // what each machine was last known to run
-	releases  map[string]*release.Release // releases that the machines run, by digest
+	running
 	started   bool
 	lastRound time.Time // when the machines were last looked at
 	working   bool      // each collector has its worker
@@ -105,13 +103,46 @@ type applied struct {
 	generation string
 	digest     string // of the release, if it runs one
 	pool       string
-	release    *release.Release // nil if it runs nothing
+	// central is the central manager that the machine's HTCondor joins: the
+	// pool, or failing that the value of the release's variable of that kind,
+	// such as CONDOR_HOST.
+	central string
+	release *release.Release // nil if it runs nothing
 }
 
-// advertiserSecurity is how htc-fleetd authenticates to the collectors: as
-// HTCondor's configuration says for a client, with the token of
-// FLEETD.SEC_TOKEN_DIRECTORY and none from anywhere else.
+// running is what machines were last known to run. Only one goroutine uses
+// each.
+type running struct {
+	s        *Server
+	applied  map[string]applied          // what each machine was last known to run
+	releases map[string]*release.Release // releases that the machines run, by digest
+}
+
+func newRunning(s *Server) running {
+	return running{s: s, applied: map[string]applied{}, releases: map[string]*release.Release{}}
+}
+
+// forget drops what is known of the machines that are not active, and the
+// releases that no other machine runs.
+func (k *running) forget(active map[string]bool) {
+	maps.DeleteFunc(k.applied, func(id string, _ applied) bool { return !active[id] })
+	inUse := map[string]bool{}
+	for _, conf := range k.applied {
+		inUse[conf.digest] = true
+	}
+	maps.DeleteFunc(k.releases, func(digest string, _ *release.Release) bool { return !inUse[digest] })
+}
+
+// advertiserSecurity is how htc-fleetd authenticates to the collectors that
+// it advertises to.
 func advertiserSecurity(cfg *config.Config) (*security.SecurityConfig, error) {
+	return collectorSecurity(cfg, cfg.Advertise.TokenDir)
+}
+
+// collectorSecurity is how htc-fleetd authenticates to a collector: as
+// HTCondor's configuration says for a client, with the token in tokenDir,
+// FLEETD.SEC_TOKEN_DIRECTORY, and none from anywhere else.
+func collectorSecurity(cfg *config.Config, tokenDir string) (*security.SecurityConfig, error) {
 	cc, err := cfg.HTCondor()
 	if err != nil {
 		return nil, err
@@ -120,17 +151,20 @@ func advertiserSecurity(cfg *config.Config) (*security.SecurityConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the security settings for the collectors: %w", err)
 	}
-	sec.Token, sec.TokenFile, sec.TokenDir = "", "", cfg.Advertise.TokenDir
+	sec.Token, sec.TokenFile, sec.TokenDir = "", "", tokenDir
 	return sec, nil
 }
 
-// CheckAdvertiser reports whether advertising as cfg describes could begin.
-// It is nil if cfg advertises nothing.
+// CheckAdvertiser reports whether advertising, and the pool check, as cfg
+// describes could begin. It is nil if cfg does neither.
 func CheckAdvertiser(cfg *config.Config) error {
-	if len(cfg.Advertise.Collectors) == 0 {
-		return nil
+	var err error
+	if len(cfg.Advertise.Collectors) > 0 {
+		_, err = advertiserSecurity(cfg)
 	}
-	_, err := advertiserSecurity(cfg)
+	if err == nil && cfg.PoolCheck.Enabled {
+		_, err = collectorSecurity(cfg, cfg.PoolCheck.TokenDir)
+	}
 	return err
 }
 
@@ -145,8 +179,8 @@ func newAdvertiser(s *Server, cfg *config.Config) (*advertiser, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &advertiser{s: s, sec: sec, interval: cfg.Advertise.Interval.D(), prompt: make(chan struct{}, 1), send: s.sendAds,
-		applied: map[string]applied{}, releases: map[string]*release.Release{}}
+	a := &advertiser{running: newRunning(s), sec: sec, interval: cfg.Advertise.Interval.D(), prompt: make(chan struct{}, 1),
+		send: s.sendAds}
 	for _, c := range cfg.Advertise.Collectors {
 		addr, err := config.ParseCollector(c)
 		if err != nil {
@@ -296,12 +330,7 @@ func (a *advertiser) round(ctx context.Context, all bool) {
 			entries = append(entries, hostEntry{id: h.ID, sig: sig, ad: ad, to: to})
 		}
 	}
-	maps.DeleteFunc(a.applied, func(id string, _ applied) bool { return !active[id] })
-	inUse := map[string]bool{}
-	for _, conf := range a.applied {
-		inUse[conf.digest] = true
-	}
-	maps.DeleteFunc(a.releases, func(digest string, _ *release.Release) bool { return !inUse[digest] })
+	a.forget(active)
 	j := job{entries: entries, self: a.s.selfAd(counts, len(entries), snap, a.lifetime()), all: all, known: snap != nil,
 		revoked: revoked}
 	for _, t := range a.targets {
@@ -488,33 +517,33 @@ func (a *advertiser) outcome(t *target, down bool, n, failed int, err error) {
 // runs returns what a machine runs: the configuration that it said it
 // applied, if that is what it was last told, or failing that what it was last
 // known to run. It reports false if that is not known.
-func (a *advertiser) runs(ctx context.Context, h *store.Host) (applied, bool) {
+func (k *running) runs(ctx context.Context, h *store.Host) (applied, bool) {
 	if h.Status != nil {
-		last, err := a.s.store.LastDesired(ctx, h.ID)
+		last, err := k.s.store.LastDesired(ctx, h.ID)
 		if err == nil && last != nil && last.Generation == h.Status.Generation {
-			if conf, ok := a.conf(last); ok {
-				a.applied[h.ID] = conf
+			if conf, ok := k.conf(last); ok {
+				k.applied[h.ID] = conf
 				return conf, true
 			}
 		}
 	}
-	conf, ok := a.applied[h.ID]
+	conf, ok := k.applied[h.ID]
 	return conf, ok
 }
 
 // conf is what matters here of a configuration that a machine was told.
-func (a *advertiser) conf(d *api.Desired) (applied, bool) {
+func (k *running) conf(d *api.Desired) (applied, bool) {
 	values := map[string]string{}
 	var rel *release.Release
 	var digest string
 	if d.Release != nil {
 		digest = d.Release.Digest()
-		if rel = a.releases[digest]; rel == nil {
+		if rel = k.releases[digest]; rel == nil {
 			var err error
-			if rel, err = a.s.trust(d.Endorsements).Open(d.Release); err != nil {
+			if rel, err = k.s.trust(d.Endorsements).Open(d.Release); err != nil {
 				return applied{}, false
 			}
-			a.releases[digest] = rel
+			k.releases[digest] = rel
 		}
 		for n, v := range rel.Variables {
 			if v.Default != nil {
@@ -523,7 +552,17 @@ func (a *advertiser) conf(d *api.Desired) (applied, bool) {
 		}
 	}
 	maps.Copy(values, d.Values)
-	return applied{generation: d.Generation, digest: digest, pool: strings.TrimSpace(values[poolVariable]), release: rel}, true
+	out := applied{generation: d.Generation, digest: digest, pool: strings.TrimSpace(values[poolVariable]), release: rel}
+	out.central = out.pool
+	if rel != nil && out.central == "" {
+		for _, n := range slices.Sorted(maps.Keys(rel.Variables)) {
+			if knobKind(rel.Format, n, rel.Variables[n]) == kindPool && strings.TrimSpace(values[n]) != "" {
+				out.central = strings.TrimSpace(values[n])
+				break
+			}
+		}
+	}
+	return out, true
 }
 
 // collectorsOf returns the collectors that a machine of a pool is advertised
@@ -572,6 +611,8 @@ func adStateText(st webState) string {
 		return "It refused its configuration."
 	case "attention":
 		return "Its settings do not work with its profile. It keeps its previous configuration."
+	case stateNotInPool:
+		return "The collector of its pool has no ad from it."
 	}
 	return st.Text
 }

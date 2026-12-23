@@ -123,6 +123,11 @@ var (
 	knobTokenDirectory = condorconfig.DefineString("SEC_TOKEN_DIRECTORY", "", condorconfig.Startup,
 		"The directory of the token for the collectors, read only as FLEETD.SEC_TOKEN_DIRECTORY.")
 
+	knobPoolCheck = condorconfig.DefineBool("FLEETD_POOL_CHECK", true, condorconfig.Startup,
+		"Ask the collector of each machine's pool for the machines' ads, and show a machine that should be there and is not.")
+	knobPoolCheckInterval = condorconfig.DefineDuration("FLEETD_POOL_CHECK_INTERVAL", 5*time.Minute, condorconfig.Startup,
+		"How often each collector is asked. At least a minute.")
+
 	knobLogsKeep = condorconfig.DefineDuration("FLEETD_MACHINE_LOGS_KEEP", 14*day, condorconfig.Startup,
 		"How long machines' logs are kept.")
 	knobLogsMachineMB = condorconfig.DefineInt("FLEETD_MACHINE_LOGS_MACHINE_MB", 50, condorconfig.Startup,
@@ -169,6 +174,7 @@ var knobs = []knob{
 	knobApprovalLifetime, knobMaxAppointment,
 	knobAuditKeepRoutine, knobAuditKeepPeople, knobAuditKeepMachines, knobAuditMachineMB, knobAuditTotalMB, knobCommandListen,
 	knobAdvertise, knobCollectorHost, knobUpdateInterval, knobTokenDirectory,
+	knobPoolCheck, knobPoolCheckInterval,
 	knobLogsKeep, knobLogsMachineMB, knobLogsTotalMB,
 	knobActivityKeep, knobActivityMachineMB,
 	knobPublicLeaderboard,

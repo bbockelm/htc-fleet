@@ -211,6 +211,7 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 	}
 	r.poolTokens(c)
 	r.advertise(c)
+	r.poolCheck(c)
 	c.warnings = slices.Concat(r.warnings, unknownKnobs(cc))
 	return c, errors.Join(r.errs...)
 }
@@ -299,24 +300,47 @@ func (r *reader) advertise(c *Config) {
 	if a.Interval < Duration(time.Second) {
 		r.errs = append(r.errs, fmt.Errorf("%s must be at least 1", knobUpdateInterval.Name()))
 	}
-	name := knobTokenDirectory.Name()
-	switch {
-	case scoped(cc, name):
-		a.TokenDir = strings.TrimSpace(knobTokenDirectory.Get(cc))
-	case configured(cc, name):
+	if !scoped(cc, knobTokenDirectory.Name()) && configured(cc, knobTokenDirectory.Name()) {
 		r.errs = append(r.errs, fmt.Errorf("the token for the collectors is read only from %s; "+
-			"%s without FLEETD. is the pool's, and htc-fleetd does not use it", tokenDirectory, name))
+			"%s without FLEETD. is the pool's, and htc-fleetd does not use it", tokenDirectory, knobTokenDirectory.Name()))
 	}
-	if a.TokenDir == "" {
+	a.TokenDir = r.collectorToken(c)
+}
+
+// poolCheck reads whether and how often the collectors of the machines'
+// pools are asked for the machines' ads.
+func (r *reader) poolCheck(c *Config) {
+	p := &c.PoolCheck
+	if p.Enabled = knobPoolCheck.Get(r.cc); !p.Enabled {
 		return
 	}
+	p.Interval = r.duration(knobPoolCheckInterval)
+	if p.Interval < Duration(time.Minute) {
+		r.errs = append(r.errs, fmt.Errorf("%s must be at least a minute", knobPoolCheckInterval.Name()))
+	}
+	if knobAdvertise.Get(r.cc) {
+		p.TokenDir = c.Advertise.TokenDir // read and checked there
+	} else {
+		p.TokenDir = r.collectorToken(c)
+	}
+}
+
+// collectorToken reads FLEETD.SEC_TOKEN_DIRECTORY, the directory of the
+// token for the collectors.
+func (r *reader) collectorToken(c *Config) string {
+	cc := r.cc
+	if !scoped(cc, knobTokenDirectory.Name()) {
+		return ""
+	}
+	dir := strings.TrimSpace(knobTokenDirectory.Get(cc))
 	for _, other := range []struct{ name, dir string }{
 		{knobPasswordDirectory.Name(), knobPasswordDirectory.Get(cc)}, {dataDirKnob(cc), c.DataDir}, {knobZygoteDir.Name(), c.ZygoteDir},
 	} {
-		if overlap(a.TokenDir, other.dir) {
+		if overlap(dir, other.dir) {
 			r.errs = append(r.errs, fmt.Errorf("%s must be a directory of its own, apart from %s", tokenDirectory, other.name))
 		}
 	}
+	return dir
 }
 
 // dataDirKnob names the knob that gives the data directory.
