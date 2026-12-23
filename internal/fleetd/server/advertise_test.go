@@ -194,8 +194,7 @@ func reportWith(f *fleet, h *testhost.Host, change func(*api.Status)) {
 }
 
 func testAdvertiser(f *fleet, c *fakeCollector, collectors ...string) *advertiser {
-	a := &advertiser{s: f.srv, interval: 5 * time.Minute, prompt: make(chan struct{}, 1), send: c.send,
-		applied: map[string]applied{}, releases: map[string]*release.Release{}}
+	a := &advertiser{running: newRunning(f.srv), interval: 5 * time.Minute, prompt: make(chan struct{}, 1), send: c.send}
 	for _, s := range collectors {
 		addr, err := config.ParseCollector(s)
 		if err != nil {

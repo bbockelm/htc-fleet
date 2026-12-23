@@ -251,6 +251,18 @@ type webState struct {
 
 // describe finds the condition that matters most.
 func (s *Server) describe(h *store.Host, a *assignment) webState {
+	st := s.condition(h, a)
+	if st.Key == "running" {
+		if why := s.poolCheck.problem(h.ID); why != "" {
+			return webState{stateNotInPool, "bad", why}
+		}
+	}
+	return st
+}
+
+// condition is a host's state as it and the configuration say, without
+// what the collector of its pool says.
+func (s *Server) condition(h *store.Host, a *assignment) webState {
 	st := h.Status
 	if st == nil {
 		st = &api.Status{}

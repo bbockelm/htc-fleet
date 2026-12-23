@@ -151,7 +151,7 @@ func (s *Server) mcpWhoami(_ context.Context, c *mcpCall, _ mcpNone) (mcpWhoamiO
 }
 
 type mcpListIn struct {
-	State         string `json:"state,omitempty" jsonschema:"only machines in this state: running, updating, offline, awaiting, refused, rolled-back, failed, attention, distress, paused, suspended, unassigned, new, unknown or revoked"`
+	State         string `json:"state,omitempty" jsonschema:"only machines in this state: running, updating, offline, awaiting, refused, rolled-back, failed, attention, distress, not-in-pool, paused, suspended, unassigned, new, unknown or revoked"`
 	NeedsApproval bool   `json:"needs_approval,omitempty" jsonschema:"only machines that wait for staff to approve them"`
 	Owner         string `json:"owner,omitempty" jsonschema:"staff only: machines whose owner's name or identity contains this"`
 	Mine          bool   `json:"mine,omitempty" jsonschema:"staff only: their own machines alone"`

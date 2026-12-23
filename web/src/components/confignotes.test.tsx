@@ -15,4 +15,8 @@ describe('ConfigNotes', () => {
   it('names the state of a machine that was told to stop', () => {
     expect(stateName('stopped')).toBe('Stopped');
   });
+
+  it('names the state of a machine that its pool lacks', () => {
+    expect(stateName('not-in-pool')).toBe('Not in pool');
+  });
 });

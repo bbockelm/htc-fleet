@@ -340,6 +340,51 @@ An empty string is left out. htc-fleetd's ad has `FleetURL`, `FleetVersion`,
 `FleetCommit`, `FleetCommitTime`, `FleetHostsAdvertised` and a count of
 machines for each state, such as `FleetHostsRunning` and `FleetHostsRolledBack`.
 
+### Checking machines in their pools
+
+On by default. htc-fleetd asks the collector of each machine's pool for the
+machines' ads, and a machine that should be in its pool and is not has the
+state "Not in pool" on its page and in the lists, for its owner and staff.
+
+| Setting | Default | |
+|---|---|---|
+| `FLEETD_POOL_CHECK` | `True` | |
+| `FLEETD_POOL_CHECK_INTERVAL` | `5m` | How often each collector is asked. At least a minute |
+
+A machine's pool is the `pool` of the configuration it runs, or failing that
+the release's setting of the central manager, such as `CONDOR_HOST`. Each
+interval, htc-fleetd sends each collector that should have machines' ads one
+query for slot ads, but for dynamic slots, with only `AuthenticatedIdentity`,
+`Name`, `Machine` and `LastHeardFrom`, and at most 16 ads for each machine and
+64 more. A collector that no machine should be in is not asked. The query
+needs `READ` at the collector. htc-fleetd connects with HTCondor's
+`SEC_CLIENT_*` settings and offers only the token in
+`FLEETD.SEC_TOKEN_DIRECTORY`, if that is set; `SEC_TOKEN_DIRECTORY` alone is
+not used.
+
+A machine should be in its pool while it is enrolled and connected, runs its
+latest configuration without a problem, is not paused or suspended, says that
+jobs may start or run, and its components started 15 minutes ago or more. A
+machine with a pool token from htc-fleetd that is still valid is known by the
+identity of its token, `FLEETD_POOL_TOKEN_IDENTITY`, which the collector
+records as `AuthenticatedIdentity`. Such a machine is looked for only at a
+collector that has sent an ad with the identity of one of htc-fleetd's tokens
+since htc-fleetd started. Another machine is known by its host name: an ad
+whose `Machine`, or host in `Name`, begins with the first part of the
+machine's host name, whole or followed by `-`.
+
+A machine that the collector lacks in two rounds in a row has a problem, such
+as "cm.example.org has no ad from this machine." If the machine's HTCondor
+log (`condor` on a Mac, `ep` on Linux and WSL) has a line from the last 30
+minutes that an update did not reach a collector, the notice to staff and
+htc-fleetd's log add it, with the collector's address and port alone; the
+state does not. The problem ends at the first round that
+finds the machine, or in which it should not be in its pool. A collector that
+cannot be asked gives no machine a problem, and ends those of its machines;
+htc-fleetd logs a warning at most every 10 minutes while that lasts. The ad of
+a machine with the problem has `FleetState` `"not-in-pool"`, and a text that
+does not quote the machine.
+
 ### The database
 
 Sessions and sign-ins in flight are kept in the database encrypted: who the
@@ -747,8 +792,9 @@ API; `GET /web/v1/leaderboard/hours` takes `unit` too.
 htc-fleetd posts to the webhook when a machine waits for staff approval, an
 update of htc-zygote stops, a commit of the repository is refused, a Windows
 PC reports a problem after reporting none, a person who is not staff creates
-a team, the audit journal is found cut short or replaced, and a machine's
-audit trail is found broken, at most once a day for each machine. Each message says what happened and links to the page where
+a team, the audit journal is found cut short or replaced, a machine's
+audit trail is found broken, and a machine is found missing from its pool,
+the last two at most once a day for each machine. Each message says what happened and links to the page where
 staff act; nothing can be done from Slack. Notices of one kind within 30
 seconds are one message, which lists 10 and counts the rest, and messages of
 one kind are at least 5 minutes apart. A post that fails is tried again for

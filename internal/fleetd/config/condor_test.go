@@ -43,6 +43,7 @@ func loadConf(t *testing.T, text string) (*Config, error) {
 func sameForms(c *Config) Config {
 	v := *c
 	v.condor, v.warnings, v.Audit.CondorConfig, v.DefaultProfile = nil, nil, "", ""
+	v.PoolCheck = PoolCheck{} // only the HTCondor form has it
 	// The JSON form names the database's keys; the HTCondor form takes every
 	// key in a directory.
 	keys := slices.Clone(v.Database.SigningKeyFiles)
@@ -121,6 +122,7 @@ func TestKnobDefaults(t *testing.T) {
 		"FLEETD_MACHINE_LOGS_TOTAL_MB":   c.Logs.TotalMB == 20_000,
 		"FLEETD_ZYGOTE_DIR":              c.ZygoteDir == "",
 		"FLEETD_ADVERTISE_HOSTS":         reflect.ValueOf(c.Advertise).IsZero(),
+		"FLEETD_POOL_CHECK":              c.PoolCheck == PoolCheck{Enabled: true, Interval: Duration(5 * time.Minute)},
 		"FLEETD_PUBLIC_LEADERBOARD":      !c.PublicLeaderboard,
 		"FLEETD_MCP":                     c.MCP.Enabled && c.MCP.ClientDomains == nil,
 		"FLEETD_MCP_APP_IDLE":            c.MCP.AppIdle.D() == 14*day,
@@ -283,7 +285,7 @@ func TestPoolTokenKnobs(t *testing.T) {
 func TestAdvertiseKnobs(t *testing.T) {
 	checkKnobs(t, []knobCase{
 		{"COLLECTOR_HOST = cm.example.org\nUPDATE_INTERVAL = 60\nFLEETD.SEC_TOKEN_DIRECTORY = /t", func(c *Config) bool {
-			return reflect.ValueOf(c.Advertise).IsZero()
+			return reflect.ValueOf(c.Advertise).IsZero() && c.PoolCheck.TokenDir == "/t"
 		}},
 		{"FLEETD_ADVERTISE_HOSTS = True\nCONDOR_HOST = cm.example.org\nCOLLECTOR_HOST = $(CONDOR_HOST), <192.0.2.1:9619?sock=collector> cm2:9620",
 			func(c *Config) bool {
@@ -299,7 +301,7 @@ func TestAdvertiseKnobs(t *testing.T) {
 		{"FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm.example.org\nUPDATE_INTERVAL = 2 * $(MINUTE)\nFLEETD.SEC_TOKEN_DIRECTORY = /etc/htc-fleetd/collector.d",
 			func(c *Config) bool {
 				a := c.Advertise
-				return a.Interval.D() == 2*time.Minute && a.TokenDir == "/etc/htc-fleetd/collector.d"
+				return a.Interval.D() == 2*time.Minute && a.TokenDir == "/etc/htc-fleetd/collector.d" && c.PoolCheck.TokenDir == a.TokenDir
 			}},
 	})
 	// The JSON form has none of it.
@@ -318,6 +320,37 @@ func TestAdvertiseKnobs(t *testing.T) {
 	} {
 		_, err := loadConf(t, minimal()+set+"\n")
 		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", set, err, want)
+		}
+	}
+}
+
+// The pool check is on unless turned off. The pool's own
+// SEC_TOKEN_DIRECTORY is not used, and is no error.
+func TestPoolCheckKnobs(t *testing.T) {
+	checkKnobs(t, []knobCase{
+		{"FLEETD_POOL_CHECK = False\nFLEETD.SEC_TOKEN_DIRECTORY = /t", func(c *Config) bool {
+			return reflect.ValueOf(c.PoolCheck).IsZero()
+		}},
+		{"FLEETD_POOL_CHECK_INTERVAL = 90s\nSEC_TOKEN_DIRECTORY = /etc/condor/tokens.d", func(c *Config) bool {
+			return c.PoolCheck == PoolCheck{Enabled: true, Interval: Duration(90 * time.Second)}
+		}},
+		{"FLEETD.SEC_TOKEN_DIRECTORY = /etc/htc-fleetd/collector.d", func(c *Config) bool {
+			return c.PoolCheck.TokenDir == "/etc/htc-fleetd/collector.d" && reflect.ValueOf(c.Advertise).IsZero()
+		}},
+	})
+	j, err := load(t, good())
+	if err != nil || !reflect.ValueOf(j.PoolCheck).IsZero() {
+		t.Errorf("%+v, %v", j.PoolCheck, err)
+	}
+	for set, want := range map[string]string{
+		"FLEETD_POOL_CHECK_INTERVAL = 30s":                               "FLEETD_POOL_CHECK_INTERVAL must be at least a minute",
+		"FLEETD_POOL_CHECK_INTERVAL = soon":                              "FLEETD_POOL_CHECK_INTERVAL = soon",
+		"FLEETD.SEC_TOKEN_DIRECTORY = data/t":                            "apart from FLEETD_DATA_DIR",
+		"FLEETD_POOL_CHECK = False\nFLEETD.SEC_TOKEN_DIRECTORY = data/t": "",
+	} {
+		_, err := loadConf(t, minimal()+set+"\n")
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v, want %q", set, err, want)
 		}
 	}

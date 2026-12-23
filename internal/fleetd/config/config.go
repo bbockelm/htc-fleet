@@ -67,6 +67,8 @@ type Config struct {
 	ZygoteDir string `json:"zygote_dir"`
 	// Advertise is set only by the HTCondor form.
 	Advertise Advertise `json:"-"`
+	// PoolCheck is set only by the HTCondor form; the JSON form has none.
+	PoolCheck PoolCheck `json:"-"`
 	// PublicLeaderboard serves the leaderboard to anybody, without signing
 	// in. Set only by the HTCondor form.
 	PublicLeaderboard bool `json:"-"`
@@ -242,6 +244,15 @@ type Advertise struct {
 	TokenDir string
 }
 
+// PoolCheck is how htc-fleetd asks the collectors of the machines' pools
+// for the machines' ads.
+type PoolCheck struct {
+	Enabled  bool
+	Interval Duration
+	// TokenDir is that of Advertise: FLEETD.SEC_TOKEN_DIRECTORY.
+	TokenDir string
+}
+
 // Duration is a time.Duration written as "90s", "8h" or "14d".
 type Duration time.Duration
 
@@ -358,6 +369,9 @@ func (c *Config) Finish() error {
 	setDefault(&c.Enrollment.MaxAppointment, Duration(365*24*time.Hour))
 	setDefault(&c.MCP.AppIdle, Duration(14*24*time.Hour))
 	setDefault(&c.MCP.AppLifetime, Duration(90*24*time.Hour))
+	if c.PoolCheck.Enabled {
+		setDefault(&c.PoolCheck.Interval, Duration(5*time.Minute))
+	}
 	const day = 24 * time.Hour
 	setDefault(&c.Audit.KeepRoutine, Duration(90*day))
 	setDefault(&c.Audit.KeepPeople, Duration(400*day))

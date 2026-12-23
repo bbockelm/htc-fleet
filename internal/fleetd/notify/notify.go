@@ -23,6 +23,7 @@ const (
 	TeamWaiting                    // a new team waits to be made visible
 	JournalCut                     // the audit journal was cut short or replaced
 	TrailBroken                    // a machine's audit trail is broken
+	NotInPool                      // the collector of a machine's pool lacks it
 	Test                           // staff asked for a test message
 )
 
@@ -41,6 +42,7 @@ var kinds = map[Kind]kindText{
 	TeamWaiting:    {"A new team is waiting to be made visible", "%d new teams are waiting to be made visible", "/teams", "Open Teams", "team waiting"},
 	JournalCut:     {"The audit journal was cut short or replaced", "The audit journal was cut short or replaced %d times", "/audit", "Open Audit log", "journal cut"},
 	TrailBroken:    {"A machine's audit trail is broken", "%d machines' audit trails are broken", "/audit", "Open Audit log", "trail broken"},
+	NotInPool:      {"A machine is missing from its pool", "%d machines are missing from their pools", "/fleet", "Open Fleet", "not in pool"},
 	Test:           {"A test message", "%d test messages", "/configuration", "Open Configuration", "test"},
 }
 

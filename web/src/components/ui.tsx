@@ -87,6 +87,7 @@ const names: Record<string, string> = {
   unknown: 'Unknown',
   attention: 'Needs attention',
   distress: 'Windows problem',
+  'not-in-pool': 'Not in pool',
   new: 'Not connected yet',
   offline: 'Offline',
   refused: 'Refused',
