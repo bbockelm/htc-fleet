@@ -50,11 +50,7 @@ func (w *world) linuxProgram(version, mode, format string, f *fakeManager) {
 // upgrade-package writes it.
 func (w *world) finishPackage(status, log string) {
 	w.t.Helper()
-	in := w.program.Installer
-	if err := errors.Join(os.WriteFile(in.file("installer.log"), []byte(log), 0o600),
-		os.WriteFile(in.file("installer.status"), []byte(status+"\n"), 0o600)); err != nil {
-		w.t.Fatal(err)
-	}
+	w.endInstallation(status, log)
 }
 
 // linuxUpdate is a signed update of a version whose list holds the package of
