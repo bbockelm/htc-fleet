@@ -80,7 +80,9 @@ It is separate from `ep` because it sees the host's processes, and `ep`, which
 handles jobs' files, should not.
 
 `/run/htc-zygote/host/owner` holds `OwnerPaused = True` or `False`. Missing means
-paused.
+paused. It also holds `NetworkMetered`, from NetworkManager. While the network is
+metered no job starts, and jobs that are running finish; a network that is not
+known to be metered is not.
 
 ## Memory
 

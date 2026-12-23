@@ -172,7 +172,7 @@ func TestReportsAreFiles(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := read(t, owner); got != "OwnerIdleSeconds = 1234\nOwnerLoad = 0.40\nOwnerOnBattery = False\nSessions = 1\nTime = 81234.56\n" {
+	if got := read(t, owner); got != "OwnerIdleSeconds = 1234\nOwnerLoad = 0.40\nOwnerOnBattery = False\nNetworkMetered = False\nSessions = 1\nTime = 81234.56\n" {
 		t.Errorf("%q", got)
 	}
 	if info, _ := os.Stat(owner); info.Mode().Perm() != 0o644 {

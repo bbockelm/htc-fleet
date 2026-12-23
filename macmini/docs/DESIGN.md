@@ -132,6 +132,8 @@ The owner counts as back on any of these: a key or the mouse, input to a termina
 
 Jobs are never suspended, because a suspended job keeps its memory. A new job starts after 15 minutes without use.
 
+No job starts while macOS counts the network as expensive, as over an iPhone's Personal Hotspot or a cellular modem, or as constrained by Low Data Mode. Jobs that are running finish.
+
 ### Sleep, power and restarts
 
 The guard holds off idle sleep while a job runs and at no other time. A Mac that has fallen asleep takes no jobs, so the lab's power settings must keep it awake during the hours it is lent.
@@ -195,7 +197,7 @@ The guard and HTCondor are the two process components of `chtc-mac`, the release
  "report": ["/opt/htc-mac/bin/htc-mac", "report"]}
 ```
 
-`htc-mac report` tells htc-zygote what the Mac does, as `ep report` does on Linux: `CpusBusy` and `GpusBusy` of a running job, and `JobsBlockedBy` and `JobsReason` when no job may start. The categories are `fault` (HTCondor's own reason that it cannot use the Mac, HTCondor not started or not answering, or wrong settings), `unseen` (the guard's report is missing or older than 10 seconds), `owner` (somebody uses the Mac or is logged in, or it has not been unused for `HTC_MAC_IDLE_SECONDS`), `disk` (less than `HTC_MAC_FREE_DISK_MB` free) and `starting`. It asks the startd with HTCondor's `condor_status -direct`, within 12 seconds.
+`htc-mac report` tells htc-zygote what the Mac does, as `ep report` does on Linux: `CpusBusy` and `GpusBusy` of a running job, and `JobsBlockedBy` and `JobsReason` when no job may start. The categories are `fault` (HTCondor's own reason that it cannot use the Mac, HTCondor not started or not answering, or wrong settings), `unseen` (the guard's report is missing or older than 10 seconds), `owner` (somebody uses the Mac or is logged in, or it has not been unused for `HTC_MAC_IDLE_SECONDS`), `metered` (the network is metered), `disk` (less than `HTC_MAC_FREE_DISK_MB` free) and `starting`. It asks the startd with HTCondor's `condor_status -direct`, within 12 seconds.
 
 The pool knows the Mac as its host name, or its local host name if it has no host name, up to the first dot and with `-scavenge` after it, as it knows a Linux execution point. `UID_DOMAIN` and `FILESYSTEM_DOMAIN` are HTCondor's defaults, that name. `PRIVATE_NETWORK_NAME` is the boot's session UUID, so that HTCondor's tools reach the startd directly. `htc-mac settings` prints all three.
 

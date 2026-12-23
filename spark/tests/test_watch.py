@@ -142,6 +142,15 @@ class Pause(unittest.TestCase):
                 self.assertIs(watch.paused(), want, text)
 
 
+class Metered(unittest.TestCase):
+    def test_only_a_clear_yes_counts(self):
+        for text, want in ((None, False), ("", False), ("OwnerPaused = True\n", False), ("NetworkMetered = Tru\n", False),
+                           ("OwnerPaused = False\nNetworkMetered = False\n", False),
+                           ("OwnerPaused = False\nNetworkMetered = True\n", True)):
+            with mock.patch.object(watch, "read", return_value=text):
+                self.assertIs(watch.metered(), want, text)
+
+
 class LoadAverage(unittest.TestCase):
     def test_our_jobs_do_not_count(self):
         load_ = watch.Load()
@@ -180,15 +189,18 @@ class WindowsOwner(unittest.TestCase):
         self.assertIsNone(self.owner(None, wsl=False))
 
     def test_a_fresh_report(self):
-        text = "OwnerIdleSeconds = 600\nOwnerLoad = 0.25\nOwnerOnBattery = False\nSessions = 1\nTime = 95.5\n"
-        self.assertEqual(self.owner(text), {"OwnerIdleSeconds": 600, "OwnerLoad": 0.25, "OwnerOnBattery": False})
+        text = ("OwnerIdleSeconds = 600\nOwnerLoad = 0.25\nOwnerOnBattery = False\nNetworkMetered = True\n"
+                "Sessions = 1\nTime = 95.5\n")
+        self.assertEqual(self.owner(text), {"OwnerIdleSeconds": 600, "OwnerLoad": 0.25, "OwnerOnBattery": False,
+                                            "NetworkMetered": True})
 
     def test_undefined_values(self):
         text = "OwnerIdleSeconds = 0\nOwnerLoad = undefined\nOwnerOnBattery = True\nTime = 99\n"
-        self.assertEqual(self.owner(text), {"OwnerIdleSeconds": 0, "OwnerLoad": None, "OwnerOnBattery": True})
+        self.assertEqual(self.owner(text), {"OwnerIdleSeconds": 0, "OwnerLoad": None, "OwnerOnBattery": True,
+                                            "NetworkMetered": None})
 
     def test_missing_old_or_from_the_future_is_unknown(self):
-        unknown = {"OwnerIdleSeconds": None, "OwnerLoad": None, "OwnerOnBattery": None}
+        unknown = {"OwnerIdleSeconds": None, "OwnerLoad": None, "OwnerOnBattery": None, "NetworkMetered": None}
         for text in (None, "OwnerIdleSeconds = 600\nTime = 80\n", "OwnerIdleSeconds = 600\nTime = 101\n",
                      "OwnerIdleSeconds = 600\n", "OwnerIdleSeconds = 600\nTime = soon\n"):
             self.assertEqual(self.owner(text), unknown, text)

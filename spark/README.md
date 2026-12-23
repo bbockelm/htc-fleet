@@ -23,6 +23,9 @@ explains how the parts work together.
   with nothing of the owner's on the GPU.
 - When the owner comes back, a job gets up to a minute to save its work and
   leave.
+- No job starts while NetworkManager counts the network as metered (set so, or
+  guessed, as for a phone's hotspot or a mobile broadband modem). Jobs that are
+  running finish. Without NetworkManager the network is not metered.
 - 24 GB of memory and 100 GB of disk are kept for the owner.
 - A program of the owner's that holds the GPU, such as a model server, keeps
   jobs away for as long as it runs.

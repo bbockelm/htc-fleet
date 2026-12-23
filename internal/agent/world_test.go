@@ -56,6 +56,8 @@ type world struct {
 	hangs   bool                 // the service never answers to the audit trail and logs
 	stalls  bool                 // nor to activity
 	stalled int                  // requests that wait for that
+	metered bool                 // the network is metered
+	cost    error                // why whether it is metered cannot be told
 	boot    time.Time
 	boots   int      // counts reboots
 	starts  int      // counts systemd's invocations: every start but a reload's
@@ -231,6 +233,11 @@ func (w *world) startAgain(crashAt int) {
 				panic("cannot make a plan")
 			}
 			return makePlan(d, keys, allow, epochs, platform, kind)
+		},
+		metered: func(context.Context) (bool, error) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return w.metered, w.cost
 		},
 		hasGPU: func() bool {
 			w.docker.mu.Lock()

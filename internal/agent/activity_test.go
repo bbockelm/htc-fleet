@@ -119,6 +119,7 @@ func TestClassify(t *testing.T) {
 		{"owner says why", facts{}, []release.Report{{JobsBlockedBy: []string{"memory"}, JobsReason: "only 1 GB is free"}}, StateOwner, "only 1 GB is free"},
 		{"worst first", facts{}, []release.Report{{JobsBlockedBy: []string{"owner", "selftest"}}}, StateProblem, "the machine has not passed its self-test"},
 		{"draining", facts{}, []release.Report{{JobsBlockedBy: []string{"draining"}}}, StateUpdating, "no more jobs start before the update"},
+		{"metered", facts{}, []release.Report{{JobsBlockedBy: []string{"metered"}}}, StateOwner, "the network is metered"},
 		{"other", facts{}, []release.Report{{JobsBlockedBy: []string{release.OtherBlock}}}, StateProblem, "jobs may not start"},
 		{"unknown", facts{}, []release.Report{{JobsBlockedBy: []string{"gremlins"}}}, StateProblem, "jobs may not start"},
 		{"starting", facts{}, []release.Report{ready, {JobsBlockedBy: []string{"starting"}}}, StateUpdating, "the machine is getting ready for jobs"},

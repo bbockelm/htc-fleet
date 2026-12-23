@@ -49,6 +49,7 @@ var blockedBy = map[string]struct{ state, why string }{
 	"memory":           {StateOwner, "too little memory is free"},
 	"disk":             {StateOwner, "too little disk space is free"},
 	"load":             {StateOwner, "other programs keep the processors busy"},
+	"metered":          {StateOwner, "the network is metered"},
 	"draining":         {StateUpdating, "no more jobs start before the update"},
 	"starting":         {StateUpdating, "the machine is getting ready for jobs"},
 	"fault":            {StateProblem, "something is wrong with the machine"},

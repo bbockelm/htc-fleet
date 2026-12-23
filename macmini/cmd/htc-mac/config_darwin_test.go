@@ -275,6 +275,24 @@ func TestJudge(t *testing.T) {
 	}
 }
 
+func TestReady(t *testing.T) {
+	for _, c := range []struct {
+		unused     bool
+		free, want int64
+		metered    bool
+		ready      bool
+	}{
+		{true, 10000, 10000, false, true},
+		{false, 10000, 10000, false, false},
+		{true, 9999, 10000, false, false},
+		{true, 10000, 10000, true, false}, // no job starts on a metered network
+	} {
+		if got := ready(c.unused, c.free, c.want, c.metered); got != c.ready {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}
+
 // settings runs the program as HTCondor does when it reads its configuration.
 func (b *bench) settings(env ...string) (string, error) {
 	cmd := exec.Command(filepath.Join(b.dir, "bin", "htc-mac"), "settings") //nolint:gosec,noctx // the test's own build

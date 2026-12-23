@@ -5,7 +5,8 @@ This has a container of its own because it needs the host's process numbers, and
 runs next to HTCondor can be read by jobs through file transfer.
 
 In WSL the owner is on Windows, whose report, /run/htc-wsl/owner, says how long they have
-been idle, how busy they keep the processors, and whether the PC runs on its battery.
+been idle, how busy they keep the processors, whether the PC runs on its battery, and
+whether its network is metered. Elsewhere htc-zygote says whether the network is metered.
 """
 
 import glob
@@ -16,7 +17,7 @@ import subprocess
 import time
 
 REPORT = "/run/htc-ep/owner"
-AGENT = "/run/htc-zygote/host/owner"       # whether the owner has paused this machine
+AGENT = "/run/htc-zygote/host/owner"       # whether the owner has paused this machine, and the network is metered
 SESSIONS = "/run/systemd/sessions"
 OURS = "/host/cgroup"                      # /sys/fs/cgroup/htc.slice, where everything of CHTC's runs
 TERMINALS = ("/host/dev/pts/[0-9]*", "/host/dev/tty[0-9]*")
@@ -44,6 +45,11 @@ def read(path):
 def paused():
     """Whether the owner has paused the machine; True unless the agent says otherwise."""
     return not re.search(r"^OwnerPaused = False$", read(AGENT) or "", re.M)
+
+
+def metered():
+    """Whether the agent says that the network is metered; False unless it does."""
+    return bool(re.search(r"^NetworkMetered = True$", read(AGENT) or "", re.M))
 
 
 def mem_available_mb(text=None):
@@ -193,7 +199,7 @@ def windows_owner(now=None):
         return None
     text = read(WINDOWS) or ""
     values = dict(re.findall(r"^(\w+) = (.*)$", text, re.M))
-    unknown = {"OwnerIdleSeconds": None, "OwnerLoad": None, "OwnerOnBattery": None}
+    unknown = {"OwnerIdleSeconds": None, "OwnerLoad": None, "OwnerOnBattery": None, "NetworkMetered": None}
     if now is None:
         now = float((read("/proc/uptime") or "0").split()[0])
     try:
@@ -202,10 +208,11 @@ def windows_owner(now=None):
     except ValueError:
         return unknown
     idle, load = values.get("OwnerIdleSeconds", ""), values.get("OwnerLoad", "")
-    battery = values.get("OwnerOnBattery")
+    flag = {"True": True, "False": False}
     return {"OwnerIdleSeconds": int(idle) if re.fullmatch(r"\d+", idle) else None,
             "OwnerLoad": float(load) if re.fullmatch(r"\d+(\.\d+)?", load) else None,
-            "OwnerOnBattery": {"True": True, "False": False}.get(battery)}
+            "OwnerOnBattery": flag.get(values.get("OwnerOnBattery")),
+            "NetworkMetered": flag.get(values.get("NetworkMetered"))}
 
 
 def report(values):
@@ -261,6 +268,7 @@ def main():
                 "OwnerIdleSeconds": owner_idle(),
                 "OwnerGpuProcs": owner_gpu_procs(),
                 "OwnerLoad": load.measure(),
+                "NetworkMetered": metered(),
             }
         else:
             # Windows' GPUs are not lent, and nobody but the jobs uses the distribution.

@@ -35,6 +35,7 @@ type Platform struct {
 	session  *Session
 	settings *wsl.Settings
 	load     loadMeter
+	metered  string // what was last logged of the network's cost
 }
 
 var _ service.Platform = (*Platform)(nil)
@@ -237,14 +238,24 @@ func (w *Platform) Owner(s *wsl.Settings) wsl.Owner {
 	if err != nil {
 		battery = true // as if on battery: jobs stay off unless the setting allows them
 	}
+	metered, err := networkMetered()
+	said := fmt.Sprintf("the network is metered: %v", metered)
+	if err != nil {
+		metered = false
+		said = fmt.Sprintf("whether the network is metered cannot be told, so it counts as not metered: %v", err)
+	}
 	w.mu.Lock()
 	load := w.load.measure(now)
+	if said != w.metered {
+		w.metered = said
+		w.Log.Print(said)
+	}
 	w.mu.Unlock()
 	w.tracker.mu.Lock()
 	leaving := w.tracker.leaving
 	w.tracker.mu.Unlock()
 	boot := now.Add(-time.Duration(tickCount64()) * time.Millisecond) //nolint:gosec // milliseconds since boot fit
-	return wsl.Decide(wsl.Inputs{Now: now, Boot: boot, Sessions: sessions, Load: load, Battery: battery, Leaving: leaving}, s)
+	return wsl.Decide(wsl.Inputs{Now: now, Boot: boot, Sessions: sessions, Load: load, Battery: battery, Metered: metered, Leaving: leaving}, s)
 }
 
 // Leaving marks Windows as shutting down.

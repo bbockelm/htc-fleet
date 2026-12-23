@@ -238,7 +238,7 @@ func (h *agentHost) checkRunning(t *testing.T, g string) {
 		"cat /config/app.conf":                        "CORES = 1",
 		"/config/bin/hello":                           "hello",
 		"cat /token/pool; stat -c %u:%a /token/pool":  "pool-secret\n0:600",
-		"cat /host/owner":                             "OwnerPaused = False",
+		"cat /host/owner":                             "OwnerPaused = False\nNetworkMetered = False",
 		"echo $WHO":                                   "1",
 		"test -S /var/run/docker.sock && echo there":  "there",
 		"touch /config/x 2>/dev/null || echo refused": "refused",
@@ -412,7 +412,7 @@ func (h *agentHost) checkPause(t *testing.T) {
 	if out, err := h.zygote("pause"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if got := h.inApp("cat", "/host/owner"); got != "OwnerPaused = True" {
+	if got := h.inApp("cat", "/host/owner"); got != "OwnerPaused = True\nNetworkMetered = False" {
 		t.Errorf("owner file: %s", got)
 	}
 	eventually(t, "pause", h.empty(j))
