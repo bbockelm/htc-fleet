@@ -64,15 +64,8 @@ if mount | grep -q " on $var/execute (apfs, "; then
     /opt/htc-mac/libexec/make-jobs-dir
 fi
 
-# The jobs' volume, which cannot grow over a third of the disk's free space. It is
-# known by its UUID, because anybody can plug in a disk with the same name.
-if ! diskutil info "$(cat "$etc/volume" 2> /dev/null)" > /dev/null 2>&1; then
-    container=$(diskutil info -plist /System/Volumes/Data | plutil -extract APFSContainerReference raw -o - -)
-    quota=$(($(df -m /System/Volumes/Data | awk 'END { print $4 }') / 3))
-    disk=$(diskutil apfs addVolume "$container" APFS HTCJobs -quota "${quota}m" -nomount |
-        sed -n 's/.*Created new APFS Volume \(disk[0-9s]*\).*/\1/p')
-    diskutil info -plist "$disk" | plutil -extract VolumeUUID raw -o - - > "$etc/volume"
-fi
+# The jobs' volume, unless it is there.
+/opt/htc-mac/libexec/jobs-volume
 
 # What htc-zygote may run. The package owns this file and writes it on every
 # install; the administrator's files after it in config.d override it.

@@ -3,7 +3,6 @@
 # the guard watches. Launchd tries again when this exits.
 set -u
 var=/private/var/htc-mac
-volume=$(cat /opt/htc-mac/etc/volume) || exit 1
 [ -e "$var/pool.d/pool.conf" ] || { sleep 60; exit 0; }
 export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config PATH=/opt/htc-mac/condor/bin:/opt/htc-mac/condor/sbin:/usr/bin:/bin:/usr/sbin:/sbin
 
@@ -11,12 +10,19 @@ export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config PATH=/opt/htc-mac/condor/bin
 /opt/htc-mac/libexec/check-pool "$var/pool.d" || { sleep 60; exit 1; }
 /opt/htc-mac/libexec/ccb-token || { sleep 60; exit 1; }
 
-# The quota holds jobs to their share of the disk; nosuid makes a setuid program harmless.
+# The quota holds jobs to their share of the disk, and HTCondor's Disk is what is
+# free under it; nosuid makes a setuid program harmless. Before HTCondor starts,
+# the volume can be made anew with the size that the settings ask for.
+/opt/htc-mac/libexec/jobs-volume again || { sleep 60; exit 1; }
+volume=$(cat /opt/htc-mac/etc/volume) || exit 1
 if ! mount | grep -q " on $var/execute (apfs, .*nosuid"; then
     diskutil unmount "$volume" > /dev/null 2>&1
     diskutil mount nobrowse -mountOptions nosuid,nodev,owners -mountPoint "$var/execute" "$volume" || exit 1
 fi
 mount | grep -q " on $var/execute (apfs, .*nosuid" || { echo "the jobs' volume is not mounted"; exit 1; }
+# Time Machine leaves the jobs' files out of its backups and its snapshots.
+tmutil addexclusion -v "$var/execute" > /dev/null 2>&1 ||
+    echo "Time Machine may keep copies of the jobs' files: tmutil addexclusion failed"
 /opt/htc-mac/libexec/make-jobs-dir || { sleep 60; exit 1; }
 [ -S "$var/run/guard" ] || { echo "waiting for the guard"; sleep 5; exit 1; }
 # With USE_OUTBOUND_CCB, condor_master starts without the startd, and htc-mac

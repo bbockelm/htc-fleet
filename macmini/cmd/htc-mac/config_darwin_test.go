@@ -102,6 +102,7 @@ func TestSettings(t *testing.T) {
 		"MEMORY = 2 * 1024\nHTC_MAC_GPU = False":                           func(c *config) { c.MemoryMB, c.GPU = 2048, false },
 		"HTC_MAC_MAX_PROCESSES = 0\nHTC_MAC_IDLE_SECONDS =":                func(c *config) { c.MaxProcesses = 0 },
 		"MEMORY =\nHTC_MAC_WHILE_LOGGED_IN =":                              func(*config) {},
+		"HTC_MAC_JOBS_DISK_MB = 100 * 1024":                                func(c *config) { c.JobsDiskMB = 102400 },
 	} {
 		want := shipped(t)
 		change(&want)
@@ -127,6 +128,7 @@ func TestWrongSettings(t *testing.T) {
 		"HTC_MAC_ALLOWED_USER = a@x.edu":                     "50-site.conf:1: HTC_MAC_ALLOWED_USER = a@x.edu: not a setting of htc-mac",
 		"HTC_MAC_USERS_ALLOWED = $(HTC_MAC_USERS_ALLOWED) x": "not a setting of htc-mac",
 		"START = False":                                  "50-site.conf:1: START = False: not a setting of htc-mac",
+		"HTC_MAC_JOBS_DISK_MB = -1":                      "50-site.conf:1: HTC_MAC_JOBS_DISK_MB",
 		"LOCAL_CONFIG_DIR = /tmp":                        "50-site.conf:1: LOCAL_CONFIG_DIR",
 		"include : /tmp/x":                               "50-site.conf",
 		"include command : /bin/echo X = 1":              "50-site.conf",
@@ -290,10 +292,11 @@ func TestWhatHTCondorIsTold(t *testing.T) {
 	b := newBench(t, config{})
 	site := filepath.Join(b.dir, "etc", siteDir, siteConf)
 	for text, want := range map[string]string{
-		"":                                       "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\n",
-		"MEMORY = 5\nHTC_MAC_ALLOWED_USERS = *":  "UserListed = True\nMEMORY = 5\nHTC_MAC_GPU = false\n",
-		"HTC_MAC_ALLOWED_USERS = a@x.edu b@y":    "UserListed = stringListIMember(TARGET.User, \"a@x.edu, b@y\")\nMEMORY = 0\nHTC_MAC_GPU = false\n",
-		"HTC_MAC_GPU = True":                     "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = true\n",
+		"":                                       "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\n",
+		"MEMORY = 5\nHTC_MAC_ALLOWED_USERS = *":  "UserListed = True\nMEMORY = 5\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\n",
+		"HTC_MAC_ALLOWED_USERS = a@x.edu b@y":    "UserListed = stringListIMember(TARGET.User, \"a@x.edu, b@y\")\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\n",
+		"HTC_MAC_GPU = True":                     "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = true\nHTC_MAC_JOBS_DISK_MB = 0\n",
+		"HTC_MAC_JOBS_DISK_MB = 50 * 1024":       "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 51200\n",
 		"HTC_MAC_ALLOWED_USERS = *, a@x.edu":     "", // 50-mac.conf has UserListed = False for when the command fails.
 		"HTC_MAC_ALLOWED_USERS = a@x\nSTART = 1": "",
 	} {

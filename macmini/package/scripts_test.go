@@ -3,10 +3,13 @@
 package macpackage
 
 import (
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -37,10 +40,10 @@ func newMac(t *testing.T) *mac {
 			t.Fatal(err)
 		}
 	}
-	m.write(opt+"/etc/volume", "5F0E2D1C-0000-4000-8000-000000000000\n", 0o644)
+	m.write(opt+"/etc/volume", oldVolume+"\n", 0o644)
 	m.write(opt+"/etc/condor_config", "", 0o644)
 	m.write(opt+"/etc/installed.conf", "CONDOR_IDS = 401.402\n", 0o644)
-	for _, name := range []string{"start-condor", "make-jobs-dir", "reload-condor", "check-pool", "ccb-token"} {
+	for _, name := range []string{"start-condor", "make-jobs-dir", "jobs-volume", "reload-condor", "check-pool", "ccb-token"} {
 		m.write(opt+"/libexec/"+name, m.script(name), 0o755)
 	}
 	// As in HTCondor's release: the daemons in sbin, the tools in bin.
@@ -50,7 +53,9 @@ func newMac(t *testing.T) *mac {
 	m.write(opt+"/condor/sbin/condor_master", "#!/bin/sh\ni=0\nwant=$(cat "+root+"/helpers 2>/dev/null || echo 1)\n"+
 		"while [ $i -lt 100 ] && [ \"$(cat "+root+"/ran 2>/dev/null | grep -c '^htc-mac ')\" -lt \"$want\" ]; do\n"+
 		"    /bin/sleep 0.05; i=$((i + 1))\ndone\n"+m.recorder("condor_master", `"CONDOR_CONFIG=$CONDOR_CONFIG" "pid=$$"`)[len("#!/bin/sh\n"):], 0o755)
-	m.write(opt+"/bin/htc-mac", m.recorder("htc-mac", `"parent=$PPID"`), 0o755)
+	// htc-mac settings prints root/settings; the rest is recorded.
+	m.write(opt+"/bin/htc-mac", "#!/bin/sh\nif [ \"$1\" = settings ]; then cat "+root+"/settings 2>/dev/null; exit 0; fi\n"+
+		m.recorder("htc-mac", `"parent=$PPID"`)[len("#!/bin/sh\n"):], 0o755)
 	m.write(opt+"/condor/bin/condor_who", "#!/bin/sh\nexit 0\n", 0o755)
 	// HTCondor's configuration, as 85-outbound.conf has it.
 	m.write(opt+"/condor/bin/condor_config_val", "#!/bin/sh\n[ \"$CONDOR_CONFIG\" = "+opt+"/etc/condor_config ] || exit 1\n"+
@@ -62,11 +67,76 @@ func newMac(t *testing.T) *mac {
 	// The owner and mode of the jobs' directory, as stat -f '%u %Lp' prints them.
 	m.write(m.stubs+"/stat", "#!/bin/sh\ncat "+root+"/execute-stat\n", 0o755)
 	m.execute("401 755")
-	for _, name := range []string{"diskutil", "chown", "sleep", "pkill"} {
+	for _, name := range []string{"chown", "sleep", "pkill", "tmutil"} {
 		m.write(m.stubs+"/"+name, m.recorder(name), 0o755)
 	}
+	// diskutil answers from root/disks: info-NAME (slashes as _) and list-CONTAINER.
+	// It makes disk3s9, and fails to unmount while root/busy is there.
+	m.write(m.stubs+"/diskutil", m.recorder("diskutil")+"case \"$1 $2\" in\n"+
+		"\"info -plist\") f="+root+"/disks/info-$(echo \"$3\" | tr / _); [ -e \"$f\" ] && exec cat \"$f\"; exit 1 ;;\n"+
+		"\"apfs list\") exec cat "+root+"/disks/list-$4 ;;\n"+
+		"\"apfs addVolume\") echo 'Created new APFS Volume disk3s9'; exit 0 ;;\n"+
+		"\"unmount \"*) [ ! -e "+root+"/busy ] ;;\nesac\n", 0o755)
+	m.write(m.stubs+"/df", "#!/bin/sh\necho 'Filesystem 1M-blocks Used Available Capacity iused ifree %iused Mounted on'\n"+
+		"echo '/dev/disk3s5 900000 300000 30000 10% 1 2 0% /System/Volumes/Data'\n", 0o755)
+	if err := os.Mkdir(root+"/disks", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	m.volume(oldVolume, "HTCJobs", "", 1000*mib)
+	m.disk("_System_Volumes_Data", map[string]any{"APFSContainerReference": "disk3"})
+	m.disk("disk3s9", map[string]any{"VolumeUUID": newVolume, "APFSContainerReference": "disk3"})
 	m.pool("COLLECTOR_HOST = cm.example.org\nAllowedJobs = True\n")
 	return m
+}
+
+// The jobs' volume that the package made, and the one that jobs-volume makes.
+const (
+	oldVolume = "5F0E2D1C-0000-4000-8000-000000000000"
+	newVolume = "9A8B7C6D-0000-4000-8000-000000000000"
+	mib       = 1 << 20
+)
+
+// plist is v as a property list, of strings, numbers, maps and slices.
+func plist(v any) string {
+	var b strings.Builder
+	var put func(any)
+	put = func(v any) {
+		switch v := v.(type) {
+		case string:
+			b.WriteString("<string>" + v + "</string>")
+		case int:
+			b.WriteString("<integer>" + strconv.Itoa(v) + "</integer>")
+		case []any:
+			b.WriteString("<array>")
+			for _, e := range v {
+				put(e)
+			}
+			b.WriteString("</array>")
+		case map[string]any:
+			b.WriteString("<dict>")
+			for _, k := range slices.Sorted(maps.Keys(v)) {
+				b.WriteString("<key>" + k + "</key>")
+				put(v[k])
+			}
+			b.WriteString("</dict>")
+		}
+	}
+	put(v)
+	return `<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<plist version="1.0">` + b.String() + "</plist>\n"
+}
+
+// disk is what diskutil info -plist says of name.
+func (m *mac) disk(name string, info map[string]any) {
+	m.write(m.root+"/disks/info-"+name, plist(info), 0o644)
+}
+
+// volume is a volume of container disk3, its only one, with the quota in bytes.
+func (m *mac) volume(uuid, name, mountPoint string, quota int) {
+	m.disk(uuid, map[string]any{"VolumeUUID": uuid, "VolumeName": name, "MountPoint": mountPoint, "APFSContainerReference": "disk3"})
+	m.write(m.root+"/disks/list-disk3", plist(map[string]any{"Containers": []any{map[string]any{"Volumes": []any{
+		map[string]any{"APFSVolumeUUID": "0D0D0D0D-0000-4000-8000-000000000000", "Name": "Data", "CapacityQuota": 0},
+		map[string]any{"APFSVolumeUUID": uuid, "Name": name, "CapacityQuota": quota},
+	}}}}), 0o644)
 }
 
 func (m *mac) write(path, text string, mode os.FileMode) {
@@ -602,4 +672,127 @@ func TestPostinstallRestartsAnIdleHTCondor(t *testing.T) {
 	if j := strings.Index(text, "make-jobs-dir"); j < 0 || j > i {
 		t.Error("postinstall ends HTCondor before it makes the jobs' directory")
 	}
+}
+
+// Without HTC_MAC_JOBS_DISK_MB, with 0 or with the size that it has, the jobs'
+// volume stays as it is.
+func TestStartCondorKeepsTheJobsVolume(t *testing.T) {
+	for _, settings := range []string{"", "HTC_MAC_JOBS_DISK_MB = 0\n", "HTC_MAC_JOBS_DISK_MB = 1000\n", "MEMORY = 4096\n"} {
+		m := newMac(t)
+		m.guard()
+		m.write(m.root+"/settings", "UserListed = True\n"+settings, 0o644)
+		out, ok, ran := m.run("start-condor")
+		if !ok || strings.Contains(ran, "deleteVolume") || strings.Contains(ran, "addVolume") || !strings.Contains(ran, "condor_master") {
+			t.Errorf("with %q: succeeded %t\n%s\nthe stubs ran:\n%s", settings, ok, out, ran)
+		}
+	}
+}
+
+// With another size, start-condor unmounts the jobs' volume, makes it anew with
+// that quota, and mounts the new one.
+func TestStartCondorMakesTheJobsVolumeAnew(t *testing.T) {
+	m := newMac(t)
+	m.guard()
+	m.volume(oldVolume, "HTCJobs", m.root+"/private/var/htc-mac/execute", 1000*mib)
+	m.write(m.root+"/settings", "HTC_MAC_JOBS_DISK_MB = 2048\n", 0o644)
+	// Unmounted, the volume is not in mount's list.
+	m.write(m.stubs+"/mount", "#!/bin/sh\n[ -e "+m.root+"/mounted ] && echo \"/dev/disk3s9 on "+m.root+
+		"/private/var/htc-mac/execute (apfs, local, nodev, nosuid, journaled, nobrowse, protect)\"\nexit 0\n", 0o755)
+	m.write(m.stubs+"/diskutil", strings.Replace(m.readStub("diskutil"), "case ",
+		"[ \"$1\" = mount ] && touch "+m.root+"/mounted\ncase ", 1), 0o755)
+	out, ok, ran := m.run("start-condor")
+	steps := []string{
+		"diskutil unmount " + oldVolume + "\n",
+		"diskutil apfs deleteVolume " + oldVolume + "\n",
+		"diskutil apfs addVolume disk3 APFS HTCJobs -quota 2147483648B -nomount\n",
+		"diskutil mount nobrowse -mountOptions nosuid,nodev,owners -mountPoint " + m.root + "/private/var/htc-mac/execute " + newVolume + "\n",
+		"condor_master",
+	}
+	at := 0
+	for _, step := range steps {
+		i := strings.Index(ran[at:], step)
+		if i < 0 {
+			t.Fatalf("start-condor did not run %q after what came before; succeeded %t\n%s\nthe stubs ran:\n%s", step, ok, out, ran)
+		}
+		at += i + len(step)
+	}
+	if b, err := os.ReadFile(m.root + "/opt/htc-mac/etc/volume"); err != nil || string(b) != newVolume+"\n" {
+		t.Errorf("the package's record of the jobs' volume is %q, %v; want %s", b, err, newVolume)
+	}
+}
+
+// A volume in use, or one that is not the jobs' volume, stays as it is, and
+// HTCondor starts with it.
+func TestStartCondorLeavesAVolumeItCannotMakeAnew(t *testing.T) {
+	for _, c := range []struct{ name, why string }{{"HTCJobs", "in use"}, {"Macintosh HD", "not HTCJobs"}} {
+		m := newMac(t)
+		m.guard()
+		m.volume(oldVolume, c.name, m.root+"/private/var/htc-mac/execute", 1000*mib)
+		m.write(m.root+"/settings", "HTC_MAC_JOBS_DISK_MB = 2048\n", 0o644)
+		m.write(m.root+"/busy", "", 0o644)
+		out, ok, ran := m.run("start-condor")
+		if !ok || strings.Contains(ran, "deleteVolume") || strings.Contains(ran, "addVolume") ||
+			!strings.Contains(out, c.why) || !strings.Contains(ran, "condor_master") {
+			t.Errorf("with the volume %q: succeeded %t\n%s\nthe stubs ran:\n%s", c.name, ok, out, ran)
+		}
+	}
+}
+
+// Where the recorded volume is gone, jobs-volume makes one with a third of the
+// free disk, or with the size that the settings ask for.
+func TestJobsVolumeMakesAMissingVolume(t *testing.T) {
+	for settings, quota := range map[string]string{"": "10485760000B", "HTC_MAC_JOBS_DISK_MB = 512\n": "536870912B"} {
+		m := newMac(t)
+		m.write(m.root+"/settings", settings, 0o644)
+		if err := os.Remove(m.root + "/disks/info-" + oldVolume); err != nil {
+			t.Fatal(err)
+		}
+		out, ok, ran := m.run("jobs-volume")
+		if want := "diskutil apfs addVolume disk3 APFS HTCJobs -quota " + quota + " -nomount\n"; !ok || !strings.Contains(ran, want) ||
+			strings.Contains(ran, "deleteVolume") {
+			t.Errorf("with %q: succeeded %t, want %q\n%s\nthe stubs ran:\n%s", settings, ok, want, out, ran)
+		}
+		if b, err := os.ReadFile(m.root + "/opt/htc-mac/etc/volume"); err != nil || string(b) != newVolume+"\n" {
+			t.Errorf("with %q: the package's record of the jobs' volume is %q, %v", settings, b, err)
+		}
+	}
+}
+
+// Time Machine leaves the mounted jobs' volume out; HTCondor starts if it
+// cannot, and the output says so.
+func TestStartCondorKeepsTheJobsVolumeFromTimeMachine(t *testing.T) {
+	m := newMac(t)
+	m.guard()
+	out, ok, ran := m.run("start-condor")
+	exclude := "tmutil addexclusion -v " + m.root + "/private/var/htc-mac/execute\n"
+	i, j := strings.Index(ran, exclude), strings.Index(ran, "condor_master")
+	if !ok || i < 0 || j < i {
+		t.Fatalf("start-condor did not leave the jobs' volume out of Time Machine before HTCondor started:\n%s\nthe stubs ran:\n%s", out, ran)
+	}
+	m.write(m.stubs+"/tmutil", "#!/bin/sh\nexit 1\n", 0o755)
+	out, ok, ran = m.run("start-condor")
+	if !ok || !strings.Contains(out, "Time Machine may keep copies") || !strings.Contains(ran, "condor_master") {
+		t.Errorf("with tmutil failing: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+}
+
+// The installer makes the jobs' volume with jobs-volume, as start-condor does.
+func TestPostinstallMakesTheJobsVolume(t *testing.T) {
+	data, err := os.ReadFile("scripts/postinstall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if !strings.Contains(text, "\n/opt/htc-mac/libexec/jobs-volume\n") || strings.Contains(text, "addVolume") {
+		t.Error("postinstall does not make the jobs' volume with jobs-volume alone")
+	}
+}
+
+func (m *mac) readStub(name string) string {
+	m.t.Helper()
+	b, err := os.ReadFile(m.stubs + "/" + name) //nolint:gosec // the test's own file
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return string(b)
 }

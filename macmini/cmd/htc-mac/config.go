@@ -53,6 +53,7 @@ type config struct {
 	IdleSeconds  int
 	LeaveSeconds int
 	FreeDiskMB   int64
+	JobsDiskMB   int64
 	SimulateIdle string
 }
 
@@ -87,6 +88,8 @@ var (
 		"How long a job has to leave before it is killed.")
 	knobFreeDisk = condorconfig.DefineInt("HTC_MAC_FREE_DISK_MB", 10000, condorconfig.Startup,
 		"No job starts with less free disk than this.")
+	knobJobsDisk = condorconfig.DefineInt("HTC_MAC_JOBS_DISK_MB", 0, condorconfig.Startup,
+		"The most disk that jobs may use, in MB; 0 for a third of the free disk when the jobs' volume is made.")
 	knobSimulateIdle = condorconfig.DefineString("HTC_MAC_SIMULATE_IDLE", "", condorconfig.Startup,
 		"For tests: a file that says how long the Mac has been unused.")
 )
@@ -111,6 +114,7 @@ func (c *config) conf() [][2]string {
 		{knobPort.Name(), strconv.Itoa(c.Port)},
 		{knobMaxProcesses.Name(), strconv.Itoa(c.MaxProcesses)},
 		{knobFreeDisk.Name(), strconv.FormatInt(c.FreeDiskMB, 10)},
+		{knobJobsDisk.Name(), strconv.FormatInt(c.JobsDiskMB, 10)},
 		{knobIdle.Name(), strconv.Itoa(c.IdleSeconds)},
 		{knobLeave.Name(), strconv.Itoa(c.LeaveSeconds)},
 		{knobExecute.Name(), c.Execute},
@@ -275,6 +279,7 @@ func parse(sources []source) (*config, error) {
 		IdleSeconds:   int(r.number(knobIdle, 1, math.MaxInt32)),
 		LeaveSeconds:  int(r.number(knobLeave, 0, math.MaxInt32)),
 		FreeDiskMB:    r.number(knobFreeDisk, 0, math.MaxInt32),
+		JobsDiskMB:    r.number(knobJobsDisk, 0, math.MaxInt32),
 		SimulateIdle:  r.path(knobSimulateIdle),
 	}
 	if c.Execute == "" {
@@ -368,7 +373,8 @@ func tellSettings(c *config) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("UserListed = %s\nMEMORY = %d\n%s = %t\nNETWORK_HOSTNAME = %s\n", listed, c.MemoryMB, knobGPU.Name(), c.GPU, poolName(macName()))
+	fmt.Printf("UserListed = %s\nMEMORY = %d\n%s = %t\n%s = %d\nNETWORK_HOSTNAME = %s\n", listed, c.MemoryMB, knobGPU.Name(), c.GPU,
+		knobJobsDisk.Name(), c.JobsDiskMB, poolName(macName()))
 	if name := privateNetwork(); name != "" {
 		fmt.Printf("PRIVATE_NETWORK_NAME = %s\n", name)
 	}

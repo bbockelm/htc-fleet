@@ -107,7 +107,7 @@ The GPU has no memory of its own. `GPUs_GlobalMemoryMb` is the memory lent to th
 macOS has no cgroups.
 
 - **Memory:** the installer lends five eighths of the Mac's memory: 10 GB of 16, 20 GB of 32. `taskpolicy -m` makes the kernel kill the first process at the limit, not counting mapped files. The guard adds up all the job's processes every half second, mapped model weights included, and kills the job when it is over the limit or the system reports critical memory pressure. A job can overshoot for up to half a second.
-- **Disk:** `EXECUTE` is a directory on an APFS volume with a quota, mounted `nosuid,nodev`.
+- **Disk:** `EXECUTE` is a directory on the APFS volume `HTCJobs`, mounted `nosuid,nodev` and left out of Time Machine. Its quota is `HTC_MAC_JOBS_DISK_MB`, or a third of the free disk when the volume is made. The volume shares the free space of the Mac's disk and holds none back. `statfs` on it reports what is free under the quota, and that is the startd's `Disk`. A new `HTC_MAC_JOBS_DISK_MB` makes the volume anew when HTCondor starts and nothing has the volume open.
 - **GPU:** one static slot, so one job.
 - **Processes:** `RLIMIT_NPROC` on the account.
 - **CPU:** none. The job runs only while nobody uses the Mac.
