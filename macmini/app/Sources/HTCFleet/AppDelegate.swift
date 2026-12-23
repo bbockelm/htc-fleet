@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var connect = ConnectWindow(agent: agent)
     /// The menu while it is open.
     private var shownMenu: NSMenu?
+    /// Draws the icon again in the menu bar's new colors.
+    private var appearance: NSKeyValueObservation?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -20,6 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         statusItem.menu = menu
         updateIcon()
+        appearance = statusItem.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.updateIcon() }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refresh() }
 
         let defaults = UserDefaults.standard
@@ -69,17 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateIcon() {
-        let symbol: String
-        switch glance?.state {
-        case Glance.lending: symbol = "laptopcomputer"
-        case Glance.paused: symbol = "pause.circle"
-        case Glance.notWorking: symbol = "exclamationmark.triangle"
-        case Glance.waiting: symbol = "hourglass"
-        default: symbol = "laptopcomputer.slash"
-        }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: glance?.title ?? "Not connected")
-        image?.isTemplate = true
-        statusItem.button?.image = image
+        let title = glance?.title ?? "Not connected"
+        statusItem.button?.image = MenuBarIcon.image(state: glance?.state, description: "HTC Fleet: " + title)
         statusItem.button?.toolTip = "HTC Fleet: " + (glance.map { "\($0.title). \($0.reason)" } ?? "not connected")
     }
 
