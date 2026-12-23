@@ -21,35 +21,49 @@ func (p *browser) approvals() approvalsPage {
 }
 
 // claimFor accepts a host's request, asking sp, and returns the state.
-func (p *browser) claimFor(code string, sp map[string]any) (string, string) {
+func (p *browser) claimFor(code string, sp map[string]any) string {
 	p.f.t.Helper()
 	var out struct {
 		State string `json:"state"`
-		ID    string `json:"machine_id"`
 	}
 	p.expect(200, "POST", "/enrollments/"+code, map[string]any{"accept": true, "sponsor": sp}, &out)
-	return out.State, out.ID
+	return out.State
 }
 
-func TestDelegatedApproval(t *testing.T) {
-	f := newFleet(t)
-	ctx := t.Context()
-	stan, mei, olive, ana, pat, dan := f.staff(), f.signIn("mei"), f.signIn("olive"), f.signIn("ana"), f.signIn("pat"), f.signIn("dan")
-	chen := mei.createTeam("Chen Lab")
-	solo := mei.createTeam("Solo")
-	stan.post("/teams/"+chen+"/visible", map[string]any{"visible": true})
-	join(olive, mei, chen)
-	var made struct{ Institution webRef }
-	stan.expect(200, "POST", "/institutions", map[string]any{"title": "UW", "people": []string{ana.who.Principal}}, &made)
-	uw := made.Institution.ID
-	mei.post("/teams/"+chen+"/institution", map[string]any{"institution": uw})
-	ana.post("/institutions/"+uw+"/decide", map[string]any{"team": chen, "accept": true})
+// sponsorFleet has the team Chen Lab in the institution UW, whose admin is
+// ana; olive is in Chen Lab, and mei leads it and Solo, in no institution.
+type sponsorFleet struct {
+	f                          *fleet
+	stan, mei, olive, ana, pat *browser
+	dan                        *browser // in nothing
+	chen, solo, uw             string
+}
 
-	// An institution's admins appoint approvers of its teams, not of others;
-	// only staff appoint admins.
-	approver := func(team string) map[string]any {
-		return map[string]any{"role": "approver", "scope_kind": "team", "scope_id": team, "kind": "person", "value": pat.who.Principal}
-	}
+func newSponsorFleet(t *testing.T) *sponsorFleet {
+	f := newFleet(t)
+	x := &sponsorFleet{f: f, stan: f.staff(), mei: f.signIn("mei"), olive: f.signIn("olive"), ana: f.signIn("ana"), pat: f.signIn("pat"), dan: f.signIn("dan")}
+	x.chen = x.mei.createTeam("Chen Lab")
+	x.solo = x.mei.createTeam("Solo")
+	x.stan.post("/teams/"+x.chen+"/visible", map[string]any{"visible": true})
+	join(x.olive, x.mei, x.chen)
+	var made struct{ Institution webRef }
+	x.stan.expect(200, "POST", "/institutions", map[string]any{"title": "UW", "people": []string{x.ana.who.Principal}}, &made)
+	x.uw = made.Institution.ID
+	x.mei.post("/teams/"+x.chen+"/institution", map[string]any{"institution": x.uw})
+	x.ana.post("/institutions/"+x.uw+"/decide", map[string]any{"team": x.chen, "accept": true})
+	return x
+}
+
+// approver appoints pat to approve for team.
+func (x *sponsorFleet) approver(team string) map[string]any {
+	return map[string]any{"role": "approver", "scope_kind": "team", "scope_id": team, "kind": "person", "value": x.pat.who.Principal}
+}
+
+// An institution's admins appoint approvers of its teams, not of others;
+// only staff appoint admins.
+func TestAppointments(t *testing.T) {
+	x := newSponsorFleet(t)
+	stan, mei, ana, pat, dan, chen, solo, uw, approver := x.stan, x.mei, x.ana, x.pat, x.dan, x.chen, x.solo, x.uw, x.approver
 	ana.expect(403, "POST", "/appointments", approver(solo), nil)
 	ana.expect(403, "POST", "/appointments", map[string]any{"role": "admin", "scope_kind": "institution", "scope_id": uw,
 		"kind": "person", "value": pat.who.Principal}, nil)
@@ -69,6 +83,20 @@ func TestDelegatedApproval(t *testing.T) {
 	if len(appts.Teams) != 1 || appts.Teams[0].ID != solo {
 		t.Errorf("staff see the teams in no institution: %+v", appts.Teams)
 	}
+	var s webSessionInfo
+	pat.get("/session", &s)
+	if !s.Approves || s.Admin {
+		t.Errorf("%+v", s)
+	}
+	ana.post("/appointments/end", approver(chen))
+	pat.expect(403, "GET", "/approvals", nil, nil)
+}
+
+func TestDelegatedApproval(t *testing.T) {
+	x := newSponsorFleet(t)
+	f, ctx := x.f, t.Context()
+	stan, mei, olive, ana, pat, dan, chen, solo, uw := x.stan, x.mei, x.olive, x.ana, x.pat, x.dan, x.chen, x.solo, x.uw
+	ana.post("/appointments", x.approver(chen))
 
 	// The owner asks the team, and those who approve for it see the machine.
 	h := f.host("one")
@@ -78,7 +106,7 @@ func TestDelegatedApproval(t *testing.T) {
 		t.Fatalf("%+v", info.Sponsors)
 	}
 	olive.expect(409, "POST", "/enrollments/"+h.Enrolled.UserCode, map[string]any{"accept": true, "sponsor": map[string]any{"kind": "team", "id": solo}}, nil)
-	if state, _ := olive.claimFor(h.Enrolled.UserCode, map[string]any{"kind": "team", "id": chen}); state != "awaiting" {
+	if state := olive.claimFor(h.Enrolled.UserCode, map[string]any{"kind": "team", "id": chen}); state != "awaiting" {
 		t.Fatal(state)
 	}
 	must(t, h.Poll(ctx))
@@ -94,7 +122,7 @@ func TestDelegatedApproval(t *testing.T) {
 	}
 	var s webSessionInfo
 	pat.get("/session", &s)
-	if !s.Approves || s.Awaiting != 1 || s.Admin {
+	if s.Awaiting != 1 {
 		t.Errorf("%+v", s)
 	}
 	pat.expect(404, "POST", "/approvals/"+other.Token.HostID, map[string]any{"approve": true}, nil)
@@ -142,11 +170,7 @@ func TestDelegatedApproval(t *testing.T) {
 	if i := slices.IndexFunc(info.Sponsors, func(o webSponsorOption) bool { return o.ID == chen }); i < 0 || !info.Sponsors[i].Approves {
 		t.Errorf("%+v", info.Sponsors)
 	}
-	if state, _ := pat.claimFor(mine.Enrolled.UserCode, map[string]any{"kind": "team", "id": chen}); state != "joined" {
+	if state := pat.claimFor(mine.Enrolled.UserCode, map[string]any{"kind": "team", "id": chen}); state != "joined" {
 		t.Errorf("an approver's own machine: %s", state)
 	}
-
-	// An ended appointment approves nothing.
-	ana.post("/appointments/end", approver(chen))
-	pat.expect(403, "GET", "/approvals", nil, nil)
 }
