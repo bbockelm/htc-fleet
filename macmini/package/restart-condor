@@ -1,0 +1,26 @@
+#!/bin/bash
+# Ends HTCondor, for launchd to start it again with this version's
+# start-condor. condor_master drains the startd, which evicts a job at once,
+# and then exits. A master that does not take the drain gets SIGTERM, and one
+# still running after two minutes SIGQUIT. Run as root.
+export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config PATH=/opt/htc-mac/condor/bin:/opt/htc-mac/condor/sbin:/usr/bin:/bin:/usr/sbin:/sbin
+master=$(pgrep -U root -x condor_master | head -n 1)
+[ -n "$master" ] || exit 0
+running() { pgrep -U root -x condor_master | grep -qx "$master"; }
+
+# condor_master answers Success = true when it drains its startd. Without one
+# it stops at once, and does not answer.
+out=$(condor_off -master -drain -reason "htc-mac is being upgraded" 2>&1)
+if grep -q '^[[:space:]]*Success = true$' <<< "$out"; then
+    echo "HTCondor drains the startd for the upgrade, and then stops"
+elif running; then
+    echo "HTCondor did not take the drain, and is stopped: $(tr -s '\n\t' '  ' <<< "$out")"
+    pkill -TERM -U root -x condor_master
+fi
+for _ in $(seq 120); do
+    running || { echo "HTCondor stopped"; exit 0; }
+    sleep 1
+done
+echo "HTCondor did not stop within two minutes, and is ended"
+pkill -QUIT -U root -x condor_master
+exit 0

@@ -222,6 +222,8 @@ With `USE_OUTBOUND_CCB`, `condor_master` starts without the startd: `85-outbound
 
 Updates are new versions of the package. Jamf, or a person, installs them; or, once the Mac's owner turns on automatic updates on its page in the fleet service, htc-zygote installs the signed package of each update itself. `ZYGOTE_SELF_UPDATE` in `/etc/htc-zygote/config.d` decides instead of the page when it is `False` (never) or `True` (always); `Auto`, the default, leaves it to the page. See [docs/zygote.md](../../docs/zygote.md#updates-of-htc-zygote).
 
+The package's `postinstall` ends a running HTCondor with `restart-condor`, and launchd then runs the new `start-condor`. `restart-condor` runs `condor_off -master -drain`: the startd drains, which evicts a running job at once and shows in `condor_status` as `Drained`, and exits, and then `condor_master` exits. Without a startd, `condor_master` exits at once. A `condor_master` that does not take the drain gets SIGTERM, and one that still runs two minutes later SIGQUIT; `postinstall` waits that long at most. `60-accounts.conf` lets root, by FS alone, send HTCondor's administrative commands.
+
 ### Enrolling a lab
 
 1. After installation each Mac makes its own ML-DSA-87 key. The private key never leaves the Mac.
