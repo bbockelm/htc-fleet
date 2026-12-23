@@ -106,7 +106,10 @@ func (s *Server) apiMachineLogs(w http.ResponseWriter, r *http.Request, q *reque
 	if !ok {
 		return
 	}
-	query.Shown = shownTo(q)
+	if !mayRead(q, query.Source) {
+		apiError(w, http.StatusForbidden, errStaffOnly, staffOnlyLogs)
+		return
+	}
 	p, err := s.readLogs(r.Context(), q.host.ID, query)
 	if errors.Is(err, logstore.ErrQuery) {
 		apiError(w, http.StatusBadRequest, errInvalidRequest, "before or after is not a position that a page gave")
@@ -134,7 +137,10 @@ func (s *Server) apiMachineLogDownload(w http.ResponseWriter, r *http.Request, q
 	if !ok {
 		return
 	}
-	query.Shown = shownTo(q)
+	if !mayRead(q, query.Source) {
+		apiError(w, http.StatusForbidden, errStaffOnly, staffOnlyLogs)
+		return
+	}
 	done, err := s.logReader(r.Context())
 	if err != nil {
 		return

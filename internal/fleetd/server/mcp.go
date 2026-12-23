@@ -299,7 +299,7 @@ func (s *Server) mcpMachineLogs(ctx context.Context, c *mcpCall, in mcpLogsIn) (
 		return mcpLogsOut{}, err
 	}
 	out := mcpLogsOut{Sources: []string{}, Lines: []api.LogEntry{}}
-	for _, src := range s.logSources(q.host.ID) {
+	for _, src := range s.logSources(q, q.host.ID) {
 		out.Sources = append(out.Sources, src.Name)
 	}
 	out.Source = in.Source
@@ -315,7 +315,10 @@ func (s *Server) mcpMachineLogs(ctx context.Context, c *mcpCall, in mcpLogsIn) (
 	if !logstore.ValidSource(out.Source) || len(in.Contains) > 200 {
 		return out, toolError("source or contains is not valid")
 	}
-	query := logstore.Query{Source: out.Source, Text: in.Contains, Before: in.Before, Limit: tail, Shown: shownTo(q)}
+	if !mayRead(q, out.Source) {
+		return out, toolError(staffOnlyLogs)
+	}
+	query := logstore.Query{Source: out.Source, Text: in.Contains, Before: in.Before, Limit: tail}
 	if in.Since != "" {
 		if query.From, err = time.Parse(time.RFC3339, in.Since); err != nil {
 			return out, toolError("since must be a time in RFC 3339 form")

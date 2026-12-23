@@ -412,7 +412,7 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 		sends := h.Status.SendsLogs
 		out.SendsLogs = &sends
 	}
-	out.Logs = s.logSources(h.ID)
+	out.Logs = s.logSources(q, h.ID)
 	trails, last, err := s.store.TrailStreams(ctx, h.ID)
 	if err != nil {
 		return nil, err

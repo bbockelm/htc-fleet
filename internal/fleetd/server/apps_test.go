@@ -1122,10 +1122,10 @@ func TestMCPOwnerSeesOwnMachines(t *testing.T) {
 	if e := call(t, v.asOlive, "get_machine", map[string]any{"id": v.mine}, &m); e != "" || m.ID != v.mine || m.URL == "" {
 		t.Errorf("%s %+v", e, m)
 	}
-	// Job owners' names are hidden from the machine's owner, as on the page.
+	// htc-zygote's own log, as it came.
 	var logs mcpLogsOut
 	if e := call(t, v.asOlive, "machine_logs", map[string]any{"id": v.mine}, &logs); e != "" || logs.Source != "agent" ||
-		len(logs.Lines) != 2 || logs.Lines[1].Text != "Remote owner is a user" {
+		len(logs.Lines) != 2 || logs.Lines[1].Text != "Remote owner is alice@example.org" {
 		t.Errorf("%s %+v", e, logs)
 	}
 	var audit mcpAuditOut
