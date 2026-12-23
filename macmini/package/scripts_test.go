@@ -193,11 +193,12 @@ func (m *mac) guard() {
 	m.t.Cleanup(func() { _ = ln.Close() })
 }
 
-// run runs a script of the package with the PATH of htc-zygote's hooks, and
-// returns its output, whether it succeeded, and what the stubs recorded.
+// run runs a script of the package with the PATH and the umask (077) of
+// htc-zygote's hooks, and returns its output, whether it succeeded, and what
+// the stubs recorded.
 func (m *mac) run(name string) (out string, ok bool, ran string) {
 	m.t.Helper()
-	cmd := exec.CommandContext(m.t.Context(), "bash", m.root+"/opt/htc-mac/libexec/"+name) //nolint:gosec // the test's own copy
+	cmd := exec.CommandContext(m.t.Context(), "bash", "-c", `umask 077 && exec bash "$0"`, m.root+"/opt/htc-mac/libexec/"+name) //nolint:gosec // the test's own copy
 	cmd.Env = []string{"PATH=" + m.stubs + ":/usr/bin:/bin:/usr/sbin:/sbin"}
 	b, err := cmd.CombinedOutput()
 	r, _ := os.ReadFile(m.root + "/ran") //nolint:gosec // the test's own file
@@ -484,6 +485,7 @@ func TestStartCondorHoldsTheStartd(t *testing.T) {
 	if b, err := os.ReadFile(v + "/run/ready.conf"); err != nil || string(b) != "HTC_MAC_READY_DAEMONS =\n" { //nolint:gosec // the test's own file
 		t.Errorf("ready.conf holds %q: %v", b, err)
 	}
+	readable(t, v+"/run/ready.conf")
 	if _, err := os.Lstat(v + "/lock/shared_port_ad"); !os.IsNotExist(err) {
 		t.Errorf("the earlier run's address is still there: %v", err)
 	}
@@ -517,6 +519,7 @@ func TestReloadCondorKeepsTheStartd(t *testing.T) {
 	if b, err := os.ReadFile(ready); err != nil || string(b) != "HTC_MAC_READY_DAEMONS = , STARTD\n" { //nolint:gosec // the test's own file
 		t.Errorf("ready.conf holds %q: %v", b, err)
 	}
+	readable(t, ready)
 	m.write(ready, "HTC_MAC_READY_DAEMONS =\n", 0o644)
 	if _, ok, _ := m.run("reload-condor"); !ok {
 		t.Fatal("reload-condor failed")
@@ -531,6 +534,18 @@ func TestReloadCondorKeepsTheStartd(t *testing.T) {
 	}
 	if _, err := os.Lstat(ready); !os.IsNotExist(err) {
 		t.Errorf("without the tunnel, reload-condor wrote ready.conf: %v", err)
+	}
+}
+
+// readable fails the test unless everybody may read the file: htc-ccb reads
+// ready.conf as _htcondor.
+func readable(t *testing.T, path string) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Errorf("%s: %v", path, err)
+	} else if fi.Mode().Perm() != 0o644 {
+		t.Errorf("%s: want mode 0644, have %v", path, fi.Mode().Perm())
 	}
 }
 

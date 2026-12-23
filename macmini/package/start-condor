@@ -30,7 +30,8 @@ tmutil addexclusion -v "$var/execute" > /dev/null 2>&1 ||
 if ready=$(condor_config_val HTC_MAC_READY_FILE 2> /dev/null) && [ -n "$ready" ]; then
     ad=$(condor_config_val SHARED_PORT_DAEMON_AD_FILE) && [ -n "$ad" ] || exit 1
     rm -f "$ad" "$ready.new" || exit 1
-    echo "HTC_MAC_READY_DAEMONS =" > "$ready.new" && mv -f "$ready.new" "$ready" || exit 1
+    # htc-ccb reads it as _htcondor, whatever the umask.
+    (umask 022 && echo "HTC_MAC_READY_DAEMONS =" > "$ready.new") && mv -f "$ready.new" "$ready" || exit 1
 else
     ready=
     rm -f "$var/run/ready.conf"
