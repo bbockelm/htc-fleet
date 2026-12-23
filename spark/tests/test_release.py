@@ -218,10 +218,11 @@ class Release(unittest.TestCase):
             self.assertEqual(release["format"], 2)
             variables = release["variables"]
             self.assertEqual(variables["StartIdleTime"], {
-                "type": "int", "description": "Seconds without the owner before a job may start",
+                "type": "int", "description": "Time without the owner before a job may start",
                 "min": 60, "max": 86400, "reload": True, "default": "900"})
             self.assertEqual(variables["START"]["type"], "expr")
-            self.assertEqual(variables["DEFAULT_CONTAINER_IMAGE"]["default"], f'"docker://{IMAGES[0]}"')
+            self.assertEqual(variables["HTC_EP_DEFAULT_IMAGE"]["default"], f"docker://{IMAGES[0]}")
+            self.assertNotIn("DEFAULT_CONTAINER_IMAGE", variables)
             ep = next(c for c in release["components"] if c["name"] == "ep")
             paths = [f["path"] for f in ep["files"]]
             # Only the VPN's release has a file between the last layer and the release's own.
