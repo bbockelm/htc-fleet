@@ -141,6 +141,18 @@ class Decide(unittest.TestCase):
         self.assertEqual(first(OwnerIdleSeconds=120, draining=True), [("draining", "no more jobs are wanted")])
         self.assertEqual(first(OwnerLoad=None, draining=True, fault="no network x"), [("fault", "no network x"), ("unseen", "the owner's load is unknown")])
 
+    def test_owner_back(self):
+        def back(disk=5000, fault=None, **seen):
+            return probe.owner_back(probe.reasons({**AWAY, **seen}, disk, fault, False, LIMITS)[0])
+        self.assertFalse(back())
+        for change in ({"OwnerIdleSeconds": 59}, {"OwnerIdleSeconds": None}, {"OwnerGpuProcs": 1}, {"OwnerPaused": True},
+                       {"OwnerOnBattery": True}):
+            self.assertTrue(back(**change), change)
+        # Not the owner's: waiting for the owner to stay away, or what jobs must leave for otherwise.
+        for change in ({"OwnerIdleSeconds": 120}, {"OwnerLoad": 3.0}, {"HostMemAvailableMb": 150}, {"disk": 10},
+                       {"fault": "no network x"}):
+            self.assertFalse(back(**change), change)
+
     def test_what_kills_jobs(self):
         self.assertEqual(self.decide(HostMemAvailableMb=99)[:3], (False, True, True))
 
