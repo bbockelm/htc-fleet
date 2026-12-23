@@ -1,14 +1,28 @@
-package collectorrelay
+// Package relaystate is the state file of the collector relay, which says
+// how forwarding a host's ads to the pool's collectors goes.
+package relaystate
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
+)
+
+// StateFileKnob is the setting that names the state file. Default
+// $(SPOOL)/collector_relay.json.
+const StateFileKnob = "HTC_EP_COLLECTOR_RELAY_STATE_FILE"
+
+// The families of ads.
+const (
+	FamilyMaster = "MASTER"
+	FamilyStartd = "STARTD"
 )
 
 // State is what the relay says of its work, in its state file.
@@ -44,8 +58,8 @@ type AdState struct {
 	FailingSince time.Time `json:"failing_since,omitzero"`
 }
 
-// maxErrorText is the most of an error that the state keeps.
-const maxErrorText = 500
+// MaxErrorText is the most of an error that the state keeps.
+const MaxErrorText = 500
 
 // maxStateSize is the largest state file that ReadState reads.
 const maxStateSize = 1 << 20
@@ -76,9 +90,9 @@ func ReadState(name string) (State, error) {
 	return s, nil
 }
 
-// writeState writes s to name in one step, readable by everybody whatever the
+// Write writes s to name in one step, readable by everybody whatever the
 // umask: the file holds no secret.
-func writeState(name string, s State) error {
+func Write(name string, s State) error {
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
@@ -93,6 +107,9 @@ func writeState(name string, s State) error {
 	if err == nil {
 		err = f.Chmod(0o644)
 	}
+	if err == nil {
+		err = f.Sync()
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -100,4 +117,27 @@ func writeState(name string, s State) error {
 		return err
 	}
 	return os.Rename(tmp, name)
+}
+
+// RemoveTemps removes what Write leaves behind when it is stopped
+// before the rename.
+func RemoveTemps(name string, log *slog.Logger) {
+	temps, _ := filepath.Glob(filepath.Join(filepath.Dir(name), globEscape(filepath.Base(name))+".*"))
+	for _, t := range temps {
+		if err := os.Remove(t); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Warn("removing a stale state file failed", "file", t, "error", err)
+		}
+	}
+}
+
+// globEscape escapes what filepath.Match reads in s.
+func globEscape(s string) string {
+	var b strings.Builder
+	for _, c := range s {
+		if strings.ContainsRune(`*?[\`, c) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
 }

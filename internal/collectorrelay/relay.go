@@ -12,6 +12,10 @@
 // name takes its place; an invalidation drops the ads it names that wait.
 // Each family of ads (the master's, the startd's) is tried again on its own,
 // later each time it fails.
+//
+// When it is told to stop, the relay still forwards for Drain: what waits,
+// and what comes in that time, such as the invalidations of a startd that
+// stops with it, is tried once.
 package collectorrelay
 
 import (
@@ -28,13 +32,24 @@ import (
 	"github.com/htcondor/cedar/message"
 	cedarserver "github.com/htcondor/cedar/server"
 	"github.com/htcondor/cedar/stream"
+
+	"github.com/bbockelm/htc-fleet/internal/collectorrelay/relaystate"
 )
 
 // The families of ads.
 const (
-	FamilyMaster = "MASTER"
-	FamilyStartd = "STARTD"
+	FamilyMaster = relaystate.FamilyMaster
+	FamilyStartd = relaystate.FamilyStartd
 )
+
+// State is what the relay says of its work, in its state file.
+type State = relaystate.State
+
+// UpstreamState is how forwarding to one collector goes.
+type UpstreamState = relaystate.UpstreamState
+
+// AdState is how forwarding one family of ads to one collector goes.
+type AdState = relaystate.AdState
 
 // command is what the relay does with a command it accepts.
 type command struct {
@@ -89,17 +104,29 @@ type Options struct {
 	// Heartbeat is how often the state file is written when nothing
 	// changes. Default 1m.
 	Heartbeat time.Duration
+	// Linger is how long after Run's context ends the relay still waits for
+	// commands to forward, and Drain how long it still forwards. Defaults 2s
+	// and 5s; Drain is at least Linger.
+	Linger, Drain time.Duration
 }
 
 // Relay forwards ads. Register its commands on a CEDAR server and Run it.
 type Relay struct {
-	opts Options
-	log  *slog.Logger
-	ups  []*upstream
+	opts  Options
+	log   *slog.Logger
+	dirty chan struct{}
 
 	mu    sync.Mutex
+	ups   []*upstream // as state.Upstreams
 	state State
-	dirty chan struct{}
+	run   *running // nil until Run
+}
+
+// running is a Run of the relay.
+type running struct {
+	ctx  context.Context // ends when the relay is told to stop
+	send context.Context // ends Drain later
+	wg   sync.WaitGroup
 }
 
 // maxPending is the most commands that wait for one collector. Beyond it the
@@ -119,17 +146,64 @@ func New(opts Options) (*Relay, error) {
 	opts.Timeout = cmpOr(opts.Timeout, 30*time.Second)
 	opts.AckTimeout = cmpOr(opts.AckTimeout, 4*time.Second)
 	opts.Heartbeat = cmpOr(opts.Heartbeat, time.Minute)
+	opts.Linger = cmpOr(opts.Linger, 2*time.Second)
+	opts.Drain = max(cmpOr(opts.Drain, 5*time.Second), opts.Linger)
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
 	r := &Relay{opts: opts, log: opts.Log, dirty: make(chan struct{}, 1)}
 	now := time.Now()
 	r.state = State{Started: now, Updated: now, Received: map[string]time.Time{}}
-	for _, addr := range opts.Upstreams {
-		r.ups = append(r.ups, &upstream{addr: addr, wake: make(chan struct{}, 1), backoff: map[string]*backoff{}})
-		r.state.Upstreams = append(r.state.Upstreams, UpstreamState{Address: addr, Ads: map[string]AdState{}})
-	}
+	r.SetUpstreams(opts.Upstreams)
 	return r, nil
+}
+
+// SetUpstreams changes the collectors that the relay forwards to. What waits
+// for a collector that is no longer one is dropped; a new one gets the ads
+// that come after. It does nothing once the relay has been told to stop.
+func (r *Relay) SetUpstreams(addrs []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.run != nil && r.run.ctx.Err() != nil {
+		return
+	}
+	var ups []*upstream
+	var states []UpstreamState
+	for _, addr := range addrs {
+		if slices.ContainsFunc(ups, func(u *upstream) bool { return u.addr == addr }) {
+			continue
+		}
+		if i := slices.IndexFunc(r.ups, func(u *upstream) bool { return u.addr == addr }); i >= 0 {
+			ups, states = append(ups, r.ups[i]), append(states, r.state.Upstreams[i])
+			continue
+		}
+		u := &upstream{addr: addr, wake: make(chan struct{}, 1), backoff: map[string]*backoff{}}
+		if r.run != nil {
+			r.start(u)
+		}
+		ups, states = append(ups, u), append(states, UpstreamState{Address: addr, Ads: map[string]AdState{}})
+	}
+	for _, u := range r.ups {
+		if !slices.Contains(ups, u) && u.cancel != nil {
+			u.cancel()
+		}
+	}
+	r.ups, r.state.Upstreams = ups, states
+	r.changed()
+}
+
+// upstreams returns the collectors that the relay forwards to.
+func (r *Relay) upstreams() []*upstream {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.ups)
+}
+
+// start starts forwarding to u. r.mu is held.
+func (r *Relay) start(u *upstream) {
+	run := r.run
+	u.send, u.cancel = context.WithCancel(run.send)
+	run.wg.Go(func() { r.forwardLoop(run, u) })
 }
 
 func cmpOr(d, def time.Duration) time.Duration {
@@ -159,14 +233,35 @@ func Perms() []string {
 	return out
 }
 
-// Run forwards until ctx ends, and keeps the state file.
+// Run forwards until ctx ends and then for Drain, and keeps the state file.
+// It runs once.
 func (r *Relay) Run(ctx context.Context) error {
-	var wg sync.WaitGroup
-	for _, u := range r.ups {
-		wg.Go(func() { r.forwardLoop(ctx, u) })
+	send, cancelSend := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelSend()
+	stopDrain := context.AfterFunc(ctx, func() { time.AfterFunc(r.opts.Drain, cancelSend) })
+	defer stopDrain()
+	run := &running{ctx: ctx, send: send}
+	r.mu.Lock()
+	if r.run != nil {
+		r.mu.Unlock()
+		return errors.New("collector relay: Run more than once")
 	}
-	r.writeLoop(ctx)
-	wg.Wait()
+	r.run = run
+	for _, u := range r.ups {
+		r.start(u)
+	}
+	r.mu.Unlock()
+
+	quit := make(chan struct{})
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		r.writeLoop(quit)
+	}()
+	<-ctx.Done()
+	run.wg.Wait()
+	close(quit)
+	<-written
 	return ctx.Err()
 }
 
@@ -201,7 +296,7 @@ func (r *Relay) handler(cmd int, k command) cedarserver.HandlerFunc {
 		r.received(k.family)
 
 		var dones []chan error
-		for _, u := range r.ups {
+		for _, u := range r.upstreams() {
 			o := newOp(cmd, k, ads)
 			if k.ack {
 				o.done = make(chan error, 1)
@@ -242,6 +337,7 @@ type op struct {
 	key    string     // an update's MyType and Name
 	name   string     // its Name, or the Name that an invalidation names; "" for none
 	done   chan error // for a sender that waits; nil otherwise
+	once   sync.Once
 	queued time.Time
 }
 
@@ -255,17 +351,20 @@ func newOp(cmd int, k command, ads []rawAd) *op {
 	return o
 }
 
-// finish tells a sender that waits how its command went.
+// finish tells a sender that waits how its command went, the first time.
 func (o *op) finish(err error) {
 	if o.done != nil {
-		o.done <- err
+		o.once.Do(func() { o.done <- err })
 	}
 }
 
 // upstream is one collector and the commands that wait for it.
 type upstream struct {
-	addr    string
-	wake    chan struct{}
+	addr   string
+	wake   chan struct{}
+	send   context.Context // ends when the relay stops forwarding to it
+	cancel context.CancelFunc
+
 	mu      sync.Mutex
 	pending []*op
 	backoff map[string]*backoff // by family
@@ -326,10 +425,44 @@ func (u *upstream) next(now time.Time) (*op, time.Duration) {
 	return nil, wait
 }
 
+// first returns the first command that waits, or nil.
+func (u *upstream) first() *op {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if len(u.pending) == 0 {
+		return nil
+	}
+	return u.pending[0]
+}
+
+// takeAll empties the queue and returns what was in it.
+func (u *upstream) takeAll() []*op {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	all := u.pending
+	u.pending = nil
+	return all
+}
+
+// drop takes o off the queue, and reports whether a command of its family
+// still waits.
+func (u *upstream) drop(o *op) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.pending = slices.DeleteFunc(u.pending, func(p *op) bool { return p == o })
+	return u.waiting(o.k.family)
+}
+
+// waiting reports whether a command of family waits. u.mu is held.
+func (u *upstream) waiting(family string) bool {
+	return slices.ContainsFunc(u.pending, func(p *op) bool { return p.k.family == family })
+}
+
 // done takes o off the queue if it went, or if its sender waits: such a
 // sender has its answer. A family that failed waits RetryMin, twice that
-// after the next failure, and so on up to RetryMax.
-func (u *upstream) done(o *op, err error, opts *Options, now time.Time) {
+// after the next failure, and so on up to RetryMax. It reports whether a
+// command of o's family still waits.
+func (u *upstream) done(o *op, err error, opts *Options, now time.Time) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if err == nil || o.done != nil {
@@ -337,7 +470,7 @@ func (u *upstream) done(o *op, err error, opts *Options, now time.Time) {
 	}
 	if err == nil {
 		delete(u.backoff, o.k.family)
-		return
+		return u.waiting(o.k.family)
 	}
 	b := u.backoff[o.k.family]
 	if b == nil {
@@ -350,13 +483,20 @@ func (u *upstream) done(o *op, err error, opts *Options, now time.Time) {
 		wait *= 2
 	}
 	b.until = now.Add(min(wait, opts.RetryMax))
+	return u.waiting(o.k.family)
 }
 
-// forwardLoop forwards u's commands until ctx ends.
-func (r *Relay) forwardLoop(ctx context.Context, u *upstream) {
+// forwardLoop forwards u's commands until the relay is told to stop or stops
+// forwarding to u, and then drains u's queue.
+func (r *Relay) forwardLoop(run *running, u *upstream) {
+	defer func() {
+		for _, o := range u.takeAll() {
+			o.finish(errors.New("the collector relay stopped"))
+		}
+	}()
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
-	for ctx.Err() == nil {
+	for run.ctx.Err() == nil && u.send.Err() == nil {
 		o, wait := u.next(time.Now())
 		if o == nil {
 			var tick <-chan time.Time
@@ -365,21 +505,47 @@ func (r *Relay) forwardLoop(ctx context.Context, u *upstream) {
 				tick = timer.C
 			}
 			select {
-			case <-ctx.Done():
+			case <-run.ctx.Done():
+			case <-u.send.Done():
 			case <-u.wake:
 			case <-tick:
 			}
 			timer.Stop()
 			continue
 		}
-		err := r.forward(ctx, u.addr, o)
-		if ctx.Err() != nil {
-			o.finish(ctx.Err())
+		err := r.forward(u.send, u.addr, o)
+		if u.send.Err() != nil {
+			return // no longer a collector of the relay's
+		}
+		waiting := u.done(o, err, &r.opts, time.Now())
+		o.finish(err)
+		r.record(u.addr, o, err, waiting)
+	}
+	if u.send.Err() == nil {
+		r.drain(u)
+	}
+}
+
+// drain tries once each command that waits for u, and each that comes within
+// Linger, until Drain ends.
+func (r *Relay) drain(u *upstream) {
+	linger := time.NewTimer(r.opts.Linger)
+	defer linger.Stop()
+	for u.send.Err() == nil {
+		o := u.first()
+		if o == nil {
+			select {
+			case <-u.wake:
+				continue
+			case <-linger.C:
+			case <-u.send.Done():
+			}
 			return
 		}
-		u.done(o, err, &r.opts, time.Now())
+		err := r.forward(u.send, u.addr, o)
+		waiting := u.drop(o)
 		o.finish(err)
-		r.record(u.addr, o, err)
+		r.record(u.addr, o, err, waiting)
 	}
 }
 
@@ -425,8 +591,10 @@ func (r *Relay) received(family string) {
 	r.changed()
 }
 
-// record records how forwarding o to addr went.
-func (r *Relay) record(addr string, o *op, err error) {
+// record records how forwarding o to addr went. A failure counts while a
+// command of o's family still waits: one that is given up, as an
+// acknowledged update is, leaves its error alone.
+func (r *Relay) record(addr string, o *op, err error, waiting bool) {
 	now := time.Now()
 	var since time.Time
 	r.mu.Lock()
@@ -445,7 +613,10 @@ func (r *Relay) record(addr string, o *op, err error) {
 				s.FailingSince = now
 			}
 			s.Failures++
-			s.LastError = clip(err.Error(), maxErrorText)
+			s.LastError = clip(err.Error(), relaystate.MaxErrorText)
+			if !waiting {
+				s.Failures, s.FailingSince = 0, time.Time{}
+			}
 		}
 		us.Ads[o.k.family] = s
 	}
@@ -489,22 +660,28 @@ func (r *Relay) Snapshot() State {
 }
 
 // writeLoop writes the state file when the state changes, and every
-// Heartbeat, until ctx ends.
-func (r *Relay) writeLoop(ctx context.Context) {
+// Heartbeat, until quit is closed, and then once more.
+func (r *Relay) writeLoop(quit <-chan struct{}) {
 	if r.opts.StateFile == "" {
-		<-ctx.Done()
+		<-quit
 		return
 	}
+	relaystate.RemoveTemps(r.opts.StateFile, r.log)
 	tick := time.NewTicker(r.opts.Heartbeat)
 	defer tick.Stop()
 	for {
 		s := r.Snapshot()
 		s.Updated = time.Now()
-		if err := writeState(r.opts.StateFile, s); err != nil {
+		if err := relaystate.Write(r.opts.StateFile, s); err != nil {
 			r.log.Error("writing the state file failed", "file", r.opts.StateFile, "error", err)
 		}
 		select {
-		case <-ctx.Done():
+		case <-quit:
+			s := r.Snapshot()
+			s.Updated = time.Now()
+			if err := relaystate.Write(r.opts.StateFile, s); err != nil {
+				r.log.Error("writing the state file failed", "file", r.opts.StateFile, "error", err)
+			}
 			return
 		case <-r.dirty:
 		case <-tick.C:

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/collectorrelay"
+	"github.com/bbockelm/htc-fleet/internal/collectorrelay/relaystate"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -118,41 +118,41 @@ func TestReportQuotesHTCondor(t *testing.T) {
 func TestRelayTrouble(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
-	well := func() collectorrelay.State {
-		return collectorrelay.State{Started: ago(time.Hour), Updated: ago(30 * time.Second),
-			Received: map[string]time.Time{collectorrelay.FamilyStartd: ago(time.Minute), collectorrelay.FamilyMaster: ago(4 * time.Minute)},
-			Upstreams: []collectorrelay.UpstreamState{{Address: "cm.example.org:9618", Ads: map[string]collectorrelay.AdState{
-				collectorrelay.FamilyStartd: {LastSuccess: ago(time.Minute)}, collectorrelay.FamilyMaster: {LastSuccess: ago(4 * time.Minute)}}}}}
+	well := func() relaystate.State {
+		return relaystate.State{Started: ago(time.Hour), Updated: ago(30 * time.Second),
+			Received: map[string]time.Time{relaystate.FamilyStartd: ago(time.Minute), relaystate.FamilyMaster: ago(4 * time.Minute)},
+			Upstreams: []relaystate.UpstreamState{{Address: "cm.example.org:9618", Ads: map[string]relaystate.AdState{
+				relaystate.FamilyStartd: {LastSuccess: ago(time.Minute)}, relaystate.FamilyMaster: {LastSuccess: ago(4 * time.Minute)}}}}}
 	}
-	failing := func(family string, since time.Duration) func(*collectorrelay.State) {
-		return func(s *collectorrelay.State) {
-			s.Upstreams[0].Ads[family] = collectorrelay.AdState{Failures: 3, FailingSince: ago(since),
+	failing := func(family string, since time.Duration) func(*relaystate.State) {
+		return func(s *relaystate.State) {
+			s.Upstreams[0].Ads[family] = relaystate.AdState{Failures: 3, FailingSince: ago(since),
 				LastError: "cm.example.org:9618 did not accept UPDATE_STARTD_AD: permission denied"}
 		}
 	}
 	for _, tc := range []struct {
 		name   string
-		change func(*collectorrelay.State)
+		change func(*relaystate.State)
 		err    error
 		want   string
 	}{
-		{name: "well", change: func(*collectorrelay.State) {}},
+		{name: "well", change: func(*relaystate.State) {}},
 		{name: "no file", err: os.ErrNotExist, want: "the collector relay has not started"},
 		{name: "unreadable", err: errors.New("bad"), want: "the collector relay's state cannot be read"},
-		{name: "stale", change: func(s *collectorrelay.State) { s.Updated = ago(10 * time.Minute) },
+		{name: "stale", change: func(s *relaystate.State) { s.Updated = ago(10 * time.Minute) },
 			want: "the collector relay has not run since 2026-12-23 11:50Z"},
-		{name: "a failure just now", change: failing(collectorrelay.FamilyStartd, time.Minute)},
-		{name: "refused", change: failing(collectorrelay.FamilyStartd, 5*time.Minute),
+		{name: "a failure just now", change: failing(relaystate.FamilyStartd, time.Minute)},
+		{name: "refused", change: failing(relaystate.FamilyStartd, 5*time.Minute),
 			want: "the pool's collector cm.example.org:9618 has not taken the startd's ads since 2026-12-23 11:55Z: cm.example.org:9618 did not accept UPDATE_STARTD_AD: permission denied"},
-		{name: "the master's refused", change: failing(collectorrelay.FamilyMaster, 5*time.Minute),
+		{name: "the master's refused", change: failing(relaystate.FamilyMaster, 5*time.Minute),
 			want: "the pool's collector cm.example.org:9618 has not taken the master's ads since 2026-12-23 11:55Z: cm.example.org:9618 did not accept UPDATE_STARTD_AD: permission denied"},
-		{name: "a quiet startd", change: func(s *collectorrelay.State) { s.Received[collectorrelay.FamilyStartd] = ago(30 * time.Minute) },
+		{name: "a quiet startd", change: func(s *relaystate.State) { s.Received[relaystate.FamilyStartd] = ago(30 * time.Minute) },
 			want: "the startd has sent no ads since 2026-12-23 11:30Z"},
-		{name: "a startd that never sent", change: func(s *collectorrelay.State) { delete(s.Received, collectorrelay.FamilyStartd) },
+		{name: "a startd that never sent", change: func(s *relaystate.State) { delete(s.Received, relaystate.FamilyStartd) },
 			want: "the startd has sent no ads since 2026-12-23 11:00Z"},
-		{name: "a new relay", change: func(s *collectorrelay.State) { s.Started, s.Received = ago(time.Minute), nil }},
+		{name: "a new relay", change: func(s *relaystate.State) { s.Started, s.Received = ago(time.Minute), nil }},
 	} {
-		st := collectorrelay.State{}
+		st := relaystate.State{}
 		if tc.change != nil {
 			st = well()
 			tc.change(&st)

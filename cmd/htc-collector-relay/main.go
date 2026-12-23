@@ -1,52 +1,69 @@
-package collectorrelay
+//go:build unix
+
+// Command htc-collector-relay is a daemon that condor_master runs: the
+// execution point's master and startd advertise to it, and it forwards
+// their ads to the pool's collectors and writes how that goes to a state
+// file. See internal/collectorrelay.
+package main
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/htcondor/cedar/ccb"
 	"github.com/htcondor/cedar/commands"
 	"github.com/htcondor/cedar/security"
 	cedarserver "github.com/htcondor/cedar/server"
+	"github.com/htcondor/cedar/stream"
 	htcondor "github.com/htcondor/golang-htcondor"
 	"github.com/htcondor/golang-htcondor/config"
 	"github.com/htcondor/golang-htcondor/daemon"
+
+	"github.com/bbockelm/htc-fleet/internal/collectorrelay"
+	"github.com/bbockelm/htc-fleet/internal/collectorrelay/relaystate"
 )
 
-// Subsys is the relay's subsystem: its name in DAEMON_LIST, and the prefix
+// subsys is the relay's subsystem: its name in DAEMON_LIST, and the prefix
 // of its settings.
-const Subsys = "COLLECTOR_RELAY"
+const subsys = "COLLECTOR_RELAY"
 
-// The relay's own settings. COLLECTOR_HOST names the collectors that it
-// forwards to, and with USE_OUTBOUND_CCB, OUTBOUND_CCB_ADDRESS the brokers
-// through which it reaches them. Its connections to the collectors are
-// encrypted, whatever SEC_CLIENT_ENCRYPTION says.
-const (
-	// StateFileKnob is where the relay writes its State. Default
-	// $(SPOOL)/collector_relay.json.
-	StateFileKnob = "HTC_EP_COLLECTOR_RELAY_STATE_FILE"
-)
+// The relay's own settings are COLLECTOR_HOST, the collectors that it
+// forwards to; with USE_OUTBOUND_CCB, OUTBOUND_CCB_ADDRESS, the brokers
+// through which it reaches them; and relaystate.relaystate.StateFileKnob. Its
+// connections to the collectors are encrypted, whatever
+// SEC_CLIENT_ENCRYPTION says.
 
-// RunDaemon runs the relay under condor_master until it is told to stop.
+func main() {
+	if err := runDaemon(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "htc-collector-relay:", err)
+		os.Exit(1)
+	}
+}
+
+// runDaemon runs the relay under condor_master until it is told to stop.
 // args are those that condor_master passes: -local-name NAME and -sock ID
 // count, -f and -t are ignored.
-func RunDaemon(args []string) error {
+func runDaemon(args []string) error {
 	localName, err := parseArgs(args)
 	if err != nil {
 		return err
 	}
-	cfg, err := config.NewWithOptions(config.ConfigOptions{Subsystem: Subsys, LocalName: localName})
+	cfg, err := config.NewWithOptions(config.ConfigOptions{Subsystem: subsys, LocalName: localName})
 	if err != nil {
 		return fmt.Errorf("loading the configuration: %w", err)
 	}
-	d, err := daemon.New(daemon.Options{Subsys: Subsys, LocalName: localName, Config: cfg})
+	d, err := daemon.New(daemon.Options{Subsys: subsys, LocalName: localName, Config: cfg})
 	if err != nil {
 		return err
 	}
@@ -56,11 +73,11 @@ func RunDaemon(args []string) error {
 	if err != nil {
 		return err
 	}
-	stateFile, _ := d.Config().Get(StateFileKnob)
+	stateFile, _ := d.Config().Get(relaystate.StateFileKnob)
 	if stateFile == "" {
 		spool, _ := d.Config().Get("SPOOL")
 		if spool == "" {
-			return fmt.Errorf("neither %s nor SPOOL is set", StateFileKnob)
+			return fmt.Errorf("neither %s nor SPOOL is set", relaystate.StateFileKnob)
 		}
 		stateFile = filepath.Join(spool, "collector_relay.json")
 	}
@@ -72,12 +89,8 @@ func RunDaemon(args []string) error {
 		return err
 	}
 	defer func() { _ = ln.Close() }()
-	if sock := d.SharedPortName(); sock != "" {
-		for _, u := range upstreams {
-			if strings.Contains(u, "sock="+sock) && onThisHost(u) {
-				return fmt.Errorf("COLLECTOR_HOST names this relay, %s", u)
-			}
-		}
+	if err := notSelf(upstreams, d.SharedPortName()); err != nil {
+		return err
 	}
 
 	sec, err := d.ServerSecurityConfig(commands.UPDATE_STARTD_AD, "ADVERTISE_STARTD")
@@ -92,14 +105,15 @@ func RunDaemon(args []string) error {
 	if err != nil {
 		return fmt.Errorf("building the authorization policy: %w", err)
 	}
-	srv.Authorizer = LocalAdvertisers(az.Authorize)
+	srv.Authorizer = collectorrelay.LocalAdvertisers(az.Authorize)
 	d.RegisterDefaultCommands(srv)
 
 	// The relay advertises as this host's own daemons: with this host's
 	// credentials.
 	ctx := htcondor.WithDaemonCredential(context.Background(), "the collector relay forwards this host's ads")
 	upstreamSessions := &sessions{lifetime: sessionLifetime}
-	dial := DialConfig{
+	var dial atomic.Pointer[collectorrelay.DialConfig]
+	dial.Store(&collectorrelay.DialConfig{
 		Security: func(ctx context.Context, command int, address string) (*security.SecurityConfig, error) {
 			sec, err := htcondor.GetSecurityConfigOrDefault(ctx, d.Config(), command, "CLIENT", address)
 			if err == nil {
@@ -112,45 +126,88 @@ func RunDaemon(args []string) error {
 		BrokerSecurity: func(ctx context.Context) (*security.SecurityConfig, error) {
 			return htcondor.GetSecurityConfigOrDefault(ctx, d.Config(), ccb.CommandProxyConnect, "CLIENT", "")
 		},
+	})
+	dialer := func(ctx context.Context, address string, command int) (*stream.Stream, error) {
+		return dial.Load().Dial(ctx, address, command)
 	}
-	relay, err := New(Options{Upstreams: upstreams, Dial: dial.Dial, StateFile: stateFile, Log: log})
+	relay, err := collectorrelay.New(collectorrelay.Options{Upstreams: upstreams, Dial: dialer, StateFile: stateFile, Log: log})
 	if err != nil {
 		return err
 	}
 	relay.Register(srv)
 	log.Info("collector relay starting", "collectors", upstreams, "brokers", brokers, "state_file", stateFile)
 
-	// The relay reads where to forward when it starts: condor_master starts
-	// it again when that changes.
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
+	// A reconfiguration may change the collectors and the brokers.
+	var mu sync.Mutex
 	d.OnReconfig(func(cfg *config.Config) {
+		mu.Lock()
+		defer mu.Unlock()
 		u, b, err := targets(cfg)
-		if err == nil && slices.Equal(u, upstreams) && slices.Equal(b, brokers) {
+		if err == nil {
+			err = notSelf(u, d.SharedPortName())
+		}
+		if err != nil {
+			log.Error("keeping the collectors and brokers as they were", "error", err)
 			return
 		}
-		if err == nil {
-			err = errors.New("COLLECTOR_HOST or OUTBOUND_CCB_ADDRESS changed")
+		if slices.Equal(u, upstreams) && slices.Equal(b, brokers) {
+			return
 		}
-		log.Info("stopping to start again", "reason", err)
-		cancel(err)
+		next := *dial.Load()
+		next.Brokers = b
+		dial.Store(&next)
+		relay.SetUpstreams(u)
+		upstreams, brokers = u, b
+		log.Info("collectors changed", "collectors", u, "brokers", b)
 	})
 
+	// condor_master stops it fast with SIGQUIT.
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGQUIT)
+	defer signal.Stop(quit)
+	go func() {
+		if _, ok := <-quit; ok {
+			log.Info("received SIGQUIT; shutting down")
+			d.Shutdown()
+		}
+	}()
+
 	serve := az.Serve(srv, log)
-	err = d.Serve(ctx, ln, func(ctx context.Context, ln net.Listener) error {
+	return d.Serve(ctx, ln, func(ctx context.Context, ln net.Listener) error {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			_ = relay.Run(ctx)
 		}()
-		err := serve(ctx, ln)
+		// Daemons stopped with the relay send their last invalidations
+		// after it is told to stop: it takes commands for Linger more.
+		accept, stopAccept := context.WithCancel(context.WithoutCancel(ctx))
+		defer stopAccept()
+		stopLater := context.AfterFunc(ctx, func() { time.AfterFunc(relayLinger, stopAccept) })
+		defer stopLater()
+		err := serve(accept, ln)
 		<-done
+		if ctx.Err() != nil {
+			return nil
+		}
 		return err
 	})
-	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
-		return cause
+}
+
+// relayLinger is the Relay's default Linger.
+const relayLinger = 2 * time.Second
+
+// notSelf refuses collectors that name this relay, at its shared-port id sock.
+func notSelf(upstreams []string, sock string) error {
+	if sock == "" {
+		return nil
 	}
-	return err
+	for _, u := range upstreams {
+		if strings.Contains(u, "sock="+sock) && collectorrelay.OnThisHost(u) {
+			return fmt.Errorf("COLLECTOR_HOST names this relay, %s", u)
+		}
+	}
+	return nil
 }
 
 // sessionLifetime is how long the relay uses a security session with a
@@ -181,7 +238,7 @@ func (s *sessions) get(now time.Time) *security.SessionCache {
 // through which it reaches them, if any.
 func targets(cfg *config.Config) (upstreams, brokers []string, err error) {
 	collectors, _ := cfg.Get("COLLECTOR_HOST")
-	if upstreams = SplitAddresses(collectors); len(upstreams) == 0 {
+	if upstreams = collectorrelay.SplitAddresses(collectors); len(upstreams) == 0 {
 		return nil, nil, errors.New("COLLECTOR_HOST names no collector")
 	}
 	if cfg.GetBool("USE_OUTBOUND_CCB", false) {
@@ -214,45 +271,4 @@ func parseArgs(args []string) (string, error) {
 		}
 	}
 	return localName, nil
-}
-
-// LocalAdvertisers wraps an authorizer so that only a peer on this host may
-// advertise: the relay's commands at their ADVERTISE levels.
-func LocalAdvertisers(authorize func(perm, peerAddr, user string) bool) func(perm, peerAddr, user string) bool {
-	perms := Perms()
-	return func(perm, peerAddr, user string) bool {
-		if slices.Contains(perms, perm) && !localPeer(peerAddr) {
-			return false
-		}
-		return authorize(perm, peerAddr, user)
-	}
-}
-
-// localPeer reports whether peerAddr, "host:port", is on this host: a
-// loopback address, one of this host's own, or a Unix socket.
-func localPeer(peerAddr string) bool {
-	host, _, err := net.SplitHostPort(peerAddr)
-	if err != nil {
-		host = peerAddr
-	}
-	if host == "" || strings.HasPrefix(host, "/") || strings.HasPrefix(host, "@") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	if ip.IsLoopback() {
-		return true
-	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return false
-	}
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
-			return true
-		}
-	}
-	return false
 }

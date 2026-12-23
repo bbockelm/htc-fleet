@@ -1,7 +1,7 @@
 #!/bin/bash
 # With HTC_MAC_COLLECTOR_RELAY and the pool's token, writes run/collector.conf,
 # which names the pool's collector for 90-collector-relay.conf, and gives
-# htc-mac collector-relay, which runs as HTCondor's account, its copy of the
+# htc-collector-relay, which runs as HTCondor's account, its copy of the
 # token in relay-tokens.d. Otherwise it removes both, and the master and the
 # startd advertise to the collector themselves. Run as root, after check-pool.
 set -u

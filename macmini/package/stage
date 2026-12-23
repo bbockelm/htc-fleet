@@ -4,11 +4,12 @@
 #   package/stage HTCONDOR VERSION DIR [BINARIES]
 #
 # HTCONDOR is a release directory as build-htcondor makes it. BINARIES holds
-# htc-mac, htc-mac-gpu, htc-zygote, htc-fleet-app and htc-ccb as
-# package/binaries makes them; without it they are built, with COMMIT, if set,
-# in htc-zygote's version. DIR/make-pkg then makes the package from DIR alone.
+# htc-mac, htc-mac-gpu, htc-zygote, htc-collector-relay, htc-fleet-app and
+# htc-ccb as package/binaries makes them; without it they are built, with
+# COMMIT, if set, in htc-zygote's version. DIR/make-pkg then makes the package
+# from DIR alone.
 set -euo pipefail
-[ $# = 3 ] || [ $# = 4 ] || { sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# = 3 ] || [ $# = 4 ] || { sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 umask 022 # what is installed is for everybody to read
@@ -28,7 +29,7 @@ fi
 
 mkdir -p "$opt"/{bin,etc/condor,libexec,condor} "$zygote" "$root/usr/local/bin" "$root/Library/LaunchDaemons"
 install -m 755 "$binaries/htc-mac" "$binaries/htc-mac-gpu" "$opt/bin/"
-install -m 755 "$binaries/htc-ccb" "$opt/libexec/"
+install -m 755 "$binaries/htc-ccb" "$binaries/htc-collector-relay" "$opt/libexec/"
 install -m 755 "$binaries/htc-zygote" "$zygote/htc-zygote"
 # The menu bar app. Its version is the release's, without what follows "-".
 mkdir -p "$app/MacOS"

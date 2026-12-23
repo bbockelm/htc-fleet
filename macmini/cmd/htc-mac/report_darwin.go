@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/bbockelm/htc-fleet/internal/collectorrelay"
+	"github.com/bbockelm/htc-fleet/internal/collectorrelay/relaystate"
 )
 
 // The report says what this Mac does, for htc-zygote, which runs it every
@@ -266,20 +266,20 @@ const (
 	relaySilent  = 20 * time.Minute
 )
 
-// relayState reads the state file of htc-mac collector-relay. found is false
+// relayState reads the state file of htc-collector-relay. found is false
 // when the configuration names none: then the relay does not run.
-func (t condorTools) relayState(ctx context.Context) (st collectorrelay.State, found bool, err error) {
-	name, err := t.run(ctx, "condor_config_val", collectorrelay.StateFileKnob)
+func (t condorTools) relayState(ctx context.Context) (st relaystate.State, found bool, err error) {
+	name, err := t.run(ctx, "condor_config_val", relaystate.StateFileKnob)
 	if name = strings.TrimSpace(name); err != nil || name == "" {
 		return st, false, nil
 	}
-	st, err = collectorrelay.ReadState(name)
+	st, err = relaystate.ReadState(name)
 	return st, true, err
 }
 
 // relayTrouble says, in a line, why the pool's collector may not have this
 // Mac's ads, from the relay's state: "" if all is well.
-func relayTrouble(st collectorrelay.State, err error, now time.Time) string {
+func relayTrouble(st relaystate.State, err error, now time.Time) string {
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return "the collector relay has not started"
@@ -288,7 +288,7 @@ func relayTrouble(st collectorrelay.State, err error, now time.Time) string {
 	case now.Sub(st.Updated) > relayStale:
 		return "the collector relay has not run since " + clock(st.Updated)
 	}
-	families := []struct{ family, name string }{{collectorrelay.FamilyStartd, "startd"}, {collectorrelay.FamilyMaster, "master"}}
+	families := []struct{ family, name string }{{relaystate.FamilyStartd, "startd"}, {relaystate.FamilyMaster, "master"}}
 	for _, us := range st.Upstreams {
 		for _, f := range families {
 			a, ok := us.Ads[f.family]

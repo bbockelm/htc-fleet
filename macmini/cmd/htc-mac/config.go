@@ -95,7 +95,7 @@ var (
 	knobSimulateIdle = condorconfig.DefineString("HTC_MAC_SIMULATE_IDLE", "", condorconfig.Startup,
 		"For tests: a file that says how long the Mac has been unused.")
 	knobCollectorRelay = condorconfig.DefineBool("HTC_MAC_COLLECTOR_RELAY", true, condorconfig.Startup,
-		"The master and the startd advertise to htc-mac collector-relay, which passes their ads on to the pool's collector.")
+		"The master and the startd advertise to htc-collector-relay, which passes their ads on to the pool's collector.")
 )
 
 // MEMORY is for the job, GPU included. Its default is five eighths of

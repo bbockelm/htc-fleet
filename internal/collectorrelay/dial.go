@@ -73,7 +73,7 @@ func (dc DialConfig) connect(ctx context.Context, address string) (*stream.Strea
 	timeout := cmpOr(dc.Timeout, 30*time.Second)
 	direct := dc.Direct
 	if direct == nil {
-		direct = onThisHost
+		direct = OnThisHost
 	}
 	if len(dc.Brokers) == 0 || direct(address) {
 		cl := client.NewClient(&client.ClientConfig{Address: address, Timeout: timeout, ClientName: "collector relay"})
@@ -172,9 +172,9 @@ func resolved(ctx context.Context, address string) (string, error) {
 	return strings.Replace(sinful, info.Host+":", host+":", 1), nil
 }
 
-// onThisHost reports whether address is a loopback address, which no broker
+// OnThisHost reports whether address is a loopback address, which no broker
 // may be asked to reach.
-func onThisHost(address string) bool {
+func OnThisHost(address string) bool {
 	info, err := addresses.ParseSinful(Sinful(address))
 	if err != nil {
 		return false

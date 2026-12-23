@@ -116,6 +116,7 @@ jobs:
       - run: make zygote zygote-packages
       - run: make dev-update stage-web stage-zygote UPDATE_PACKAGES=dist/packages
       - run: make fleetd GOOS=linux GOARCH=amd64
+      - run: GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/htc-collector-relay
       - run: make fleetd-files GOOS=linux GOARCH=amd64
       - run: make fleetd-files GOOS=linux GOARCH=arm64
       - run: make rpm deb PKG_ARCH=amd64 PKG_NAMES=htc-fleetd
@@ -287,7 +288,8 @@ jobs:
           for f in opt/htc-zygote/htc-zygote usr/local/bin/htc-zygote Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist \
             opt/htc-zygote/release-keys opt/htc-mac/bin/htc-mac opt/htc-mac/bin/htc-mac-gpu opt/htc-mac/etc/htc-mac.conf opt/htc-mac/condor/sbin/condor_master \
             opt/htc-mac/libexec/start-condor opt/htc-mac/libexec/reload-condor opt/htc-mac/libexec/restart-condor opt/htc-mac/libexec/check-pool \
-            opt/htc-mac/libexec/ccb-token opt/htc-mac/libexec/collector-relay opt/htc-mac/libexec/htc-ccb; do
+            opt/htc-mac/libexec/ccb-token opt/htc-mac/libexec/collector-relay opt/htc-mac/libexec/htc-ccb \
+            opt/htc-mac/libexec/htc-collector-relay; do
             grep -qx "./$f" "$RUNNER_TEMP/payload" || { echo "::error::the package lacks /$f"; exit 1; }
           done
           for f in "Applications/HTC Fleet.app/Contents/MacOS/htc-fleet-app" "Applications/HTC Fleet.app/Contents/Info.plist"; do

@@ -24,7 +24,8 @@ import (
 	"github.com/htcondor/cedar/security"
 	cedarserver "github.com/htcondor/cedar/server"
 	"github.com/htcondor/cedar/stream"
-	"github.com/htcondor/golang-htcondor/config"
+
+	"github.com/bbockelm/htc-fleet/internal/collectorrelay/relaystate"
 )
 
 // fsSec is a policy of FS authentication, which works between two ends on
@@ -140,12 +141,23 @@ func (c *fakeCollector) next(t *testing.T) got {
 // it. It returns the relay and its address.
 func startRelay(t *testing.T, opts Options, dc DialConfig) (*Relay, string) {
 	t.Helper()
+	r, addr, stop := runRelay(t, opts, dc)
+	t.Cleanup(stop)
+	return r, addr
+}
+
+// runRelay is startRelay, and stop, which tells the relay to stop and waits
+// until it has.
+func runRelay(t *testing.T, opts Options, dc DialConfig) (r *Relay, addr string, stop func()) {
+	t.Helper()
 	if dc.Security == nil {
 		dc.Security = func(context.Context, int, string) (*security.SecurityConfig, error) { return fsSec(), nil }
 	}
 	opts.Dial = dc.Dial
 	opts.RetryMin = cmpOr(opts.RetryMin, 10*time.Millisecond)
 	opts.RetryMax = cmpOr(opts.RetryMax, 50*time.Millisecond)
+	opts.Linger = cmpOr(opts.Linger, 10*time.Millisecond)
+	opts.Drain = cmpOr(opts.Drain, 50*time.Millisecond)
 	r, err := New(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -158,11 +170,13 @@ func startRelay(t *testing.T, opts Options, dc DialConfig) (*Relay, string) {
 		defer close(done)
 		_ = r.Run(ctx)
 	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-	return r, serve(t, srv, nil)
+	var once sync.Once
+	return r, serve(t, srv, nil), func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
+	}
 }
 
 // localDaemon is a local daemon's connection to the relay.
@@ -324,10 +338,10 @@ func TestSendsAgainOnceTheCollectorIsBack(t *testing.T) {
 	pub, pvt := slotAds("slot1@mac", "Unclaimed")
 	d.send(commands.UPDATE_STARTD_AD, pub, pvt)
 	eventually(t, "the failures are recorded", func() bool {
-		s, err := ReadState(state)
+		s, err := relaystate.ReadState(state)
 		return err == nil && len(s.Upstreams) == 1 && s.Upstreams[0].Ads[FamilyStartd].Failures >= 2
 	})
-	s, err := ReadState(state)
+	s, err := relaystate.ReadState(state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,10 +366,10 @@ func TestSendsAgainOnceTheCollectorIsBack(t *testing.T) {
 		}
 	}
 	eventually(t, "the success is recorded", func() bool {
-		s, err := ReadState(state)
+		s, err := relaystate.ReadState(state)
 		return err == nil && s.Upstreams[0].Ads[FamilyStartd].Failures == 0
 	})
-	s, _ = ReadState(state)
+	s, _ = relaystate.ReadState(state)
 	if st := s.Upstreams[0].Ads[FamilyStartd]; st.LastSuccess.IsZero() || st.LastError != "" || !st.FailingSince.IsZero() {
 		t.Errorf("state once the collector is back = %+v", st)
 	}
@@ -405,6 +419,105 @@ func TestQueue(t *testing.T) {
 	}
 	if _, wait := u.next(now); wait != 3*time.Second {
 		t.Errorf("wait = %v, want RetryMax", wait)
+	}
+}
+
+// Told to stop, the relay still forwards what waits, and what comes within
+// Linger: a startd that stops with it sends its invalidations then.
+func TestDrainsWhenItStops(t *testing.T) {
+	c := newFakeCollector(t)
+	c.down.Store(true)
+	state := filepath.Join(t.TempDir(), "relay.json")
+	// After a failure the update waits an hour, which stopping cuts short.
+	r, addr, stop := runRelay(t, Options{Upstreams: []string{c.addr}, StateFile: state, RetryMin: time.Hour,
+		Linger: time.Second, Drain: 20 * time.Second}, DialConfig{})
+	d := connect(t, addr, commands.UPDATE_STARTD_AD)
+	pub, pvt := slotAds("slot1@mac", "Unclaimed")
+	d.send(commands.UPDATE_STARTD_AD, pub, pvt)
+	eventually(t, "the failure", func() bool { return r.Snapshot().Upstreams[0].Ads[FamilyStartd].Failures > 0 })
+	c.down.Store(false)
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		stop()
+	}()
+	if g := c.next(t); g.cmd != commands.UPDATE_STARTD_AD || len(g.ads) != 2 {
+		t.Errorf("got %+v, want the update that waited", g)
+	}
+	d.send(commands.INVALIDATE_STARTD_ADS, ad("Query", "Name", "slot1@mac"))
+	if g := c.next(t); g.cmd != commands.INVALIDATE_STARTD_ADS {
+		t.Errorf("got %+v, want the invalidation sent after the stop", g)
+	}
+	<-stopped
+	s, err := relaystate.ReadState(state)
+	if err != nil || s.Upstreams[0].Ads[FamilyStartd].LastSuccess.IsZero() {
+		t.Errorf("the last state file = %+v, %v", s, err)
+	}
+}
+
+// Drain bounds how long a relay that is told to stop takes.
+func TestDrainEnds(t *testing.T) {
+	c := newFakeCollector(t)
+	c.down.Store(true)
+	r, addr, stop := runRelay(t, Options{Upstreams: []string{c.addr}, RetryMin: time.Hour, Drain: 50 * time.Millisecond}, DialConfig{})
+	d := connect(t, addr, commands.UPDATE_MASTER_AD)
+	d.send(commands.UPDATE_MASTER_AD, ad("DaemonMaster", "Name", "mac"))
+	eventually(t, "the failure", func() bool { return r.Snapshot().Upstreams[0].Ads[FamilyMaster].Failures > 0 })
+	stop()
+}
+
+// An acknowledged update that failed is not tried again, and leaves only its
+// error behind.
+func TestAFailedAcknowledgedUpdateIsDropped(t *testing.T) {
+	c := newFakeCollector(t)
+	c.down.Store(true)
+	r, addr := startRelay(t, Options{Upstreams: []string{c.addr}}, DialConfig{})
+	d := connect(t, addr, commands.UPDATE_STARTD_AD_WITH_ACK)
+	pub, pvt := slotAds("slot1@mac", "Unclaimed")
+	d.send(commands.UPDATE_STARTD_AD_WITH_ACK, pub, pvt)
+	if _, err := message.NewMessageFromStream(d.st).GetInt32(t.Context()); err == nil {
+		t.Error("acknowledged an update that the collector does not have")
+	}
+	eventually(t, "the error", func() bool { return r.Snapshot().Upstreams[0].Ads[FamilyStartd].LastError != "" })
+	if s := r.Snapshot().Upstreams[0].Ads[FamilyStartd]; s.Failures != 0 || !s.FailingSince.IsZero() {
+		t.Errorf("state = %+v, want no failures counted", s)
+	}
+	if n := len(r.upstreams()[0].pending); n != 0 {
+		t.Errorf("%d commands wait", n)
+	}
+}
+
+// A sender is told once, however often its command is finished.
+func TestFinishOnce(t *testing.T) {
+	o := newOp(commands.UPDATE_STARTD_AD_WITH_ACK, accepted[commands.UPDATE_STARTD_AD_WITH_ACK], []rawAd{raw(ad("Machine", "Name", "slot1@mac"))})
+	o.done = make(chan error, 1)
+	first := errors.New("dropped")
+	o.finish(first)
+	o.finish(nil) // would block on the full channel
+	if err := <-o.done; !errors.Is(err, first) {
+		t.Errorf("got %v, want the first", err)
+	}
+}
+
+func TestSetUpstreams(t *testing.T) {
+	a, b := newFakeCollector(t), newFakeCollector(t)
+	r, addr := startRelay(t, Options{Upstreams: []string{a.addr}}, DialConfig{})
+	d := connect(t, addr, commands.UPDATE_MASTER_AD)
+	d.send(commands.UPDATE_MASTER_AD, ad("DaemonMaster", "Name", "mac"))
+	a.next(t)
+	r.SetUpstreams([]string{b.addr, b.addr})
+	d.send(commands.UPDATE_MASTER_AD, ad("DaemonMaster", "Name", "mac"))
+	if g := b.next(t); g.cmd != commands.UPDATE_MASTER_AD {
+		t.Errorf("the new collector got %+v", g)
+	}
+	select {
+	case g := <-a.ch:
+		t.Errorf("the old collector got %+v", g)
+	default:
+	}
+	if s := r.Snapshot(); len(s.Upstreams) != 1 || s.Upstreams[0].Address != b.addr {
+		t.Errorf("state lists %+v", s.Upstreams)
 	}
 }
 
@@ -536,8 +649,8 @@ func TestAddresses(t *testing.T) {
 		}
 	}
 	for addr, want := range map[string]bool{"127.0.0.1:9618": true, "<127.0.0.1:9618?sock=collector_relay>": true, "localhost": true, "cm.example.org": false, "192.0.2.1:9618": false, "[::1]:9618": true} {
-		if got := onThisHost(addr); got != want {
-			t.Errorf("onThisHost(%q) = %v", addr, got)
+		if got := OnThisHost(addr); got != want {
+			t.Errorf("OnThisHost(%q) = %v", addr, got)
 		}
 	}
 }
@@ -560,19 +673,6 @@ func TestLocalAdvertisers(t *testing.T) {
 	}
 	if LocalAdvertisers(func(string, string, string) bool { return false })("ADVERTISE_STARTD", "127.0.0.1:1", "x") {
 		t.Error("the policy still decides for a local peer")
-	}
-}
-
-func TestParseArgs(t *testing.T) {
-	name, err := parseArgs([]string{"-local-name", "COLLECTOR_RELAY", "-sock", "collector_relay", "-f"})
-	if err != nil || name != "COLLECTOR_RELAY" {
-		t.Errorf("parseArgs = %q, %v", name, err)
-	}
-	if _, err := parseArgs([]string{"-local-name"}); err == nil {
-		t.Error("a flag without its value")
-	}
-	if _, err := parseArgs([]string{"-x"}); err == nil {
-		t.Error("an unknown flag")
 	}
 }
 
@@ -600,50 +700,5 @@ func TestResolved(t *testing.T) {
 	}
 	if _, err := resolved(t.Context(), "no-such-host.invalid"); err == nil {
 		t.Error("resolved a name that has no address")
-	}
-}
-
-func TestSessions(t *testing.T) {
-	s := &sessions{lifetime: time.Minute}
-	t0 := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
-	first := s.get(t0)
-	if first == nil || s.get(t0.Add(59*time.Second)) != first {
-		t.Error("a new cache within the lifetime")
-	}
-	second := s.get(t0.Add(time.Minute))
-	if second == first || s.get(t0.Add(90*time.Second)) != second {
-		t.Error("the same cache after the lifetime")
-	}
-}
-
-func TestTargets(t *testing.T) {
-	for _, tc := range []struct {
-		set       map[string]string
-		upstreams []string
-		brokers   []string
-		err       string
-	}{
-		{set: map[string]string{}, err: "COLLECTOR_HOST names no collector"},
-		{set: map[string]string{"COLLECTOR_HOST": "cm.example.org", "OUTBOUND_CCB_ADDRESS": "<127.0.0.1:9618?sock=ccb>"},
-			upstreams: []string{"cm.example.org:9618"}},
-		{set: map[string]string{"COLLECTOR_HOST": "cm.example.org", "USE_OUTBOUND_CCB": "True", "OUTBOUND_CCB_ADDRESS": "<127.0.0.1:9618?sock=ccb>"},
-			upstreams: []string{"cm.example.org:9618"}, brokers: []string{"<127.0.0.1:9618?sock=ccb>"}},
-		{set: map[string]string{"COLLECTOR_HOST": "cm.example.org", "USE_OUTBOUND_CCB": "True"},
-			err: "OUTBOUND_CCB_ADDRESS names no broker"},
-	} {
-		cfg := config.NewEmptyWithOptions(config.ConfigOptions{SkipDefaults: true, NoEnvOverrides: true, NoLocalAccess: true})
-		for k, v := range tc.set {
-			cfg.Set(k, v)
-		}
-		u, b, err := targets(cfg)
-		if tc.err != "" {
-			if err == nil || !strings.Contains(err.Error(), tc.err) {
-				t.Errorf("%v: %v", tc.set, err)
-			}
-			continue
-		}
-		if err != nil || !slices.Equal(u, tc.upstreams) || !slices.Equal(b, tc.brokers) {
-			t.Errorf("%v: %q %q %v", tc.set, u, b, err)
-		}
 	}
 }

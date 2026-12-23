@@ -24,8 +24,8 @@ const (
 	ccbLines    = 20
 )
 
-// The logs of htc-ccb, which is there with USE_OUTBOUND_CCB, and of htc-mac
-// collector-relay. Their lines do not say their level in HTCondor's way.
+// The logs of htc-ccb, which is there with USE_OUTBOUND_CCB, and of
+// htc-collector-relay. Their lines do not say their level in HTCondor's way.
 const (
 	ccbLog   = "CcbLog"
 	relayLog = "CollectorRelayLog"
