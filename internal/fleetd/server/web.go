@@ -560,7 +560,7 @@ func (s *Server) awaiting(ctx context.Context, q *request) ([]webWaiting, error)
 		if !q.staff {
 			// Approvers see what staff see of the machine, but only the
 			// owner's name.
-			out[i].Principal, out[i].SourceIP = "", ""
+			out[i].Owner, out[i].Principal, out[i].SourceIP = display(h.OwnerName, "somebody"), "", ""
 		}
 		c, err := s.store.ContactOf(ctx, h.Thumbprint)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -600,15 +600,24 @@ func (s *Server) webDecideApproval(w http.ResponseWriter, r *http.Request, q *re
 		return
 	}
 	switch {
-	case !in.Approve:
+	case !in.Approve && q.staff:
 		err = s.store.Deny(ctx, q.actor(), q.host.ID)
+	case !in.Approve:
+		err = s.store.DenyAsked(ctx, q.actor(), q.host.ID, q.host.Sponsor)
 	case s.lapsed(q.host):
 		webError(w, http.StatusConflict, "lapsed", "The approval period for this machine has expired.")
 		return
 	default:
-		err = s.store.ApproveHostAs(ctx, q.actor(), q.host.ID, s.cfg.Enrollment.ApprovalLifetime.D(), basis)
+		err = s.store.ApproveHostAs(ctx, q.actor(), q.host.ID, s.cfg.Enrollment.ApprovalLifetime.D(), basis, q.host.Sponsor)
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, store.ErrState):
+		webError(w, http.StatusConflict, "state", "The machine no longer waits for this approval. Reload the page.")
+		return
+	case errors.Is(err, store.ErrNotMember):
+		webError(w, http.StatusConflict, "not_member", "The machine's owner is no longer in the team or institution asked. They can ask again.")
+		return
+	case err != nil:
 		s.webFail(w, r, err)
 		return
 	}

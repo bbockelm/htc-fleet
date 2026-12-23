@@ -88,7 +88,25 @@ func TestAppointments(t *testing.T) {
 	if !s.Approves || s.Admin {
 		t.Errorf("%+v", s)
 	}
-	ana.post("/appointments/end", approver(chen))
+
+	// An admin sees names only, and names people by ref.
+	var mine webAppointments
+	ana.get("/appointments", &mine)
+	got := mine.Institutions[0].Teams[0].Approvers[0]
+	if got.Value != "" || got.Ref == "" || got.Person == nil || *got.Person != (webPerson{Name: "pat"}) || got.By != "ana" {
+		t.Errorf("an admin sees %+v %+v", got, got.Person)
+	}
+	var found struct {
+		People []struct{ Name, Ref string }
+	}
+	mei.expect(403, "GET", "/appointments/people?scope_kind=team&scope_id="+chen, nil, nil)
+	ana.get("/appointments/people?scope_kind=team&scope_id="+chen+"&q=OL", &found)
+	if len(found.People) != 1 || found.People[0].Name != "olive" {
+		t.Fatalf("%+v", found)
+	}
+	ana.post("/appointments", map[string]any{"role": "approver", "scope_kind": "team", "scope_id": chen, "kind": "person", "ref": found.People[0].Ref})
+	ana.expect(404, "POST", "/appointments", map[string]any{"role": "approver", "scope_kind": "team", "scope_id": chen, "kind": "person", "ref": "00"}, nil)
+	ana.post("/appointments/end", map[string]any{"role": "approver", "scope_kind": "team", "scope_id": chen, "kind": "person", "ref": got.Ref})
 	pat.expect(403, "GET", "/approvals", nil, nil)
 }
 

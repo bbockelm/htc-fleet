@@ -420,7 +420,9 @@ export interface Sponsored {
 export interface Appointment {
   role: 'admin' | 'approver';
   kind: 'person' | 'group';
+  // value is the group, or for staff the person's principal; others get ref.
   value: string;
+  ref?: string;
   person?: Person;
   by?: string;
   ends: string | null;
@@ -457,7 +459,14 @@ export interface AppointmentChange {
   scope_id: string;
   kind: 'person' | 'group';
   value: string;
+  ref?: string;
   ends?: string;
+}
+
+// Appointable is a person whom an institution's admin may appoint.
+export interface Appointable {
+  name: string;
+  ref: string;
 }
 
 // ToolLogin is a command-line tool's request to read machines as the person.
@@ -1097,6 +1106,8 @@ export const api = {
   appointments: () => call<Appointments>('GET', '/appointments'),
   appoint: (a: AppointmentChange) => call('POST', '/appointments', a),
   endAppointment: (a: AppointmentChange) => call('POST', '/appointments/end', a),
+  appointable: (kind: string, scope: string, q: string, signal?: AbortSignal) =>
+    call<{ people: Appointable[]; more: boolean }>('GET', `/appointments/people?scope_kind=${id(kind)}&scope_id=${id(scope)}&q=${id(q)}`, undefined, signal),
   grants: () => call<{ grants: Grant[] }>('GET', '/grants').then((r) => r.grants),
   grant: (principal: string, expires: string | null) => call('POST', '/grants', { principal, expires }),
   withdrawGrant: (principal: string) => call('POST', '/grants/withdraw', { principal }),

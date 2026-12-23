@@ -712,7 +712,7 @@ func (s *Store) Prune(ctx context.Context, keep Lifetimes) error {
 			// A request is kept for a day so that its host can be told that
 			// it expired, and so that its code is not shown again soon.
 			{`DELETE FROM device_codes WHERE expires_at < ?`, now.Add(-keepRequests)},
-			{`DELETE FROM hosts WHERE state = 'awaiting' AND created_at < ?`, now.Add(-keep.Approval)},
+			{`DELETE FROM hosts WHERE state = 'awaiting' AND ` + askedBefore, now.Add(-keep.Approval)},
 			{`DELETE FROM access_tokens WHERE expires_at < ?`, now},
 			{`DELETE FROM app_tokens WHERE expires_at < ?`, now},
 			{`DELETE FROM used_assertions WHERE expires_at < ?`, now},
@@ -813,7 +813,7 @@ func (s *Store) auditLapsed(ctx context.Context, t *sql.Tx, now time.Time, keep 
 		// A command-line tool's request is no machine's, and lapses unrecorded.
 		{EnrollmentLapsed, `SELECT '', json_extract(machine, '$.hostname'), source_ip FROM device_codes WHERE ` + undecided + ` AND expires_at < ?
 			AND client_id ` + withoutHost + ` ORDER BY created_at`, now.Add(-keepRequests)},
-		{MachineLapsed, `SELECT id, label, source_ip FROM hosts WHERE state = 'awaiting' AND created_at < ? ORDER BY id`, now.Add(-keep.Approval)},
+		{MachineLapsed, `SELECT id, label, source_ip FROM hosts WHERE state = 'awaiting' AND ` + askedBefore + ` ORDER BY id`, now.Add(-keep.Approval)},
 	} {
 		rows, err := t.QueryContext(ctx, q.query, millis(q.before))
 		if err != nil {

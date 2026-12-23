@@ -86,6 +86,7 @@ var rules = map[string]access{
 	"POST /web/v1/machines/{id}/unenroll":     signedIn,
 	"POST /web/v1/machines/{id}/sponsor":      ownerOrStaff,
 	"GET /web/v1/appointments":                signedIn,
+	"GET /web/v1/appointments/people":         signedIn,
 	"POST /web/v1/appointments":               signedIn,
 	"POST /web/v1/appointments/end":           signedIn,
 	"POST /web/v1/keys/check":                 staffOnly,

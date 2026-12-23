@@ -240,7 +240,9 @@ func (s *Store) Appoint(ctx context.Context, a Actor, ap Appointment, byStaff bo
 				ap.Scope.ID, ap.Kind, ap.Value, millis(ap.Ends))
 		} else {
 			_, err = t.ExecContext(ctx, `INSERT INTO approvers (scope_kind, scope_id, kind, value, by, by_name, by_staff, since, ends_at)
-				VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (scope_kind, scope_id, kind, value) DO UPDATE SET ends_at = excluded.ends_at`,
+				VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (scope_kind, scope_id, kind, value) DO UPDATE SET ends_at = excluded.ends_at,
+				by = excluded.by, by_name = excluded.by_name, by_staff = excluded.by_staff,
+				since = CASE WHEN approvers.ends_at > excluded.since THEN approvers.since ELSE excluded.since END`,
 				ap.Scope.Kind, ap.Scope.ID, ap.Kind, ap.Value, a.Principal, a.Name, byStaff, millis(now), millis(ap.Ends))
 		}
 		if err != nil {
@@ -531,11 +533,12 @@ func teamLeftInstitution(ctx context.Context, t *sql.Tx, teamID, institutionID s
 }
 
 // teamJoinedInstitution lets an institution that a team joined unenroll the
-// machines of the team.
+// machines that the team holds. Machines that nobody vouched for are not
+// held, though they count toward the team.
 func teamJoinedInstitution(ctx context.Context, t *sql.Tx, teamID, institutionID string, now int64) error {
 	_, err := t.ExecContext(ctx, `INSERT OR IGNORE INTO machine_sponsors (host_id, kind, scope_id, since)
-		SELECT DISTINCT h.id, 'institution', ?2, ?3 FROM hosts h LEFT JOIN machine_teams m ON m.host_id = h.id
-		WHERE h.state = 'active' AND (m.team_id = ?1 OR (h.sponsor_kind = 'team' AND h.sponsor_id = ?1))`, teamID, institutionID, now)
+		SELECT h.id, 'institution', ?2, ?3 FROM hosts h WHERE h.state = 'active' AND h.sponsor_kind = 'team' AND h.sponsor_id = ?1`,
+		teamID, institutionID, now)
 	return err
 }
 

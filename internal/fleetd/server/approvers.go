@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"slices"
@@ -199,7 +201,7 @@ func (s *Server) webAskSponsor(w http.ResponseWriter, r *http.Request, q *reques
 	}
 	state := "awaiting"
 	if basis := basisFor(&request{session: q.session}, scopes, sp, titles.institutionOf); basis != "" {
-		if err := s.store.ApproveHostAs(ctx, q.actor(), q.host.ID, s.cfg.Enrollment.ApprovalLifetime.D(), basis); err != nil {
+		if err := s.store.ApproveHostAs(ctx, q.actor(), q.host.ID, s.cfg.Enrollment.ApprovalLifetime.D(), basis, sp); err != nil {
 			s.webFail(w, r, err)
 			return
 		}
@@ -272,9 +274,10 @@ func (s *Server) webUnenroll(w http.ResponseWriter, r *http.Request, q *request)
 // webAppointment is an admin of an institution, or an approver of a team or
 // institution.
 type webAppointment struct {
-	Role   string     `json:"role"` // "admin" or "approver"
-	Kind   string     `json:"kind"` // "person" or "group"
-	Value  string     `json:"value"`
+	Role   string     `json:"role"`             // "admin" or "approver"
+	Kind   string     `json:"kind"`             // "person" or "group"
+	Value  string     `json:"value"`            // empty for a person, to those not staff
+	Ref    string     `json:"ref,omitempty"`    // a person, to those not staff
 	Person *webPerson `json:"person,omitempty"` // for a person
 	By     string     `json:"by,omitempty"`     // who appointed them
 	Ends   *time.Time `json:"ends"`             // nil for an admin from before appointments ended
@@ -388,10 +391,14 @@ func (s *Server) webAppointments(w http.ResponseWriter, r *http.Request, q *requ
 	now := time.Now()
 	show := func(a *store.Appointment) webAppointment {
 		out := webAppointment{Role: a.Role, Kind: a.Kind, Value: a.Value, By: display(a.By.Name, a.By.Principal), Ends: timeOrNil(a.Ends), Live: a.Live(now)}
+		if !q.staff {
+			out.By = display(a.By.Name, "somebody")
+		}
 		if a.Kind == "person" {
-			p := webPerson{Principal: a.Value}
-			if pp := who[a.Value]; pp != nil {
-				p.Name, p.Email = pp.Name, pp.Email
+			p := who.show(q, a.Value, "")
+			if !q.staff {
+				out.Value, out.Ref = "", appointeeRef(a.Value)
+				p = webPerson{Name: p.Name}
 			}
 			out.Person = &p
 		}
@@ -444,6 +451,115 @@ type webAppointmentIn struct {
 	Kind      string     `json:"kind"`
 	Value     string     `json:"value"`
 	Ends      *time.Time `json:"ends"` // for webAppoint; nil for the longest
+	// Ref names a person in place of Value, for those who are not staff.
+	Ref string `json:"ref"`
+}
+
+// appointeeRef names a person to those who may not see their principal.
+func appointeeRef(principal string) string {
+	sum := sha256.Sum256([]byte(principal))
+	return hex.EncodeToString(sum[:10])
+}
+
+// candidates are the people whom a ref may name for an appointment to sp:
+// those appointed to it, and the members of the teams of its institution.
+func (s *Server) candidates(ctx context.Context, sp store.Sponsor) ([]string, error) {
+	all, err := s.store.Appointments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, a := range all {
+		if a.Scope == sp && a.Kind == "person" {
+			out = append(out, a.Value)
+		}
+	}
+	inst := sp.ID
+	if sp.Kind == store.SponsorTeam {
+		if inst, err = s.store.TeamInstitution(ctx, sp.ID); err != nil {
+			return nil, err
+		}
+	}
+	teams, err := s.store.Teams(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range teams {
+		if inst == "" || t.InstitutionID != inst {
+			continue
+		}
+		members, err := s.store.TeamMembers(ctx, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range members {
+			out = append(out, m.Principal)
+		}
+	}
+	return out, nil
+}
+
+// resolve reads the appointment that a page sent, finding the person a ref
+// names; ok is false for a ref that names nobody it may.
+func (s *Server) resolve(ctx context.Context, in *webAppointmentIn) (store.Appointment, bool, error) {
+	ap := in.appointment()
+	if in.Ref == "" || ap.Kind != "person" {
+		return ap, true, nil
+	}
+	people, err := s.candidates(ctx, ap.Scope)
+	if err != nil {
+		return ap, false, err
+	}
+	for _, p := range people {
+		if appointeeRef(p) == in.Ref {
+			ap.Value = p
+			return ap, true, nil
+		}
+	}
+	return ap, false, nil
+}
+
+// webAppointable finds people whom an institution's admin may appoint to a
+// team or institution: the members of its teams, by name.
+func (s *Server) webAppointable(w http.ResponseWriter, r *http.Request, q *request) {
+	ctx := r.Context()
+	in := r.URL.Query()
+	sp := store.Sponsor{Kind: in.Get("scope_kind"), ID: in.Get("scope_id")}
+	ok, err := s.mayAppoint(ctx, q, store.Appointment{Role: store.RoleApprover, Scope: sp})
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	if !ok {
+		webError(w, http.StatusForbidden, "refused", "You cannot appoint approvers for this.")
+		return
+	}
+	principals, err := s.candidates(ctx, sp)
+	var who people
+	if err == nil {
+		who, err = s.people(ctx, principals...)
+	}
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	type found struct {
+		Name string `json:"name"`
+		Ref  string `json:"ref"`
+	}
+	text := strings.ToLower(strings.TrimSpace(in.Get("q")))
+	out := []found{}
+	seen := map[string]bool{}
+	for _, p := range principals {
+		pp := who[p]
+		if seen[p] || pp == nil || pp.Name == "" || !strings.Contains(strings.ToLower(pp.Name), text) {
+			continue
+		}
+		seen[p] = true
+		out = append(out, found{Name: pp.Name, Ref: appointeeRef(p)})
+	}
+	slices.SortFunc(out, func(a, b found) int { return strings.Compare(a.Name, b.Name) })
+	writeJSON(w, http.StatusOK, map[string]any{"people": out[:min(len(out), 20)], "more": len(out) > 20})
 }
 
 func (in *webAppointmentIn) appointment() store.Appointment {
@@ -461,7 +577,15 @@ func (s *Server) webAppoint(w http.ResponseWriter, r *http.Request, q *request) 
 	if !webRead(w, r, &in) {
 		return
 	}
-	ap := in.appointment()
+	ap, found, err := s.resolve(r.Context(), &in)
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	if !found {
+		webError(w, http.StatusNotFound, "not_found", "That person is not in a team of the institution. Reload the page.")
+		return
+	}
 	if ap.Ends.IsZero() {
 		ap.Ends = time.Now().Add(s.cfg.Enrollment.MaxAppointment.D()) // the longest
 	}
@@ -499,7 +623,15 @@ func (s *Server) webEndAppointment(w http.ResponseWriter, r *http.Request, q *re
 	if !webRead(w, r, &in) {
 		return
 	}
-	ap := in.appointment()
+	ap, found, err := s.resolve(r.Context(), &in)
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	if !found {
+		webError(w, http.StatusNotFound, "not_found", "There is no such appointment. Reload the page.")
+		return
+	}
 	ok, err := s.mayAppoint(r.Context(), q, ap)
 	if err != nil {
 		s.webFail(w, r, err)

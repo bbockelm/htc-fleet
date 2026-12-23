@@ -429,25 +429,44 @@ func (s *Store) withdraw(ctx context.Context, a Actor, id, thumbprint string) (n
 // ApproveHost lets in a host that waits for staff: one that a person claimed
 // who may not add machines. Staff have lifetime from the claim to do so.
 func (s *Store) ApproveHost(ctx context.Context, a Actor, id string, lifetime time.Duration) error {
-	return s.ApproveHostAs(ctx, a, id, lifetime, BasisCode)
+	return s.ApproveHostAs(ctx, a, id, lifetime, BasisCode, Sponsor{})
 }
 
 // ApproveHostAs is ApproveHost, saying what the approval rests on: BasisCode
-// for staff, or BasisTeam or BasisInstitution for an approver of the machine's
-// sponsor.
-func (s *Store) ApproveHostAs(ctx context.Context, a Actor, id string, lifetime time.Duration, basis string) error {
+// for staff, or BasisTeam or BasisInstitution for an approver of asked, which
+// the machine must still ask. A machine whose owner is no longer in what it
+// asks is ErrNotMember to an approver; staff approve it for nobody.
+func (s *Store) ApproveHostAs(ctx context.Context, a Actor, id string, lifetime time.Duration, basis string, asked Sponsor) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		h, err := hostBy(ctx, t, `id = ?`, id)
 		if err != nil {
 			return err
 		}
+		if byApprover(basis) && h.Sponsor != asked {
+			return ErrState
+		}
 		return s.approveAwaiting(ctx, t, a, h, lifetime, basis)
 	})
 }
 
+// byApprover says that an approval rests on an approver of a team or
+// institution.
+func byApprover(basis string) bool { return basis == BasisTeam || basis == BasisInstitution }
+
 func (s *Store) approveAwaiting(ctx context.Context, t *sql.Tx, a Actor, h *Host, lifetime time.Duration, basis string) error {
 	if err := execOne(ctx, t, ErrState, `UPDATE hosts SET state = 'active' WHERE id = ? AND state = 'awaiting' AND `+askedAfter,
 		h.ID, millis(s.now().Add(-lifetime))); err != nil {
+		return err
+	}
+	if _, err := mayAsk(ctx, t, h.Owner, h.Sponsor); errors.Is(err, ErrNotMember) {
+		if byApprover(basis) {
+			return err
+		}
+		if _, err := t.ExecContext(ctx, `UPDATE hosts SET sponsor_kind = '', sponsor_id = '' WHERE id = ?`, h.ID); err != nil {
+			return err
+		}
+		h.Sponsor = Sponsor{}
+	} else if err != nil {
 		return err
 	}
 	f := Fields{"Basis": basis, "Key": h.Thumbprint, "Owner": h.Owner}

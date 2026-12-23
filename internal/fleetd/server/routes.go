@@ -127,6 +127,7 @@ func (s *Server) routes() []route {
 		{"POST", webPrefix + "/machines/{id}/unenroll", signedIn, s.webUnenroll},
 		{"POST", webPrefix + "/machines/{id}/sponsor", ownerOrStaff, s.webAskSponsor},
 		{"GET", webPrefix + "/appointments", signedIn, s.webAppointments},
+		{"GET", webPrefix + "/appointments/people", signedIn, s.webAppointable},
 		{"POST", webPrefix + "/appointments", signedIn, s.webAppoint},
 		{"POST", webPrefix + "/appointments/end", signedIn, s.webEndAppointment},
 		{"GET", webPrefix + "/grants", staffOnly, s.webGrants},

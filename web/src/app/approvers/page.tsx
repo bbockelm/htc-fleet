@@ -7,9 +7,9 @@ import { DataTable } from '@/components/DataTable';
 import { FindPerson } from '@/components/FindPerson';
 import { PersonName } from '@/components/Person';
 import { Card, ErrorText, Loaded, Page } from '@/components/ui';
-import { api, type Appointment, type AppointmentChange, type Appointments, type FoundPerson } from '@/lib/api';
+import { api, type Appointable, type Appointment, type AppointmentChange, type Appointments, type FoundPerson } from '@/lib/api';
 import { dateTime } from '@/lib/format';
-import { useChange } from '@/lib/hooks';
+import { useChange, useSession } from '@/lib/hooks';
 import type { Column, Filter } from '@/lib/table';
 import { useView } from '@/lib/useView';
 
@@ -32,7 +32,7 @@ function rowsOf(all: Appointments): Row[] {
   const out: Row[] = [];
   const add = (list: Appointment[], scope_kind: Row['scope_kind'], scope_id: string, scope: string, institution: string, may: boolean) => {
     for (const a of list) {
-      out.push({ key: `${a.role}/${scope_kind}/${scope_id}/${a.kind}/${a.value}`, appointment: a, scope_kind, scope_id, scope, institution, may });
+      out.push({ key: `${a.role}/${scope_kind}/${scope_id}/${a.kind}/${a.value || a.ref}`, appointment: a, scope_kind, scope_id, scope, institution, may });
     }
   };
   for (const i of all.institutions) {
@@ -50,6 +50,7 @@ const change = (r: Row, ends?: string): AppointmentChange => ({
   scope_id: r.scope_id,
   kind: r.appointment.kind,
   value: r.appointment.value,
+  ref: r.appointment.ref,
   ends,
 });
 
@@ -148,11 +149,14 @@ function Appoint({ all }: { all: Appointments }) {
   const [scopeKey, setScopeKey] = useState(scopes[0]?.key ?? '');
   const [role, setRole] = useState<'approver' | 'admin'>('approver');
   const [kind, setKind] = useState<'person' | 'group'>('person');
+  const staff = !!useSession().data?.staff;
   const [person, setPerson] = useState<FoundPerson | null>(null);
+  const [member, setMember] = useState<Appointable | null>(null);
   const [group, setGroup] = useState('');
   const [date, setDate] = useState(dateOnly(all.latest_end));
   const scope = scopes.find((s) => s.key === scopeKey);
-  const value = kind === 'person' ? (person?.principal ?? '') : group.trim();
+  const value = kind === 'person' ? (staff ? (person?.principal ?? '') : '') : group.trim();
+  const ref = kind === 'person' && !staff ? (member?.ref ?? '') : undefined;
   const appoint = useChange(
     () =>
       api.appoint({
@@ -161,10 +165,12 @@ function Appoint({ all }: { all: Appointments }) {
         scope_id: scope!.id,
         kind,
         value,
+        ref,
         ends: endOfDay(date, all.latest_end),
       }),
     () => {
       setPerson(null);
+      setMember(null);
       setGroup('');
     },
   );
@@ -209,9 +215,9 @@ function Appoint({ all }: { all: Appointments }) {
           <input type="radio" name="appoint-kind" checked={kind === 'group'} onChange={() => setKind('group')} /> A group
         </label>
       </fieldset>
-      {kind === 'person' ? (
-        <FindPerson id="appoint" picked={person} onPick={setPerson} />
-      ) : (
+      {kind === 'person' && staff && <FindPerson id="appoint" picked={person} onPick={setPerson} />}
+      {kind === 'person' && !staff && scope && <FindMember key={scope.key} scope={scope} picked={member} onPick={setMember} />}
+      {kind === 'group' && (
         <div>
           <label htmlFor="appoint-group" className="mb-1 block text-sm font-medium">
             Group, as the identity provider names it
@@ -236,10 +242,56 @@ function Appoint({ all }: { all: Appointments }) {
         <p className="mt-1 text-sm text-muted">At the latest {dateTime(all.latest_end)}.</p>
       </div>
       <ErrorText error={appoint.error} />
-      <button type="submit" className="btn btn-primary" disabled={appoint.isPending || !value || !scope}>
+      <button type="submit" className="btn btn-primary" disabled={appoint.isPending || !(value || ref) || !scope}>
         Appoint
       </button>
     </form>
+  );
+}
+
+// FindMember finds a member of a team of the institution, by name.
+function FindMember({ scope, picked, onPick }: { scope: { kind: string; id: string }; picked: Appointable | null; onPick: (p: Appointable) => void }) {
+  const [text, setText] = useState('');
+  const q = text.trim();
+  const found = useQuery({
+    queryKey: ['appointable', scope.kind, scope.id, q],
+    queryFn: ({ signal }) => api.appointable(scope.kind, scope.id, q, signal),
+    enabled: q.length > 0,
+    staleTime: 10_000,
+  });
+  return (
+    <>
+      <div>
+        <label htmlFor="appoint-member" className="mb-1 block text-sm font-medium">
+          Find a member of the institution&apos;s teams
+        </label>
+        <input
+          id="appoint-member"
+          type="search"
+          className="field max-w-md"
+          maxLength={200}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="Name"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+      </div>
+      {q && found.data && (
+        <fieldset className="space-y-2">
+          <legend className="mb-1 text-sm font-medium">Choose a person</legend>
+          {found.data.people.length === 0 && <p className="text-sm text-muted">Nobody in the institution&apos;s teams matches.</p>}
+          {found.data.people.map((p) => (
+            <label key={p.ref} className="flex items-center gap-3 rounded-sm border border-line p-2">
+              <input type="radio" name="appoint-member-pick" checked={picked?.ref === p.ref} onChange={() => onPick(p)} />
+              {p.name}
+            </label>
+          ))}
+          {found.data.more && <p className="text-sm text-muted">More people match. Type more of the name.</p>}
+        </fieldset>
+      )}
+      <ErrorText error={found.error} />
+    </>
   );
 }
 

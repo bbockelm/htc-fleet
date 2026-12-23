@@ -153,4 +153,16 @@ describe('Approvers', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Appoint' }));
     await waitFor(() => expect(appoint).toHaveBeenLastCalledWith(expect.objectContaining({ role: 'approver', scope_kind: 'institution', value: 'uw-approvers' })));
   });
+  it('lets an admin find a member of the institution\'s teams, by name only', async () => {
+    session({ admin: true });
+    vi.spyOn(api, 'appointments').mockResolvedValue(all);
+    const find = vi.spyOn(api, 'appointable').mockResolvedValue({ people: [{ name: 'Olive', ref: 'r1' }], more: false });
+    const appoint = vi.spyOn(api, 'appoint').mockResolvedValue({});
+    show(<Approvers />);
+    fireEvent.change(await screen.findByLabelText(/Find a member/), { target: { value: 'ol' } });
+    fireEvent.click(await screen.findByRole('radio', { name: 'Olive' }));
+    expect(find).toHaveBeenCalledWith('institution', uw.id, 'ol', expect.anything());
+    fireEvent.click(screen.getByRole('button', { name: 'Appoint' }));
+    await waitFor(() => expect(appoint).toHaveBeenCalledWith(expect.objectContaining({ kind: 'person', value: '', ref: 'r1' })));
+  });
 });

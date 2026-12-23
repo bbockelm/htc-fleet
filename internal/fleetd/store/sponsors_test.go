@@ -69,6 +69,18 @@ func newSponsorWorld(x *timed) *sponsorWorld {
 	return w
 }
 
+// keptByPrune requires that a machine is kept when those that have waited
+// longer than approval are pruned.
+func (x *timed) keptByPrune(hostID string, approval time.Duration) {
+	x.t.Helper()
+	year := 365 * 24 * time.Hour
+	noErr(x.t, x.Prune(x.t.Context(), Lifetimes{SessionIdle: year, Session: year, Approval: approval, RoutineAudit: year, Trail: year,
+		Activity: year, People: year, Login: year, AppIdle: year}))
+	if _, err := x.Host(x.t.Context(), hostID); err != nil {
+		x.t.Fatalf("pruned: %v", err)
+	}
+}
+
 func team(id string) Sponsor        { return Sponsor{Kind: SponsorTeam, ID: id} }
 func institution(id string) Sponsor { return Sponsor{Kind: SponsorInstitution, ID: id} }
 
@@ -165,6 +177,33 @@ func TestAdminsEnd(t *testing.T) {
 	if got.IsAdmin(ana.Principal, nil) || !got.IsAdmin("i,x", []string{"uw-new"}) {
 		t.Errorf("after ana's end: %+v", got)
 	}
+	// Named again, she gets a new end.
+	noErr(t, x.SetInstitutionAdmins(ctx, stan, uw.ID, []string{ana.Principal}, []string{"uw-new"}))
+	if got, _ := x.Institution(ctx, uw.ID); !got.IsAdmin(ana.Principal, nil) {
+		t.Errorf("named again: %+v", got.Ends)
+	}
+}
+
+// An appointment made again is the new appointer's: one that staff made and
+// an institution's admin renews ends when the team leaves the institution.
+func TestAppointedAgain(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	w := newSponsorWorld(x)
+	bob := Appointment{Role: RoleApprover, Scope: team(w.chen.ID), Kind: "group", Value: "bob", Ends: x.at.Add(time.Hour)}
+	noErr(t, x.Appoint(ctx, w.stan, bob, true))
+	x.at = x.at.Add(2 * time.Hour)
+	bob.Ends = x.at.Add(time.Hour)
+	noErr(t, x.Appoint(ctx, w.ana, bob, false))
+	all, _ := x.Appointments(ctx)
+	i := slices.IndexFunc(all, func(a *Appointment) bool { return a.Role == RoleApprover })
+	if len(all) != 2 || i < 0 || all[i].ByStaff || all[i].By.Principal != w.ana.Principal || !all[i].Since.Equal(x.at) {
+		t.Fatalf("%+v", all)
+	}
+	noErr(t, x.LeaveInstitution(ctx, w.mei, w.chen.ID, w.uw.ID))
+	if all, _ := x.Appointments(ctx); len(all) != 1 || all[0].Role != RoleAdmin {
+		t.Errorf("after the team left: %+v", all)
+	}
 }
 
 func TestSponsoredMachine(t *testing.T) {
@@ -190,7 +229,10 @@ func TestSponsoredMachine(t *testing.T) {
 	if h.State != StateAwaiting || h.Sponsor != team(w.chen.ID) || len(x.sponsorsOf(h.ID)) != 0 {
 		t.Fatalf("waiting: %+v %v", h, x.sponsorsOf(h.ID))
 	}
-	noErr(t, x.ApproveHostAs(ctx, w.ana, h.ID, time.Hour, BasisTeam))
+	if err := x.ApproveHostAs(ctx, w.ana, h.ID, time.Hour, BasisTeam, team(w.solo.ID)); !errors.Is(err, ErrState) {
+		t.Errorf("approved for what it does not ask: %v", err)
+	}
+	noErr(t, x.ApproveHostAs(ctx, w.ana, h.ID, time.Hour, BasisTeam, team(w.chen.ID)))
 	if got := x.sponsorsOf(h.ID); !slices.Equal(got, []Sponsor{institution(w.uw.ID), team(w.chen.ID)}) {
 		t.Errorf("sponsors %v", got)
 	}
@@ -212,10 +254,17 @@ func TestSponsoredMachine(t *testing.T) {
 		t.Errorf("after staff moved it: %+v %v", got.Sponsor, x.sponsorsOf(h.ID))
 	}
 
+	unenrollAndAsk(t, x, w, h)
+}
+
+// unenrollAndAsk unenrolls a machine that Mei's team Chen Lab approved, and
+// has her ask the institution.
+func unenrollAndAsk(t *testing.T, x *timed, w *sponsorWorld, h *Host) {
+	ctx := t.Context()
 	// Unenrolled, it waits again, from now, and nobody holds it.
 	x.at = x.at.Add(30 * 24 * time.Hour)
 	noErr(t, x.Unenroll(ctx, w.ana, h.ID))
-	got, _ = x.Host(ctx, h.ID)
+	got, _ := x.Host(ctx, h.ID)
 	if got.State != StateAwaiting || !got.Sponsor.IsZero() || len(x.sponsorsOf(h.ID)) != 0 || x.teamOf(h.ID) != "" ||
 		!got.ApprovalEnds(time.Hour).Equal(x.at.Add(time.Hour)) {
 		t.Errorf("unenrolled: %+v %v", got, x.sponsorsOf(h.ID))
@@ -223,6 +272,7 @@ func TestSponsoredMachine(t *testing.T) {
 	if waiting, _ := x.HostsAwaiting(ctx, time.Hour); len(waiting) != 1 {
 		t.Errorf("waiting %d", len(waiting))
 	}
+	x.keptByPrune(h.ID, 14*24*time.Hour) // its wait began at unenrollment
 	if err := x.Unenroll(ctx, w.ana, h.ID); !errors.Is(err, ErrState) {
 		t.Errorf("unenrolled twice: %v", err)
 	}
@@ -231,7 +281,7 @@ func TestSponsoredMachine(t *testing.T) {
 		t.Errorf("a team that is not there: %v", err)
 	}
 	noErr(t, x.AskSponsor(ctx, w.mei, h.ID, institution(w.uw.ID)))
-	noErr(t, x.ApproveHostAs(ctx, w.ana, h.ID, time.Hour, BasisInstitution))
+	noErr(t, x.ApproveHostAs(ctx, w.ana, h.ID, time.Hour, BasisInstitution, institution(w.uw.ID)))
 	if got := x.teamOf(h.ID); got != w.chen.ID {
 		t.Errorf("mei's one team in the institution: %q", got)
 	}
@@ -264,6 +314,9 @@ func TestTeamLeavesInstitution(t *testing.T) {
 	w := newSponsorWorld(x)
 	h, err := x.claimFor(w.mei, "spark", BasisInstitution, institution(w.uw.ID))
 	noErr(t, err)
+	plain, err := x.claimFor(w.mei, "plain", BasisCode, Sponsor{}) // nobody vouched for it
+	noErr(t, err)
+	noErr(t, x.SetMachineTeam(ctx, w.mei, plain.ID, w.chen.ID, 0, false))
 	noErr(t, x.Appoint(ctx, w.ana, Appointment{Role: RoleApprover, Scope: team(w.chen.ID), Kind: "person", Value: w.mei.Principal, Ends: x.at.Add(time.Hour)}, false))
 	noErr(t, x.Appoint(ctx, w.stan, Appointment{Role: RoleApprover, Scope: team(w.chen.ID), Kind: "group", Value: "chen", Ends: x.at.Add(time.Hour)}, true))
 
@@ -293,6 +346,9 @@ func TestTeamLeavesInstitution(t *testing.T) {
 	noErr(t, x.DecideInstitutionRequest(ctx, w.stan, mir.ID, w.chen.ID, true))
 	if s := x.sponsorsOf(h.ID); !slices.Contains(s, institution(mir.ID)) || !slices.Contains(s, institution(w.uw.ID)) {
 		t.Errorf("sponsors after joining %v", s)
+	}
+	if s := x.sponsorsOf(plain.ID); len(s) != 0 || x.teamOf(plain.ID) != w.chen.ID {
+		t.Errorf("a machine nobody vouched for: %v in %q", s, x.teamOf(plain.ID))
 	}
 }
 
@@ -328,4 +384,30 @@ func TestSponsorGoesAway(t *testing.T) {
 		t.Errorf("after its team was deleted: %+v", got)
 	}
 	noErr(t, x.SetMachineTeam(ctx, w.mei, h.ID, w.chen.ID, 0, false))
+}
+
+// A machine whose owner left what it asks is not approved for it: an approver
+// cannot, and staff approve it for nobody.
+func TestOwnerLeftWhileWaiting(t *testing.T) {
+	x := openTimed(t)
+	ctx := t.Context()
+	w := newSponsorWorld(x)
+	olive := x.signedIn(Actor{Principal: "i,olive", Name: "Olive"})
+	noErr(t, x.AskToJoin(ctx, olive, w.solo.ID, ""))
+	reqs, _ := x.TeamRequests(ctx, w.solo.ID)
+	noErr(t, x.DecideTeamRequest(ctx, w.mei, w.solo.ID, reqs[0].ID, true))
+	h, err := x.claimFor(olive, "laptop", "", team(w.solo.ID))
+	noErr(t, err)
+	noErr(t, x.LeaveTeam(ctx, olive, w.solo.ID))
+	if err := x.ApproveHostAs(ctx, w.mei, h.ID, time.Hour, BasisTeam, team(w.solo.ID)); !errors.Is(err, ErrNotMember) {
+		t.Fatalf("an approver: %v", err)
+	}
+	if got, _ := x.Host(ctx, h.ID); got.State != StateAwaiting {
+		t.Fatalf("approved anyway: %s", got.State)
+	}
+	noErr(t, x.ApproveHost(ctx, w.stan, h.ID, time.Hour))
+	got, _ := x.Host(ctx, h.ID)
+	if got.State != StateActive || !got.Sponsor.IsZero() || len(x.sponsorsOf(h.ID)) != 0 || x.teamOf(h.ID) != "" {
+		t.Errorf("staff: %+v %v %q", got, x.sponsorsOf(h.ID), x.teamOf(h.ID))
+	}
 }

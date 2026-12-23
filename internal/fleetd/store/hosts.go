@@ -180,6 +180,9 @@ func (s *Store) HostsAwaiting(ctx context.Context, lifetime time.Duration) ([]*H
 // askedAfter is the condition that a host began to wait after a time.
 const askedAfter = `MAX(created_at, asked_at) > ?`
 
+// askedBefore is the condition that a host began to wait before a time.
+const askedBefore = `MAX(created_at, asked_at) < ?`
+
 // Labels returns the names of the hosts with some ids.
 func (s *Store) Labels(ctx context.Context, ids []string) (map[string]string, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT id, label FROM hosts WHERE id IN (SELECT value FROM json_each(?))`, toJSON(ids))
@@ -201,6 +204,16 @@ func (s *Store) Labels(ctx context.Context, ids []string) (map[string]string, er
 // Deny turns an awaiting host down and forgets it, and its key with its
 // tokens and requests.
 func (s *Store) Deny(ctx context.Context, a Actor, id string) error {
+	return s.deny(ctx, a, id, nil)
+}
+
+// DenyAsked is Deny by an approver of asked, which the machine must still
+// ask.
+func (s *Store) DenyAsked(ctx context.Context, a Actor, id string, asked Sponsor) error {
+	return s.deny(ctx, a, id, &asked)
+}
+
+func (s *Store) deny(ctx context.Context, a Actor, id string, asked *Sponsor) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
 		h, err := hostBy(ctx, t, `id = ? AND state = 'awaiting'`, id)
 		if errors.Is(err, ErrNotFound) {
@@ -208,6 +221,9 @@ func (s *Store) Deny(ctx context.Context, a Actor, id string) error {
 		}
 		if err != nil {
 			return err
+		}
+		if asked != nil && h.Sponsor != *asked {
+			return ErrState
 		}
 		if _, err := t.ExecContext(ctx, `DELETE FROM hosts WHERE id = ?`, id); err != nil {
 			return err

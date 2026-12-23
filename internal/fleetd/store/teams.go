@@ -937,7 +937,8 @@ func (x *Institution) IsAdmin(principal string, groups []string) bool {
 // setAdmins replaces an institution's admins. Every person must have signed
 // in; it returns ErrNotFound otherwise.
 func (s *Store) setAdmins(ctx context.Context, t *sql.Tx, id string, people, groups []string) error {
-	// Those who stay keep their end; the others get the longest there is.
+	// Those who stay keep their end; the others, and those whose
+	// appointment ended, get the longest there is.
 	keep := map[[2]string]int64{}
 	if err := each(ctx, t, func(scan func(...any) error) error {
 		var kind, value string
@@ -947,7 +948,7 @@ func (s *Store) setAdmins(ctx context.Context, t *sql.Tx, id string, people, gro
 		}
 		keep[[2]string{kind, value}] = ends
 		return nil
-	}, `SELECT kind, value, ends_at FROM institution_admins WHERE institution_id = ?`, id); err != nil {
+	}, `SELECT kind, value, ends_at FROM institution_admins WHERE institution_id = ? AND `+liveAdmin, id, millis(s.now())); err != nil {
 		return err
 	}
 	ends := func(kind, value string) int64 {
