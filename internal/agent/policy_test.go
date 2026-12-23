@@ -515,7 +515,10 @@ func TestDefaultPolicyAllowsReleasedImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if image := "ghcr.io/bbockelm/" + string(m[1]); !p.AllowsImage(image) {
-		t.Errorf("the default policy does not allow %s, the image the release workflow publishes", image)
+	// The repository's owner now, and the one it moves to.
+	for _, owner := range []string{"bbockelm", "htcondor"} {
+		if image := "ghcr.io/" + owner + "/" + string(m[1]); !p.AllowsImage(image) {
+			t.Errorf("the default policy does not allow %s, the image the release workflow publishes", image)
+		}
 	}
 }
