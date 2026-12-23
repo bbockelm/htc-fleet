@@ -3,7 +3,7 @@ package server
 import (
 	"context"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // webPerson is somebody as pages show them. Only the principal identifies

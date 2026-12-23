@@ -36,9 +36,9 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-fleet/installer"
-	"github.com/bbockelm/htc-fleet/internal/fleettest"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/installer"
+	"github.com/htcondor/htc-fleet/internal/fleettest"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // goarch is also what Docker runs, here as on a Mac.
@@ -321,7 +321,7 @@ func (s *service) offerInstaller(t *testing.T, build []byte, sum string) {
 func build(t *testing.T, version, arch string, set ...string) []byte {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "htc-zygote")
-	ldflags := "-s -w -X github.com/bbockelm/htc-fleet/version.Version=" + version
+	ldflags := "-s -w -X github.com/htcondor/htc-fleet/version.Version=" + version
 	for _, s := range set {
 		ldflags += " -X " + s
 	}

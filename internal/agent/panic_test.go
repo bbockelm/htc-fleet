@@ -15,10 +15,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
-	"github.com/bbockelm/htc-fleet/internal/isolation"
-	"github.com/bbockelm/htc-fleet/internal/panics"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/agent/isolatechild"
+	"github.com/htcondor/htc-fleet/internal/isolation"
+	"github.com/htcondor/htc-fleet/internal/panics"
 )
 
 // recovered checks that the agent logged a panic of a part, with its stack,

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
-	"github.com/bbockelm/htc-fleet/release"
 	condorconfig "github.com/htcondor/golang-htcondor/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/config"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // The repository's files may also be HTCondor configuration: fleet.conf and

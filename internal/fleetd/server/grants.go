@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // webGrantInfo is a person whom staff let add machines without approval.

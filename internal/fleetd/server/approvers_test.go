@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 type approvalsPage struct {

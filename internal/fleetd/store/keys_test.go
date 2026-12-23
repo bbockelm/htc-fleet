@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/seal"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
+	"github.com/htcondor/htc-fleet/internal/fleetd/seal"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secret"
 )
 
 func signingKey(t *testing.T, id string) seal.SigningKey {

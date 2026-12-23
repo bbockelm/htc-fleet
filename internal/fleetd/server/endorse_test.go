@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // endorse signs an endorsement of pub with the fleet's own key.

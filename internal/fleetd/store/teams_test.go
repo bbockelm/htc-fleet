@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // ownedHost registers a machine that a owns.

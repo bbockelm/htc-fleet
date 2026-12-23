@@ -17,14 +17,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/installer"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/demo"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/server"
-	"github.com/bbockelm/htc-fleet/version"
+	"github.com/htcondor/htc-fleet/installer"
+	"github.com/htcondor/htc-fleet/internal/fleetd/builds"
+	"github.com/htcondor/htc-fleet/internal/fleetd/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/demo"
+	"github.com/htcondor/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/htcondor/htc-fleet/internal/fleetd/mint"
+	"github.com/htcondor/htc-fleet/internal/fleetd/server"
+	"github.com/htcondor/htc-fleet/version"
 )
 
 const usage = `Usage:

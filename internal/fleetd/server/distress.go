@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
-	"github.com/bbockelm/htc-fleet/windows/distress"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/windows/distress"
 )
 
 // webDistress is a report of a Windows PC about its own part of the host,

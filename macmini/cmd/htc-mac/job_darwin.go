@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/bbockelm/htc-fleet/macmini/sandbox"
+	"github.com/htcondor/htc-fleet/macmini/sandbox"
 )
 
 // startJob is HTCondor's USER_JOB_WRAPPER. The starter runs it as the slot's

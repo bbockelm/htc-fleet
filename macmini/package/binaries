@@ -29,7 +29,7 @@ build() { # DIR CGO OUTPUT PACKAGE [FLAGS...]
 }
 build "$here/.." 1 "$out/htc-mac" ./cmd/htc-mac -ldflags=-s -tags="${HTC_MAC_TAGS:-}"
 build "$here/.." 1 "$out/htc-mac-gpu" ./cmd/htc-mac-gpu -ldflags=-s
-module=github.com/bbockelm/htc-fleet
+module=github.com/htcondor/htc-fleet
 build "$repo" 0 "$out/htc-zygote" ./cmd/htc-zygote \
     -ldflags="-s -w -X $module/version.Version=$version -X $module/version.Commit=${COMMIT:-}"
 # htc-ccb from the module's source, which the Go checksum database vouches for.

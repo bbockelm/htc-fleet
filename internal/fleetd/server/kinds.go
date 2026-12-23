@@ -3,7 +3,7 @@ package server
 import (
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // What a setting's value means, beyond its type, so that the page can offer

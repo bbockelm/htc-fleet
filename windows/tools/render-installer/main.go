@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/installer"
+	"github.com/htcondor/htc-fleet/installer"
 )
 
 func main() {

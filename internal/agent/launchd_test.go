@@ -18,7 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/htcondor/htc-fleet/internal/docker"
 )
 
 // What launchctl print said on macOS 27, cut short.

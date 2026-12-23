@@ -12,8 +12,8 @@ import (
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/approvals"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/approvals"
 )
 
 var stan = Actor{Principal: "stan", Name: "Stan"}

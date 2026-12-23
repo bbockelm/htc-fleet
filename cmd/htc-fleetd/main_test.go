@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/fleetrepo"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/internal/fleetd/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/fleetrepo"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 func TestHealthcheck(t *testing.T) {

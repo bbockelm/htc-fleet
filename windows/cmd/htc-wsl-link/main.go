@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/windows/link"
+	"github.com/htcondor/htc-fleet/windows/link"
 )
 
 func main() {

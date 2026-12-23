@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // Every text of a machine is cleaned and bounded, so what is kept of a key

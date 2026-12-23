@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/htcondor/htc-fleet/internal/fleetd/builds"
 )
 
 // ar makes an ar archive of names and contents.

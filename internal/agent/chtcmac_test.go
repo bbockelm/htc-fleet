@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // toolRelease runs spark/tools/release with args and reads the release it
@@ -131,7 +131,7 @@ func TestChtcMacFitsThePackage(t *testing.T) {
 		"defaults":      nil,
 		"another pool":  {"CONDOR_HOST": "cm.example.org"},
 		"a lab's group": {"AllowedJobs": `(TARGET.AcctGroup ?: "") == "llm-course"`},
-		"the tunnel": {"USE_OUTBOUND_CCB": "true", "CCB_OUTBOUND_NEXT_HOP": "wss://ccb.example.org/ccb/tunnel"},
+		"the tunnel":    {"USE_OUTBOUND_CCB": "true", "CCB_OUTBOUND_NEXT_HOP": "wss://ccb.example.org/ccb/tunnel"},
 	} {
 		l, err := release.LayersOf(values, nil, nil)
 		if err != nil {

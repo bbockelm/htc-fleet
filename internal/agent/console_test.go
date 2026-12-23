@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleettest"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleettest"
 )
 
 // fakeConsoleAgent records what the console socket asks of the agent.

@@ -23,14 +23,14 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/agent"
-	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
-	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
-	"github.com/bbockelm/htc-fleet/internal/docker"
-	"github.com/bbockelm/htc-fleet/internal/setup"
-	"github.com/bbockelm/htc-fleet/release"
-	"github.com/bbockelm/htc-fleet/version"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/agent"
+	"github.com/htcondor/htc-fleet/internal/agent/dockerproxy"
+	"github.com/htcondor/htc-fleet/internal/agent/isolatechild"
+	"github.com/htcondor/htc-fleet/internal/docker"
+	"github.com/htcondor/htc-fleet/internal/setup"
+	"github.com/htcondor/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/version"
 )
 
 const usage = `Usage: sudo htc-zygote COMMAND

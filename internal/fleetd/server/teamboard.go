@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // boardPeriods are the periods of the leaderboard; zero is all time.

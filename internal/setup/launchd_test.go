@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/agent"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/agent"
 )
 
 // On a Mac ZYGOTE_SELF_UPDATE = Auto (unset) leaves it to the owner's choice

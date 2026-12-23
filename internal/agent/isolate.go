@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
-	"github.com/bbockelm/htc-fleet/internal/isolation"
-	"github.com/bbockelm/htc-fleet/internal/panics"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/internal/agent/isolatechild"
+	"github.com/htcondor/htc-fleet/internal/isolation"
+	"github.com/htcondor/htc-fleet/internal/panics"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // How the isolation of a release is kept, as the guard of chtc-spark did it.

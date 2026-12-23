@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/agent"
-	"github.com/bbockelm/htc-fleet/version"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/agent"
+	"github.com/htcondor/htc-fleet/version"
 )
 
 //go:embed htc-zygote.service

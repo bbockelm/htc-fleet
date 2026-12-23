@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // What the people who use htc-wsl send the service, over its pipe.

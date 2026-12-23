@@ -9,8 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/notify"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/notify"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // Teams and institutions. Anybody signed in sees a visible team: its title,

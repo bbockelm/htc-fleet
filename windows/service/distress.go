@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/release"
-	"github.com/bbockelm/htc-fleet/windows/distress"
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/windows/distress"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // ReportingKey reads the Windows side's reporting key, making it the first

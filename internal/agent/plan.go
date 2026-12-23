@@ -8,9 +8,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/policy"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/policy"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Labels on everything this program makes.

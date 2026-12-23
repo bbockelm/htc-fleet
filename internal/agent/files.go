@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/bbockelm/htc-fleet/internal/acl"
+	"github.com/htcondor/htc-fleet/internal/acl"
 )
 
 // trustedUID is the user, besides root, whose files are as good as root's.

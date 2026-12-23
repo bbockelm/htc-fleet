@@ -11,9 +11,9 @@ import (
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secret"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // A person's command-line tool gets an access token with the device grant,

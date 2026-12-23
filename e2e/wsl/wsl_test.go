@@ -41,7 +41,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/bbockelm/htc-fleet/e2e/fleettest"
+	"github.com/htcondor/htc-fleet/e2e/fleettest"
 )
 
 const (

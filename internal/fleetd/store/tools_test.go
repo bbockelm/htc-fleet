@@ -7,7 +7,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // A request that nobody answered goes after a day. A tool's is no machine's

@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/panics"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/panics"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 const (

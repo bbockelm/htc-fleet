@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/bbockelm/htc-fleet/policy"
+	"github.com/htcondor/htc-fleet/policy"
 )
 
 // object is a JSON object whose keys are spelled as listed, whatever the case

@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/testhost"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // knobRelease is release k 1, whose variables are knobs and whose values the

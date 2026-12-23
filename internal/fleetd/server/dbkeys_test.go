@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/seal"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/mint"
+	"github.com/htcondor/htc-fleet/internal/fleetd/seal"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // A sign-in that began before a restart finishes after it, and the session

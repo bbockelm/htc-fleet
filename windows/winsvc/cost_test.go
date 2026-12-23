@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc/mgr"
 
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // WinRT answers through the method tables and GUIDs in cost.go. A machine

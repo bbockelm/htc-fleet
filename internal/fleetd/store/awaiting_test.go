@@ -7,7 +7,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // accessToken stores an access token of a client under a signature.

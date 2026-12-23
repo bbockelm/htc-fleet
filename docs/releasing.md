@@ -33,8 +33,8 @@
 | `htc-fleet-setup-VERSION-x64.exe` | The setup program that installs WSL and the MSI, signed; with its checksum |
 | `htc-fleet-wsl-VERSION-x64-unsigned.msi`, `htc-fleet-setup-VERSION-x64-unsigned.exe` | The same, not signed, in place of them until signing is set up |
 | `SHA256SUMS` | Checksums |
-| `ghcr.io/bbockelm/htc-fleetd` | The web service as a container, with `htc-zygote`, its RPM and deb packages, the Mac package and the MSI in `/usr/share/htc-fleet/zygote` |
-| `ghcr.io/bbockelm/htc-ep` | The execution point that the Spark releases run |
+| `ghcr.io/htcondor/htc-fleetd` | The web service as a container, with `htc-zygote`, its RPM and deb packages, the Mac package and the MSI in `/usr/share/htc-fleet/zygote` |
+| `ghcr.io/htcondor/htc-ep` | The execution point that the Spark releases run |
 
 ## Signing
 
@@ -128,7 +128,7 @@ the release, and the publishing job fails.
 
 `windows-sign` signs in to Azure with `azure/login` and the workflow's OIDC
 token: the application has a federated credential for the subject
-`repo:OWNER/REPO:environment:release-signing` and the role Artifact Signing
+`repo:htcondor@2054604/htc-fleet@1499524546:environment:release-signing` and the role Artifact Signing
 Certificate Profile Signer on the signing account. `release-signing` holds no
 secret for it, only these variables:
 

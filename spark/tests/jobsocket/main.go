@@ -20,9 +20,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/bbockelm/htc-fleet/internal/agent/dockerproxy"
-	"github.com/bbockelm/htc-fleet/internal/docker"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/internal/agent/dockerproxy"
+	"github.com/htcondor/htc-fleet/internal/docker"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 func main() {

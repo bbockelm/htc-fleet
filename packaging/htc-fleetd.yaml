@@ -13,7 +13,7 @@ description: |
   choose what each machine runs. It also offers htc-zygote for machines to
   install, for amd64 and arm64.
 vendor: ${PKG_VENDOR}
-homepage: https://github.com/bbockelm/htc-fleet
+homepage: https://github.com/htcondor/htc-fleet
 license: Apache-2.0
 
 overrides:

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/pkgrepo"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/pkgrepo"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // access says who may use a route. Its zero value is refused at startup, so

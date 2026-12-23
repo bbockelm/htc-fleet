@@ -26,10 +26,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/windows/distress"
-	"github.com/bbockelm/htc-fleet/windows/link"
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/windows/distress"
+	"github.com/htcondor/htc-fleet/windows/link"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // fake is Windows for the service, with the real link behind io.Pipes.
@@ -477,7 +477,9 @@ func TestServiceControlHangUp(t *testing.T) {
 	ran := func(want string) func() bool {
 		return func() bool {
 			found := false
-			f.get(func() { found = slices.ContainsFunc(f.ran, func(a []string) bool { return strings.Join(a, " ") == want }) })
+			f.get(func() {
+				found = slices.ContainsFunc(f.ran, func(a []string) bool { return strings.Join(a, " ") == want })
+			})
 			return found
 		}
 	}

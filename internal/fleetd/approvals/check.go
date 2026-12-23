@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // WaitingFor is how long after its last request a machine counts as waiting.

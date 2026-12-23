@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // Contribution is what machines gave: the seconds in which jobs ran and in

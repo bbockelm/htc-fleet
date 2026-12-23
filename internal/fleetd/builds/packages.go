@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // PackagesDir is the directory beside the builds that holds packages of

@@ -7,7 +7,7 @@ import (
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 
-	"github.com/bbockelm/htc-fleet/internal/panics"
+	"github.com/htcondor/htc-fleet/internal/panics"
 )
 
 // receive passes on what a socket says, by calling news, until ctx ends or

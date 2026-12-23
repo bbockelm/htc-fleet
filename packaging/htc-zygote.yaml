@@ -16,7 +16,7 @@ description: |
   It needs Docker, which several packages provide. To set it up:
   htc-zygote install -service URL -release-keys /usr/share/htc-zygote/release-keys
 vendor: ${PKG_VENDOR}
-homepage: https://github.com/bbockelm/htc-fleet
+homepage: https://github.com/htcondor/htc-fleet
 license: Apache-2.0
 
 # The unit reloads with /bin/kill.

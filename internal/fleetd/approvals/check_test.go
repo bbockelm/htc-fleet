@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 var now = time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)

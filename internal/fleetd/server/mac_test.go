@@ -18,10 +18,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
-	"github.com/bbockelm/htc-fleet/release"
-	"github.com/bbockelm/htc-fleet/version"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/builds"
+	"github.com/htcondor/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/version"
 )
 
 func withMac(m *builds.MacPackage) func(*fleet) {

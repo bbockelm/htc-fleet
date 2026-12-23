@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // Refusals are recorded, but anybody can cause them, so only some are for

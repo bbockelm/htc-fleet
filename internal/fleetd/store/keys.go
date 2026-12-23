@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/seal"
+	"github.com/htcondor/htc-fleet/internal/fleetd/seal"
 )
 
 // What is secret in a row is kept in its column data, sealed, with its key in

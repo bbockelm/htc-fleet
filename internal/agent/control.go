@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // ControlSocket is where the owner's commands go. Only root can open it.

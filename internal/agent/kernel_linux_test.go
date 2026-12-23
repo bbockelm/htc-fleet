@@ -24,8 +24,8 @@ import (
 	"github.com/google/nftables"
 	"golang.org/x/sys/unix"
 
-	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
-	"github.com/bbockelm/htc-fleet/internal/isolation"
+	"github.com/htcondor/htc-fleet/internal/agent/isolatechild"
+	"github.com/htcondor/htc-fleet/internal/isolation"
 )
 
 // asChild makes this program the process that keeps the isolation.

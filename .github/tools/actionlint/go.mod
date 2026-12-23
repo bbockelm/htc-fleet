@@ -1,4 +1,4 @@
-module github.com/bbockelm/htc-fleet/citools/actionlint
+module github.com/htcondor/htc-fleet/citools/actionlint
 
 go 1.27.0
 

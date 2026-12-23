@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // endorsementsFile, in the state directory, holds the endorsements that the

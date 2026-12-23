@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/release"
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // inWindows makes the world a Windows PC's distribution, and returns a

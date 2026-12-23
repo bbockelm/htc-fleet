@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/builds"
+	"github.com/htcondor/htc-fleet/internal/fleetd/builds"
 )
 
 // compareVersions orders two versions as builds.ParsePackageName reads them,

@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 func embeddedSet(t *testing.T) *Set {

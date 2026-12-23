@@ -15,7 +15,7 @@ import (
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 
-	"github.com/bbockelm/htc-fleet/internal/panics"
+	"github.com/htcondor/htc-fleet/internal/panics"
 )
 
 // fakeKernel keeps the last rules loaded, as the kernel keeps its table.

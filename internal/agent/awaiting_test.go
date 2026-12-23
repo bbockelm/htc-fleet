@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // lapsedNote is what the owner is told if staff's time ran out.

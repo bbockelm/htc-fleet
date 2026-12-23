@@ -15,7 +15,7 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htc-fleet/internal/docker"
+	"github.com/htcondor/htc-fleet/internal/docker"
 )
 
 // An agent that keeps ending without exiting cleanly, as when it panics or is

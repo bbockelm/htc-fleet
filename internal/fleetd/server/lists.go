@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/approvals"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/approvals"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // Lists of machines whose keys staff know from elsewhere, such as a device

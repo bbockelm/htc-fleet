@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/panics"
+	"github.com/htcondor/htc-fleet/internal/panics"
 )
 
 // ErrUnsupported is why nothing can be isolated on this system: it is not

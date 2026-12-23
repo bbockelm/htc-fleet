@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/testhost"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/testhost"
 )
 
 // postEncoded sends a body as a host, with a Content-Encoding, and returns the

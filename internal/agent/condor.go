@@ -17,9 +17,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/release"
 	condorconfig "github.com/htcondor/golang-htcondor/config"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // The configuration in HTCondor's language. ConfigFile names ConfigDir in

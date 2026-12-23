@@ -28,8 +28,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/e2e/fleettest"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/demo"
+	"github.com/htcondor/htc-fleet/e2e/fleettest"
+	"github.com/htcondor/htc-fleet/internal/fleetd/demo"
 )
 
 const (

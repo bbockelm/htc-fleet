@@ -6,8 +6,8 @@ import (
 	"io/fs"
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/policy"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/policy"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Policy is what the administrator lets a release do, in the setting allow.

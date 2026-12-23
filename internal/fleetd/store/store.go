@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/seal"
+	"github.com/htcondor/htc-fleet/internal/fleetd/seal"
 	_ "modernc.org/sqlite" // the "sqlite" driver
 )
 

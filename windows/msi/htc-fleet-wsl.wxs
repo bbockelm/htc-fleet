@@ -15,7 +15,7 @@
 
     <Property Id="FLEETD_URL" Secure="yes" />
     <Property Id="FLEET_RELEASE_KEYS" Secure="yes" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/bbockelm/htc-fleet" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/htcondor/htc-fleet" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="htc-fleet">

@@ -15,7 +15,7 @@ import (
 	"authelia.com/provider/jose"
 	"authelia.com/provider/jose/jwt"
 
-	"github.com/bbockelm/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/api"
 )
 
 // Error codes of RFC 6749 and RFC 8628 that mean something to a host.

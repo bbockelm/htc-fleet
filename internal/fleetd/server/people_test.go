@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // signInAs starts a session for a person with labels, as a sign-in does.

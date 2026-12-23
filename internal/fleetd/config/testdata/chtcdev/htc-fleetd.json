@@ -1,6 +1,6 @@
 {
   "//": [
-    "The configuration of htc-fleetd; docs/fleetd.md in github.com/bbockelm/htc-fleet describes every setting.",
+    "The configuration of htc-fleetd; docs/fleetd.md in github.com/htcondor/htc-fleet describes every setting.",
     "Unknown members are errors. The files under /etc/htc-fleetd/oidc and /etc/htc-fleetd/pool are Secrets (deployment.yaml).",
     "trusted_proxies is any peer, as for htcondor-api: only traefik can connect (networkpolicy.yaml), and traefik replaces the X-Forwarded-For a client sends."
   ],

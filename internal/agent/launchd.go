@@ -23,8 +23,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/docker"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/internal/docker"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // LaunchdPrefix starts the label of each launchd job that runs a process

@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/agent/isolatechild"
-	"github.com/bbockelm/htc-fleet/internal/isolation"
+	"github.com/htcondor/htc-fleet/internal/agent/isolatechild"
+	"github.com/htcondor/htc-fleet/internal/isolation"
 )
 
 // isoGuard is the agent's side of the isolation. A process of its own, htc-zygote

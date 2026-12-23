@@ -25,10 +25,10 @@ import (
 	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
 	libjwt "authelia.com/provider/oauth2/token/jwt"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secfile"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secret"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secfile"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secret"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // The service is an OAuth 2.0 authorization server whose clients are hosts.

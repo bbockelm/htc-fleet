@@ -7,9 +7,9 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/config"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/notify"
-	"github.com/bbockelm/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/notify"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 )
 
 // newNotifier tells staff through the Slack webhook of the configuration, or

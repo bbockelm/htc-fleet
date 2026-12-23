@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Lacks lists what base allows and p does not, a setting at a time, such as

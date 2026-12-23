@@ -13,8 +13,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // DefaultConfigPath is the settings file of earlier releases, in JSON. It is

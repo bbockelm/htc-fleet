@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/mint"
 	condorconfig "github.com/htcondor/golang-htcondor/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/mint"
 )
 
 // minimal is a configuration with only what is required.

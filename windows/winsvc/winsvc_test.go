@@ -26,8 +26,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/bbockelm/htc-fleet/windows/service"
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/windows/service"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // These run on a Windows machine: CI's Windows runner, as an administrator.

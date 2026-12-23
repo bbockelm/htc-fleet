@@ -17,8 +17,8 @@ import (
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
 
-	"github.com/bbockelm/htc-fleet/windows/service"
-	"github.com/bbockelm/htc-fleet/windows/wsl"
+	"github.com/htcondor/htc-fleet/windows/service"
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // InstallConf is the file that the installer writes from its properties.

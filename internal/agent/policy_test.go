@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // trustedDir makes a directory that no other user can change. The usual one for

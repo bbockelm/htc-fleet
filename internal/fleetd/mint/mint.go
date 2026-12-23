@@ -26,7 +26,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/internal/fleetd/secfile"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secfile"
 )
 
 // notBeforeLeeway back-dates nbf to absorb clock skew between this service

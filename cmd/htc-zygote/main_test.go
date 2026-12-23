@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bbockelm/htc-fleet/api"
-	"github.com/bbockelm/htc-fleet/internal/agent"
-	"github.com/bbockelm/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/agent"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // Settings that move the agent's files elsewhere stop every command before

@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/sys/windows/svc"
 
-	"github.com/bbockelm/htc-fleet/windows/service"
+	"github.com/htcondor/htc-fleet/windows/service"
 )
 
 // ServiceName is the Windows service's name.
