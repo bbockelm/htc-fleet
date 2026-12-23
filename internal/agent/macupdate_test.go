@@ -55,14 +55,25 @@ func (w *world) macProgram(version, mode string, f *fakeInstaller) {
 		}}
 }
 
-// finish ends the installer with a status, as it writes it.
-func (w *world) finish(f *fakeInstaller, status, log string) {
+// endInstallation writes what the installer or package manager leaves: its
+// output, then its status, which it puts in place whole by a rename, as
+// installerScript and htc-zygote upgrade-package do. The agent checks on the
+// installation at the same moments as the test runs, and would take a status
+// file that is there but not yet written for one that cannot be read.
+func (w *world) endInstallation(status, log string) {
 	w.t.Helper()
 	in := w.program.Installer
 	if err := errors.Join(os.WriteFile(in.file("installer.log"), []byte(log), 0o600),
-		os.WriteFile(in.file("installer.status"), []byte(status+"\n"), 0o600)); err != nil {
+		os.WriteFile(in.file("installer.status.new"), []byte(status+"\n"), 0o600),
+		os.Rename(in.file("installer.status.new"), in.file("installer.status"))); err != nil {
 		w.t.Fatal(err)
 	}
+}
+
+// finish ends the installer with a status, as it writes it.
+func (w *world) finish(f *fakeInstaller, status, log string) {
+	w.t.Helper()
+	w.endInstallation(status, log)
 	f.mu.Lock()
 	f.alive = false
 	f.mu.Unlock()
