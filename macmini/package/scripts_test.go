@@ -44,9 +44,11 @@ func newMac(t *testing.T) *mac {
 		m.write(opt+"/libexec/"+name, m.script(name), 0o755)
 	}
 	// As in HTCondor's release: the daemons in sbin, the tools in bin.
-	// condor_master waits for htc-mac follow-logs to have started, for the
-	// order of the lines.
-	m.write(opt+"/condor/sbin/condor_master", "#!/bin/sh\ni=0\nwhile [ $i -lt 100 ] && ! grep -q '^htc-mac ' "+root+"/ran 2>/dev/null; do\n"+
+	// condor_master waits for the htc-mac helpers that start-condor starts
+	// beside it to have started, for the order of the lines: as many as
+	// root/helpers says, or one, htc-mac follow-logs.
+	m.write(opt+"/condor/sbin/condor_master", "#!/bin/sh\ni=0\nwant=$(cat "+root+"/helpers 2>/dev/null || echo 1)\n"+
+		"while [ $i -lt 100 ] && [ \"$(cat "+root+"/ran 2>/dev/null | grep -c '^htc-mac ')\" -lt \"$want\" ]; do\n"+
 		"    /bin/sleep 0.05; i=$((i + 1))\ndone\n"+m.recorder("condor_master", `"CONDOR_CONFIG=$CONDOR_CONFIG" "pid=$$"`)[len("#!/bin/sh\n"):], 0o755)
 	m.write(opt+"/bin/htc-mac", m.recorder("htc-mac", `"parent=$PPID"`), 0o755)
 	m.write(opt+"/condor/bin/condor_who", "#!/bin/sh\nexit 0\n", 0o755)
@@ -397,6 +399,7 @@ func TestStartCondorHoldsTheStartd(t *testing.T) {
 	m.pool("COLLECTOR_HOST = cm.example.org\nUSE_OUTBOUND_CCB = true\nCCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org/ccb/tunnel\n")
 	m.write(v+"/run/ready.conf", "HTC_MAC_READY_DAEMONS = , STARTD\n", 0o644)
 	m.write(v+"/lock/shared_port_ad", "MyAddress = \"<192.168.0.22:9618?CCBID=172.27.0.2:9618#2>\"\n", 0o644)
+	m.write(m.root+"/helpers", "2\n", 0o644)
 	out, ok, ran := m.run("start-condor")
 	lines := strings.Split(strings.TrimSuffix(ran, "\n"), "\n")
 	_, pid, found := strings.Cut(lines[len(lines)-1], "condor_master -f CONDOR_CONFIG="+m.root+"/opt/htc-mac/etc/condor_config pid=")
@@ -415,6 +418,7 @@ func TestStartCondorHoldsTheStartd(t *testing.T) {
 		t.Errorf("the earlier run's address is still there: %v", err)
 	}
 	// Without the setting: no await-ccb, no ready.conf, and the address is the master's to remove.
+	_ = os.Remove(m.root + "/helpers")
 	m.pool("COLLECTOR_HOST = cm.example.org\nUSE_OUTBOUND_CCB = false\n")
 	m.write(v+"/run/ready.conf", "HTC_MAC_READY_DAEMONS = , STARTD\n", 0o644)
 	m.write(v+"/lock/shared_port_ad", "MyAddress = \"<192.168.0.22:9618>\"\n", 0o644)
