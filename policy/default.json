@@ -1,5 +1,6 @@
 {
   "images": [
+    "ghcr.io/htcondor/htc-ep",
     "ghcr.io/bbockelm/htc-ep",
     "ghcr.io/bbockelm/chtc-spark"
   ],
