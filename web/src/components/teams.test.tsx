@@ -374,8 +374,20 @@ describe('Staff and institutions', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New Lab' } });
     fireEvent.change(select, { target: { value: 'uw' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-    await waitFor(() => expect(create).toHaveBeenCalledWith('New Lab', 'uw'));
+    await waitFor(() => expect(create).toHaveBeenCalledWith('New Lab', { institution: 'uw', visible: true }));
     await waitFor(() => expect(created).toHaveBeenCalled());
+  });
+  it('lets staff create a team that is not yet visible', async () => {
+    vi.spyOn(api, 'session').mockResolvedValue(session);
+    vi.spyOn(api, 'institutions').mockResolvedValue([{ ...uw, teams: 2, admin: false }]);
+    const create = vi.spyOn(api, 'createTeam').mockResolvedValue(team('n', 'New Lab', { member: true, lead: true }));
+    show(<CreateTeam onCreated={vi.fn()} />);
+    const box = await screen.findByRole('checkbox', { name: /^Visible/ });
+    expect(box).toBeChecked();
+    fireEvent.click(box);
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New Lab' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith('New Lab', { institution: '', visible: false }));
   });
   it('offers no institution to others who create a team', async () => {
     const s = vi.spyOn(api, 'session').mockResolvedValue({ ...session, staff: false });
@@ -383,9 +395,10 @@ describe('Staff and institutions', () => {
     show(<CreateTeam onCreated={vi.fn()} />);
     await waitFor(() => expect(s).toHaveBeenCalled());
     expect(screen.queryByLabelText('Institution (optional)')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: /^Visible/ })).toBeNull();
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New Lab' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-    await waitFor(() => expect(create).toHaveBeenCalledWith('New Lab', ''));
+    await waitFor(() => expect(create).toHaveBeenCalledWith('New Lab', undefined));
   });
 });
 

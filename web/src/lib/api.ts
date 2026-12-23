@@ -1131,8 +1131,13 @@ export const api = {
   logs: (machine: string, query: URLSearchParams, signal?: AbortSignal) => call<LogPage>('GET', `/machines/${id(machine)}/logs?${query}`, undefined, signal),
   teams: () => call<{ teams: Team[] }>('GET', '/teams').then((r) => r.teams),
   // Only staff give an institution, which the team is put into at once.
-  createTeam: (title: string, institution = '') =>
-    call<{ team: Team }>('POST', '/teams', institution ? { title, institution } : { title }).then((r) => r.team),
+  // Only staff may give an institution or visible.
+  createTeam: (title: string, staff?: { institution?: string; visible?: boolean }) =>
+    call<{ team: Team }>('POST', '/teams', {
+      title,
+      ...(staff?.institution ? { institution: staff.institution } : {}),
+      ...(staff?.visible ? { visible: true } : {}),
+    }).then((r) => r.team),
   team: (t: string) => call<TeamDetail>('GET', `/teams/${id(t)}`),
   askTeam: (t: string, note: string) => call('POST', `/teams/${id(t)}/ask`, { note }),
   withdrawAsk: (t: string) => call('POST', `/teams/${id(t)}/ask`, { withdraw: true }),

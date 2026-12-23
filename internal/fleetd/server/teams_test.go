@@ -356,8 +356,10 @@ func TestStaffPlacesTeam(t *testing.T) {
 	stan.expect(200, "POST", "/institutions", map[string]any{"title": "Morgridge"}, &made)
 	mir := made.Institution.ID
 
-	// Only staff, and only into an institution that there is.
+	// Only staff, and only into an institution that there is. Only staff
+	// make a team visible as they create it.
 	mei.expect(403, "POST", "/teams", map[string]any{"title": "Chen Lab", "institution": uw}, nil)
+	mei.expect(403, "POST", "/teams", map[string]any{"title": "Chen Lab", "visible": true}, nil)
 	stan.expect(404, "POST", "/teams", map[string]any{"title": "Chen Lab", "institution": "i-none"}, nil)
 	if len(stan.teams()) != 0 {
 		t.Error("a team was created for an institution that is not there")
@@ -366,6 +368,16 @@ func TestStaffPlacesTeam(t *testing.T) {
 	stan.expect(200, "POST", "/teams", map[string]any{"title": "Staff Lab", "institution": uw}, &created)
 	if created.Team.Institution == nil || created.Team.Institution.ID != uw || stan.team(created.Team.ID).Team.Institution.ID != uw {
 		t.Errorf("created: %+v", created.Team)
+	}
+	if created.Team.Visible || stan.team(created.Team.ID).Team.Visible {
+		t.Error("a team that staff created without visible is visible")
+	}
+	stan.expect(200, "POST", "/teams", map[string]any{"title": "Open Lab", "institution": mir, "visible": true}, &created)
+	if p := stan.team(created.Team.ID).Team; !created.Team.Visible || !p.Visible || p.Institution == nil || p.Institution.ID != mir {
+		t.Errorf("created visible: %+v %+v", created.Team, p)
+	}
+	if p := mei.team(created.Team.ID).Team; !p.Visible {
+		t.Errorf("others do not see the visible team: %+v", p)
 	}
 
 	chen := mei.createTeam("Chen Lab")

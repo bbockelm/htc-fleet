@@ -100,12 +100,13 @@ function AskButton({ team: t }: { team: Team }) {
 }
 
 // CreateTeam makes a team, which nobody else sees until staff make it visible.
-// Staff may put it into an institution too.
+// Staff may make it visible at once and put it into an institution too.
 export function CreateTeam({ onCreated }: { onCreated: (t: Team) => void }) {
   const staff = useSession().data?.staff ?? false;
   const [title, setTitle] = useState('');
   const [inst, setInst] = useState('');
-  const create = useChange(() => api.createTeam(title, staff ? inst : ''), onCreated);
+  const [visible, setVisible] = useState(true);
+  const create = useChange(() => api.createTeam(title, staff ? { institution: inst, visible } : undefined), onCreated);
   return (
     <form
       className="space-y-3"
@@ -114,13 +115,19 @@ export function CreateTeam({ onCreated }: { onCreated: (t: Team) => void }) {
         create.mutate(undefined);
       }}
     >
-      <p className="text-sm">You become its lead. Nobody else sees it until staff make it visible.</p>
+      <p className="text-sm">{staff ? 'You become its lead.' : 'You become its lead. Nobody else sees it until staff make it visible.'}</p>
       <div className="max-w-96">
         <label htmlFor="team-title" className="mb-1 block text-sm font-medium">
           Name
         </label>
         <input id="team-title" className="field" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} />
       </div>
+      {staff && (
+        <label className="flex items-start gap-3 text-sm">
+          <input type="checkbox" className="mt-1" checked={visible} onChange={(e) => setVisible(e.target.checked)} />
+          <span>Visible: anyone signed in can see this team and ask to join, and it is ranked.</span>
+        </label>
+      )}
       {staff && <InstitutionChoice id="team-new-inst" label="Institution (optional)" value={inst} onChange={setInst} none="None" />}
       <button type="submit" className="btn btn-primary" disabled={!title.trim() || create.isPending}>
         Create

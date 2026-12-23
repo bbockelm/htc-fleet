@@ -196,11 +196,13 @@ func (s *Server) webTeams(w http.ResponseWriter, r *http.Request, q *request) {
 	writeJSON(w, http.StatusOK, map[string]any{"teams": out})
 }
 
-// webCreateTeam makes a team. Staff may put it into an institution too.
+// webCreateTeam makes a team. Staff may make it visible and put it into an
+// institution too.
 func (s *Server) webCreateTeam(w http.ResponseWriter, r *http.Request, q *request) {
 	var in struct {
 		Title       string `json:"title"`
 		Institution string `json:"institution"`
+		Visible     bool   `json:"visible"`
 	}
 	if !webRead(w, r, &in) {
 		return
@@ -214,11 +216,24 @@ func (s *Server) webCreateTeam(w http.ResponseWriter, r *http.Request, q *reques
 		webError(w, http.StatusForbidden, "staff_only", "Only staff can put a team into an institution.")
 		return
 	}
+	if in.Visible && !q.staff {
+		s.refused(r, q.actor(), store.AccessRefused, "", "staff_only", "Only staff can make a team visible.")
+		webError(w, http.StatusForbidden, "staff_only", "Only staff can make a team visible.")
+		return
+	}
 	var t *store.Team
 	err := s.store.InTx(r.Context(), func(ctx context.Context) error {
 		var err error
-		if t, err = s.store.CreateTeam(ctx, q.actor(), title); err != nil || in.Institution == "" {
+		if t, err = s.store.CreateTeam(ctx, q.actor(), title); err != nil {
 			return err
+		}
+		if in.Visible {
+			if err := s.store.SetTeamVisible(ctx, q.actor(), t.ID, true); err != nil {
+				return err
+			}
+		}
+		if in.Institution == "" {
+			return nil
 		}
 		return s.store.PlaceTeamInInstitution(ctx, q.actor(), t.ID, in.Institution)
 	})
@@ -241,7 +256,7 @@ func (s *Server) webCreateTeam(w http.ResponseWriter, r *http.Request, q *reques
 		s.notify.Notify(notify.Notice{Kind: notify.TeamWaiting, Name: t.Title, Link: s.page("/teams/" + t.ID),
 			Detail: "created by " + display(q.session.Name, q.session.Principal)})
 	}
-	out := webTeam{ID: t.ID, Title: t.Title, Member: true, Lead: true}
+	out := webTeam{ID: t.ID, Title: t.Title, Visible: in.Visible, Member: true, Lead: true}
 	if in.Institution != "" {
 		insts, err := s.institutionsByID(r.Context())
 		if err != nil {

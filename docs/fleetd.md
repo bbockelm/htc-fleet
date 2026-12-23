@@ -436,9 +436,9 @@ the machine that has the most when all together are over theirs.
 A team is a group of people whose machines count together on the leaderboard.
 Anybody signed in can create one and becomes its lead. A new team is seen only
 by its members and staff until staff make it visible; a person may have at
-most 5 teams of their own that are not visible yet. Anybody signed in sees a
-visible team: its name, its institution, how many machines count toward it,
-and their totals. Who is in a team only its members and staff see.
+most 5 teams of their own that are not visible yet. Staff may make a team
+visible as they create it. Anybody signed in sees a visible team: its name, its
+institution, how many machines count toward it, and their totals. Who is in a team only its members and staff see.
 
 A name has 1 to 80 characters, at least one a letter or a digit, and no
 control characters or characters that show as blank. Names that look alike
