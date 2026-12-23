@@ -159,6 +159,7 @@ jobs:
           # It sets LASTEXITCODE to 1 when it fails, and to 0 when it does not.
           exit $LASTEXITCODE
       - name: Check what was installed
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -169,7 +170,7 @@ jobs:
           # The virtual machine starts again for its settings, and htc-zygote is
           # installed once Docker runs.
           .github/scripts/wait-htc-wsl.ps1
-          $status = & $htcWsl status
+          $status = .github/scripts/htc-wsl-status.ps1
           if (($status -join "`n") -notmatch 'Owner: ') { throw 'no owner report' }
           Get-Content "$env:ProgramData\htc-fleet\config.d\00-install.conf"
           $log = Get-Content "$env:ProgramData\htc-fleet\log\htc-wsl.log" -Raw
@@ -199,6 +200,7 @@ jobs:
           .github/scripts/wait-htc-wsl.ps1
           exit 0
       - name: Restart the service; the distribution carries on
+        timeout-minutes: 15
         shell: pwsh
         run: |
           Restart-Service htc-wsl
@@ -209,6 +211,7 @@ jobs:
         shell: pwsh
         run: Copy-Item "$env:ProgramData\htc-fleet\log\htc-wsl.log" "$env:RUNNER_TEMP\htc-wsl.log" -ErrorAction SilentlyContinue
       - name: Uninstall
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $msi = (Resolve-Path 'bin\windows\htc-fleet-wsl-0.0.1-x64-unsigned.msi').Path
@@ -309,6 +312,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "setup failed with $($p.ExitCode)" }
           exit 0
       - name: Check what was installed
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -332,7 +336,7 @@ jobs:
           $program = (Get-ItemProperty 'HKLM:\SOFTWARE\HTC Fleet').Program
           if ($program -ne $htcWsl) { throw "the setup program would run $program" }
           .github/scripts/wait-htc-wsl.ps1
-          $status = & $htcWsl status
+          $status = .github/scripts/htc-wsl-status.ps1
           if (($status -join "`n") -notmatch 'Owner: ') { throw 'no owner report' }
           exit 0
       - name: htc-wsl connect waits for the distribution and asks the fleet
@@ -358,6 +362,7 @@ jobs:
           .github/scripts/wait-htc-wsl.ps1
           exit 0
       - name: Uninstall with the setup program
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $exe = (Resolve-Path bin/packages/htc-fleet-setup-0.0.1-x64-unsigned.exe).Path
