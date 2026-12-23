@@ -286,7 +286,7 @@ jobs:
           pkgutil --payload-files dist/htc-mac.pkg > "$RUNNER_TEMP/payload"
           for f in opt/htc-zygote/htc-zygote usr/local/bin/htc-zygote Library/LaunchDaemons/edu.wisc.chtc.htc-zygote.plist \
             opt/htc-zygote/release-keys opt/htc-mac/bin/htc-mac opt/htc-mac/bin/htc-mac-gpu opt/htc-mac/etc/htc-mac.conf opt/htc-mac/condor/sbin/condor_master \
-            opt/htc-mac/libexec/start-condor opt/htc-mac/libexec/reload-condor opt/htc-mac/libexec/check-pool \
+            opt/htc-mac/libexec/start-condor opt/htc-mac/libexec/reload-condor opt/htc-mac/libexec/restart-condor opt/htc-mac/libexec/check-pool \
             opt/htc-mac/libexec/ccb-token opt/htc-mac/libexec/htc-ccb; do
             grep -qx "./$f" "$RUNNER_TEMP/payload" || { echo "::error::the package lacks /$f"; exit 1; }
           done
