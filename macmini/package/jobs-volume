@@ -49,7 +49,8 @@ fi
 # with the same name.
 container=$(diskutil info -plist /System/Volumes/Data | plutil -extract APFSContainerReference raw -o - -) || exit 1
 if [ -z "$bytes" ]; then
-    bytes=$(($(df -m /System/Volumes/Data | awk 'END { print $4 }') / 3 * 1048576))
+    free=$(df -m /System/Volumes/Data | awk 'END { print $4 }') || exit 1
+    bytes=$((free * 1048576 / 3))
 fi
 disk=$(diskutil apfs addVolume "$container" APFS HTCJobs -quota "${bytes}B" -nomount |
     sed -n 's/.*Created new APFS Volume \(disk[0-9s]*\).*/\1/p')

@@ -691,6 +691,7 @@ func TestStartCondorKeepsTheJobsVolume(t *testing.T) {
 // With another size, start-condor unmounts the jobs' volume, makes it anew with
 // that quota, and mounts the new one.
 func TestStartCondorMakesTheJobsVolumeAnew(t *testing.T) {
+	needPlutil(t)
 	m := newMac(t)
 	m.guard()
 	m.volume(oldVolume, "HTCJobs", m.root+"/private/var/htc-mac/execute", 1000*mib)
@@ -724,6 +725,7 @@ func TestStartCondorMakesTheJobsVolumeAnew(t *testing.T) {
 // A volume in use, or one that is not the jobs' volume, stays as it is, and
 // HTCondor starts with it.
 func TestStartCondorLeavesAVolumeItCannotMakeAnew(t *testing.T) {
+	needPlutil(t)
 	for _, c := range []struct{ name, why string }{{"HTCJobs", "in use"}, {"Macintosh HD", "not HTCJobs"}} {
 		m := newMac(t)
 		m.guard()
@@ -741,6 +743,7 @@ func TestStartCondorLeavesAVolumeItCannotMakeAnew(t *testing.T) {
 // Where the recorded volume is gone, jobs-volume makes one with a third of the
 // free disk, or with the size that the settings ask for.
 func TestJobsVolumeMakesAMissingVolume(t *testing.T) {
+	needPlutil(t)
 	for settings, quota := range map[string]string{"": "10485760000B", "HTC_MAC_JOBS_DISK_MB = 512\n": "536870912B"} {
 		m := newMac(t)
 		m.write(m.root+"/settings", settings, 0o644)
@@ -785,6 +788,14 @@ func TestPostinstallMakesTheJobsVolume(t *testing.T) {
 	text := string(data)
 	if !strings.Contains(text, "\n/opt/htc-mac/libexec/jobs-volume\n") || strings.Contains(text, "addVolume") {
 		t.Error("postinstall does not make the jobs' volume with jobs-volume alone")
+	}
+}
+
+// needPlutil skips a test that reads property lists with macOS's plutil.
+func needPlutil(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("plutil"); err != nil {
+		t.Skip("needs macOS's plutil")
 	}
 }
 
