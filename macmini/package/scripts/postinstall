@@ -116,4 +116,10 @@ else
     echo "To set it up: sudo htc-zygote install -service URL -release-keys /opt/htc-zygote/release-keys"
 fi
 
+# An upgrade ends HTCondor unless a job runs, and launchd then runs this
+# version's start-condor. With a job, HTCondor goes on until it next starts.
+if pgrep -U root -x condor_master > /dev/null && ! pgrep -x condor_starter > /dev/null; then
+    pkill -TERM -U root -x condor_master
+fi
+
 "$(dirname "$0")/open-app"

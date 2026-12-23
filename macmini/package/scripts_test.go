@@ -580,3 +580,22 @@ func TestPackageHasTheApp(t *testing.T) {
 		}
 	}
 }
+
+// An upgrade ends a running HTCondor, for launchd to start this version's
+// start-condor, unless a job runs.
+func TestPostinstallRestartsAnIdleHTCondor(t *testing.T) {
+	data, err := os.ReadFile("scripts/postinstall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "if pgrep -U root -x condor_master > /dev/null && ! pgrep -x condor_starter > /dev/null; then\n" +
+		"    pkill -TERM -U root -x condor_master\nfi\n"
+	text := string(data)
+	i := strings.Index(text, want)
+	if i < 0 {
+		t.Fatal("postinstall does not end an idle HTCondor")
+	}
+	if j := strings.Index(text, "make-jobs-dir"); j < 0 || j > i {
+		t.Error("postinstall ends HTCondor before it makes the jobs' directory")
+	}
+}
