@@ -3,4 +3,9 @@
 # only the pool's settings. Run as root.
 /opt/htc-mac/libexec/check-pool /private/var/htc-mac/pool.d || exit 1
 /opt/htc-mac/libexec/ccb-token || exit 1
+# USE_OUTBOUND_CCB, turned on since HTCondor started, leaves the startd running.
+export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config PATH=/opt/htc-mac/condor/bin:/usr/bin:/bin:/usr/sbin:/sbin
+if ready=$(condor_config_val HTC_MAC_READY_FILE 2> /dev/null) && [ -n "$ready" ] && [ ! -e "$ready" ]; then
+    rm -f "$ready.new" && echo "HTC_MAC_READY_DAEMONS = , STARTD" > "$ready.new" && mv -f "$ready.new" "$ready" || exit 1
+fi
 exec pkill -HUP -U root -x condor_master

@@ -32,7 +32,7 @@ func newMac(t *testing.T) *mac {
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	m := &mac{t: t, root: root, stubs: filepath.Join(root, "stubs")}
 	opt, v := root+"/opt/htc-mac", root+"/private/var/htc-mac"
-	for _, d := range []string{m.stubs, opt + "/etc", opt + "/bin", opt + "/libexec", opt + "/condor/bin", opt + "/condor/sbin", v + "/pool.d", v + "/tokens.d", v + "/execute", v + "/run"} {
+	for _, d := range []string{m.stubs, opt + "/etc", opt + "/bin", opt + "/libexec", opt + "/condor/bin", opt + "/condor/sbin", v + "/pool.d", v + "/tokens.d", v + "/execute", v + "/run", v + "/lock"} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -50,6 +50,11 @@ func newMac(t *testing.T) *mac {
 		"    /bin/sleep 0.05; i=$((i + 1))\ndone\n"+m.recorder("condor_master", `"CONDOR_CONFIG=$CONDOR_CONFIG" "pid=$$"`)[len("#!/bin/sh\n"):], 0o755)
 	m.write(opt+"/bin/htc-mac", m.recorder("htc-mac", `"parent=$PPID"`), 0o755)
 	m.write(opt+"/condor/bin/condor_who", "#!/bin/sh\nexit 0\n", 0o755)
+	// HTCondor's configuration, as 85-outbound.conf has it.
+	m.write(opt+"/condor/bin/condor_config_val", "#!/bin/sh\n[ \"$CONDOR_CONFIG\" = "+opt+"/etc/condor_config ] || exit 1\n"+
+		"on=$(awk 'tolower($0) ~ /^[[:blank:]]*use_outbound_ccb[[:blank:]]*=/ { v = $0; sub(/^[^=]*=[[:blank:]]*/, \"\", v); on = tolower(v) } END { print on }' "+v+"/pool.d/pool.conf)\n"+
+		"case $1 in\nHTC_MAC_READY_FILE) [ \"$on\" = true ] && echo "+v+"/run/ready.conf && exit 0 ;;\n"+
+		"SHARED_PORT_DAEMON_AD_FILE) echo "+v+"/lock/shared_port_ad; exit 0 ;;\nesac\necho \"Not defined: $1\" >&2\nexit 1\n", 0o755)
 	// The jobs' volume is mounted as start-condor mounts it.
 	m.write(m.stubs+"/mount", "#!/bin/sh\necho \"/dev/disk3s7 on "+v+"/execute (apfs, local, nodev, nosuid, journaled, nobrowse, protect)\"\n", 0o755)
 	// The owner and mode of the jobs' directory, as stat -f '%u %Lp' prints them.
@@ -379,6 +384,79 @@ func TestCCBToken(t *testing.T) {
 	}
 	if _, err := os.Lstat(v + "/ccb-tokens.d"); !os.IsNotExist(err) {
 		t.Errorf("without the pool's token, the copy's directory is there: %v", err)
+	}
+}
+
+// With USE_OUTBOUND_CCB, each start of HTCondor begins without the startd and
+// with no address of the shared port's, and htc-mac await-ccb starts beside
+// condor_master. Without it, HTCondor starts as before.
+func TestStartCondorHoldsTheStartd(t *testing.T) {
+	m := newMac(t)
+	m.guard()
+	v := m.root + "/private/var/htc-mac"
+	m.pool("COLLECTOR_HOST = cm.example.org\nUSE_OUTBOUND_CCB = true\nCCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org/ccb/tunnel\n")
+	m.write(v+"/run/ready.conf", "HTC_MAC_READY_DAEMONS = , STARTD\n", 0o644)
+	m.write(v+"/lock/shared_port_ad", "MyAddress = \"<192.168.0.22:9618?CCBID=172.27.0.2:9618#2>\"\n", 0o644)
+	out, ok, ran := m.run("start-condor")
+	lines := strings.Split(strings.TrimSuffix(ran, "\n"), "\n")
+	_, pid, found := strings.Cut(lines[len(lines)-1], "condor_master -f CONDOR_CONFIG="+m.root+"/opt/htc-mac/etc/condor_config pid=")
+	if !ok || !found {
+		t.Fatalf("start-condor did not run condor_master:\n%s\nthe stubs ran:\n%s", out, ran)
+	}
+	for _, want := range []string{"htc-mac follow-logs parent=" + pid + "\n", "htc-mac await-ccb parent=" + pid + "\n"} {
+		if !strings.Contains(ran, want) {
+			t.Errorf("start-condor did not start %q beside condor_master; the stubs ran:\n%s", want, ran)
+		}
+	}
+	if b, err := os.ReadFile(v + "/run/ready.conf"); err != nil || string(b) != "HTC_MAC_READY_DAEMONS =\n" { //nolint:gosec // the test's own file
+		t.Errorf("ready.conf holds %q: %v", b, err)
+	}
+	if _, err := os.Lstat(v + "/lock/shared_port_ad"); !os.IsNotExist(err) {
+		t.Errorf("the earlier run's address is still there: %v", err)
+	}
+	// Without the setting: no await-ccb, no ready.conf, and the address is the master's to remove.
+	m.pool("COLLECTOR_HOST = cm.example.org\nUSE_OUTBOUND_CCB = false\n")
+	m.write(v+"/run/ready.conf", "HTC_MAC_READY_DAEMONS = , STARTD\n", 0o644)
+	m.write(v+"/lock/shared_port_ad", "MyAddress = \"<192.168.0.22:9618>\"\n", 0o644)
+	out, ok, ran = m.run("start-condor")
+	if !ok || strings.Contains(ran, "await-ccb") || !strings.Contains(ran, "htc-mac follow-logs") {
+		t.Errorf("without the tunnel: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+	if _, err := os.Lstat(v + "/run/ready.conf"); !os.IsNotExist(err) {
+		t.Errorf("without the tunnel, ready.conf is still there: %v", err)
+	}
+	if _, err := os.Lstat(v + "/lock/shared_port_ad"); err != nil {
+		t.Errorf("without the tunnel, start-condor removed the address: %v", err)
+	}
+}
+
+// When a reload turns USE_OUTBOUND_CCB on, the startd keeps running: with
+// no ready.conf, reload-condor writes one with the startd. One that
+// start-condor wrote stays.
+func TestReloadCondorKeepsTheStartd(t *testing.T) {
+	m := newMac(t)
+	ready := m.root + "/private/var/htc-mac/run/ready.conf"
+	m.pool("COLLECTOR_HOST = cm.example.org\nUSE_OUTBOUND_CCB = true\n")
+	if out, ok, ran := m.run("reload-condor"); !ok || ran != "pkill -HUP -U root -x condor_master\n" {
+		t.Fatalf("reload-condor: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+	if b, err := os.ReadFile(ready); err != nil || string(b) != "HTC_MAC_READY_DAEMONS = , STARTD\n" { //nolint:gosec // the test's own file
+		t.Errorf("ready.conf holds %q: %v", b, err)
+	}
+	m.write(ready, "HTC_MAC_READY_DAEMONS =\n", 0o644)
+	if _, ok, _ := m.run("reload-condor"); !ok {
+		t.Fatal("reload-condor failed")
+	}
+	if b, err := os.ReadFile(ready); err != nil || string(b) != "HTC_MAC_READY_DAEMONS =\n" { //nolint:gosec // the test's own file
+		t.Errorf("while the startd waits, ready.conf holds %q: %v", b, err)
+	}
+	_ = os.Remove(ready)
+	m.pool("COLLECTOR_HOST = cm.example.org\n")
+	if _, ok, _ := m.run("reload-condor"); !ok {
+		t.Fatal("reload-condor failed")
+	}
+	if _, err := os.Lstat(ready); !os.IsNotExist(err) {
+		t.Errorf("without the tunnel, reload-condor wrote ready.conf: %v", err)
 	}
 }
 
