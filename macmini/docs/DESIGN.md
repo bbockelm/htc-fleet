@@ -181,7 +181,7 @@ Packet filter rules by account are a second layer, and also cover HTCondor's own
 
 ## Installing with Jamf
 
-`make mac-pkg HTCONDOR=DIR` (through `package/build`) makes one package: `htc-mac`, HTCondor, htc-zygote and its LaunchDaemon, the HTC Fleet menu bar app, and scripts that create the accounts, the volume and the configuration. It contains no secret. The package must be signed and notarized; `package/make-pkg` does both when it is given the identities and the notarytool key. `package/background.mobileconfig` keeps users from switching the daemons off. `package/remove` takes everything away again, and Jamf can run it as a policy. After an install the HTC Fleet app opens for the user at the screen; on a Mac that is connected, or whose fleet a file in `/etc/htc-zygote/config.d` names, it opens in the menu bar alone, and an install with the `installer` command opens it only to restart a copy that ran before.
+`make mac-pkg HTCONDOR=DIR` (through `package/build`) makes one package: `htc-mac`, HTCondor, `htc-ccb`, htc-zygote and its LaunchDaemon, the HTC Fleet menu bar app, and scripts that create the accounts, the volume and the configuration. It contains no secret. The package must be signed and notarized; `package/make-pkg` does both when it is given the identities and the notarytool key. `package/background.mobileconfig` keeps users from switching the daemons off. `package/remove` takes everything away again, and Jamf can run it as a policy. After an install the HTC Fleet app opens for the user at the screen; on a Mac that is connected, or whose fleet a file in `/etc/htc-zygote/config.d` names, it opens in the menu bar alone, and an install with the `installer` command opens it only to restart a copy that ran before.
 
 The guard and HTCondor are the two process components of `chtc-mac`, the release for `darwin/arm64` that `spark/tools/release --mac` writes:
 
@@ -189,7 +189,7 @@ The guard and HTCondor are the two process components of `chtc-mac`, the release
 {"name": "guard", "kind": "process", "program": "/opt/htc-mac/bin/htc-mac", "command": ["guard"]},
 {"name": "condor", "kind": "process", "program": "/opt/htc-mac/libexec/start-condor", "after": ["guard"],
  "config_dir": "/private/var/htc-mac/pool.d",
- "files": [{"path": "pool.conf", "template": "COLLECTOR_HOST = {{CONDOR_HOST}}\nAllowedJobs = {{AllowedJobs}}\n", "reload": true}],
+ "files": [{"path": "pool.conf", "template": "COLLECTOR_HOST = {{CONDOR_HOST}}\nAllowedJobs = {{AllowedJobs}}\nUSE_OUTBOUND_CCB = {{USE_OUTBOUND_CCB}}\nCCB_OUTBOUND_NEXT_HOP = {{CCB_OUTBOUND_NEXT_HOP}}\n", "reload": true}],
  "token_file": "/private/var/htc-mac/tokens.d/pool",
  "reload": ["/opt/htc-mac/libexec/reload-condor"],
  "report": ["/opt/htc-mac/bin/htc-mac", "report"]}
@@ -201,9 +201,24 @@ The pool knows the Mac as its host name, or its local host name if it has no hos
 
 `start-condor` gives the jobs' volume to the user and group of `CONDOR_IDS`, mode 755, and stops with a line that says what it found if the volume then belongs to anybody else or has another mode. An upgrade does not change the volume's owner.
 
-`start-condor` starts `htc-mac follow-logs` beside `condor_master`, as its child. It copies `MasterLog`, `StartLog` and the starters' logs to its output, which is the `condor` component's log that htc-zygote sends to the fleet service. Each line starts with the name of its file. At the start it copies the last 50 lines of `MasterLog` and the last 20 of `StartLog`, and then each new line, through HTCondor's rotations. It copies at most 2 KiB of a line and 8 KiB a second, and says how many lines it left out. It reads the logs as the user that owns their directory, and ends when `condor_master` does. The fleet service shows the starters' lines only to staff, and the startd's to the Mac's owner without users, addresses and job IDs; see [docs/fleetd.md](../../docs/fleetd.md#logs).
+`start-condor` starts `htc-mac follow-logs` beside `condor_master`, as its child. It copies `MasterLog`, `StartLog`, `CcbLog` and the starters' logs to its output, which is the `condor` component's log that htc-zygote sends to the fleet service. Each line starts with the name of its file. At the start it copies the last 50 lines of `MasterLog` and the last 20 of `StartLog` and `CcbLog`, and then each new line, through HTCondor's rotations. It copies at most 2 KiB of a line and 8 KiB a second, and says how many lines it left out. It reads the logs as the user that owns their directory, and ends when `condor_master` does. The fleet service shows the starters' lines only to staff, and the startd's to the Mac's owner without users, addresses and job IDs; see [docs/fleetd.md](../../docs/fleetd.md#logs).
 
-The package's `postinstall` allows exactly these programs and directories, and the settings `COLLECTOR_HOST` and `AllowedJobs`, which must be one expression, in `pool.conf`, in `/etc/htc-zygote/config.d/10-mac.conf`. `docs/zygote.md` describes how htc-zygote runs them.
+The package's `postinstall` allows exactly these programs and directories, and the settings `COLLECTOR_HOST`, `USE_OUTBOUND_CCB`, `CCB_OUTBOUND_NEXT_HOP` and `AllowedJobs`, which must be one expression, in `pool.conf`, in `/etc/htc-zygote/config.d/10-mac.conf`. `check-pool` takes `USE_OUTBOUND_CCB` only as `true` or `false`, in any case, and `CCB_OUTBOUND_NEXT_HOP` only empty or as `wss://` and then letters, digits and `. _ : / -`. `docs/zygote.md` describes how htc-zygote runs them.
+
+The release's settings, from the profile or the machine:
+
+| Setting | Default | |
+|---|---|---|
+| `CONDOR_HOST` | `cm.chtc.wisc.edu` | The pool's central manager, `COLLECTOR_HOST` in `pool.conf` |
+| `AllowedJobs` | `True` | Which jobs may run, of those whose users the Mac allows |
+| `USE_OUTBOUND_CCB` | `false` | `true`: HTCondor's connections, to the pool and to access points, go through a tunnel to `CCB_OUTBOUND_NEXT_HOP` |
+| `CCB_OUTBOUND_NEXT_HOP` | empty | The broker at the other end of the tunnel, such as `wss://htc-fleet-ccb.chtcdev.chtc.io/ccb/tunnel` |
+
+A change of any of them reloads HTCondor.
+
+With `USE_OUTBOUND_CCB = true`, `85-outbound.conf` adds `htc-ccb`, from the golang-ccb release that `spark/ccb.env` names, to `DAEMON_LIST` as `CCB`, as the execution point of `chtc-spark-vpn` does. `condor_master` runs it as `_htcondor` (`CCB_USERID`), behind the shared port as `ccb`. It holds a WebSocket to `CCB_OUTBOUND_NEXT_HOP`, and HTCondor's daemons make their connections through it (`OUTBOUND_CCB_ADDRESS = <127.0.0.1:$(SHARED_PORT_PORT)?sock=ccb>`). The Mac stays registered with the pool's CCB, `CCB_ADDRESS = $(COLLECTOR_HOST)`, through the tunnel. Files that jobs name by URL are fetched directly. `htc-ccb` shows the pool's token to the broker at the other end: `ccb-token`, which `start-condor` and `reload-condor` run, copies `tokens.d/pool` to `ccb-tokens.d/pool`, owned by `_htcondor` with mode 600 in a directory of root's with mode 750, and removes `ccb-tokens.d` when `USE_OUTBOUND_CCB` is not `true`. Without `USE_OUTBOUND_CCB`, `htc-ccb` does not run and HTCondor's configuration is as before.
+
+At each start with `USE_OUTBOUND_CCB`, the shared port's first registration with the pool's CCB comes before `htc-ccb` runs, and fails after 20 seconds; it registers 10 seconds later. The shared port writes its address, with the pool's CCB in it, to its ad file every 5 minutes, and the startd reads that file when it starts and then every 5 minutes. For the first 5 to 10 minutes the startd advertises an address without the pool's CCB, which access points cannot reach.
 
 Updates are new versions of the package. Jamf, or a person, installs them; or, once the Mac's owner turns on automatic updates on its page in the fleet service, htc-zygote installs the signed package of each update itself. `ZYGOTE_SELF_UPDATE` in `/etc/htc-zygote/config.d` decides instead of the page when it is `False` (never) or `True` (always); `Auto`, the default, leaves it to the page. See [docs/zygote.md](../../docs/zygote.md#updates-of-htc-zygote).
 

@@ -32,7 +32,7 @@ func newMac(t *testing.T) *mac {
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	m := &mac{t: t, root: root, stubs: filepath.Join(root, "stubs")}
 	opt, v := root+"/opt/htc-mac", root+"/private/var/htc-mac"
-	for _, d := range []string{m.stubs, opt + "/etc", opt + "/bin", opt + "/libexec", opt + "/condor/bin", opt + "/condor/sbin", v + "/pool.d", v + "/execute", v + "/run"} {
+	for _, d := range []string{m.stubs, opt + "/etc", opt + "/bin", opt + "/libexec", opt + "/condor/bin", opt + "/condor/sbin", v + "/pool.d", v + "/tokens.d", v + "/execute", v + "/run"} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +40,7 @@ func newMac(t *testing.T) *mac {
 	m.write(opt+"/etc/volume", "5F0E2D1C-0000-4000-8000-000000000000\n", 0o644)
 	m.write(opt+"/etc/condor_config", "", 0o644)
 	m.write(opt+"/etc/installed.conf", "CONDOR_IDS = 401.402\n", 0o644)
-	for _, name := range []string{"start-condor", "make-jobs-dir", "reload-condor", "check-pool"} {
+	for _, name := range []string{"start-condor", "make-jobs-dir", "reload-condor", "check-pool", "ccb-token"} {
 		m.write(opt+"/libexec/"+name, m.script(name), 0o755)
 	}
 	// As in HTCondor's release: the daemons in sbin, the tools in bin.
@@ -256,6 +256,129 @@ func TestReloadCondor(t *testing.T) {
 	m.pool("COLLECTOR_HOST = cm.example.org\ninclude : /etc/passwd\n")
 	if out, ok, ran := m.run("reload-condor"); ok || ran != "" {
 		t.Fatalf("with more than the pool's settings: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+}
+
+// check-pool takes the pool's settings with the values that the release
+// allows, and nothing else.
+func TestCheckPool(t *testing.T) {
+	for _, text := range []string{
+		"COLLECTOR_HOST = cm.example.org\nAllowedJobs = True\n",
+		"# the release's settings\n\nCOLLECTOR_HOST = cm.example.org\nAllowedJobs = True\nUSE_OUTBOUND_CCB = false\nCCB_OUTBOUND_NEXT_HOP = \n",
+		"USE_OUTBOUND_CCB = true\nCCB_OUTBOUND_NEXT_HOP = wss://htc-fleet-ccb.example.org/ccb/tunnel\n",
+		"use_outbound_ccb=TRUE\nccb_outbound_next_hop=wss://ccb.example.org:8443/ccb_tunnel-1\n",
+		"USE_OUTBOUND_CCB = False\t\nCCB_OUTBOUND_NEXT_HOP =\n",
+	} {
+		if out, ok := checkPool(t, text); !ok {
+			t.Errorf("check-pool refuses %q:\n%s", text, out)
+		}
+	}
+	for _, text := range []string{
+		"USE_OUTBOUND_CCB = yes\n",
+		"USE_OUTBOUND_CCB = 1\n",
+		"USE_OUTBOUND_CCB =\n",
+		"USE_OUTBOUND_CCB = true false\n",
+		"USE_OUTBOUND_CCB = $(ENABLE)\n",
+		"USE_OUTBOUND_CCB = \"true\"\n",
+		"CCB_OUTBOUND_NEXT_HOP = ws://ccb.example.org/ccb/tunnel\n",
+		"CCB_OUTBOUND_NEXT_HOP = https://ccb.example.org/ccb/tunnel\n",
+		"CCB_OUTBOUND_NEXT_HOP = wss://\n",
+		"CCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org/a b\n",
+		"CCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org/a\tb\n",
+		"CCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org/\"x\n",
+		"CCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org/$(X)\n",
+		"CCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org/a\\\n",
+		"CCB_OUTBOUND_NEXT_HOP = wss://a.example.org, wss://b.example.org\n",
+		"CCB.CCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org\n",
+		"CCB_OUTBOUND_PROXY = True\n",
+	} {
+		if out, ok := checkPool(t, text); ok {
+			t.Errorf("check-pool takes %q:\n%s", text, out)
+		}
+	}
+}
+
+func checkPool(t *testing.T, text string) (string, bool) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "pool.conf"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.CommandContext(t.Context(), "bash", "check-pool", dir).CombinedOutput() //nolint:gosec // the test's own directory
+	return string(out), err == nil
+}
+
+// With USE_OUTBOUND_CCB, start-condor and reload-condor give htc-ccb, which
+// runs as HTCondor's account, a copy of the pool's token; without it, there
+// is none.
+func TestCCBToken(t *testing.T) {
+	m := newMac(t)
+	m.guard()
+	v := m.root + "/private/var/htc-mac"
+	m.write(v+"/tokens.d/pool", "the token\n", 0o600)
+	m.pool("COLLECTOR_HOST = cm.example.org\nAllowedJobs = True\nUSE_OUTBOUND_CCB = true\nCCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org/ccb/tunnel\n")
+	for _, script := range []string{"start-condor", "reload-condor"} {
+		_ = os.RemoveAll(v + "/ccb-tokens.d")
+		out, ok, ran := m.run(script)
+		if !ok {
+			t.Fatalf("%s with the tunnel: failed\n%s\nthe stubs ran:\n%s", script, out, ran)
+		}
+		if want := "chown root:402 " + v + "/ccb-tokens.d\nchown 401:402 " + v + "/ccb-tokens.d/pool.new\n"; !strings.Contains(ran, want) {
+			t.Errorf("%s did not give the copy to HTCondor's account; the stubs ran:\n%s", script, ran)
+		}
+		if b, err := os.ReadFile(v + "/ccb-tokens.d/pool"); err != nil || string(b) != "the token\n" { //nolint:gosec // the test's own file
+			t.Errorf("%s: the copy holds %q: %v", script, b, err)
+		}
+		if fi, err := os.Stat(v + "/ccb-tokens.d/pool"); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: the copy is %v: %v", script, fi.Mode(), err)
+		}
+		if fi, err := os.Stat(v + "/ccb-tokens.d"); err != nil || fi.Mode().Perm() != 0o750 {
+			t.Errorf("%s: the copy's directory is %v: %v", script, fi.Mode(), err)
+		}
+	}
+	// A link in its place is replaced, and what it points at is left alone.
+	_ = os.RemoveAll(v + "/ccb-tokens.d")
+	elsewhere := m.root + "/elsewhere"
+	if err := os.Mkdir(elsewhere, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, v+"/ccb-tokens.d"); err != nil {
+		t.Fatal(err)
+	}
+	if out, ok, ran := m.run("reload-condor"); !ok || strings.Contains(ran, elsewhere) {
+		t.Fatalf("with a link for the copy's directory: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+	if fi, err := os.Lstat(v + "/ccb-tokens.d"); err != nil || !fi.IsDir() {
+		t.Errorf("the link is still there: %v", err)
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+		t.Errorf("the copy went where the link pointed: %v", entries)
+	}
+	// Turned off, the copy goes, and the scripts run what they ran before.
+	for _, text := range []string{
+		"COLLECTOR_HOST = cm.example.org\nAllowedJobs = True\nUSE_OUTBOUND_CCB = false\nCCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org/ccb/tunnel\n",
+		"COLLECTOR_HOST = cm.example.org\nAllowedJobs = True\n",
+		"USE_OUTBOUND_CCB = true\nUSE_OUTBOUND_CCB = FALSE\n",
+	} {
+		m.pool(text)
+		if _, _, ran := m.run("reload-condor"); ran != "pkill -HUP -U root -x condor_master\n" {
+			t.Errorf("with %q, reload-condor ran:\n%s", text, ran)
+		}
+		if _, err := os.Lstat(v + "/ccb-tokens.d"); !os.IsNotExist(err) {
+			t.Errorf("with %q the copy is still there: %v", text, err)
+		}
+		if err := os.Mkdir(v+"/ccb-tokens.d", 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Without the pool's token so far, there is no copy, and HTCondor starts.
+	_ = os.Remove(v + "/tokens.d/pool")
+	m.pool("USE_OUTBOUND_CCB = true\n")
+	if out, ok, ran := m.run("start-condor"); !ok || strings.Contains(ran, "ccb-tokens.d") {
+		t.Errorf("without the pool's token: succeeded %t\n%s\nthe stubs ran:\n%s", ok, out, ran)
+	}
+	if _, err := os.Lstat(v + "/ccb-tokens.d"); !os.IsNotExist(err) {
+		t.Errorf("without the pool's token, the copy's directory is there: %v", err)
 	}
 }
 
