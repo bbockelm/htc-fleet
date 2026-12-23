@@ -1,5 +1,6 @@
 'use client';
 
+import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useState } from 'react';
 import { api, type Team } from '@/lib/api';
@@ -99,9 +100,13 @@ function AskButton({ team: t }: { team: Team }) {
 }
 
 // CreateTeam makes a team, which nobody else sees until staff make it visible.
+// Staff may make it visible at once and put it into an institution too.
 export function CreateTeam({ onCreated }: { onCreated: (t: Team) => void }) {
+  const staff = useSession().data?.staff ?? false;
   const [title, setTitle] = useState('');
-  const create = useChange(() => api.createTeam(title), onCreated);
+  const [inst, setInst] = useState('');
+  const [visible, setVisible] = useState(true);
+  const create = useChange(() => api.createTeam(title, staff ? { institution: inst, visible } : undefined), onCreated);
   return (
     <form
       className="space-y-3"
@@ -110,17 +115,60 @@ export function CreateTeam({ onCreated }: { onCreated: (t: Team) => void }) {
         create.mutate(undefined);
       }}
     >
-      <p className="text-sm">You become its lead. Nobody else sees it until staff make it visible.</p>
+      <p className="text-sm">{staff ? 'You become its lead.' : 'You become its lead. Nobody else sees it until staff make it visible.'}</p>
       <div className="max-w-96">
         <label htmlFor="team-title" className="mb-1 block text-sm font-medium">
           Name
         </label>
         <input id="team-title" className="field" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} />
       </div>
+      {staff && (
+        <label className="flex items-start gap-3 text-sm">
+          <input type="checkbox" className="mt-1" checked={visible} onChange={(e) => setVisible(e.target.checked)} />
+          <span>Visible: anyone signed in can see this team and ask to join, and it is ranked.</span>
+        </label>
+      )}
+      {staff && <InstitutionChoice id="team-new-inst" label="Institution (optional)" value={inst} onChange={setInst} none="None" />}
       <button type="submit" className="btn btn-primary" disabled={!title.trim() || create.isPending}>
         Create
       </button>
       <ErrorText error={create.error} />
     </form>
+  );
+}
+
+// InstitutionChoice picks an institution, leaving out except.
+export function InstitutionChoice({
+  id,
+  label,
+  value,
+  onChange,
+  none,
+  except,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (id: string) => void;
+  none: string;
+  except?: string;
+}) {
+  const list = useQuery({ queryKey: ['institutions'], queryFn: api.institutions });
+  const all = (list.data ?? []).filter((i) => i.id !== except);
+  return (
+    <div className="max-w-96">
+      <label htmlFor={id} className="mb-1 block text-sm font-medium">
+        {label}
+      </label>
+      <select id={id} className="field" value={value} disabled={!list.data} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{none}</option>
+        {all.map((i) => (
+          <option key={i.id} value={i.id}>
+            {i.title}
+          </option>
+        ))}
+      </select>
+      <ErrorText error={list.error} />
+    </div>
   );
 }

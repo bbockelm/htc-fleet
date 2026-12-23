@@ -1132,7 +1132,14 @@ export const api = {
   audit: (machine: string | undefined, query: URLSearchParams) => call<AuditPage>('GET', auditPath(machine, '', query)),
   logs: (machine: string, query: URLSearchParams, signal?: AbortSignal) => call<LogPage>('GET', `/machines/${id(machine)}/logs?${query}`, undefined, signal),
   teams: () => call<{ teams: Team[] }>('GET', '/teams').then((r) => r.teams),
-  createTeam: (title: string) => call<{ team: Team }>('POST', '/teams', { title }).then((r) => r.team),
+  // Only staff give an institution, which the team is put into at once.
+  // Only staff may give an institution or visible.
+  createTeam: (title: string, staff?: { institution?: string; visible?: boolean }) =>
+    call<{ team: Team }>('POST', '/teams', {
+      title,
+      ...(staff?.institution ? { institution: staff.institution } : {}),
+      ...(staff?.visible ? { visible: true } : {}),
+    }).then((r) => r.team),
   team: (t: string) => call<TeamDetail>('GET', `/teams/${id(t)}`),
   askTeam: (t: string, note: string) => call('POST', `/teams/${id(t)}/ask`, { note }),
   withdrawAsk: (t: string) => call('POST', `/teams/${id(t)}/ask`, { withdraw: true }),
@@ -1146,6 +1153,8 @@ export const api = {
   withdrawInstitutionAsk: (t: string) => call('POST', `/teams/${id(t)}/institution`, { withdraw: true }),
   // An empty institution leaves the team's institution.
   teamInstitution: (t: string, institution: string, note = '') => call('POST', `/teams/${id(t)}/institution`, { institution, note }),
+  // For staff: puts the team into the institution at once, out of any other.
+  placeTeam: (t: string, institution: string) => call('POST', `/teams/${id(t)}/place`, { institution }),
   machineTeam: (m: string) => call<MachineTeam>('GET', `/machines/${id(m)}/team`),
   setMachineTeam: (m: string, team: string) => call('POST', `/machines/${id(m)}/team`, { team }),
   institutions: () => call<{ institutions: Institution[] }>('GET', '/institutions').then((r) => r.institutions),

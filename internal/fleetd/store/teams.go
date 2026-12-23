@@ -1232,15 +1232,7 @@ func (s *Store) DecideInstitutionRequest(ctx context.Context, a Actor, instituti
 		}
 		// A request is made only by a team in no institution, and joining
 		// removes its request, so the team is in none.
-		now := millis(s.now())
-		if err := execOne(ctx, t, ErrInstituted, `UPDATE teams SET institution_id = ? WHERE id = ? AND institution_id = ''`, institutionID, teamID); err != nil {
-			return err
-		}
-		if _, err := t.ExecContext(ctx, `INSERT INTO team_institution_history (team_id, institution_id, from_ms) VALUES (?,?,?)
-			ON CONFLICT (team_id, from_ms) DO UPDATE SET institution_id = excluded.institution_id, to_ms = 0`, teamID, institutionID, now); err != nil {
-			return err
-		}
-		if err := teamJoinedInstitution(ctx, t, teamID, institutionID, now); err != nil {
+		if err := joinInstitution(ctx, t, teamID, institutionID, millis(s.now())); err != nil {
 			return err
 		}
 		return s.audit(ctx, t, a, InstitutionJoined, "", fmt.Sprintf("Took the team %s into the institution %s.", quote(title), quote(name)), f)
@@ -1251,14 +1243,7 @@ func (s *Store) DecideInstitutionRequest(ctx context.Context, a Actor, instituti
 // ErrNotFound if the team is not in institutionID.
 func (s *Store) LeaveInstitution(ctx context.Context, a Actor, teamID, institutionID string) error {
 	return s.tx(ctx, func(t *sql.Tx) error {
-		if err := execOne(ctx, t, ErrNotFound, `UPDATE teams SET institution_id = '' WHERE id = ? AND institution_id = ? AND institution_id != ''`,
-			teamID, institutionID); err != nil {
-			return err
-		}
-		if _, err := t.ExecContext(ctx, `UPDATE team_institution_history SET to_ms = ? WHERE team_id = ? AND to_ms = 0`, millis(s.now()), teamID); err != nil {
-			return err
-		}
-		if err := teamLeftInstitution(ctx, t, teamID, institutionID, millis(s.now())); err != nil {
+		if err := leaveInstitution(ctx, t, teamID, institutionID, millis(s.now())); err != nil {
 			return err
 		}
 		var title, name string
@@ -1269,6 +1254,79 @@ func (s *Store) LeaveInstitution(ctx context.Context, a Actor, teamID, instituti
 		return s.audit(ctx, t, a, InstitutionLeft, "", fmt.Sprintf("Took the team %s out of the institution %s.", quote(title), quote(name)),
 			Fields{"Team": teamID, "Title": title, "Institution": institutionID, "InstitutionTitle": name})
 	})
+}
+
+// PlaceTeamInInstitution puts a team into an institution at once, as staff
+// do: nobody asks and nobody decides. A team in another institution leaves
+// it, and a request of the team's to join one is gone. A team already in the
+// institution changes nothing. It returns ErrNotFound if there is no such
+// team or institution.
+func (s *Store) PlaceTeamInInstitution(ctx context.Context, a Actor, teamID, institutionID string) error {
+	return s.tx(ctx, func(t *sql.Tx) error {
+		var title, was string
+		err := t.QueryRowContext(ctx, `SELECT title, institution_id FROM teams WHERE id = ?`, teamID).Scan(&title, &was)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var name string
+		err = t.QueryRowContext(ctx, `SELECT title FROM institutions WHERE id = ?`, institutionID).Scan(&name)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil || was == institutionID {
+			return err
+		}
+		if _, err := t.ExecContext(ctx, `DELETE FROM institution_requests WHERE team_id = ?`, teamID); err != nil {
+			return err
+		}
+		now := millis(s.now())
+		f := Fields{"Team": teamID, "Title": title, "Institution": institutionID, "InstitutionTitle": name}
+		detail := fmt.Sprintf("Put the team %s into the institution %s.", quote(title), quote(name))
+		if was != "" {
+			var wasName string
+			if err := t.QueryRowContext(ctx, `SELECT title FROM institutions WHERE id = ?`, was).Scan(&wasName); err != nil {
+				return err
+			}
+			if err := leaveInstitution(ctx, t, teamID, was, now); err != nil {
+				return err
+			}
+			f["Previous"], f["PreviousTitle"] = was, wasName
+			detail = fmt.Sprintf("Moved the team %s from the institution %s to the institution %s.", quote(title), quote(wasName), quote(name))
+		}
+		if err := joinInstitution(ctx, t, teamID, institutionID, now); err != nil {
+			return err
+		}
+		return s.audit(ctx, t, a, InstitutionJoined, "", detail, f)
+	})
+}
+
+// joinInstitution puts a team that is in no institution into one, or
+// returns ErrInstituted.
+func joinInstitution(ctx context.Context, t *sql.Tx, teamID, institutionID string, now int64) error {
+	if err := execOne(ctx, t, ErrInstituted, `UPDATE teams SET institution_id = ? WHERE id = ? AND institution_id = ''`, institutionID, teamID); err != nil {
+		return err
+	}
+	if _, err := t.ExecContext(ctx, `INSERT INTO team_institution_history (team_id, institution_id, from_ms) VALUES (?,?,?)
+		ON CONFLICT (team_id, from_ms) DO UPDATE SET institution_id = excluded.institution_id, to_ms = 0`, teamID, institutionID, now); err != nil {
+		return err
+	}
+	return teamJoinedInstitution(ctx, t, teamID, institutionID, now)
+}
+
+// leaveInstitution takes a team out of institutionID, or returns ErrNotFound
+// if it is not in it.
+func leaveInstitution(ctx context.Context, t *sql.Tx, teamID, institutionID string, now int64) error {
+	if err := execOne(ctx, t, ErrNotFound, `UPDATE teams SET institution_id = '' WHERE id = ? AND institution_id = ? AND institution_id != ''`,
+		teamID, institutionID); err != nil {
+		return err
+	}
+	if _, err := t.ExecContext(ctx, `UPDATE team_institution_history SET to_ms = ? WHERE team_id = ? AND to_ms = 0`, now, teamID); err != nil {
+		return err
+	}
+	return teamLeftInstitution(ctx, t, teamID, institutionID, now)
 }
 
 // CountingSpans returns the times between from and to in which machines

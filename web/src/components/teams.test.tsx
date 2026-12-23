@@ -6,7 +6,7 @@ import { api, type Board, type PeopleBoard, type Session, type Team, type TeamDe
 import { splitGroups } from './Institutions';
 import { Leaderboard } from './Leaderboard';
 import { MachineTeamChoice } from './MachineTeam';
-import { TeamTable } from './Teams';
+import { CreateTeam, TeamTable } from './Teams';
 
 // As Next does it: the parameters follow the address when a script changes it.
 vi.mock('next/navigation', async () => {
@@ -304,6 +304,90 @@ describe('TeamPage, its leads and staff', () => {
     expect(await screen.findByRole('checkbox', { name: /Visible/ })).toBeDisabled();
     expect(screen.getByRole('link', { name: 'Сhen Lab' })).toHaveAttribute('href', '/teams/a');
     expect(screen.getByRole('button', { name: 'Delete the team' })).toBeInTheDocument();
+  });
+});
+
+describe('Staff and institutions', () => {
+  const session: Session = { signed_in: true, name: 'Stan', staff: true, may_enroll: true, provider: 'idp', version: 'v1' };
+  const mir = { id: 'mir', title: 'Morgridge' };
+  const open = (detail: TeamDetail, s = session) => {
+    act(() => window.history.replaceState(null, '', `/teams/${detail.team.id}`));
+    vi.spyOn(api, 'session').mockResolvedValue(s);
+    vi.spyOn(api, 'team').mockResolvedValue(detail);
+    vi.spyOn(api, 'institutions').mockResolvedValue([
+      { ...uw, teams: 2, admin: false },
+      { ...mir, teams: 0, admin: false },
+    ]);
+    show(<TeamPage />);
+  };
+  const lead = { id: 1, person: { name: 'Mei Chen' }, lead: true, since: '2026-10-02T00:00:00Z', machines: 0 };
+  it('lets staff put a team into an institution at once, instead of asking', async () => {
+    const place = vi.spyOn(api, 'placeTeam').mockResolvedValue({});
+    const ask = { team: { id: 'a', title: 'Chen Lab' }, team_visible: true, institution: mir, note: '', asked_at: '2026-12-17T00:00:00Z' };
+    open({ team: { ...teams[0], institution: null }, members: [lead], requests: [], institution_request: ask });
+    const select = await screen.findByRole('combobox', { name: 'Institution' });
+    expect(screen.getByText(/Asked to join/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Note to its admins (optional)')).toBeNull();
+    await waitFor(() => expect(within(select).getAllByRole('option')).toHaveLength(3));
+    fireEvent.change(select, { target: { value: 'uw' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Put in institution' }));
+    await waitFor(() => expect(place).toHaveBeenCalledWith('a', 'uw'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it('asks staff before moving a team from one institution to another', async () => {
+    const place = vi.spyOn(api, 'placeTeam').mockResolvedValue({});
+    open({ team: teams[0], members: [lead], requests: [] });
+    const select = await screen.findByLabelText('Move to');
+    await waitFor(() => expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Choose one', 'Morgridge']));
+    fireEvent.change(select, { target: { value: 'mir' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Move to institution' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Move Chen Lab from UW–Madison to Morgridge?' });
+    expect(place).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move' }));
+    await waitFor(() => expect(place).toHaveBeenCalledWith('a', 'mir'));
+    expect(screen.getByRole('button', { name: 'Leave the institution' })).toBeInTheDocument();
+  });
+  it('has a lead who is not staff ask instead', async () => {
+    open({ team: { ...teams[0], institution: null }, members: [lead], requests: [] }, { ...session, staff: false });
+    expect(await screen.findByLabelText('Note to its admins (optional)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Put in institution' })).toBeNull();
+  });
+  it('lets staff choose the institution of a team they create', async () => {
+    vi.spyOn(api, 'session').mockResolvedValue(session);
+    vi.spyOn(api, 'institutions').mockResolvedValue([{ ...uw, teams: 2, admin: false }]);
+    const create = vi.spyOn(api, 'createTeam').mockResolvedValue(team('n', 'New Lab', { member: true, lead: true, institution: uw }));
+    const created = vi.fn();
+    show(<CreateTeam onCreated={created} />);
+    const select = await screen.findByLabelText('Institution (optional)');
+    await waitFor(() => expect(within(select).getAllByRole('option')).toHaveLength(2));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New Lab' } });
+    fireEvent.change(select, { target: { value: 'uw' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith('New Lab', { institution: 'uw', visible: true }));
+    await waitFor(() => expect(created).toHaveBeenCalled());
+  });
+  it('lets staff create a team that is not yet visible', async () => {
+    vi.spyOn(api, 'session').mockResolvedValue(session);
+    vi.spyOn(api, 'institutions').mockResolvedValue([{ ...uw, teams: 2, admin: false }]);
+    const create = vi.spyOn(api, 'createTeam').mockResolvedValue(team('n', 'New Lab', { member: true, lead: true }));
+    show(<CreateTeam onCreated={vi.fn()} />);
+    const box = await screen.findByRole('checkbox', { name: /^Visible/ });
+    expect(box).toBeChecked();
+    fireEvent.click(box);
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New Lab' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith('New Lab', { institution: '', visible: false }));
+  });
+  it('offers no institution to others who create a team', async () => {
+    const s = vi.spyOn(api, 'session').mockResolvedValue({ ...session, staff: false });
+    const create = vi.spyOn(api, 'createTeam').mockResolvedValue(team('n', 'New Lab', { member: true, lead: true }));
+    show(<CreateTeam onCreated={vi.fn()} />);
+    await waitFor(() => expect(s).toHaveBeenCalled());
+    expect(screen.queryByLabelText('Institution (optional)')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: /^Visible/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New Lab' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith('New Lab', undefined));
   });
 });
 

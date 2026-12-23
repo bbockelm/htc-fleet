@@ -436,9 +436,9 @@ the machine that has the most when all together are over theirs.
 A team is a group of people whose machines count together on the leaderboard.
 Anybody signed in can create one and becomes its lead. A new team is seen only
 by its members and staff until staff make it visible; a person may have at
-most 5 teams of their own that are not visible yet. Anybody signed in sees a
-visible team: its name, its institution, how many machines count toward it,
-and their totals. Who is in a team only its members and staff see.
+most 5 teams of their own that are not visible yet. Staff may make a team
+visible as they create it. Anybody signed in sees a visible team: its name, its
+institution, how many machines count toward it, and their totals. Who is in a team only its members and staff see.
 
 A name has 1 to 80 characters, at least one a letter or a digit, and no
 control characters or characters that show as blank. Names that look alike
@@ -474,7 +474,9 @@ admin group counts from a sign-in with that group. A team's lead asks for the
 team to join an institution, and may withdraw the request; one of its admins
 or staff decides. Admins see which team asks, and not who in it asked. A team
 is in at most one institution, and counts toward it while it is in it. Admins
-and staff remove a team; a lead takes it out.
+and staff remove a team; a lead takes it out. Staff put any team into an
+institution at once, when they create it or later. A team in another
+institution moves to it; a request of the team's to join one ends.
 
 The audit log records each change: `fleet.team.created`, `fleet.team.shown`,
 `fleet.team.hidden`, `fleet.team.asked`, `fleet.team.withdrawn`,
@@ -483,9 +485,9 @@ The audit log records each change: `fleet.team.created`, `fleet.team.shown`,
 `fleet.team.deleted`, `fleet.machine.team` (with `Previous`, on the machine),
 `fleet.institution.created`, `fleet.institution.admins`,
 `fleet.institution.asked`, `fleet.institution.withdrawn`,
-`fleet.institution.joined`, `fleet.institution.declined`,
-`fleet.institution.left`, `fleet.institution.renamed` and
-`fleet.institution.deleted`.
+`fleet.institution.joined` (with `Previous` when staff move a team),
+`fleet.institution.declined`, `fleet.institution.left`,
+`fleet.institution.renamed` and `fleet.institution.deleted`.
 
 ### Approvers of teams and institutions
 
