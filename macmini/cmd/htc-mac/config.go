@@ -55,6 +55,8 @@ type config struct {
 	FreeDiskMB   int64
 	JobsDiskMB   int64
 	SimulateIdle string
+
+	CollectorRelay bool
 }
 
 // The settings. HTCondor's own names are used where one has the meaning.
@@ -92,6 +94,8 @@ var (
 		"The most disk that jobs may use, in MB; 0 for a third of the free disk when the jobs' volume is made.")
 	knobSimulateIdle = condorconfig.DefineString("HTC_MAC_SIMULATE_IDLE", "", condorconfig.Startup,
 		"For tests: a file that says how long the Mac has been unused.")
+	knobCollectorRelay = condorconfig.DefineBool("HTC_MAC_COLLECTOR_RELAY", true, condorconfig.Startup,
+		"The master and the startd advertise to htc-mac collector-relay, which passes their ads on to the pool's collector.")
 )
 
 // MEMORY is for the job, GPU included. Its default is five eighths of
@@ -122,6 +126,7 @@ func (c *config) conf() [][2]string {
 		{knobGuardSocket.Name(), c.GuardSocket},
 		{knobOwnerFile.Name(), c.OwnerFile},
 		{knobSimulateIdle.Name(), c.SimulateIdle},
+		{knobCollectorRelay.Name(), tf[c.CollectorRelay]},
 	}
 }
 
@@ -281,6 +286,8 @@ func parse(sources []source) (*config, error) {
 		FreeDiskMB:    r.number(knobFreeDisk, 0, math.MaxInt32),
 		JobsDiskMB:    r.number(knobJobsDisk, 0, math.MaxInt32),
 		SimulateIdle:  r.path(knobSimulateIdle),
+
+		CollectorRelay: knobCollectorRelay.Get(cc),
 	}
 	if c.Execute == "" {
 		r.bad(knobExecute.Name(), errors.New("it must be set"))
@@ -373,8 +380,8 @@ func tellSettings(c *config) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("UserListed = %s\nMEMORY = %d\n%s = %t\n%s = %d\nNETWORK_HOSTNAME = %s\n", listed, c.MemoryMB, knobGPU.Name(), c.GPU,
-		knobJobsDisk.Name(), c.JobsDiskMB, poolName(macName()))
+	fmt.Printf("UserListed = %s\nMEMORY = %d\n%s = %t\n%s = %d\n%s = %t\nNETWORK_HOSTNAME = %s\n", listed, c.MemoryMB, knobGPU.Name(), c.GPU,
+		knobJobsDisk.Name(), c.JobsDiskMB, knobCollectorRelay.Name(), c.CollectorRelay, poolName(macName()))
 	if name := privateNetwork(); name != "" {
 		fmt.Printf("PRIVATE_NETWORK_NAME = %s\n", name)
 	}

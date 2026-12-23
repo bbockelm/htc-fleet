@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/internal/collectorrelay"
 	"github.com/bbockelm/htc-fleet/release"
 )
 
@@ -34,6 +35,7 @@ func TestReport(t *testing.T) {
 		name      string
 		ads       []map[string]any
 		err       error
+		relay     string
 		seen      guardSeen
 		free      int64
 		whileIn   bool
@@ -80,9 +82,15 @@ func TestReport(t *testing.T) {
 		{name: "no answer", err: errors.New("condor_status: exit status 1: timed out"), seen: away,
 			blockedBy: []string{"fault"}, reason: "HTCondor does not answer"},
 		{name: "no slots", ads: []map[string]any{}, seen: away, blockedBy: []string{"fault"}, reason: "HTCondor offers nothing of this Mac"},
+		{name: "the collector refuses", ads: []map[string]any{idleSlot()}, relay: "the pool's collector refuses", seen: guardSeen{fresh: true, back: true},
+			blockedBy: []string{"fault"}, reason: "the pool's collector refuses"},
+		{name: "the collector refuses a running job's ads", ads: []map[string]any{busySlot("Busy")}, relay: "the pool's collector refuses", seen: away, free: 50000,
+			blockedBy: []string{"fault"}, reason: "the pool's collector refuses", cpus: 12, gpus: 1},
+		{name: "a broken slot before the collector", ads: []map[string]any{brokenSlot()}, relay: "the pool's collector refuses", seen: away,
+			blockedBy: []string{"fault"}, reason: "HTCondor cannot use this Mac: Execute directory /private/var/htc-mac/execute is invalid"},
 	} {
 		c := &config{IdleSeconds: 900, FreeDiskMB: 10000, WhileLoggedIn: tc.whileIn}
-		text := judgeReport(c, tc.ads, tc.err, tc.seen, tc.free).String()
+		text := judgeReport(c, tc.ads, tc.err, tc.relay, tc.seen, tc.free).String()
 		got, err := release.ParseReport(text)
 		if err != nil {
 			t.Errorf("%s: %v\n%s", tc.name, err, text)
@@ -100,10 +108,58 @@ func TestReport(t *testing.T) {
 func TestReportQuotesHTCondor(t *testing.T) {
 	ad := brokenSlot()
 	ad["SlotBrokenReason"] = "a \"quoted\"\nreason"
-	text := judgeReport(&config{}, []map[string]any{ad}, nil, guardSeen{}, 0).String()
+	text := judgeReport(&config{}, []map[string]any{ad}, nil, "", guardSeen{}, 0).String()
 	got, err := release.ParseReport(text)
 	if err != nil || got.JobsReason != "HTCondor cannot use this Mac: a 'quoted' reason" {
 		t.Errorf("%+v %v\n%s", got, err, text)
+	}
+}
+
+func TestRelayTrouble(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	well := func() collectorrelay.State {
+		return collectorrelay.State{Started: ago(time.Hour), Updated: ago(30 * time.Second),
+			Received: map[string]time.Time{collectorrelay.FamilyStartd: ago(time.Minute), collectorrelay.FamilyMaster: ago(4 * time.Minute)},
+			Upstreams: []collectorrelay.UpstreamState{{Address: "cm.example.org:9618", Ads: map[string]collectorrelay.AdState{
+				collectorrelay.FamilyStartd: {LastSuccess: ago(time.Minute)}, collectorrelay.FamilyMaster: {LastSuccess: ago(4 * time.Minute)}}}}}
+	}
+	failing := func(family string, since time.Duration) func(*collectorrelay.State) {
+		return func(s *collectorrelay.State) {
+			s.Upstreams[0].Ads[family] = collectorrelay.AdState{Failures: 3, FailingSince: ago(since),
+				LastError: "cm.example.org:9618 did not accept UPDATE_STARTD_AD: permission denied"}
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*collectorrelay.State)
+		err    error
+		want   string
+	}{
+		{name: "well", change: func(*collectorrelay.State) {}},
+		{name: "no file", err: os.ErrNotExist, want: "the collector relay has not started"},
+		{name: "unreadable", err: errors.New("bad"), want: "the collector relay's state cannot be read"},
+		{name: "stale", change: func(s *collectorrelay.State) { s.Updated = ago(10 * time.Minute) },
+			want: "the collector relay has not run since 2026-12-23 11:50Z"},
+		{name: "a failure just now", change: failing(collectorrelay.FamilyStartd, time.Minute)},
+		{name: "refused", change: failing(collectorrelay.FamilyStartd, 5*time.Minute),
+			want: "the pool's collector cm.example.org:9618 has not taken the startd's ads since 2026-12-23 11:55Z: cm.example.org:9618 did not accept UPDATE_STARTD_AD: permission denied"},
+		{name: "the master's refused", change: failing(collectorrelay.FamilyMaster, 5*time.Minute),
+			want: "the pool's collector cm.example.org:9618 has not taken the master's ads since 2026-12-23 11:55Z: cm.example.org:9618 did not accept UPDATE_STARTD_AD: permission denied"},
+		{name: "a quiet startd", change: func(s *collectorrelay.State) { s.Received[collectorrelay.FamilyStartd] = ago(30 * time.Minute) },
+			want: "the startd has sent no ads since 2026-12-23 11:30Z"},
+		{name: "a startd that never sent", change: func(s *collectorrelay.State) { delete(s.Received, collectorrelay.FamilyStartd) },
+			want: "the startd has sent no ads since 2026-12-23 11:00Z"},
+		{name: "a new relay", change: func(s *collectorrelay.State) { s.Started, s.Received = ago(time.Minute), nil }},
+	} {
+		st := collectorrelay.State{}
+		if tc.change != nil {
+			st = well()
+			tc.change(&st)
+		}
+		if got := relayTrouble(st, tc.err, now); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -227,7 +283,7 @@ func TestStartdTrouble(t *testing.T) {
 	// The longest is whole in the report.
 	long := startdTrouble(logAt(at)+"The STARTD (pid 4242) exited with status 99 (daemon will not restart automatically)"+strings.Repeat("!", 100)+"\n"+
 		logAt(at)+"restarting /opt/htc-mac/condor/sbin/condor_startd in 99999999 seconds\n", "ERROR "+strings.Repeat("x", 500)+"\n")
-	text := judgeReport(&config{}, nil, noStartd{why: long}, guardSeen{}, 0).String()
+	text := judgeReport(&config{}, nil, noStartd{why: long}, "", guardSeen{}, 0).String()
 	if got, err := release.ParseReport(text); err != nil || len(got.JobsReason) > release.MaxReason ||
 		!strings.HasPrefix(got.JobsReason, "HTCondor has not started: the startd exited") || !strings.HasSuffix(got.JobsReason, "xxx...") {
 		t.Errorf("%+v %v\n%s", got, err, text)

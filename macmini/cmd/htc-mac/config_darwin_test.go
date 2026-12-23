@@ -63,7 +63,7 @@ func shipped(t *testing.T) config {
 	}
 	const v = "/private/var/htc-mac"
 	return config{Execute: v + "/execute/execute", JobUser: "_htcjob1", GPU: true, MemoryMB: int(memory >> 20 * 5 / 8), MaxProcesses: 512, //nolint:gosec // a Mac's
-		GuardSocket: v + "/run/guard", OwnerFile: v + "/run/owner", IdleSeconds: 900, LeaveSeconds: 10, FreeDiskMB: 10000}
+		GuardSocket: v + "/run/guard", OwnerFile: v + "/run/owner", IdleSeconds: 900, LeaveSeconds: 10, FreeDiskMB: 10000, CollectorRelay: true}
 }
 
 // The package's file lets nobody's jobs run, and says the defaults.
@@ -310,11 +310,12 @@ func TestWhatHTCondorIsTold(t *testing.T) {
 	b := newBench(t, config{})
 	site := filepath.Join(b.dir, "etc", siteDir, siteConf)
 	for text, want := range map[string]string{
-		"":                                       "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\n",
-		"MEMORY = 5\nHTC_MAC_ALLOWED_USERS = *":  "UserListed = True\nMEMORY = 5\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\n",
-		"HTC_MAC_ALLOWED_USERS = a@x.edu b@y":    "UserListed = stringListIMember(TARGET.User, \"a@x.edu, b@y\")\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\n",
-		"HTC_MAC_GPU = True":                     "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = true\nHTC_MAC_JOBS_DISK_MB = 0\n",
-		"HTC_MAC_JOBS_DISK_MB = 50 * 1024":       "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 51200\n",
+		"":                                       "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
+		"MEMORY = 5\nHTC_MAC_ALLOWED_USERS = *":  "UserListed = True\nMEMORY = 5\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
+		"HTC_MAC_ALLOWED_USERS = a@x.edu b@y":    "UserListed = stringListIMember(TARGET.User, \"a@x.edu, b@y\")\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
+		"HTC_MAC_GPU = True":                     "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = true\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
+		"HTC_MAC_COLLECTOR_RELAY = True":         "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = true\n",
+		"HTC_MAC_JOBS_DISK_MB = 50 * 1024":       "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 51200\nHTC_MAC_COLLECTOR_RELAY = false\n",
 		"HTC_MAC_ALLOWED_USERS = *, a@x.edu":     "", // 50-mac.conf has UserListed = False for when the command fails.
 		"HTC_MAC_ALLOWED_USERS = a@x\nSTART = 1": "",
 	} {

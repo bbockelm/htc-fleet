@@ -15,13 +15,16 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/bbockelm/htc-fleet/internal/collectorrelay"
 )
 
 // The report says what this Mac does, for htc-zygote, which runs it every
 // half minute: lines of Name = Value. CpusBusy and GpusBusy are what running
 // jobs have. JobsBlockedBy and JobsReason say why no job may start: HTCondor
 // cannot use the Mac, has not started (and what its logs say of that), or does
-// not answer, the guard's report is missing, the owner is back, the Mac has
+// not answer, the pool's collector does not take the Mac's ads, the guard's
+// report is missing, the owner is back, the Mac has
 // not been unused for long enough, the network is metered, or too little disk
 // is free.
 
@@ -253,6 +256,60 @@ func (t condorTools) slots(ctx context.Context) ([]map[string]any, error) {
 	return ads, nil
 }
 
+// How old the relay's state may be, how long forwarding may fail, and how
+// long a daemon may send nothing, before the report says so. The relay writes
+// its state every minute, a failure lasts until the next try works, and the
+// master and the startd send their ads every five minutes.
+const (
+	relayStale   = 3 * time.Minute
+	relayFailing = 2 * time.Minute
+	relaySilent  = 20 * time.Minute
+)
+
+// relayState reads the state file of htc-mac collector-relay. found is false
+// when the configuration names none: then the relay does not run.
+func (t condorTools) relayState(ctx context.Context) (st collectorrelay.State, found bool, err error) {
+	name, err := t.run(ctx, "condor_config_val", collectorrelay.StateFileKnob)
+	if name = strings.TrimSpace(name); err != nil || name == "" {
+		return st, false, nil
+	}
+	st, err = collectorrelay.ReadState(name)
+	return st, true, err
+}
+
+// relayTrouble says, in a line, why the pool's collector may not have this
+// Mac's ads, from the relay's state: "" if all is well.
+func relayTrouble(st collectorrelay.State, err error, now time.Time) string {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return "the collector relay has not started"
+	case err != nil:
+		return "the collector relay's state cannot be read"
+	case now.Sub(st.Updated) > relayStale:
+		return "the collector relay has not run since " + clock(st.Updated)
+	}
+	families := []struct{ family, name string }{{collectorrelay.FamilyStartd, "startd"}, {collectorrelay.FamilyMaster, "master"}}
+	for _, us := range st.Upstreams {
+		for _, f := range families {
+			a, ok := us.Ads[f.family]
+			if ok && a.Failures > 0 && now.Sub(a.FailingSince) >= relayFailing {
+				return clip(fmt.Sprintf("the pool's collector %s has not taken the %s's ads since %s: %s",
+					us.Address, f.name, clock(a.FailingSince), a.LastError), 300)
+			}
+		}
+	}
+	for _, f := range families {
+		last, ok := st.Received[f.family]
+		if !ok {
+			last = st.Started
+		}
+		if now.Sub(last) > relaySilent {
+			return fmt.Sprintf("the %s has sent no ads since %s", f.name, clock(last))
+		}
+	}
+	return ""
+}
+
 // macReport is what the report says.
 type macReport struct {
 	cpusBusy, gpusBusy int64
@@ -287,8 +344,9 @@ func whole(v any) int64 {
 }
 
 // judgeReport decides the report from the slots that the startd has, or why
-// it did not answer; what the guard sees; and the free disk in MB.
-func judgeReport(c *config, ads []map[string]any, slotsErr error, s guardSeen, free int64) macReport {
+// it did not answer; why the collector may not have the Mac's ads; what the
+// guard sees; and the free disk in MB.
+func judgeReport(c *config, ads []map[string]any, slotsErr error, relay string, s guardSeen, free int64) macReport {
 	var r macReport
 	broken := ""
 	for _, ad := range ads {
@@ -318,6 +376,8 @@ func judgeReport(c *config, ads []map[string]any, slotsErr error, s guardSeen, f
 		r.blockedBy, r.reason = "fault", "HTCondor does not answer"
 	case len(ads) == 0:
 		r.blockedBy, r.reason = "fault", "HTCondor offers nothing of this Mac"
+	case relay != "":
+		r.blockedBy, r.reason = "fault", relay
 	case !s.fresh:
 		r.blockedBy, r.reason = "unseen", "whether somebody uses this Mac cannot be seen"
 	case s.back && s.loggedIn && !c.WhileLoggedIn:
@@ -355,7 +415,14 @@ func tellReport(c *config, settingsErr error) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), reportLimit)
 	defer cancel()
-	ads, err := condorTools{dir: filepath.Dir(filepath.Dir(program))}.slots(ctx)
-	_, err = fmt.Print(judgeReport(c, ads, err, readSeen(c.OwnerFile, time.Now()), freeMB(c.Execute)))
+	tools := condorTools{dir: filepath.Dir(filepath.Dir(program))}
+	ads, slotsErr := tools.slots(ctx)
+	relay := ""
+	if c.CollectorRelay {
+		if st, found, err := tools.relayState(ctx); found {
+			relay = relayTrouble(st, err, time.Now())
+		}
+	}
+	_, err = fmt.Print(judgeReport(c, ads, slotsErr, relay, readSeen(c.OwnerFile, time.Now()), freeMB(c.Execute)))
 	return err
 }

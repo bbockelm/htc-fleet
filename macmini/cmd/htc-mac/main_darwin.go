@@ -8,6 +8,7 @@
 //	htc-mac profile   print the sandbox that jobs run in
 //	htc-mac follow-logs  copy HTCondor's logs to the output; start-condor starts it
 //	htc-mac await-ccb    start the startd once the Mac is registered with the pool's CCB; start-condor starts it
+//	htc-mac collector-relay  pass the master's and the startd's ads on to the pool's collector; condor_master starts it
 //
 // Under the name job-wrapper it is HTCondor's USER_JOB_WRAPPER, and under the
 // name prepare-job its hook, because HTCondor gives neither any arguments.
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bbockelm/htc-fleet/internal/collectorrelay"
 	"github.com/bbockelm/htc-fleet/macmini/sandbox"
 )
 
@@ -34,8 +36,16 @@ func main() {
 	case "prepare-job":
 		command = "prepare"
 	default:
+		// With the arguments that condor_master adds.
+		if len(args) > 0 && args[0] == "collector-relay" {
+			if err := collectorrelay.RunDaemon(args[1:]); err != nil {
+				fmt.Fprintln(os.Stderr, "htc-mac collector-relay:", err)
+				os.Exit(1)
+			}
+			return
+		}
 		if len(args) != 1 {
-			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|settings|report|profile|follow-logs|await-ccb")
+			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|settings|report|profile|follow-logs|await-ccb|collector-relay")
 			os.Exit(2)
 		}
 		command = args[0]
