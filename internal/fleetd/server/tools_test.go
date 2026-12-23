@@ -70,7 +70,7 @@ func testToolLogin(t *testing.T) {
 	f := newFleet(t)
 	olive, oscar := f.owner(), f.signIn("oscar", "members")
 	h, other := f.joined(olive, "one"), f.joined(oscar, "two")
-	l := testhost.NewLog("main")
+	l := testhost.NewLog("agent")
 	l.Add(time.Now(), "first")
 	l.Add(time.Now(), "second")
 	must(t, l.Push(t.Context(), h))
@@ -100,7 +100,7 @@ func testToolLogin(t *testing.T) {
 	must(t, err)
 	web := olive.machine(h.Token.HostID)
 	if m.ID != h.Token.HostID || m.State.Key != web.State.Key || m.Profile != "default" || m.OwnerPrincipal != olive.who.Principal ||
-		len(m.Logs) != 1 || m.Logs[0].Name != "main" || len(m.Events) != len(web.Events) {
+		len(m.Logs) != 1 || m.Logs[0].Name != "agent" || len(m.Events) != len(web.Events) {
 		t.Errorf("the owner's machine is %+v, and on the web %+v", m, web)
 	}
 	if _, err := r.Machine(ctx, other.Token.HostID); !isStatus(err, 404) {
@@ -153,20 +153,20 @@ func TestToolForStaff(t *testing.T) {
 func checkToolLogs(t *testing.T, r *fleetclient.Reader, h, other *testhost.Host) {
 	t.Helper()
 	ctx := t.Context()
-	p, err := r.Logs(ctx, h.Token.HostID, fleetclient.LogQuery{Source: "main", Tail: 1})
+	p, err := r.Logs(ctx, h.Token.HostID, fleetclient.LogQuery{Source: "agent", Tail: 1})
 	must(t, err)
 	if len(p.Lines) != 1 || p.Lines[0].Text != "second" {
 		t.Errorf("the last line is %+v", p.Lines)
 	}
 	var all bytes.Buffer
-	must(t, r.Download(ctx, h.Token.HostID, fleetclient.LogQuery{Source: "main"}, &all))
+	must(t, r.Download(ctx, h.Token.HostID, fleetclient.LogQuery{Source: "agent"}, &all))
 	if !strings.Contains(all.String(), " first\n") || !strings.Contains(all.String(), " second\n") {
 		t.Errorf("all lines: %q", all.String())
 	}
-	if _, err := r.Logs(ctx, other.Token.HostID, fleetclient.LogQuery{Source: "main"}); !isStatus(err, 404) {
+	if _, err := r.Logs(ctx, other.Token.HostID, fleetclient.LogQuery{Source: "agent"}); !isStatus(err, 404) {
 		t.Errorf("another's logs: %v", err)
 	}
-	if _, err := r.Logs(ctx, h.Token.HostID, fleetclient.LogQuery{Source: "main", Tail: api.MaxLogTail + 1}); !isStatus(err, 400) {
+	if _, err := r.Logs(ctx, h.Token.HostID, fleetclient.LogQuery{Source: "agent", Tail: api.MaxLogTail + 1}); !isStatus(err, 400) {
 		t.Errorf("too long a tail: %v", err)
 	}
 }

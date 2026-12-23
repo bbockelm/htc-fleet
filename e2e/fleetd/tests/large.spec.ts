@@ -108,10 +108,20 @@ async function open(page: Page, demo: Demo, who: string, name: string) {
   await expect(page.getByRole('button', { name: /^Logs/ })).toHaveAttribute('aria-expanded', 'true');
 }
 
-test('an owner reads, searches, follows and downloads a log', async ({ page, demo }) => {
+test('staff read, search, follow and download a log, and its owner only those of htc-zygote', async ({ page, demo }) => {
   await open(page, demo, 'olive', 'live-1');
   const card = page.getByRole('region', { name: 'Logs' });
   const lines = page.getByRole('region', { name: 'Lines of the log' });
+  // The release's components are for staff; the owner is offered htc-zygote's log.
+  const sources = card.getByLabel('Log', { exact: true }).locator('option');
+  await expect(sources.filter({ hasText: /^agent / })).toHaveCount(1);
+  await expect(sources.filter({ hasText: /^(worker|monitor) / })).toHaveCount(0);
+  const machine = new URL(page.url()).pathname;
+  await page.context().clearCookies();
+  await signIn(page, demo, 'stan', machine);
+  const logs = page.getByRole('button', { name: /^Logs/ });
+  if ((await logs.getAttribute('aria-expanded')) !== 'true') await logs.click();
+  await expect(logs).toHaveAttribute('aria-expanded', 'true');
   await card.getByLabel('Log', { exact: true }).selectOption({ label: await card.getByRole('option', { name: /^worker/ }).innerText() });
   await expect(page).toHaveURL(/log-source=worker/);
   await card.getByLabel('Follow').check();

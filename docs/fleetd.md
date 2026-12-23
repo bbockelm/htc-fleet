@@ -625,30 +625,12 @@ machine left out or made up; the pages mark these entries as the machine's.
 ## Logs
 
 Machines send the logs of `htc-zygote` and of the components they run, but not the
-output of jobs. The machine's owner can turn that off on the machine. Staff and
-the owner can read, search, follow and download them on the machine's page.
-
-The owner does not see who ran a job on the machine. Where HTCondor's lines
-name the job's user in a known form, the owner sees `a user` instead, also in
-searches, downloads and the API: the startd's `Remote owner is` and
-`(owner: '...')`; values of names that end in `User` or `Owner`, as
-attributes, `key=value`, `key: value`, JSON and ClassAd comparisons
-(`==`, `!=`, `=?=`, `=!=`, and `is` and `isnt` with a string); the user at the
-end of `AccountingGroup` and `RemoteGroup`; and HTCondor's per-user image tag
-`htcondor.org/<user>/`. Paths, URLs, image names and other text are shown as
-sent.
-
-HTCondor's daemon logs come with the name of their file or daemon in front of
-each line: `MasterLog: `, `StartLog: ` and `StarterLog.slot1: ` from a Mac,
-`master: `, `startd: ` and `starter slot1_1: ` from a Linux execution point.
-The owner sees the master's lines as above. In the startd's, the owner sees
-`[hidden]` in place of HTCondor addresses (`<10.0.0.5:9618?...>`), `user@domain`
-other than a slot's name, job IDs in brackets (`slot1_1[123.0]`), after `job` or
-`job ID is`, and between `#` in a global job ID, and IPv4 and IPv6 addresses.
-Other numbers, times and versions are shown as sent. The owner does not see the
-starters' lines, which hold the jobs' commands and files: each run of them is
-one line, `[N lines of starter logs: visible to staff]`, and searches do not
-find them. Staff see every line as sent.
+output of jobs. The machine's owner can turn that off on the machine. Staff can
+read, search, follow and download every log on the machine's page, as sent. The
+owner and approvers can read those of `htc-zygote` (`agent`), `guard`, `watch` and
+`windows`. The logs of HTCondor (`condor` on a Mac, `ep` on Linux and WSL), of the
+Pelican cache (`cache`) and of any other component are for staff only: they are not
+listed for others, and the page, downloads, the API and MCP refuse them.
 
 They are kept as files in `logs/` in `FLEETD_DATA_DIR`. Lines are cut at 8 KiB, and
 control characters are removed. Where a machine dropped lines, the log says how

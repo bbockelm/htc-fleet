@@ -29,6 +29,7 @@ const (
 	errInvalidToken       = "invalid_token" //nolint:gosec // an error code
 	errSlowDown           = "slow_down"
 	errUnavailableNow     = "temporarily_unavailable"
+	errStaffOnly          = "staff_only"
 )
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
