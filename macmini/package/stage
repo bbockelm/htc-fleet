@@ -4,9 +4,9 @@
 #   package/stage HTCONDOR VERSION DIR [BINARIES]
 #
 # HTCONDOR is a release directory as build-htcondor makes it. BINARIES holds
-# htc-mac, htc-mac-gpu, htc-zygote and htc-fleet-app as package/binaries makes
-# them; without it they are built, with COMMIT, if set, in htc-zygote's
-# version. DIR/make-pkg then makes the package from DIR alone.
+# htc-mac, htc-mac-gpu, htc-zygote, htc-fleet-app and htc-ccb as
+# package/binaries makes them; without it they are built, with COMMIT, if set,
+# in htc-zygote's version. DIR/make-pkg then makes the package from DIR alone.
 set -euo pipefail
 [ $# = 3 ] || [ $# = 4 ] || { sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,6 +28,7 @@ fi
 
 mkdir -p "$opt"/{bin,etc/condor,libexec,condor} "$zygote" "$root/usr/local/bin" "$root/Library/LaunchDaemons"
 install -m 755 "$binaries/htc-mac" "$binaries/htc-mac-gpu" "$opt/bin/"
+install -m 755 "$binaries/htc-ccb" "$opt/libexec/"
 install -m 755 "$binaries/htc-zygote" "$zygote/htc-zygote"
 # The menu bar app. Its version is the release's, without what follows "-".
 mkdir -p "$app/MacOS"
@@ -48,7 +49,7 @@ ln -s htc-mac "$opt/bin/job-wrapper"
 ln -s htc-mac "$opt/bin/prepare-job"
 install -m 644 "$here/../condor/"*.conf "$opt/etc/condor/"
 install -m 644 "$here/condor_config" "$here/htc-mac.conf" "$opt/etc/"
-install -m 755 "$here/start-condor" "$here/make-jobs-dir" "$here/reload-condor" "$here/check-pool" "$here/remove" "$opt/libexec/"
+install -m 755 "$here/start-condor" "$here/make-jobs-dir" "$here/reload-condor" "$here/check-pool" "$here/ccb-token" "$here/remove" "$opt/libexec/"
 for d in bin sbin lib libexec; do cp -R "$condor/$d" "$opt/condor/"; done
 
 cp -R "$here/scripts" "$out/scripts"

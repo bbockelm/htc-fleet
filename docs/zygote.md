@@ -635,7 +635,7 @@ ZYGOTE_ALLOWED_PROGRAMS = /opt/htc-mac/bin/htc-mac, /opt/htc-mac/libexec/start-c
 ZYGOTE_ALLOWED_CONFIG_DIRS = /private/var/htc-mac/pool.d, /private/var/htc-mac/tokens.d
 ZYGOTE_ALLOWED_ENVIRONMENT =
 ZYGOTE_ALLOWED_USERS =
-ZYGOTE_ALLOWED_CONDOR_SETTINGS = COLLECTOR_HOST
+ZYGOTE_ALLOWED_CONDOR_SETTINGS = COLLECTOR_HOST, USE_OUTBOUND_CCB, CCB_OUTBOUND_NEXT_HOP
 ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS = AllowedJobs
 ```
 
@@ -681,7 +681,7 @@ a release whose `pool.d` file holds anything but the settings above before
 htc-zygote writes it; `start-condor` and `reload-condor` check `pool.d` again.
 
 The package `htc-mac-VERSION.pkg` installs htc-zygote, its LaunchDaemon, the
-release keys, `htc-mac` and HTCondor, and writes `10-mac.conf`. Its
+release keys, `htc-mac`, HTCondor and `htc-ccb`, and writes `10-mac.conf`. Its
 `preinstall` and `postinstall` fail unless `/opt/htc-zygote/htc-zygote` and
 each directory above it that exists belong to root, are writable by root
 alone, have no access control list and are not links. When `postinstall`

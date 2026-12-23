@@ -8,16 +8,21 @@ set -u
 [ $# = 1 ] || { sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 2; }
 dir=$1
 
-# COLLECTOR_HOST may hold no " or \. START has ($(AllowedJobs)) in it, and
-# the old ClassAds of HTCondor's configuration read it, so each value of
-# AllowedJobs must be one expression there: no $, \, // or /* anywhere, no
+# COLLECTOR_HOST may hold no " or \. USE_OUTBOUND_CCB is true or false, in any
+# case, and CCB_OUTBOUND_NEXT_HOP empty or wss:// and then letters, digits and
+# . _ : / -. START has ($(AllowedJobs)) in it, and the old ClassAds of
+# HTCondor's configuration read it, so each value of AllowedJobs must be one
+# expression there: no $, \, // or /* anywhere, no
 # unfinished string, parentheses outside strings that balance and never close
 # more than they opened, and outside strings no word that HTCondor's ClassAd
 # lexer reserves (true, false, undefined, error, is, isnt) after a dot.
 values() {
     LC_ALL=C awk '
     { v = $0; sub(/^[^=]*=/, "", v) }
+    { t = v; sub(/^[[:blank:]]+/, "", t); sub(/[[:blank:]]+$/, "", t) }
     tolower($0) ~ /^[[:blank:]]*collector_host[[:blank:]]*=/ && v ~ /["\\]/ { bad = 1 }
+    tolower($0) ~ /^[[:blank:]]*use_outbound_ccb[[:blank:]]*=/ && tolower(t) !~ /^(true|false)$/ { bad = 1 }
+    tolower($0) ~ /^[[:blank:]]*ccb_outbound_next_hop[[:blank:]]*=/ && t !~ /^(wss:\/\/[A-Za-z0-9._:\/-]+)?$/ { bad = 1 }
     tolower($0) ~ /^[[:blank:]]*allowedjobs[[:blank:]]*=/ {
         if (v ~ /[$\\]/ || index(v, "//") || index(v, "/*")) { bad = 1; next }
         depth = 0; q = ""; empty = 1; o = ""
@@ -40,7 +45,7 @@ values() {
 [ -z "$(find "$dir" ! -type f ! -type d)" ] || { echo "$dir holds what is not a regular file"; exit 1; }
 while IFS= read -r -d '' f; do
     if LC_ALL=C grep -aEqvi -e '^[[:blank:]]*(#.*)?$' \
-            -e '^[[:blank:]]*(COLLECTOR_HOST|AllowedJobs)[[:blank:]]*=' "$f" ||
+            -e '^[[:blank:]]*(COLLECTOR_HOST|AllowedJobs|USE_OUTBOUND_CCB|CCB_OUTBOUND_NEXT_HOP)[[:blank:]]*=' "$f" ||
         LC_ALL=C grep -aEq '\\[[:blank:]]*$' "$f" ||
         tr -d '\t' < "$f" | LC_ALL=C grep -aq '[[:cntrl:]]' ||
         ! values "$f"; then

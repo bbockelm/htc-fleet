@@ -255,11 +255,18 @@ class Release(unittest.TestCase):
         self.assertFalse([n for n, c in parts.items() if "image" in c])
         self.assertEqual(parts["condor"]["after"], ["guard"])
         self.assertEqual(parts["condor"]["token_file"], "/private/var/htc-mac/tokens.d/pool")
-        self.assertEqual(sorted(release["variables"]), ["AllowedJobs", "CONDOR_HOST"])
+        self.assertEqual(sorted(release["variables"]), ["AllowedJobs", "CCB_OUTBOUND_NEXT_HOP", "CONDOR_HOST", "USE_OUTBOUND_CCB"])
         self.assertEqual(release["variables"]["AllowedJobs"]["type"], "expr")
+        self.assertTrue(all(v["reload"] for v in release["variables"].values()))
+        self.assertEqual((release["variables"]["USE_OUTBOUND_CCB"]["type"], release["variables"]["USE_OUTBOUND_CCB"]["default"]), ("bool", "false"))
+        hop = release["variables"]["CCB_OUTBOUND_NEXT_HOP"]
+        self.assertEqual((hop["type"], hop["default"]), ("string", ""))
+        for value, ok in (("", True), ("wss://ccb.example.org/ccb/tunnel", True), ("ws://ccb.example.org/ccb/tunnel", False), ("wss://", False)):
+            self.assertEqual(bool(re.fullmatch(hop["pattern"], value)), ok, value)
         self.assertEqual(sorted(os.listdir(out)), ["mac.pool.conf", "release.json"])
         with open(os.path.join(out, "mac.pool.conf"), encoding="utf-8") as f:
-            self.assertEqual(f.read(), "COLLECTOR_HOST = {{CONDOR_HOST}}\nAllowedJobs = {{AllowedJobs}}\n")
+            self.assertEqual(f.read(), "COLLECTOR_HOST = {{CONDOR_HOST}}\nAllowedJobs = {{AllowedJobs}}\n"
+                                       "USE_OUTBOUND_CCB = {{USE_OUTBOUND_CCB}}\nCCB_OUTBOUND_NEXT_HOP = {{CCB_OUTBOUND_NEXT_HOP}}\n")
         diff = tool("release-diff", "none", out)
         self.assertEqual(diff.returncode, 0, diff.stderr)
         self.assertIn("| Image | none | none |", diff.stdout)

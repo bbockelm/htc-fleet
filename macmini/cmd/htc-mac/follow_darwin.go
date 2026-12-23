@@ -16,12 +16,17 @@ import (
 )
 
 // What follow-logs copies of the logs it finds when it starts: enough of
-// MasterLog to show why the last condor_master ended, and of StartLog what
-// the startd last said.
+// MasterLog to show why the last condor_master ended, and of StartLog and
+// CcbLog what the startd and htc-ccb last said.
 const (
 	masterLines = 50
 	startLines  = 20
+	ccbLines    = 20
 )
+
+// ccbLog is the name of htc-ccb's log, which is there with USE_OUTBOUND_CCB.
+// Its lines do not say their level in HTCondor's way.
+const ccbLog = "CcbLog"
 
 // starterLog is the name of a starter's log: StarterLog.slot1, or another
 // name before .slot1 when the slot has a type.
@@ -69,18 +74,21 @@ func follow(tools condorTools, out io.Writer, interval time.Duration, alive func
 			{Name: filepath.Base(paths[0]), Path: paths[0], Lines: masterLines},
 			{Name: filepath.Base(paths[1]), Path: paths[1], Lines: startLines, Default: true},
 		},
-		Find: func() []condorlog.Source { return starterLogs(dir) },
+		Find: func() []condorlog.Source { return foundLogs(dir) },
 	}
 	return fl.Run(context.Background(), interval, alive)
 }
 
-// starterLogs names the starters' logs in dir.
-func starterLogs(dir string) []condorlog.Source {
+// foundLogs names the starters' logs in dir, and htc-ccb's.
+func foundLogs(dir string) []condorlog.Source {
 	entries, _ := os.ReadDir(dir)
 	var found []condorlog.Source
 	for _, e := range entries {
-		if starterLog.MatchString(e.Name()) {
+		switch {
+		case starterLog.MatchString(e.Name()):
 			found = append(found, condorlog.Source{Name: e.Name(), Path: filepath.Join(dir, e.Name()), Default: true})
+		case e.Name() == ccbLog:
+			found = append(found, condorlog.Source{Name: e.Name(), Path: filepath.Join(dir, e.Name()), Lines: ccbLines})
 		}
 	}
 	return found

@@ -7,6 +7,7 @@
 //	htc-mac report    say what the Mac does, for htc-zygote
 //	htc-mac profile   print the sandbox that jobs run in
 //	htc-mac follow-logs  copy HTCondor's logs to the output; start-condor starts it
+//	htc-mac await-ccb    start the startd once the Mac is registered with the pool's CCB; start-condor starts it
 //
 // Under the name job-wrapper it is HTCondor's USER_JOB_WRAPPER, and under the
 // name prepare-job its hook, because HTCondor gives neither any arguments.
@@ -34,7 +35,7 @@ func main() {
 		command = "prepare"
 	default:
 		if len(args) != 1 {
-			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|settings|report|profile|follow-logs")
+			fmt.Fprintln(os.Stderr, "usage: htc-mac guard|owner|settings|report|profile|follow-logs|await-ccb")
 			os.Exit(2)
 		}
 		command = args[0]
@@ -43,6 +44,13 @@ func main() {
 	if command == "follow-logs" {
 		if err := followLogs(); err != nil {
 			fmt.Fprintln(os.Stderr, "htc-mac follow-logs:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if command == "await-ccb" {
+		if err := awaitCCB(); err != nil {
+			fmt.Fprintln(os.Stderr, "htc-mac await-ccb:", err)
 			os.Exit(1)
 		}
 		return

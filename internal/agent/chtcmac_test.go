@@ -131,6 +131,7 @@ func TestChtcMacFitsThePackage(t *testing.T) {
 		"defaults":      nil,
 		"another pool":  {"CONDOR_HOST": "cm.example.org"},
 		"a lab's group": {"AllowedJobs": `(TARGET.AcctGroup ?: "") == "llm-course"`},
+		"the tunnel": {"USE_OUTBOUND_CCB": "true", "CCB_OUTBOUND_NEXT_HOP": "wss://ccb.example.org/ccb/tunnel"},
 	} {
 		l, err := release.LayersOf(values, nil, nil)
 		if err != nil {
@@ -178,6 +179,29 @@ func TestChtcMacFitsThePackage(t *testing.T) {
 	for name, h := range hashes {
 		if !maps.Equal(h, hashes["defaults"]) {
 			t.Errorf("%s replaces a process rather than reloading HTCondor", name)
+		}
+	}
+}
+
+// TestChtcMacTunnelSettings checks the settings of chtc-mac that send
+// HTCondor's connections through a broker: off and empty unless set, and
+// no value that check-pool would refuse.
+func TestChtcMacTunnelSettings(t *testing.T) {
+	r := toolRelease(t, "--mac", "--version", "test", "--epoch", "0")
+	for name, want := range map[string]string{"USE_OUTBOUND_CCB": "false", "CCB_OUTBOUND_NEXT_HOP": ""} {
+		if v := r.Variables[name]; v.Default == nil || *v.Default != want || !v.Reload {
+			t.Errorf("%s: default %v, reload %t; want %q and a reload", name, v.Default, v.Reload, want)
+		}
+	}
+	for name, bad := range map[string][]string{
+		"USE_OUTBOUND_CCB":      {"yes", "True", ""},
+		"CCB_OUTBOUND_NEXT_HOP": {"ws://ccb.example.org/ccb/tunnel", "wss://", "wss://a b", `wss://a"b`, "wss://$(X)", "wss://a, wss://b"},
+	} {
+		v := r.Variables[name]
+		for _, value := range bad {
+			if err := v.CheckAs(r.Format, name, value); err == nil {
+				t.Errorf("%s = %q is allowed", name, value)
+			}
 		}
 	}
 }

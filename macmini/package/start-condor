@@ -9,6 +9,7 @@ export CONDOR_CONFIG=/opt/htc-mac/etc/condor_config PATH=/opt/htc-mac/condor/bin
 
 # condor_master reads pool.d as root.
 /opt/htc-mac/libexec/check-pool "$var/pool.d" || { sleep 60; exit 1; }
+/opt/htc-mac/libexec/ccb-token || { sleep 60; exit 1; }
 
 # The quota holds jobs to their share of the disk; nosuid makes a setuid program harmless.
 if ! mount | grep -q " on $var/execute (apfs, .*nosuid"; then
@@ -18,7 +19,18 @@ fi
 mount | grep -q " on $var/execute (apfs, .*nosuid" || { echo "the jobs' volume is not mounted"; exit 1; }
 /opt/htc-mac/libexec/make-jobs-dir || { sleep 60; exit 1; }
 [ -S "$var/run/guard" ] || { echo "waiting for the guard"; sleep 5; exit 1; }
+# With USE_OUTBOUND_CCB, condor_master starts without the startd, and htc-mac
+# await-ccb starts it once the shared port is registered with the pool's CCB.
+if ready=$(condor_config_val HTC_MAC_READY_FILE 2> /dev/null) && [ -n "$ready" ]; then
+    ad=$(condor_config_val SHARED_PORT_DAEMON_AD_FILE) && [ -n "$ad" ] || exit 1
+    rm -f "$ad" "$ready.new" || exit 1
+    echo "HTC_MAC_READY_DAEMONS =" > "$ready.new" && mv -f "$ready.new" "$ready" || exit 1
+else
+    ready=
+    rm -f "$var/run/ready.conf"
+fi
 # HTCondor's logs go where this script's output goes, and with it to the fleet
 # service. The copy ends when condor_master, its parent, does.
 /opt/htc-mac/bin/htc-mac follow-logs &
+if [ -n "$ready" ]; then /opt/htc-mac/bin/htc-mac await-ccb & fi
 exec condor_master -f

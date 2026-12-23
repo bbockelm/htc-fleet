@@ -77,12 +77,36 @@
         "owner_may_set": false
       },
       {
+        "name": "CCB_OUTBOUND_NEXT_HOP",
+        "type": "string",
+        "description": "The broker at the other end of the tunnel, such as wss://ccb.example.org/ccb/tunnel; empty for none",
+        "pattern": "(wss://[A-Za-z0-9._:/-]+)?",
+        "kind": "broker",
+        "inherited": "",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false
+      },
+      {
         "name": "CONDOR_HOST",
         "type": "string",
         "description": "The pool's central manager",
         "pattern": "[A-Za-z0-9.-]+",
         "kind": "pool",
         "inherited": "cm.chtc.wisc.edu",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false
+      },
+      {
+        "name": "USE_OUTBOUND_CCB",
+        "type": "bool",
+        "description": "Whether HTCondor's connections, to the pool and to access points, go through the tunnel to the broker at CCB_OUTBOUND_NEXT_HOP. Files that jobs name by URL are still fetched directly.",
+        "inherited": "false",
         "from": "release",
         "own": null,
         "editable": true,
@@ -116,7 +140,7 @@
         "files": [
           {
             "path": "/private/var/htc-mac/pool.d/pool.conf",
-            "text": "COLLECTOR_HOST = cm.chtc.wisc.edu\nAllowedJobs = True\n"
+            "text": "COLLECTOR_HOST = cm.chtc.wisc.edu\nAllowedJobs = True\nUSE_OUTBOUND_CCB = false\nCCB_OUTBOUND_NEXT_HOP = \n"
           }
         ],
         "token_file": "/private/var/htc-mac/tokens.d/pool"

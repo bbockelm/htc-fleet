@@ -1,0 +1,27 @@
+#!/bin/bash
+# Gives htc-ccb, which runs as HTCondor's account, its copy of the pool's
+# token in ccb-tokens.d when pool.conf turns USE_OUTBOUND_CCB on, and removes
+# the copy otherwise. Run as root, after check-pool.
+set -u
+var=/private/var/htc-mac
+dir=$var/ccb-tokens.d
+# check-pool allows only true and false, in any case.
+on=$(LC_ALL=C awk 'tolower($0) ~ /^[[:blank:]]*use_outbound_ccb[[:blank:]]*=/ {
+    v = $0; sub(/^[^=]*=[[:blank:]]*/, "", v); sub(/[[:blank:]]*$/, "", v); on = tolower(v)
+} END { print on }' "$var/pool.d/pool.conf" 2> /dev/null)
+if [ "$on" != true ] || [ ! -f "$var/tokens.d/pool" ]; then
+    rm -rf "$dir"
+    exit
+fi
+ids=$(sed -n 's/^CONDOR_IDS = \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' /opt/htc-mac/etc/installed.conf)
+[ -n "$ids" ] || { echo "the installer did not say which account HTCondor runs as; install htc-mac again"; exit 1; }
+# The directory is root's, so that only root puts files in it; HTCondor's
+# account owns the copy, and its group may list the directory.
+if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
+    rm -f "$dir" || exit 1
+fi
+[ -d "$dir" ] || mkdir "$dir" || exit 1
+chown "root:${ids#*.}" "$dir" && chmod 750 "$dir" || exit 1
+umask 077
+rm -f "$dir/pool.new"
+cp "$var/tokens.d/pool" "$dir/pool.new" && chown "${ids%.*}:${ids#*.}" "$dir/pool.new" && mv -f "$dir/pool.new" "$dir/pool"

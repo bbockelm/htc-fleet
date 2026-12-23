@@ -1,5 +1,5 @@
-# The settings of the chtc-mac release, in the format of variables.info. Both go into pool.conf,
-# which HTCondor on the Mac reads; a change of either reloads HTCondor.
+# The settings of the chtc-mac release, in the format of variables.info. All go into pool.conf,
+# which HTCondor on the Mac reads; a change of any reloads HTCondor.
 
 [CONDOR_HOST]
 reload=true
@@ -13,3 +13,16 @@ reload=true
 default=True
 type=expr
 description=Which jobs may run here, of those whose users the Mac allows: one ClassAd expression, with no $, such as (TARGET.AcctGroup ?: "") == "llm-course"
+
+[USE_OUTBOUND_CCB]
+reload=true
+default=false
+type=bool
+description=Whether HTCondor's connections, to the pool and to access points, go through the tunnel to the broker at CCB_OUTBOUND_NEXT_HOP. Files that jobs name by URL are still fetched directly.
+
+[CCB_OUTBOUND_NEXT_HOP]
+reload=true
+default=
+type=string
+pattern=(wss://[A-Za-z0-9._:/-]+)?
+description=The broker at the other end of the tunnel, such as wss://ccb.example.org/ccb/tunnel; empty for none

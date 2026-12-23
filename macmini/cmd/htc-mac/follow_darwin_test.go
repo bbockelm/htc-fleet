@@ -10,7 +10,8 @@ import (
 )
 
 // follow-logs copies the logs that HTCondor's configuration names: the last
-// lines of MasterLog and StartLog, then what the daemons and starters write.
+// lines of MasterLog, StartLog and CcbLog, then what the daemons, htc-ccb and
+// the starters write.
 func TestFollowLogs(t *testing.T) {
 	dir := t.TempDir()
 	logs := filepath.Join(dir, "log")
@@ -22,13 +23,15 @@ func TestFollowLogs(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(bin, "condor_config_val"), "#!/bin/sh\n[ \"$*\" = \"MASTER_LOG STARTD_LOG\" ] || exit 1\n"+
 		"[ \"$CONDOR_CONFIG\" = "+dir+"/etc/condor_config ] || exit 1\necho "+logs+"/MasterLog\necho "+logs+"/StartLog\n", 0o755)
-	var master, start strings.Builder
+	var master, start, ccb strings.Builder
 	for i := range 60 {
 		fmt.Fprintf(&master, "master %d\n", i)
 		fmt.Fprintf(&start, "start %d\n", i)
+		fmt.Fprintf(&ccb, "time=2026-12-22T10:00:00Z level=INFO msg=\"ccb %d\"\n", i)
 	}
 	writeFile(t, filepath.Join(logs, "MasterLog"), master.String(), 0o600)
 	writeFile(t, filepath.Join(logs, "StartLog"), start.String(), 0o600)
+	writeFile(t, filepath.Join(logs, "CcbLog"), ccb.String(), 0o600)
 	writeFile(t, filepath.Join(logs, "StarterLog.slot1.old"), "old\n", 0o600)
 	polls := 0
 	alive := func() bool {
@@ -43,12 +46,14 @@ func TestFollowLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := out.String()
-	for _, want := range []string{"MasterLog: master 10\n", "MasterLog: master 59\nStartLog: start 40\n", "StartLog: start 59\nSlotType1Log.slot1: a job\n"} {
+	for _, want := range []string{"MasterLog: master 10\n", "MasterLog: master 59\nStartLog: start 40\n", "StartLog: start 59\n",
+		"CcbLog: time=2026-12-22T10:00:00Z level=INFO msg=\"ccb 40\"\n", "CcbLog: time=2026-12-22T10:00:00Z level=INFO msg=\"ccb 59\"\n",
+		"SlotType1Log.slot1: a job\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "master 9\n") || strings.Contains(got, "start 39\n") || strings.Contains(got, "old") {
+	if strings.Contains(got, "master 9\n") || strings.Contains(got, "start 39\n") || strings.Contains(got, `"ccb 39"`) || strings.Contains(got, "old") {
 		t.Errorf("copied more than it should have:\n%s", got)
 	}
 }
