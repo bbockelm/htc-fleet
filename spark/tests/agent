@@ -45,6 +45,21 @@ def on_host(image, script, data=None):
                   input=data)
 
 
+def parser_knows_userns(image):
+    """Whether the Docker host's apparmor_parser parses AppArmor 4's rule for user namespaces,
+    as htc-zygote's agent asks. AppArmor 3, as in Ubuntu 22.04, does not."""
+    return on_host(image, """
+        [ -d /host/sys/kernel/security/apparmor ] || exit 0
+        chroot /host apparmor_parser --skip-kernel-load --skip-cache >/dev/null 2>&1 || echo no""",
+                   b"profile htc-userns-probe {\n  userns,\n}\n") != "no"
+
+
+def without_userns(text):
+    """The profile without its rules for user namespaces, as htc-zygote's agent loads it there."""
+    return "".join(line for line in text.splitlines(keepends=True)
+                   if not (line.strip() == "userns," or line.strip().startswith("userns ") and line.strip().endswith(",")))
+
+
 def put_files(image, folder, files, mode=0o644):
     """Write files there, each replaced by rename."""
     data = io.BytesIO()
@@ -107,7 +122,10 @@ def start(component, args):
     profile = ""
     if component.get("apparmor"):
         profile = component["apparmor"].split("\nprofile ")[1].split()[0]
-        put_files(image, folder, {"apparmor": (component["apparmor"].encode(), False)})
+        text = component["apparmor"]
+        if not parser_knows_userns(image):
+            text = without_userns(text)
+        put_files(image, folder, {"apparmor": (text.encode(), False)})
         loaded = on_host(image, f"""
             if [ -d /host/sys/kernel/security/apparmor ]; then
                 chroot /host apparmor_parser -r {folder}/apparmor >&2; echo yes; fi""")

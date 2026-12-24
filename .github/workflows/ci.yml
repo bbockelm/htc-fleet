@@ -178,7 +178,7 @@ jobs:
           retention-days: 7
 
   host:
-    name: Host service with Docker and systemd (${{ matrix.arch }})
+    name: Host service with Docker and systemd (${{ matrix.label || matrix.arch }})
     runs-on: ${{ matrix.runner }}
     # More than go test's -timeout in the Makefile, so that it ends the tests
     # and shows where each was.
@@ -189,6 +189,8 @@ jobs:
         include:
           - {arch: amd64, runner: ubuntu-latest}
           - {arch: arm64, runner: ubuntu-24.04-arm}
+          # AppArmor 3.0, as on hosts still running Ubuntu 22.04.
+          - {arch: amd64, label: "Ubuntu 22.04, amd64", runner: ubuntu-22.04}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: .github/scripts/anonymous-docker-hub.sh
@@ -207,7 +209,7 @@ jobs:
           sudo nft list ruleset || sudo iptables-save
 
   spark:
-    name: Spark (${{ matrix.arch }})
+    name: Spark (${{ matrix.label || matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -216,6 +218,8 @@ jobs:
         include:
           - {arch: amd64, runner: ubuntu-latest}
           - {arch: arm64, runner: ubuntu-24.04-arm}
+          # AppArmor 3.0, as on hosts still running Ubuntu 22.04.
+          - {arch: amd64, label: "Ubuntu 22.04, amd64", runner: ubuntu-22.04}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: .github/scripts/anonymous-docker-hub.sh
