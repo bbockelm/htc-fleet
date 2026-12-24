@@ -158,6 +158,17 @@ class Wrapper(unittest.TestCase):
         self.assertIn("apparmor=htc-ep", out)
         self.assertNotIn("apparmor=htc-ep", self.create(STARTER + ["alpine"], files))
 
+    def test_apparmor_only_from_an_apparmor_label(self):
+        for files, want in (
+            ({"/proc/self/attr/current": "htc-ep (enforce)\n"}, ["apparmor=htc-ep"]),
+            ({"/proc/self/attr/current": "system_u:system_r:spc_t:s0\0"}, []),
+            ({"/proc/self/attr/current": "unconfined\n"}, []),
+            ({}, []),
+        ):
+            files = {cs.LOCAL + "/cgroup-parent": "x", **files}
+            out = self.create(STARTER + [OWN, "run-sif"], files)
+            self.assertEqual([o for o in out if "apparmor" in o], want, files)
+
     def test_the_vpn_is_the_only_network_and_resolver(self):
         args = ["--network=chtc-vpn" if a.startswith("--network") else a for a in STARTER]
         for image in ("alpine", OWN):
