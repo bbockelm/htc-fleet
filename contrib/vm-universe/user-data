@@ -1,0 +1,7 @@
+#cloud-config
+growpart: {mode: auto, devices: ["/"]}
+runcmd:
+  # The script runs from a copy: the seed is unmounted before it starts.
+  # hdiutil writes the label in capitals.
+  - [sh, -c, "set -e; install -d -m 0700 /run/fleet-vm /mnt/seed; mount -o ro LABEL=cidata /mnt/seed || mount -o ro LABEL=CIDATA /mnt/seed; install -m 0700 /mnt/seed/boot.sh /run/fleet-vm/boot.sh; install -m 0600 /mnt/seed/host.key /run/fleet-vm/host.key; umount /mnt/seed"]
+  - [sh, -c, "sh /run/fleet-vm/boot.sh 2>&1 | tee -a /var/log/fleet-vm-boot.log >/dev/console"]
