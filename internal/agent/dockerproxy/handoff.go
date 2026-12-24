@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -270,17 +271,19 @@ func Store(files []Handed) error {
 	return errors.Join(errs...)
 }
 
-// notify sends a message to systemd, with files.
+// notify sends a message to systemd, with files. The socket is not
+// connected: Go refuses WriteMsgUnix on a connected datagram socket.
 func notify(state string, files ...*os.File) error {
 	address := os.Getenv("NOTIFY_SOCKET")
 	if address == "" {
 		return errors.New("no service manager")
 	}
-	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: address, Net: "unixgram"})
+	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("notify: %w", err)
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() { _ = unix.Close(fd) }()
+	unix.CloseOnExec(fd)
 	var rights []byte
 	if len(files) > 0 {
 		fds := make([]int, len(files))
@@ -289,6 +292,13 @@ func notify(state string, files ...*os.File) error {
 		}
 		rights = unix.UnixRights(fds...)
 	}
-	_, _, err = conn.WriteMsgUnix([]byte(state), rights, nil)
-	return err
+	// An address that starts with @ is in the abstract namespace; the
+	// package turns the @ into the leading zero byte.
+	if err := unix.Sendmsg(fd, []byte(state), rights, &unix.SockaddrUnix{Name: address}, 0); err != nil {
+		return fmt.Errorf("notify %s: %w", address, err)
+	}
+	for _, f := range files {
+		runtime.KeepAlive(f)
+	}
+	return nil
 }

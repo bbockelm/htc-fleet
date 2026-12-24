@@ -71,9 +71,13 @@ def one(options, name, pattern):
 
 
 def apparmor():
-    """The AppArmor profile this container runs under, which also lets Apptainer work."""
+    """The AppArmor profile this container runs under, which also lets Apptainer work.
+
+    On a host without AppArmor, /proc/self/attr/current has the label of another module, such as SELinux's
+    system_u:system_r:spc_t:s0, which names no profile."""
     label = (cs.read("/proc/self/attr/apparmor/current") or cs.read("/proc/self/attr/current") or "").strip("\0\n")
-    name = label.split(" (")[0]
+    profile = re.fullmatch(r"(\S+) \((?:enforce|complain|kill|unconfined|prompt)\)", label)
+    name = profile.group(1) if profile else ""
     return [] if name in ("", "unconfined", "docker-default") else ["--security-opt", f"apparmor={name}"]
 
 
