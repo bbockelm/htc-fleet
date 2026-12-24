@@ -1,0 +1,45 @@
+#!/bin/sh
+# Runs at every boot, from cloud-init, which copied it and the host key to
+# /run/fleet-vm. make-seed.sh puts in the service's address.
+set -eu
+SERVICE=@SERVICE@
+echo "fleet-vm boot $(date -u +%FT%TZ)"
+
+# The host key is the machine's identity in the fleet.
+install -d -m 0700 /var/lib/htc-zygote
+install -m 0600 /run/fleet-vm/host.key /var/lib/htc-zygote/host.key
+rm -f /run/fleet-vm/host.key
+
+retry() { n=0; until "$@"; do n=$((n+1)); [ $n -lt 10 ] || return 1; sleep 30; done; }
+
+# shellcheck disable=SC1091
+. /etc/os-release
+case " $ID ${ID_LIKE:-} " in
+*" debian "* | *" ubuntu "*)
+	export DEBIAN_FRONTEND=noninteractive
+	retry apt-get -q update
+	retry apt-get -q -y install ca-certificates curl
+	install -d -m 0755 /etc/apt/keyrings
+	retry curl -fsSLo /etc/apt/keyrings/docker.asc "https://download.docker.com/linux/$ID/gpg"
+	echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$ID ${VERSION_CODENAME} stable" >/etc/apt/sources.list.d/docker.list
+	retry apt-get -q update
+	retry apt-get -q -y install docker-ce docker-ce-cli containerd.io
+	;;
+*" rhel "* | *" fedora "* | *" centos "*)
+	retry dnf -y -q install dnf-plugins-core
+	retry dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+	retry dnf -y -q install docker-ce docker-ce-cli containerd.io
+	;;
+*)
+	echo "fleet-vm: no way to install Docker on $ID" >&2
+	exit 1
+	;;
+esac
+systemctl enable --now docker
+
+retry sh -c "curl -fsSL --proto '=https' '$SERVICE/install.sh' | sh"
+# With the key approved, this returns at once. Otherwise it asks for a device
+# code, which nobody can see here, and tries again.
+retry timeout 600 /usr/local/sbin/htc-zygote enroll </dev/null
+/usr/local/sbin/htc-zygote status </dev/null || true
+echo "fleet-vm enrolled $(date -u +%FT%TZ)"
