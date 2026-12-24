@@ -21,14 +21,15 @@ test('staff approve a list of known machines, and those that agree join by thems
   };
 
   await signIn(page, demo, 'stan', '/lists');
-  await page.getByRole('link', { name: 'Upload a list' }).click();
+  await page.getByRole('link', { name: 'Add a list' }).click();
   await page.getByLabel('CSV file').setInputFiles({ name: 'lab.csv', mimeType: 'text/csv', buffer: Buffer.from('thumbprint\nnot a key\n') });
   await page.getByRole('textbox', { name: 'Name' }).fill('Lab 120');
   await page.getByRole('textbox', { name: 'Source' }).fill('Jamf inventory');
   await page.getByRole('button', { name: 'Check the list' }).click();
   await expect(page.getByRole('main').getByRole('alert')).toContainText('line 2');
 
-  await page.getByLabel('CSV file').setInputFiles({ name: 'lab.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
+  // A pasted list replaces the file's.
+  await page.getByRole('textbox', { name: 'Machines' }).fill(csv);
   await page.getByRole('button', { name: 'Check the list' }).click();
   await expect(page.getByRole('row', { name: /known-1/ })).toContainText('Joins now');
   await expect(page.getByRole('row', { name: /known-1/ })).toContainText('just now');

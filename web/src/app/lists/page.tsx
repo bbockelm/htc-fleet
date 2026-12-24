@@ -55,7 +55,7 @@ export default function Lists() {
       title="Machine lists"
       actions={
         <Link href="/lists/new" prefetch={false} className="btn btn-primary">
-          Upload a list
+          Add a list
         </Link>
       }
     >

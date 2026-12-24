@@ -59,7 +59,7 @@ const filters: Filter<ListRow>[] = [
 export default function NewList() {
   const router = useRouter();
   const configuration = useQuery({ queryKey: ['configuration'], queryFn: api.configuration }).data;
-  const [file, setFile] = useState<{ name: string; text: string } | null>(null);
+  const [list, setList] = useState('');
   const [fileError, setFileError] = useState<Error | null>(null);
   const [group, setGroup] = useState('');
   const [source, setSource] = useState('');
@@ -82,12 +82,12 @@ export default function NewList() {
     source,
     profile: chosen,
     expires: new Date(Date.now() + Number(days) * 86_400_000).toISOString(),
-    csv: file?.text ?? '',
+    csv: list,
   });
   const check = useMutation({ mutationFn: (l: ListInput) => api.checkList(l) });
   const approve = useChange(
     (c: ListCheck) =>
-      api.approveList({ group: c.group, source: c.source, profile: c.profile, expires: c.expires, csv: file?.text ?? '', token: c.token, accept: [...picked] }),
+      api.approveList({ group: c.group, source: c.source, profile: c.profile, expires: c.expires, csv: list, token: c.token, accept: [...picked] }),
     (r) => router.push(`/lists/${r.id}`),
   );
   const edited = () => {
@@ -100,9 +100,9 @@ export default function NewList() {
   const approves = result ? (result.counts.ready ?? 0) + (result.counts.asked ?? 0) + (result.counts.expected ?? 0) + picked.size : 0;
 
   return (
-    <Page title="Upload a list">
+    <Page title="Add a list">
       <p>
-        Upload the keys of machines you already know, for example from a device management service. Each key lets one machine join once without
+        Paste or upload the keys of machines you already know, for example from a device management service. Each key lets one machine join once without
         approval. A machine whose serial number or host name does not match the list needs approval.
       </p>
       <Card title="The list">
@@ -117,30 +117,45 @@ export default function NewList() {
           }}
         >
           <div>
-            <label htmlFor="file" className="mb-1 block font-medium text-strong">
-              CSV file
+            <label htmlFor="list" className="mb-1 block font-medium text-strong">
+              Machines
             </label>
-            <p className="mb-2 text-sm text-muted">
-              The first line names the columns: <code>thumbprint</code>, and optionally <code>serial</code>, <code>hostname</code> and{' '}
-              <code>label</code>. Run <code>htc-zygote key</code> on a machine to see its thumbprint.
+            <p id="list-help" className="mb-2 text-sm text-muted">
+              Paste the list, or choose a CSV file. The first line names the columns: <code>thumbprint</code>, and optionally <code>serial</code>,{' '}
+              <code>hostname</code> and <code>label</code>. Run <code>htc-zygote key</code> on a machine to see its thumbprint.
             </p>
-            <input
-              id="file"
-              type="file"
-              accept=".csv,.tsv,.txt,text/csv,text/plain"
+            <textarea
+              id="list"
+              aria-describedby="list-help"
+              value={list}
+              onChange={(e) => {
+                edited();
+                setFileError(null);
+                setList(e.target.value);
+              }}
               required
-              className="block w-full text-sm file:mr-3 file:min-h-10 file:rounded-sm file:border file:border-line file:bg-card file:px-3 file:text-text"
+              rows={6}
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              placeholder={'thumbprint,label\n…'}
+              className="field font-mono text-xs"
+            />
+            <input
+              type="file"
+              aria-label="CSV file"
+              accept=".csv,.tsv,.txt,text/csv,text/plain"
+              className="mt-2 block w-full text-sm file:mr-3 file:min-h-10 file:rounded-sm file:border file:border-line file:bg-card file:px-3 file:text-text"
               onChange={async (e) => {
                 edited();
                 const f = e.target.files?.[0];
-                setFile(null);
                 setFileError(null);
                 if (!f) return;
                 if (f.size > maxFile) {
                   setFileError(new Error('The file is larger than 1 MB.'));
                   return;
                 }
-                setFile({ name: f.name, text: await f.text() });
+                setList(await f.text());
               }}
             />
           </div>
@@ -221,7 +236,7 @@ export default function NewList() {
             </div>
           </div>
           <ErrorText error={fileError ?? check.error} />
-          <button type="submit" className="btn" disabled={check.isPending || !file}>
+          <button type="submit" className="btn" disabled={check.isPending || list.trim() === ''}>
             Check the list
           </button>
         </form>

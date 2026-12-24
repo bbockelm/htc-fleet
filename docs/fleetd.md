@@ -576,8 +576,8 @@ each unenrollment (`fleet.machine.unenrolled`). An approval by an approver is
 
 Staff can let machines join without a person beside each, if they know the
 machines' keys from elsewhere, such as the inventory of a device management
-service. On the Machine lists page, upload a CSV file whose first line names
-the columns:
+service. On the Machine lists page, paste a list or upload a CSV file. Its
+first line names the columns:
 
 | Column | Also called | |
 |---|---|---|
