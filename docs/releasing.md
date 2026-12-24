@@ -36,6 +36,12 @@
 | `ghcr.io/htcondor/htc-fleetd` | The web service as a container, with `htc-zygote`, its RPM and deb packages, the Mac package and the MSI in `/usr/share/htc-fleet/zygote` |
 | `ghcr.io/htcondor/htc-ep` | The execution point that the Spark releases run |
 
+Both images carry build provenance from the `Release` workflow, signed through Sigstore with the workflow's identity. To check one:
+
+```
+gh attestation verify oci://ghcr.io/htcondor/htc-fleetd:VERSION --repo htcondor/htc-fleet
+```
+
 ## Signing
 
 The `release-signing` environment holds the key `keys/ci.pub` belongs to, as
